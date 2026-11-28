@@ -1,5 +1,8 @@
 /**
  * SQLite local backend via Node built-in `node:sqlite` (no better-sqlite3 native addon).
+ *
+ * Stores already-sealed `hash` / `prev_hash` / `entry_json` from dual-ack.
+ * Never reseals — sealing is only via `sealHashChainRecord` → `encodeCanonicalCbor`.
  */
 
 import { mkdirSync } from "node:fs";

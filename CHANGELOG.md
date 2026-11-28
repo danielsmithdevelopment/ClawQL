@@ -31,6 +31,10 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
   --set providers.pack=default
 ```
 
+### Security
+
+- **Bun CBOR WORM hash collapse (critical).** On the Bun production image, `cbor.encodeCanonical` emitted only the CBOR map header, so default CBOR seal hashes covered almost none of an entry’s content (window: at least 2026-11-24 / #1508 through fix `9c7988c0f` on 2026-11-28). Effect: content tampering could go undetected; appends could fail with `UNIQUE worm_entries.hash` when field counts matched. Fix: hand-written `encodeCanonicalCbor` (Node-byte-compatible). Assess existing chains with `GET /chain/verify?mode=assess-broken-era`, then append a `WORM_HASH_DIALECT_REPAIRED` marker so earlier entries are never shown as verified. Advisory: [`docs/security/advisories/2026-11-28-bun-cbor-worm-hash-collapse.md`](docs/security/advisories/2026-11-28-bun-cbor-worm-hash-collapse.md).
+
 ### Changed (folded from former Unreleased)
 
 - **Decide family id `gliner-decide`** — live Fast Decision / WORM backend id is now `gliner-decide` (stub `gliner-decide-stub`, HTTP fallback `gliner-decide-http-fallback-heuristic`) so the name matches GLiNER2.5-Decide. The old `gliner2` family id is **removed** (no alias). `PRODUCTION_TRUSTED_SCORER_BACKEND` is `gliner-decide`. Frozen historical fixtures may still say `scorerBackend: "gliner2"`; that is archival only.

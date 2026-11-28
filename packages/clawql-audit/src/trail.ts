@@ -1,6 +1,12 @@
 import { Context, Effect, Layer, Semaphore } from "effect";
 import { HashChain, makeHashChainLayer } from "./chain.js";
-import type { ChainVerifyResult, WORMAppendInput, WORMEntry, WORMFilter } from "./entry.js";
+import type {
+  ChainVerifyOptions,
+  ChainVerifyResult,
+  WORMAppendInput,
+  WORMEntry,
+  WORMFilter,
+} from "./entry.js";
 import { AuditError } from "./errors.js";
 import { startAuditHttpServer, type AuditHttpServerHandle } from "./http/server.js";
 import { MerkleBatchLayer, type MerkleInclusionProof, type MerkleRoot } from "./merkle.js";
@@ -52,7 +58,8 @@ export class WORMAuditTrailService extends Context.Service<
     readonly append: (entry: WORMAppendInput) => Effect.Effect<WORMEntry, AuditError>;
     readonly query: (filter: WORMFilter) => Effect.Effect<WORMEntry[], AuditError>;
     readonly verify: (
-      entries?: readonly WORMEntry[]
+      entries?: readonly WORMEntry[],
+      options?: ChainVerifyOptions
     ) => Effect.Effect<ChainVerifyResult, AuditError>;
     readonly exportEntries: (
       filter: WORMFilter,
@@ -203,10 +210,10 @@ const makeWORMAuditTrailLayerWithMeta = (
               })
             ),
           query: (filter) => replicator.query(filter),
-          verify: (entries) =>
+          verify: (entries, options) =>
             Effect.gen(function* () {
               const toVerify = entries ?? (yield* replicator.all());
-              return yield* chain.verify(toVerify);
+              return yield* chain.verify(toVerify, options);
             }),
           exportEntries: (filter, format, options) =>
             Effect.gen(function* () {
@@ -270,8 +277,8 @@ export class WORMAuditTrail {
     return Effect.runPromise(this.service.query(filter));
   }
 
-  verify(entries?: readonly WORMEntry[]): Promise<ChainVerifyResult> {
-    return Effect.runPromise(this.service.verify(entries));
+  verify(entries?: readonly WORMEntry[], options?: ChainVerifyOptions): Promise<ChainVerifyResult> {
+    return Effect.runPromise(this.service.verify(entries, options));
   }
 
   export(filter: WORMFilter, format: ExportFormat, options?: ExportOptions): Promise<ExportResult> {

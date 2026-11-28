@@ -117,8 +117,13 @@ export const handleAuditHttpRequest = (
 
     if (req.method === "GET" && pathname === "/chain/verify") {
       const sessionId = searchParams.get("sessionId") ?? undefined;
+      const modeRaw = searchParams.get("mode")?.trim().toLowerCase();
+      const mode =
+        modeRaw === "assess-broken-era" || modeRaw === "assess"
+          ? ("assess-broken-era" as const)
+          : ("strict" as const);
       const entries = yield* trail.query(sessionId ? { sessionId } : {});
-      const result = yield* trail.verify(entries);
+      const result = yield* trail.verify(entries, { mode });
       return json(200, { ...result, entriesChecked: entries.length });
     }
 

@@ -1,6 +1,9 @@
 /**
  * S3 remote backend — write-primary; queries are not supported.
  *
+ * Stores the already-sealed entry from dual-ack (JSON body + hash key). Never
+ * reseals — sealing is only via `sealHashChainRecord` → `encodeCanonicalCbor`.
+ *
  * Default path is create-once (`IfNoneMatch: *`) + hash chain elsewhere =
  * tamper-evident, not storage WORM.
  *

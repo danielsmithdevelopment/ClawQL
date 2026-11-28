@@ -61,6 +61,8 @@ export type WORMEntryType =
   | "PROMOTION_REJECTED"
   | "SESSION_CATALOG_REBOUND"
   | "SESSION_SCOPE_WIDENED"
+  /** Marks the start of a post-repair segment after Bun CBOR hash collapse (Q1). */
+  | "WORM_HASH_DIALECT_REPAIRED"
   | (string & {});
 
 export type WORMEntry = {
@@ -96,8 +98,25 @@ export type WORMFilter = {
   offset?: number;
 };
 
+/** `strict` (default): current segment must verify. `assess-broken-era`: report all mismatches. */
+export type ChainVerifyMode = "strict" | "assess-broken-era";
+
+export type ChainVerifyOptions = {
+  mode?: ChainVerifyMode;
+};
+
 export type ChainVerifyResult = {
   valid: boolean;
   invalidAt?: number;
   reason?: string;
+  mode?: ChainVerifyMode;
+  /**
+   * When a `WORM_HASH_DIALECT_REPAIRED` marker is present, only entries at or after
+   * this index may be reported as verified. Earlier entries are never claimed verified.
+   */
+  verifiedFromIndex?: number;
+  /** Indices whose stored hash ≠ recomputed with the current encoder (assess mode). */
+  mismatchedIndices?: number[];
+  /** chainIndex of the repair marker, if any. */
+  repairSegmentAt?: number;
 };

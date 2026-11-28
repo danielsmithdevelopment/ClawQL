@@ -115,7 +115,7 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
     expect(rows).toHaveLength(2);
 
     const verification = await worm.verify();
-    expect(verification).toEqual({ valid: true });
+    expect(verification.valid).toBe(true);
 
     const root = await worm.buildMerkleRoot(rows);
     expect(root.entryCount).toBe(2);

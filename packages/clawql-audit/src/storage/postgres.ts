@@ -1,5 +1,8 @@
 /**
  * Postgres local backend (production). `pg` is an optionalDependency.
+ *
+ * Stores already-sealed `hash` / `prev_hash` / `entry_json` from dual-ack.
+ * Never reseals — sealing is only via `sealHashChainRecord` → `encodeCanonicalCbor`.
  */
 
 import { createRequire } from "node:module";
