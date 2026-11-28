@@ -19,6 +19,7 @@ dist
 scripts/**
 !scripts/kubernetes/
 !scripts/kubernetes/provider-vault-key-catalog.ts
+!scripts/kubernetes/regulated-kind-row8-park.mjs
 !scripts/security/
 !scripts/security/**
 coverage
