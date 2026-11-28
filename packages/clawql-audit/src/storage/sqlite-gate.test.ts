@@ -39,7 +39,7 @@ describe("SQLiteBackend concurrent writeWithOutbox", () => {
     }
   });
 
-  it("treats same id+hash UNIQUE as idempotent success", async () => {
+  it("treats same id+hash+entry_json UNIQUE as idempotent success", async () => {
     const dir = mkdtempSync(join(tmpdir(), "worm-idem-"));
     try {
       const backend = new SQLiteBackend({ path: join(dir, "w.sqlite") });
@@ -50,6 +50,20 @@ describe("SQLiteBackend concurrent writeWithOutbox", () => {
       await Effect.runPromise(backend.writeWithOutbox(entry));
       const all = await Effect.runPromise(backend.all());
       expect(all).toHaveLength(1);
+      backend.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects UNIQUE when entry_json differs for same id", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "worm-idem-bad-"));
+    try {
+      const backend = new SQLiteBackend({ path: join(dir, "w.sqlite") });
+      const entry = mk(0);
+      await Effect.runPromise(backend.writeWithOutbox(entry));
+      const tampered = { ...entry, metadata: { x: 1 } } as typeof entry;
+      await expect(Effect.runPromise(backend.writeWithOutbox(tampered))).rejects.toBeTruthy();
       backend.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

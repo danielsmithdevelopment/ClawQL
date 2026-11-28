@@ -168,36 +168,34 @@ const makeWORMAuditTrailLayerWithMeta = (
           append: (input) =>
             appendGate.withPermits(1)(
               Effect.gen(function* () {
-                // Re-sync tip from durable local before sealing. A prior attempt may have
-                // committed writeWithOutbox then failed before chain.update, leaving memory
-                // behind the DB.
-                yield* chain.loadTip(config.local);
-                const prev = yield* chain.latest();
-                const nextIndex = prev ? prev.chainIndex + 1 : 0;
-                const serializationVersion = formatAtIndex(meta, nextIndex);
-                const id = yield* generateUUIDv7();
-                const writtenAt = new Date().toISOString();
-                // id + writtenAt MUST win over input — `{ id, writtenAt, ...input }` let
-                // callers overwrite id with undefined, stripUndefinedDeep dropped it, and
-                // identical payloads then collided on worm_entries.hash (kind wire 7/7b).
-                const sealed = yield* sealHashChainRecord({
-                  prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
-                  body: {
-                    ...input,
-                    id,
-                    writtenAt,
-                  },
-                  serializationVersion,
+                // Tip read + seal + local insert share one BEGIN IMMEDIATE (SQLite) so
+                // MCP / CLI / inference processes cannot mint the same chain_index.
+                // seal callback must stay synchronous while the write lock is held.
+                const { entry: final } = yield* replicator.writeFromTip((prev) => {
+                  const nextIndex = prev ? prev.chainIndex + 1 : 0;
+                  const serializationVersion = formatAtIndex(meta, nextIndex);
+                  const id = Effect.runSync(generateUUIDv7());
+                  const writtenAt = new Date().toISOString();
+                  // id + writtenAt MUST win over input — callers must not overwrite them.
+                  let sealed = Effect.runSync(
+                    sealHashChainRecord({
+                      prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
+                      body: {
+                        ...input,
+                        id,
+                        writtenAt,
+                      },
+                      serializationVersion,
+                    })
+                  );
+                  if (tee) {
+                    sealed = {
+                      ...sealed,
+                      teeSignature: Effect.runSync(tee.sign(sealed.hash)),
+                    };
+                  }
+                  return sealed;
                 });
-                let signed: Omit<WORMEntry, "backendAcks"> = sealed;
-                if (tee) {
-                  signed = {
-                    ...sealed,
-                    teeSignature: yield* tee.sign(sealed.hash),
-                  };
-                }
-                const acks = yield* replicator.write(signed);
-                const final: WORMEntry = { ...signed, backendAcks: acks };
                 yield* chain.update(final);
                 sinceLastRoot += 1;
                 if (batchSize > 0 && sinceLastRoot >= batchSize) {

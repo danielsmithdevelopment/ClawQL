@@ -31,15 +31,40 @@ export class DualAckReplicator {
    * Local write is **not** retried: a sealed entry that already committed would hit
    * UNIQUE(hash) on retry and burn the dual-ack backoff (~51s) while leaving the
    * in-memory chain tip behind (kind wire rows 7/7b).
+   *
+   * Prefer {@link writeFromTip} for appends so tip read + insert share one lock.
    */
   write(entry: Omit<WORMEntry, "backendAcks">): Effect.Effect<string[], AuditError> {
     const local = this.local;
-    const remote = this.remote;
-    const retry = this.retry;
+    const finishRemote = this.finishRemote.bind(this);
     const sealed = entry as WORMEntry;
     return Effect.gen(function* () {
       yield* local.writeWithOutbox(sealed);
+      return yield* finishRemote(sealed);
+    });
+  }
 
+  /**
+   * Seal against the durable tip under the local write lock (SQLite `BEGIN IMMEDIATE`),
+   * then attempt remote. Returns the sealed entry plus backend ack labels.
+   */
+  writeFromTip(
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
+  ): Effect.Effect<{ entry: WORMEntry; acks: string[] }, AuditError> {
+    const local = this.local;
+    const finishRemote = this.finishRemote.bind(this);
+    return Effect.gen(function* () {
+      const entry = yield* local.appendSealedFromTip(seal);
+      const acks = yield* finishRemote(entry);
+      return { entry: { ...entry, backendAcks: acks }, acks };
+    });
+  }
+
+  private finishRemote(sealed: WORMEntry): Effect.Effect<string[], AuditError> {
+    const local = this.local;
+    const remote = this.remote;
+    const retry = this.retry;
+    return Effect.gen(function* () {
       const remoteOk = yield* withRetry(() => remote.write(sealed), retry).pipe(
         Effect.map(() => true as const),
         Effect.catch(() => Effect.succeed(false as const))

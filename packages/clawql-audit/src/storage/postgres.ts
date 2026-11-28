@@ -164,6 +164,60 @@ export class PostgresBackend implements LocalStorageBackend {
     });
   }
 
+  appendSealedFromTip(
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
+  ): Effect.Effect<WORMEntry, AuditError> {
+    const pool = this.pool;
+    const ensure = this.ensureSchema();
+    return Effect.gen(function* () {
+      yield* ensure;
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const client = await pool.connect();
+          try {
+            await client.query("BEGIN");
+            // Exclusive lock so tip read + insert cannot interleave across connections.
+            await client.query("LOCK TABLE worm_entries IN EXCLUSIVE MODE");
+            const tipRes = await client.query(
+              `SELECT entry_json FROM worm_entries ORDER BY chain_index DESC LIMIT 1`
+            );
+            const tip =
+              tipRes.rows[0] != null
+                ? ((tipRes.rows[0] as { entry_json: WORMEntry }).entry_json as WORMEntry)
+                : null;
+            const sealed = seal(tip);
+            const entry: WORMEntry = { ...sealed, backendAcks: [] };
+            await client.query(
+              `INSERT INTO worm_entries
+                (id, chain_index, hash, prev_hash, written_at, entry_json)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+              [
+                entry.id,
+                entry.chainIndex,
+                entry.hash,
+                entry.prevHash,
+                entry.writtenAt,
+                JSON.stringify(entry),
+              ]
+            );
+            await client.query(
+              `INSERT INTO worm_outbox (id, entry_json, enqueued_at) VALUES ($1, $2::jsonb, $3)`,
+              [entry.id, JSON.stringify(entry), new Date().toISOString()]
+            );
+            await client.query("COMMIT");
+            return entry;
+          } catch (err) {
+            await client.query("ROLLBACK");
+            throw err;
+          } finally {
+            client.release();
+          }
+        },
+        catch: (cause) => new AuditError({ reason: "Postgres appendSealedFromTip failed", cause }),
+      });
+    });
+  }
+
   outboxList(): Effect.Effect<WORMEntry[], AuditError> {
     const pool = this.pool;
     const ensure = this.ensureSchema();
