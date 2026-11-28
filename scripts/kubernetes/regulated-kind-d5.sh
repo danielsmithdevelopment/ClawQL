@@ -457,9 +457,11 @@ EOF
 # Row 8 via kubectl exec into the MCP pod (same CLAWQL_HOME=/vault).
 d5_run_row8_cli() {
   echo "==> Row 8: kubectl exec clawql resume approve (regulated refuse)"
-  local pod mcp_svc exec_id
+  local pod mcp_svc mcp_port exec_id
   pod="$(kubectl -n "${NS}" get pods -l "app=${MCP_DEPLOY}" -o jsonpath='{.items[0].metadata.name}')"
   mcp_svc="$(kubectl -n "${NS}" get svc -l "app=${MCP_DEPLOY}" -o jsonpath='{.items[0].metadata.name}')"
+  # Match d5_run_wire_job — Service port is 80 (targetPort 8080), not :8080.
+  mcp_port="$(kubectl -n "${NS}" get svc "${mcp_svc}" -o jsonpath='{.spec.ports[0].port}')"
 
   kubectl -n "${NS}" delete job clawql-row8-park --ignore-not-found >/dev/null 2>&1 || true
   kubectl -n "${NS}" apply -f - <<EOF
@@ -484,7 +486,7 @@ spec:
           command: ["node", "--input-type=module", "/app/scripts/kubernetes/regulated-kind-row8-park.mjs"]
           env:
             - name: CLAWQL_WIRE_BASE_URL
-              value: "http://${mcp_svc}.${NS}.svc.cluster.local:8080"
+              value: "http://${mcp_svc}.${NS}.svc.cluster.local:${mcp_port}"
             - name: CLAWQL_WIRE_OIDC_PRIVATE_KEY_PEM_PATH
               value: /keys/private.pem
             - name: CLAWQL_WIRE_OIDC_ISSUER
@@ -502,7 +504,16 @@ spec:
           secret:
             secretName: clawql-wire-signing
 EOF
+  set +e
   kubectl -n "${NS}" wait --for=condition=complete job/clawql-row8-park --timeout=180s
+  local park_wait_rc=$?
+  set -e
+  if [[ "${park_wait_rc}" -ne 0 ]]; then
+    echo "Row 8 FAIL: park Job did not complete (base http://${mcp_svc}.${NS}.svc.cluster.local:${mcp_port})" >&2
+    kubectl -n "${NS}" logs job/clawql-row8-park >&2 || true
+    kubectl -n "${NS}" describe job clawql-row8-park >&2 || true
+    return 1
+  fi
   exec_id="$(kubectl -n "${NS}" logs job/clawql-row8-park | sed -n 's/^EXECUTION_ID=//p' | tail -1)"
   if [[ -z "${exec_id}" ]]; then
     echo "Row 8 FAIL: could not park execution" >&2
