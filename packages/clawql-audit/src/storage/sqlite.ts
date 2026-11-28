@@ -173,7 +173,8 @@ export class SQLiteBackend implements LocalStorageBackend {
           if (existing?.hash === entry.hash && existing.id && existing.id !== entry.id) {
             throw new Error(
               `UNIQUE constraint failed: worm_entries.hash ` +
-                `(existing id=${existing.id} vs new id=${entry.id} — seal payload likely missing id)`
+                `(existing id=${existing.id} vs new id=${entry.id} — seal payload likely missing id)`,
+              { cause: err }
             );
           }
         }
