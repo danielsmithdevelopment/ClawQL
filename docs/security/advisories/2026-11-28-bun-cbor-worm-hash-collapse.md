@@ -1,9 +1,9 @@
 # Bun CBOR seal hashes covered almost no entry content
 
-**Status:** Fix merged to `main` via PR #1573 (D5, 2026-11-28). Follow-up Q1 adds Bun golden CI, assess-mode verify, and this disclosure.  
+**Status:** Encoder fix merged to `main` via PR #1573 (D5, 2026-11-28). Assess-mode verify, Bun golden CI, and this disclosure: PR #1574.  
 **Severity:** Critical for any deployment that sealed WORM on the Bun production image with the default CBOR dialect.  
 **CVE:** TBD (assign when publishing on GitHub Security Advisories)  
-**Fix commits:** `9c7988c0f` (`encodeCanonicalCbor`); assess/verify + goldens in the Q1 PR.
+**Fix commits:** `9c7988c0f` (`encodeCanonicalCbor`); assess/verify + goldens in #1574.
 
 ## Summary
 
