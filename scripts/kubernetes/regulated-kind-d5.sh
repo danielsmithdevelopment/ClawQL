@@ -341,6 +341,8 @@ d5_run_wire_job() {
   kubectl -n "${NS}" delete job clawql-wire-remote --ignore-not-found
   kubectl -n "${NS}" delete configmap clawql-wire-junit --ignore-not-found 2>/dev/null || true
 
+  # Hold the container Running after vitest so we can kubectl exec/cp the junit
+  # off emptyDir (Completed pods reject cp — the prior /tmp path was always lost).
   kubectl -n "${NS}" apply -f - <<EOF
 apiVersion: batch/v1
 kind: Job
@@ -350,6 +352,7 @@ metadata:
     clawql-kind-fixture: "true"
 spec:
   backoffLimit: 0
+  ttlSecondsAfterFinished: 600
   template:
     metadata:
       labels:
@@ -382,34 +385,68 @@ spec:
               value: "${aud}"
             - name: CLAWQL_WIRE_OIDC_KID
               value: "${WIRE_OIDC_KID}"
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set +e
+              npx vitest run --config vitest.e2e.config.ts \
+                scripts/security/regulated-wire.e2e.test.ts \
+                --reporter=default --reporter=junit \
+                --outputFile.junit=/artifacts/wire-junit.xml
+              ec=\$?
+              echo "\$ec" > /artifacts/exitcode
+              touch /artifacts/done
+              # Keep Running so the driver can extract artifacts.
+              sleep 600
+              exit "\$ec"
           volumeMounts:
             - name: signing
               mountPath: /keys
               readOnly: true
-          # Keep junit on an emptyDir so we can kubectl cp after.
-          # The image CMD already writes /tmp/wire-junit.xml
+            - name: artifacts
+              mountPath: /artifacts
       volumes:
         - name: signing
           secret:
             secretName: clawql-wire-signing
+        - name: artifacts
+          emptyDir: {}
 EOF
 
-  set +e
-  kubectl -n "${NS}" wait --for=condition=complete job/clawql-wire-remote --timeout=600s
-  local wait_rc=$?
-  set -e
-  kubectl -n "${NS}" logs job/clawql-wire-remote --tail=200 | tee "${ARTIFACT_DIR}/wire-job.log" || true
-  local pod
-  pod="$(kubectl -n "${NS}" get pods -l job-name=clawql-wire-remote -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-  if [[ -n "${pod}" ]]; then
-    kubectl -n "${NS}" cp "${NS}/${pod}:/tmp/wire-junit.xml" "${ARTIFACT_DIR}/wire-junit.xml" 2>/dev/null || true
-  fi
-  if [[ "${wait_rc}" -ne 0 ]]; then
-    echo "D5 FAIL: wire Job did not complete successfully" >&2
+  local pod=""
+  local _try
+  for _try in $(seq 1 300); do
+    pod="$(kubectl -n "${NS}" get pods -l job-name=clawql-wire-remote -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+    if [[ -n "${pod}" ]] && kubectl -n "${NS}" exec "${pod}" -c wire -- test -f /artifacts/done 2>/dev/null; then
+      break
+    fi
+    sleep 2
+    pod=""
+  done
+  unset _try
+  if [[ -z "${pod}" ]]; then
+    echo "D5 FAIL: wire Job did not produce /artifacts/done in time" >&2
+    kubectl -n "${NS}" logs job/clawql-wire-remote --tail=200 | tee "${ARTIFACT_DIR}/wire-job.log" || true
     kubectl -n "${NS}" describe job clawql-wire-remote >&2 || true
     return 1
   fi
-  if [[ ! -f "${ARTIFACT_DIR}/wire-junit.xml" ]]; then
+
+  kubectl -n "${NS}" logs "${pod}" -c wire --tail=400 | tee "${ARTIFACT_DIR}/wire-job.log" || true
+  if ! kubectl -n "${NS}" exec "${pod}" -c wire -- cat /artifacts/wire-junit.xml \
+    >"${ARTIFACT_DIR}/wire-junit.xml"; then
+    echo "D5 FAIL: could not read /artifacts/wire-junit.xml from ${pod}" >&2
+    kubectl -n "${NS}" delete job clawql-wire-remote --ignore-not-found || true
+    return 1
+  fi
+  local wire_ec
+  wire_ec="$(kubectl -n "${NS}" exec "${pod}" -c wire -- cat /artifacts/exitcode 2>/dev/null || echo 1)"
+  kubectl -n "${NS}" delete job clawql-wire-remote --ignore-not-found || true
+
+  if [[ "${wire_ec}" != "0" ]]; then
+    echo "D5 FAIL: wire Job exited ${wire_ec}" >&2
+    return 1
+  fi
+  if [[ ! -s "${ARTIFACT_DIR}/wire-junit.xml" ]]; then
     echo "D5 FAIL: missing wire-junit.xml artifact" >&2
     return 1
   fi
