@@ -21,6 +21,7 @@ export {
   WormSerialization,
   canonicalJSONSync,
   deserializeWormEntry,
+  encodeCanonicalCbor,
   formatAtIndex,
   makeWormSerializationLayer,
   resolveChainMetadata,
