@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Semaphore } from "effect";
 import { HashChain, makeHashChainLayer } from "./chain.js";
 import type { ChainVerifyResult, WORMAppendInput, WORMEntry, WORMFilter } from "./entry.js";
 import { AuditError } from "./errors.js";
@@ -142,6 +142,11 @@ const makeWORMAuditTrailLayerWithMeta = (
           return root;
         });
 
+      // Serialize all appends (process + HTTP share this service). Without this,
+      // concurrent loadTip→seal→write races mint two entries at the same chainIndex
+      // and/or identical payloads that collide on worm_entries.hash.
+      const appendGate = Effect.runSync(Semaphore.make(1));
+
       const service: Context.Service.Shape<typeof WORMAuditTrailService> = WORMAuditTrailService.of(
         {
           merkle,
@@ -154,40 +159,49 @@ const makeWORMAuditTrailLayerWithMeta = (
               if (http) yield* http.close();
             }),
           append: (input) =>
-            Effect.gen(function* () {
-              const prev = yield* chain.latest();
-              const nextIndex = prev ? prev.chainIndex + 1 : 0;
-              const serializationVersion = formatAtIndex(meta, nextIndex);
-              const id = yield* generateUUIDv7();
-              const writtenAt = new Date().toISOString();
-              const sealed = yield* sealHashChainRecord({
-                prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
-                body: {
-                  id,
-                  writtenAt,
-                  ...input,
-                },
-                serializationVersion,
-              });
-              let signed: Omit<WORMEntry, "backendAcks"> = sealed;
-              if (tee) {
-                signed = {
-                  ...sealed,
-                  teeSignature: yield* tee.sign(sealed.hash),
-                };
-              }
-              const acks = yield* replicator.write(signed);
-              const final: WORMEntry = { ...signed, backendAcks: acks };
-              yield* chain.update(final);
-              sinceLastRoot += 1;
-              if (batchSize > 0 && sinceLastRoot >= batchSize) {
-                const from = lastRootToIndex + 1;
-                const all = yield* replicator.all();
-                const slice = all.filter((e) => e.chainIndex >= from);
-                if (slice.length) yield* sealMerkleBatch(slice);
-              }
-              return final;
-            }),
+            appendGate.withPermits(1)(
+              Effect.gen(function* () {
+                // Re-sync tip from durable local before sealing. A prior attempt may have
+                // committed writeWithOutbox then failed before chain.update, leaving memory
+                // behind the DB.
+                yield* chain.loadTip(config.local);
+                const prev = yield* chain.latest();
+                const nextIndex = prev ? prev.chainIndex + 1 : 0;
+                const serializationVersion = formatAtIndex(meta, nextIndex);
+                const id = yield* generateUUIDv7();
+                const writtenAt = new Date().toISOString();
+                // id + writtenAt MUST win over input — `{ id, writtenAt, ...input }` let
+                // callers overwrite id with undefined, stripUndefinedDeep dropped it, and
+                // identical payloads then collided on worm_entries.hash (kind wire 7/7b).
+                const sealed = yield* sealHashChainRecord({
+                  prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
+                  body: {
+                    ...input,
+                    id,
+                    writtenAt,
+                  },
+                  serializationVersion,
+                });
+                let signed: Omit<WORMEntry, "backendAcks"> = sealed;
+                if (tee) {
+                  signed = {
+                    ...sealed,
+                    teeSignature: yield* tee.sign(sealed.hash),
+                  };
+                }
+                const acks = yield* replicator.write(signed);
+                const final: WORMEntry = { ...signed, backendAcks: acks };
+                yield* chain.update(final);
+                sinceLastRoot += 1;
+                if (batchSize > 0 && sinceLastRoot >= batchSize) {
+                  const from = lastRootToIndex + 1;
+                  const all = yield* replicator.all();
+                  const slice = all.filter((e) => e.chainIndex >= from);
+                  if (slice.length) yield* sealMerkleBatch(slice);
+                }
+                return final;
+              })
+            ),
           query: (filter) => replicator.query(filter),
           verify: (entries) =>
             Effect.gen(function* () {

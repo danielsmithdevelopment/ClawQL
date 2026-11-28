@@ -1,16 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
+import cbor from "cbor";
 import {
   DEFAULT_CBOR_CHAIN_METADATA,
   LEGACY_JSON_CHAIN_METADATA,
   MemoryBackend,
   WORMAuditTrail,
   deserializeWormEntry,
+  encodeCanonicalCbor,
   formatAtIndex,
   recomputeEntryHash,
   resolveChainMetadata,
   sealHashChainRecord,
   serializeWormEntry,
+  stripUndefinedDeep,
   WORM_GENESIS_PREV_HASH,
 } from "./index.js";
 
@@ -22,6 +25,61 @@ const trailDefaults = {
 } as const;
 
 describe("WormSerialization", () => {
+  it("encodeCanonicalCbor matches Node cbor.encodeCanonical for WORM shapes", () => {
+    // Skip byte-equality when the host's cbor.encodeCanonical is broken (Bun).
+    const probe = Buffer.from(cbor.encodeCanonical({ a: 1 }));
+    if (probe.length < 3) {
+      // Still assert our encoder produces a real map + distinct seals.
+      const a = encodeCanonicalCbor({ id: "a", n: 1 });
+      const b = encodeCanonicalCbor({ id: "b", n: 1 });
+      expect(a.length).toBeGreaterThan(3);
+      expect(Buffer.from(a).equals(Buffer.from(b))).toBe(false);
+      return;
+    }
+    const samples: unknown[] = [
+      {
+        id: "00000000-0000-7000-8000-000000000001",
+        prevHash: WORM_GENESIS_PREV_HASH,
+        chainIndex: 0,
+        writtenAt: "2026-01-01T00:00:00.000Z",
+        type: "SESSION_START",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        sessionId: "s1",
+        metadata: { z: 1, a: 2 },
+      },
+      { chainIndex: 23, n: -1, f: 1.5, flag: true, empty: null },
+      stripUndefinedDeep({ a: 1, b: undefined, c: { d: undefined, e: 2 } }),
+    ];
+    for (const sample of samples) {
+      const ours = Buffer.from(encodeCanonicalCbor(sample));
+      const theirs = Buffer.from(cbor.encodeCanonical(sample));
+      expect(ours.equals(theirs), `mismatch for ${JSON.stringify(sample)}`).toBe(true);
+    }
+  });
+
+  it("CBOR seals with different ids produce different hashes", async () => {
+    const base = {
+      writtenAt: "2026-01-01T00:00:00.000Z",
+      type: "HUMAN_DECISION_REQUESTED" as const,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      sessionId: "s1",
+      metadata: { executionId: "pex_same" },
+    };
+    const a = await Effect.runPromise(
+      sealHashChainRecord({
+        prev: null,
+        body: { ...base, id: "00000000-0000-7000-8000-000000000001" },
+      })
+    );
+    const b = await Effect.runPromise(
+      sealHashChainRecord({
+        prev: null,
+        body: { ...base, id: "00000000-0000-7000-8000-000000000002" },
+      })
+    );
+    expect(a.hash).not.toBe(b.hash);
+  });
+
   it("round-trips CBOR payload with stable key order", async () => {
     const payload = {
       id: "00000000-0000-7000-8000-000000000001",

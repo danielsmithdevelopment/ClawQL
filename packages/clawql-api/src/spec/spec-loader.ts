@@ -666,6 +666,9 @@ async function resolveMultiSpecItems(): Promise<ProviderGroupItem[] | "empty" | 
   const providerRaw = process.env.CLAWQL_PROVIDER?.trim().toLowerCase();
   const pathsEnv = process.env.CLAWQL_SPEC_PATHS?.trim();
   const bundledListEnv = process.env.CLAWQL_BUNDLED_PROVIDERS?.trim();
+  /** Explicit single-spec sources win over an empty pack (`providers.pack: none`). */
+  const hasSingleSpecSource = Boolean(filePath || specUrl || discoveryUrl);
+  const emptyOrFallthrough = (): "empty" | null => (hasSingleSpecSource ? null : "empty");
 
   if (pathsEnv) {
     const parts = pathsEnv
@@ -685,7 +688,7 @@ async function resolveMultiSpecItems(): Promise<ProviderGroupItem[] | "empty" | 
   const fromInstance = readProvidersCompositionFromEnv();
   if (fromInstance !== undefined) {
     const items = await resolveItemsFromProvidersComposition(fromInstance);
-    return items.length === 0 ? "empty" : items;
+    return items.length === 0 ? emptyOrFallthrough() : items;
   }
 
   // Instance toolkit when providers key is absent.
@@ -693,7 +696,7 @@ async function resolveMultiSpecItems(): Promise<ProviderGroupItem[] | "empty" | 
   if (instanceToolkitId) {
     const composition = Effect.runSync(resolveToolkitToProvidersComposition(instanceToolkitId));
     const items = await resolveItemsFromProvidersComposition(composition);
-    return items.length === 0 ? "empty" : items;
+    return items.length === 0 ? emptyOrFallthrough() : items;
   }
 
   const toolkitEnv = process.env.CLAWQL_TOOLKIT?.trim().toLowerCase();
@@ -704,7 +707,7 @@ async function resolveMultiSpecItems(): Promise<ProviderGroupItem[] | "empty" | 
         `[spec-loader] CLAWQL_PROVIDER="${providerRaw}" set; ignoring CLAWQL_TOOLKIT="${toolkitEnv}"`
       );
     }
-    if (providerRaw === "none") return "empty";
+    if (providerRaw === "none") return emptyOrFallthrough();
     const grouped = await resolveBundledProviderGroup(providerRaw);
     if (grouped) return grouped;
   }
@@ -712,7 +715,7 @@ async function resolveMultiSpecItems(): Promise<ProviderGroupItem[] | "empty" | 
   if (toolkitEnv) {
     const composition = Effect.runSync(resolveToolkitToProvidersComposition(toolkitEnv));
     const items = await resolveItemsFromProvidersComposition(composition);
-    return items.length === 0 ? "empty" : items;
+    return items.length === 0 ? emptyOrFallthrough() : items;
   }
 
   // Deprecated env add-ons alone no longer imply the curated pack.

@@ -71,6 +71,197 @@ export const canonicalJSONSync = (value: unknown): string =>
   JSON.stringify(sortKeysDeep(stripUndefinedDeep(value)));
 
 /**
+ * RFC 8949 preferred-serialization / deterministic (canonical) CBOR for the
+ * plain JSON-like values we seal. Bun's `cbor.encodeCanonical` is broken
+ * (emits only the map header, e.g. `a7`) which collapses every seal hash —
+ * kind wire 7/7b hit UNIQUE worm_entries.hash despite distinct ids.
+ *
+ * Byte-compatible with Node's `cbor.encodeCanonical` for WORM payloads.
+ */
+const pushUint = (out: number[], major: number, n: number): void => {
+  if (!Number.isInteger(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) {
+    throw new Error(`CBOR integer out of range: ${n}`);
+  }
+  if (n < 24) {
+    out.push((major << 5) | n);
+  } else if (n < 0x100) {
+    out.push((major << 5) | 24, n);
+  } else if (n < 0x10000) {
+    out.push((major << 5) | 25, (n >> 8) & 0xff, n & 0xff);
+  } else if (n < 0x100000000) {
+    out.push((major << 5) | 26, (n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+  } else {
+    // 64-bit big-endian for values up to MAX_SAFE_INTEGER
+    const hi = Math.floor(n / 0x100000000);
+    const lo = n >>> 0;
+    out.push(
+      (major << 5) | 27,
+      (hi >>> 24) & 0xff,
+      (hi >>> 16) & 0xff,
+      (hi >>> 8) & 0xff,
+      hi & 0xff,
+      (lo >>> 24) & 0xff,
+      (lo >>> 16) & 0xff,
+      (lo >>> 8) & 0xff,
+      lo & 0xff
+    );
+  }
+};
+
+const halfToNumber = (h: number): number => {
+  const s = h & 0x8000 ? -1 : 1;
+  const e = (h >> 10) & 0x1f;
+  const m = h & 0x3ff;
+  if (e === 0) return s * Math.pow(2, -14) * (m / 1024);
+  if (e === 31) return m ? NaN : s * Infinity;
+  return s * Math.pow(2, e - 15) * (1 + m / 1024);
+};
+
+/** Truncating f32→f16 (no round-to-even); we only accept when round-trip equals. */
+const numberToHalfBits = (value: number): number | null => {
+  const view = new DataView(new ArrayBuffer(4));
+  view.setFloat32(0, value, false);
+  const x = view.getUint32(0, false);
+  const sign = (x >>> 16) & 0x8000;
+  const exp = (x >>> 23) & 0xff;
+  const mant = x & 0x7fffff;
+  if (exp === 0xff) return sign | 0x7c00 | (mant ? 0x200 : 0);
+  if (exp === 0 && mant === 0) return sign;
+  const halfExp = exp - 127 + 15;
+  if (halfExp >= 31) return null;
+  if (halfExp <= 0) return null;
+  return sign | (halfExp << 10) | (mant >> 13);
+};
+
+/** Encode float with preferred (shortest) IEEE width that preserves the value. */
+const encodeCborFloat = (value: number, out: number[]): void => {
+  if (Number.isNaN(value)) {
+    out.push(0xf9, 0x7e, 0x00);
+    return;
+  }
+  if (value === Infinity) {
+    out.push(0xf9, 0x7c, 0x00);
+    return;
+  }
+  if (value === -Infinity) {
+    out.push(0xf9, 0xfc, 0x00);
+    return;
+  }
+  const half = numberToHalfBits(value);
+  if (half !== null && Object.is(halfToNumber(half), value)) {
+    out.push(0xf9, (half >> 8) & 0xff, half & 0xff);
+    return;
+  }
+  const f32 = new DataView(new ArrayBuffer(4));
+  f32.setFloat32(0, value, false);
+  if (Object.is(f32.getFloat32(0, false), value)) {
+    out.push(0xfa, f32.getUint8(0), f32.getUint8(1), f32.getUint8(2), f32.getUint8(3));
+    return;
+  }
+  const f64 = new DataView(new ArrayBuffer(8));
+  f64.setFloat64(0, value, false);
+  out.push(
+    0xfb,
+    f64.getUint8(0),
+    f64.getUint8(1),
+    f64.getUint8(2),
+    f64.getUint8(3),
+    f64.getUint8(4),
+    f64.getUint8(5),
+    f64.getUint8(6),
+    f64.getUint8(7)
+  );
+};
+
+const encodeCborValue = (value: unknown, out: number[]): void => {
+  if (value === null) {
+    out.push(0xf6);
+    return;
+  }
+  if (value === true) {
+    out.push(0xf5);
+    return;
+  }
+  if (value === false) {
+    out.push(0xf4);
+    return;
+  }
+  if (typeof value === "number") {
+    if (Number.isInteger(value) && Number.isSafeInteger(value)) {
+      if (value >= 0) pushUint(out, 0, value);
+      else pushUint(out, 1, -1 - value);
+      return;
+    }
+    // Preferred float: shortest IEEE that round-trips (matches `cbor` package).
+    encodeCborFloat(value, out);
+    return;
+  }
+  if (typeof value === "string") {
+    const utf8 = Buffer.from(value, "utf8");
+    pushUint(out, 3, utf8.length);
+    for (let i = 0; i < utf8.length; i++) out.push(utf8[i]!);
+    return;
+  }
+  if (typeof value === "bigint") {
+    if (value >= 0n) {
+      if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error("CBOR bigint too large for WORM seal");
+      }
+      pushUint(out, 0, Number(value));
+    } else {
+      const mag = -1n - value;
+      if (mag > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error("CBOR bigint too large for WORM seal");
+      }
+      pushUint(out, 1, Number(mag));
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    pushUint(out, 4, value.length);
+    for (const item of value) encodeCborValue(item, out);
+    return;
+  }
+  if (value instanceof Uint8Array) {
+    pushUint(out, 2, value.length);
+    for (let i = 0; i < value.length; i++) out.push(value[i]!);
+    return;
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const pairs: { keyBytes: number[]; value: unknown }[] = [];
+    for (const key of Object.keys(obj)) {
+      const keyBytes: number[] = [];
+      encodeCborValue(key, keyBytes);
+      pairs.push({ keyBytes, value: obj[key] });
+    }
+    // Canonical: sort by encoded key bytes (RFC 8949 §4.2.1)
+    pairs.sort((a, b) => {
+      const aa = a.keyBytes;
+      const bb = b.keyBytes;
+      const n = Math.min(aa.length, bb.length);
+      for (let i = 0; i < n; i++) {
+        if (aa[i]! !== bb[i]!) return aa[i]! - bb[i]!;
+      }
+      return aa.length - bb.length;
+    });
+    pushUint(out, 5, pairs.length);
+    for (const pair of pairs) {
+      out.push(...pair.keyBytes);
+      encodeCborValue(pair.value, out);
+    }
+    return;
+  }
+  throw new Error(`Unsupported CBOR seal type: ${typeof value}`);
+};
+
+export const encodeCanonicalCbor = (value: unknown): Uint8Array => {
+  const out: number[] = [];
+  encodeCborValue(value, out);
+  return Uint8Array.from(out);
+};
+
+/**
  * Format in effect at `chainIndex` given one switch point.
  * Indices strictly before `versionChangedAtIndex` use the previous dialect.
  */
@@ -104,7 +295,7 @@ export const serializeWormEntry = (
   Effect.sync(() => {
     const normalized = stripUndefinedDeep(entry) as WORMEntryPayload;
     if (version === "cbor") {
-      return new Uint8Array(cbor.encodeCanonical(normalized));
+      return encodeCanonicalCbor(normalized);
     }
     return new TextEncoder().encode(canonicalJSONSync(normalized));
   });

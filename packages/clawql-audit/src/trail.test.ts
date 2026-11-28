@@ -127,6 +127,36 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
     expect(json.entryCount).toBe(2);
   });
 
+  it("survives concurrent identical payloads (id always sealed)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "worm-conc-"));
+    try {
+      const worm = await WORMAuditTrail.create({
+        local: new SQLiteBackend({ path: join(dir, "w.sqlite") }),
+        remote: new MemoryBackend(),
+        ...trailDefaults,
+      });
+      const input = {
+        type: "HUMAN_DECISION_REQUESTED" as const,
+        timestamp: "2026-08-01T12:00:00.000Z",
+        sessionId: "sess_race",
+        // Simulate a caller that spreads an optional id:undefined over the body.
+        id: undefined as unknown as string,
+        metadata: { executionId: "pex_same" },
+      };
+      const entries = await Promise.all(
+        Array.from({ length: 8 }, () => worm.append(input as never))
+      );
+      const hashes = new Set(entries.map((e) => e.hash));
+      const ids = new Set(entries.map((e) => e.id));
+      expect(hashes.size).toBe(8);
+      expect(ids.size).toBe(8);
+      expect(entries.every((e) => typeof e.id === "string" && e.id.length > 0)).toBe(true);
+      await worm.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("queues remote failures in outbox and drains later", async () => {
     const local = new MemoryBackend();
     let failRemote = true;
