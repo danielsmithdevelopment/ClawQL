@@ -483,7 +483,8 @@ spec:
         - name: park
           image: ${WIRE_IMAGE}
           imagePullPolicy: Never
-          command: ["node", "--input-type=module", "/app/scripts/kubernetes/regulated-kind-row8-park.mjs"]
+          # .mjs is already ESM — Node 25 rejects --input-type=module with a file path.
+          command: ["node", "/app/scripts/kubernetes/regulated-kind-row8-park.mjs"]
           env:
             - name: CLAWQL_WIRE_BASE_URL
               value: "http://${mcp_svc}.${NS}.svc.cluster.local:${mcp_port}"
