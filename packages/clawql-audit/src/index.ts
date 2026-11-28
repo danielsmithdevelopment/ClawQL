@@ -1,4 +1,6 @@
 export type {
+  ChainVerifyMode,
+  ChainVerifyOptions,
   ChainVerifyResult,
   WORMAppendInput,
   WORMEntry,
@@ -15,6 +17,11 @@ export {
   sha256Hex,
 } from "./seal.js";
 export { HashChain, HashChainLive, makeHashChainLayer } from "./chain.js";
+export {
+  WORM_HASH_DIALECT_REPAIRED,
+  findRepairSegmentAt,
+  verifyHashChain,
+} from "./chain-verify.js";
 export {
   DEFAULT_CBOR_CHAIN_METADATA,
   LEGACY_JSON_CHAIN_METADATA,

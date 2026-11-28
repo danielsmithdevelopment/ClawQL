@@ -330,6 +330,16 @@ jobs:
           npx vitest run packages/clawql-merkle packages/clawql-audit \
             --exclude '**/s3-object-lock.integration.test.ts'
 
+      # Q1: Bun's cbor.encodeCanonical is broken; goldens must pass under Bun, not only Node.
+      - uses: oven-sh/setup-bun@735343b667d3e6f113e95d0ca1932b22634e39ab # v2.0.2
+        with:
+          bun-version: "1.4.5"
+
+      - name: clawql-audit CBOR goldens under Bun
+        run: |
+          cd packages/clawql-audit
+          bunx vitest run src/cbor-goldens.test.ts src/chain-verify.test.ts
+
       - name: Start LocalStack S3 for Object Lock integration
         run: |
           # Pass 0 prefers MinIO (OSS Object Lock), but Docker Hub no longer serves

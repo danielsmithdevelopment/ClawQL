@@ -27,7 +27,7 @@ WORM entries are the single highest-volume, most write-frequent structure in the
 
 This is not the same class of change as adopting gRPC/protobuf elsewhere — no schema design, no code generation, no transport change. It's a drop-in serialization swap underneath an unchanged data model.
 
-**Implementation note:** hashing uses the existing `cbor` dependency (already required for QR air-gap export) with **canonical** encoding (`encodeCanonical`), not a second CBOR library. The public API matches `serializeWormEntry` / `deserializeWormEntry` as Effect programs.
+**Implementation note:** hashing uses **`encodeCanonicalCbor`** in `packages/clawql-audit/src/serialization.ts` (RFC 8949 preferred serialization, byte-compatible with Node `cbor.encodeCanonical`). Bun’s `cbor.encodeCanonical` is **broken** (emits only the map header) — do not call it for seals. The `cbor` package remains for QR export decode/encode and for `decodeFirstSync` on sealed bytes. See advisory `docs/security/advisories/2026-11-28-bun-cbor-worm-hash-collapse.md`.
 
 ---
 
