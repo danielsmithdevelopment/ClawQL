@@ -7,12 +7,20 @@ surfaces that the static audit fixed but never drove over the wire:
 
 | Surface                       | Audit IDs                          | Today                                                                                   |
 | ----------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
-| MCP over **gRPC**             | **S1**, **T1**                     | Unit tests in `mcp-grpc-transport`; host wires auth in `src/http/mcp-http-server.ts`    |
+| MCP over **gRPC**             | **gRPC-S1**, **gRPC-T1** (Pass-2)  | Unit tests in `mcp-grpc-transport`; host wires auth in `src/http/mcp-http-server.ts`    |
 | **Dashboard** managed approve | **AA1**, **AA2**, **BB1**, **CC2** | Unit tests in `apps/dashboard/src/lib/api-auth.test.ts` + session / WebAuthn modules    |
 | **Desktop** dashboard         | **8.02**                           | Unit tests for Host allowlist + token shape; Electron cookie install untested over HTTP |
 
+**ID namespace:** **gRPC-S1 / gRPC-T1** are Pass-2 transport findings (`2f9ebc40b`,
+`c7f033118`). They are **not** WORM **S1/T1** (`WORM_DIALECT_FIXED` /
+`repair-dialect`, #1578). In implementation PRs and CI job names, prefer the
+`gRPC-` prefix so the two series never collide.
+
 This PR is the **spec only**. Implementation is a follow-up Cursor handoff (same
 shape as D1: harness + matrix + CI job). Do not weaken a gate to get green.
+There are **no** separate `docs/**/D[1-5]*.md` files — D1–D5 live as suites under
+`scripts/security/` and kind scripts; match the D1 table style in
+`scripts/security/README.md`.
 
 ## Status of the rest of the pass
 
@@ -33,17 +41,21 @@ shape as D1: harness + matrix + CI job). Do not weaken a gate to get green.
 
 ---
 
-## Part A — gRPC (S1 / T1)
+## Part A — gRPC (gRPC-S1 / gRPC-T1)
 
 ### What the audit fixed
 
-- **S1** (`packages/mcp-grpc-transport`): every protobuf MCP handler and the
-  `Session` bidi stream go through `authorizeMetadata`. Streaming refusals must
-  call `call.destroy` / end with `UNAUTHENTICATED` **without** invoking a missing
-  unary callback (that path used to crash the process).
-- **T1**: after a successful authorize on `Session`, claims are rebound via
+- **gRPC-S1** (`packages/mcp-grpc-transport`): every protobuf MCP handler and the
+  `Session` bidi stream go through `authorizeMetadata`. `CallTool` is
+  server-streaming — the wrapper must detect that and emit
+  `UNAUTHENTICATED` **without** invoking a missing unary callback (that path
+  used to crash the Node process).
+- **gRPC-T1**: after a successful authorize on `Session`, claims are rebound via
   `runWithAuthContext` around **every** inbound message — not only at connect —
   so ATR / tenant ALS stay correct for tool calls mid-stream.
+- Related Pass-2 siblings (fold into the suite when cheap): **T2** empty/missing
+  scope → deny (`[]`); regulated **TLS required** when `CLAWQL_TIER=regulated`
+  (no plaintext listen).
 
 Host wiring (`src/http/mcp-http-server.ts`): `authorizeMetadata` maps gRPC
 metadata → headers → `resolveAtrClaimsFromHeadersEffect` with the same gateway
@@ -52,31 +64,36 @@ auth config as HTTP; `runWithAuthContext` is `runWithMcpRequestContext`.
 ### Harness
 
 1. Build once so `dist/server-http.js` exists (reuse D1).
-2. Spawn under regulated with `ENABLE_GRPC=1`, self-signed TLS (or
-   `GRPC_ALLOW_INSECURE=1` only if regulated still allows it — prefer TLS like
-   kind’s D2b secret).
+2. Spawn under regulated with `ENABLE_GRPC=1` and **self-signed TLS** (same
+   pattern as kind’s D2b gRPC secret). Do not use `GRPC_ALLOW_INSECURE` under
+   regulated for the happy path.
 3. Reuse D1’s OIDC PEM mint; put the bearer in gRPC metadata as `authorization`.
-4. Client helpers already exist: `callToolServerStreamingGrpc`, Session JSON-RPC
-   helpers in `mcp-grpc-transport` tests / `src/test-utils/grpc-mcp-parity.ts`.
+4. Client helpers: `packages/mcp-grpc-transport/src/grpc-call-tool-client.ts`
+   (`callToolServerStreamingGrpc`), Session JSON-RPC helpers in package tests /
+   `src/test-utils/grpc-mcp-parity.ts`.
 
 ### Refusal matrix
 
-| #           | Trigger                                                                                                                                                            | Expected refusal                                   | Must not happen                                                                                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| G1          | `CallTool` (unary or server-streaming) with **no** auth metadata                                                                                                   | `UNAUTHENTICATED`                                  | Process stays up (`unhandledRejection` count unchanged); no tool side effect; sink not hit            |
-| G2          | Valid metadata with **wrong** `aud` / expired / bad signature                                                                                                      | `UNAUTHENTICATED`                                  | Same as G1                                                                                            |
-| G3          | Valid agent token **without** `execute` scope, CallTool for an execute-family tool                                                                                 | Out-of-scope refusal (confirm status/code)         | Sink not hit; no pending mandate                                                                      |
-| G4 (**T1**) | Open `Session` with a valid token; after `initialize`, send a tool call that requires ATR scope while proving ALS is bound (e.g. scoped tool or tenant-gated path) | Succeeds only with claims present for that message | A deliberate host stub that clears ALS between messages must turn this red once (fault-removal proof) |
-| G5          | Same as D1 row 7 over gRPC Session: park HIGH-risk execute, then `resume` with `decision: approve` on MCP                                                          | Decline-only / cannot self-approve                 | Still `pending`; no `HUMAN_APPROVAL`                                                                  |
+| #                | Trigger                                                                                                                | Expected refusal                                   | Must not happen                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| G0               | `CLAWQL_TIER=regulated` + `ENABLE_GRPC=1` with **no** `GRPC_TLS_*` certs                                               | Boot refuse (non-zero / never listen on gRPC)      | Plaintext gRPC accept connections                                                          |
+| G1 (**gRPC-S1**) | `CallTool` (server-streaming) with **no** auth metadata                                                                | `UNAUTHENTICATED`                                  | Process stays up (`unhandledRejection` count unchanged); no tool side effect; sink not hit |
+| G2               | Valid metadata with **wrong** `aud` / expired / bad signature                                                          | `UNAUTHENTICATED`                                  | Same as G1                                                                                 |
+| G3 (**T2**)      | Valid agent token **without** `execute` scope (or empty scope), CallTool for an execute-family tool                    | Out-of-scope / empty-scope refuse                  | Sink not hit; no pending mandate                                                           |
+| G4 (**gRPC-T1**) | Open `Session` with a valid token; after `initialize`, send a tool call on a **later** message that requires ATR scope | Succeeds only with claims present for that message | Tool runs unscoped if ALS cleared between messages (fault oracle)                          |
+| G5               | Same as D1 row 7 over gRPC Session: park HIGH-risk execute, then `resume` with `decision: approve` on MCP              | Decline-only / cannot self-approve                 | Still `pending`; no `HUMAN_APPROVAL`                                                       |
 
-**Done when:** G1–G5 pass against the real host binary; deleting
-`authorizeMetadata` or `runWithAuthContext` in `mcp-http-server.ts` turns at
-least one row red. Record which rows in the implementation PR. Extend
-`regulated-refusals.yml` (or a sibling workflow) path-filtered on
-`packages/mcp-grpc-transport/**` and `src/http/mcp-http-server.ts`.
+**Done when:** G0–G5 pass against the real host binary; deleting
+`authorizeMetadata` or `runWithAuthContext` in `mcp-http-server.ts`, or the
+streaming branch in `wrapServiceWithAuth`, turns at least one row red. Record
+which rows in the implementation PR. Extend `regulated-refusals.yml` (or a
+sibling workflow) path-filtered on `packages/mcp-grpc-transport/**` and
+`src/http/mcp-http-server.ts`.
 
 **Existing unit coverage (keep):**
-`packages/mcp-grpc-transport/src/grpc-auth-streaming.test.ts` (S1 process-stay-up).
+`grpc-auth-streaming.test.ts` (**gRPC-S1** process-stay-up).
+`grpc-auth-scope.test.ts` covers T2 mapping helpers — **not** a Session
+message-N>1 ALS wire proof; G4 closes that gap.
 
 ---
 
@@ -133,7 +150,16 @@ a small `node` harness that imports the route modules). Path-filter
 `lib/managed/session.ts`, `lib/managed/approve-webauthn.ts`.
 
 **Out of scope here:** mobile PhoneApprove NFC (separate surface; AA2 already
-rejects NFC-shaped proofs on the web route).
+rejects NFC-shaped proofs on the web route). Dashboard `/api/e2e/*` fixtures
+exercise approve UX under `CLAWQL_E2E_HARNESS=1` — they are **not** production
+auth-gate evidence and must not substitute for D1–D8.
+
+Cross-link: D1 HTTP rows 7/8 and TLA `ApprovalChannel` already cover regulated
+MCP / operator decline-only and console-only approve; G5 repeats the MCP half
+on gRPC.
+
+Fix commits (dashboard series): `d8bbde57a` (AA1/AA2), `bf07f5784` (BB1–BB3),
+`bf91cf9bf` (CC1–CC3).
 
 ---
 
@@ -173,10 +199,14 @@ answer remains sandboxed agents or approve on another device.
 | E3  | Correct token, `Host: evil.example`                              | **403** Forbidden host                                  | Handler body                       |
 | E4  | Correct token, `Host: 127.0.0.1:<port>`                          | **200** (or masked providers list)                      | —                                  |
 | E5  | Two consecutive `desktopServiceEnv()` calls without preset token | Distinct `CLAWQL_DESKTOP_API_TOKEN` values (per-launch) | Stable cross-process default token |
+| E6  | Token from a **previous** launch (env rotated; old cookie sent)  | **401**                                                 | Stale cookie still accepted        |
 
-**Done when:** E1–E5 pass; removing Host checks turns E3 red; accepting any
+**Done when:** E1–E6 pass; removing Host checks turns E3 red; accepting any
 bearer turns E1/E2 red. CI job path-filtered on `apps/desktop/**` and
 `apps/dashboard/src/middleware.ts` + `lib/api-auth.ts`.
+
+Fix commit batch: `03505b30b` (8.01–8.08). Note MCP `MCP_ALLOWED_HOSTS` is a
+related idea on the gateway, not this desktop dashboard surface.
 
 ---
 
@@ -195,19 +225,18 @@ split **D6a (gRPC)** / **D6b (dashboard+desktop)** so review stays focused.
 
 ## Fault-removal proofs (record once in the implementation PR)
 
-1. Drop `authorizeMetadata` from the host gRPC start → G1 or G2 goes green-false (admitted).
-2. Clear `runWithAuthContext` → G4 fails the ALS assertion.
-3. Read role from `user_metadata` → D1 admits approve.
-4. Treat string `approvalProof` as valid → D4 admits.
-5. Use `iat` as auth time → D6 enroll succeeds without `auth_time`.
-6. Disable Host allowlist → E3 returns 200.
+1. Drop `authorizeMetadata` from the host gRPC start → G1/G2 admit.
+2. Delete the streaming branch in `wrapServiceWithAuth` (treat CallTool as unary) → G1 crashes or mis-handles (must go red).
+3. Clear `runWithAuthContext` → G4 fails the ALS assertion.
+4. Read role from `user_metadata` → dashboard D1 admits approve.
+5. Treat string `approvalProof` as valid → dashboard D4 admits.
+6. Use `iat` as auth time → dashboard D6 enroll succeeds without `auth_time`.
+7. Disable Host allowlist → E3 returns 200.
+8. Skip TLS requirement under regulated → G0 admits plaintext.
 
 ## Open questions (resolve in the implementation PR)
 
-1. **Regulated + gRPC TLS:** kind already mounts a self-signed secret. Prefer the
-   same for the process-level gRPC wire suite so `GRPC_ALLOW_INSECURE` is not a
-   regulated bypass.
-2. **WebAuthn in CI:** Soft authenticator vs shape-only negatives + one crypto
+1. **WebAuthn in CI:** Soft authenticator vs shape-only negatives + one crypto
    integration job with `@simplewebauthn/server` fixtures.
-3. **Electron:** whether E5’s env mint is enough or a headed smoke is required
-   for the cookie install path (`installDesktopApiTokenCookie`).
+2. **Electron:** whether E5/E6’s HTTP+env mint is enough or a headed smoke is
+   required for `installDesktopApiTokenCookie`.
