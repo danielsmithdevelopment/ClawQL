@@ -6,6 +6,7 @@ import {
   sessionCanApprove,
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import {
   accessTokenAuthTimeSec,
   issueEnrollChallengeEffect,
@@ -103,10 +104,7 @@ export async function POST(req: Request) {
       }),
     );
     if (exit._tag === "Failure") {
-      const detail =
-        exit.cause && typeof exit.cause === "object" && "failure" in exit.cause
-          ? String((exit.cause as { failure?: { message?: string } }).failure?.message ?? "")
-          : "";
+      const detail = effectExitFailureMessage(exit, "");
       const msg = detail.includes("recent_sign_in")
         ? "Sign in again before enrolling your first passkey"
         : detail.includes("existing_passkey")

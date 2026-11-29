@@ -14,6 +14,8 @@ Design-time models for ClawQL protocols and policy. See [ADR 0014](../docs/adr/0
 | [`lean/`](lean/)                                   | Lean — approval-policy + IFC oracles                     | No-sorry CI + differential + exhaustive                           |
 | _(planned)_ `crates/clawql-dataplane/` Verus specs | Verus — policy / labels / digests on running Rust        | Spike only — [ADR 0016](../docs/adr/0016-rust-dataplane-spike.md) |
 
-**Tools:** [TLA+ Toolbox](https://lamport.azurewebsites.net/tla/toolbox.html) or [`tla2tools.jar`](https://github.com/tlaplus/tlaplus) + Java (`scripts/formal/run-mandate-tlc.sh`). Lean via elan/lake when available. Quint may be added as a front end later. Verus/PDD Kit for the data-plane trial.
+**Tools:** [TLA+ Toolbox](https://lamport.azurewebsites.net/tla/toolbox.html) or [`tla2tools.jar`](https://github.com/tlaplus/tlaplus) + Java (`scripts/formal/ensure-tla2tools.sh` / `run-mandate-tlc.sh`).
+
+**X1 pin:** CI pins a **stable** tagged release (`v1.7.4` today), not the rolling `v1.8.0` / `rolling` prerelease (those overwrite the same URL on every upstream commit). Bump the URL + SHA-256 only in a reviewed PR. `formal-mandate-tlc.yml` runs with `permissions: contents: read` so the jar cannot push with the workflow token.
 
 These models do **not** run in production (except future Verus-verified Rust kernels if ADR 0016 goes). They are oracles and race finders. Production today remains TypeScript + gdp-ts + runtime gates.

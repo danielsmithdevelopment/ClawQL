@@ -9,6 +9,7 @@ import {
   type ApprovalProofInput,
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import {
   issueApproveChallengeEffect,
   originFromRequest,
@@ -33,12 +34,7 @@ type Decision = (typeof DECISIONS)[number];
 const NEEDS_WEBAUTHN: ReadonlySet<Decision> = new Set(["approve", "retry_with_key"]);
 
 function failureMessage(exit: { _tag: "Failure"; cause: unknown }): string {
-  const c = exit.cause as { _tag?: string; failure?: { message?: string }; message?: string };
-  if (c && typeof c === "object") {
-    if (typeof c.failure?.message === "string") return c.failure.message;
-    if (typeof c.message === "string") return c.message;
-  }
-  return "challenge_failed";
+  return effectExitFailureMessage(exit, "challenge_failed");
 }
 
 export async function GET(req: Request) {

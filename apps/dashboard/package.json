@@ -18,6 +18,7 @@
     "test:e2e:cloud:catalog": "vitest run e2e-cloud/catalog/scenarios.test.ts",
     "test": "vitest run && npm run test:scripts",
     "test:unit": "vitest run",
+    "test:d6b-wire": "vitest run --config vitest.d6b-wire.config.ts",
     "test:scripts": "node --test scripts/openclaw-chat-enrich.test.mjs scripts/openclaw-reply-from-json.test.mjs",
     "openclaw:chat-bridge": "node scripts/openclaw-chat-bridge.mjs",
     "test:chat-enrich": "node --test scripts/openclaw-chat-enrich.test.mjs"

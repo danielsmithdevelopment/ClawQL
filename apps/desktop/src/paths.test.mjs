@@ -77,6 +77,23 @@ describe("desktop paths", () => {
     }
   });
 
+  // D6b DT5 — per-launch mint when CLAWQL_DESKTOP_API_TOKEN is unset.
+  it("desktopServiceEnv mints distinct tokens across launches (DT5)", () => {
+    const prev = process.env.CLAWQL_DESKTOP_API_TOKEN;
+    delete process.env.CLAWQL_DESKTOP_API_TOKEN;
+    try {
+      const a = desktopServiceEnv("/tmp/clawql-d6b-dt5-a");
+      delete process.env.CLAWQL_DESKTOP_API_TOKEN;
+      const b = desktopServiceEnv("/tmp/clawql-d6b-dt5-b");
+      assert.ok(a.CLAWQL_DESKTOP_API_TOKEN);
+      assert.ok(b.CLAWQL_DESKTOP_API_TOKEN);
+      assert.notEqual(a.CLAWQL_DESKTOP_API_TOKEN, b.CLAWQL_DESKTOP_API_TOKEN);
+    } finally {
+      if (prev === undefined) delete process.env.CLAWQL_DESKTOP_API_TOKEN;
+      else process.env.CLAWQL_DESKTOP_API_TOKEN = prev;
+    }
+  });
+
   it("resolves repo + desktop roots from main module URL", () => {
     const mainUrl = pathToFileURL(join(process.cwd(), "src", "main.mjs")).href;
     const desktop = desktopRootFromMain(mainUrl);
