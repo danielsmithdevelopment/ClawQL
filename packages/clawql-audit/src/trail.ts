@@ -1,6 +1,11 @@
 import { Context, Effect, Layer, Semaphore } from "effect";
 import { HashChain, makeHashChainLayer } from "./chain.js";
 import { findRepairMarkers, WORM_HASH_DIALECT_REPAIRED } from "./chain-verify.js";
+import {
+  assertNoPostFixMismatches,
+  findDialectFixedEntries,
+  WORM_DIALECT_FIXED,
+} from "./repair-dialect.js";
 import type {
   ChainVerifyOptions,
   ChainVerifyResult,
@@ -51,6 +56,11 @@ export type WORMAuditTrailConfig = {
    * clawql-audit-cbor-serialization-v0.1.
    */
   chainMetadata?: ChainMetadata;
+  /**
+   * When true (default), append `WORM_DIALECT_FIXED` once on create if missing (T1).
+   * Set false only in unit tests that assert exact chain indices without the marker.
+   */
+  writeDialectFixedOnBoot?: boolean;
 };
 
 export type WORMAppendOptions = {
@@ -59,6 +69,15 @@ export type WORMAppendOptions = {
    * CLI / {@link WORMAuditTrailService.appendRepairMarker} may set this.
    */
   readonly allowRepairMarker?: boolean;
+  /**
+   * Allow writing `WORM_DIALECT_FIXED`. Default false — only trail boot may set this.
+   */
+  readonly allowDialectFixed?: boolean;
+  /**
+   * Provenance stamp forced into metadata.appendedVia (S2/T1). Defaults to
+   * `"process"`. HTTP routes pass `"http"`. Callers cannot choose via input.
+   */
+  readonly appendedVia?: "http" | "process";
 };
 
 export class WORMAuditTrailService extends Context.Service<
@@ -70,9 +89,12 @@ export class WORMAuditTrailService extends Context.Service<
     ) => Effect.Effect<WORMEntry, AuditError>;
     /**
      * Assess the chain, then append a single repair marker with the assessed
-     * mismatch list. Fails if a marker already exists.
+     * mismatch list. Requires an operator id (S1). Fails if a marker already
+     * exists, if `WORM_DIALECT_FIXED` is missing, or any assessed mismatch is
+     * at/after that record (T1).
      */
-    readonly appendRepairMarker: (input?: {
+    readonly appendRepairMarker: (input: {
+      readonly operator: string;
       reason?: string;
       sessionId?: string;
     }) => Effect.Effect<WORMEntry, AuditError>;
@@ -174,6 +196,8 @@ const makeWORMAuditTrailLayerWithMeta = (
       // and/or identical payloads that collide on worm_entries.hash.
       const appendGate = Effect.runSync(Semaphore.make(1));
 
+      let http: AuditHttpServerHandle | undefined;
+
       // Mutable holder so appendRepairMarker can call append after construction.
       const self: {
         svc?: Context.Service.Shape<typeof WORMAuditTrailService>;
@@ -199,6 +223,13 @@ const makeWORMAuditTrailLayerWithMeta = (
                   })
                 );
               }
+              if (input.type === WORM_DIALECT_FIXED && !options?.allowDialectFixed) {
+                return yield* Effect.fail(
+                  new AuditError({
+                    reason: "WORM_DIALECT_FIXED may only be written by trail boot (fixed encoder)",
+                  })
+                );
+              }
               if (input.type === WORM_HASH_DIALECT_REPAIRED) {
                 const existing = yield* replicator.all();
                 if (findRepairMarkers(existing).length > 0) {
@@ -218,6 +249,29 @@ const makeWORMAuditTrailLayerWithMeta = (
                   );
                 }
               }
+              if (input.type === WORM_DIALECT_FIXED) {
+                const existing = yield* replicator.all();
+                if (findDialectFixedEntries(existing).length > 0) {
+                  return yield* Effect.fail(
+                    new AuditError({
+                      reason: "Chain already has a WORM_DIALECT_FIXED record (at most one)",
+                    })
+                  );
+                }
+              }
+              // Strip client appendedVia; stamp process|http from options (default process).
+              const { appendedVia: _dropVia, ...restMeta } = (input.metadata ?? {}) as Record<
+                string,
+                unknown
+              >;
+              void _dropVia;
+              const stampedInput: WORMAppendInput = {
+                ...input,
+                metadata: {
+                  ...restMeta,
+                  appendedVia: options?.appendedVia ?? "process",
+                },
+              };
               // Tip read + seal + local insert share one BEGIN IMMEDIATE (SQLite) so
               // MCP / CLI / inference processes cannot mint the same chain_index.
               // seal callback must stay synchronous while the write lock is held
@@ -232,7 +286,7 @@ const makeWORMAuditTrailLayerWithMeta = (
                   sealHashChainRecord({
                     prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
                     body: {
-                      ...input,
+                      ...stampedInput,
                       id,
                       writtenAt,
                     },
@@ -260,6 +314,14 @@ const makeWORMAuditTrailLayerWithMeta = (
           ),
         appendRepairMarker: (input) =>
           Effect.gen(function* () {
+            const operator = input.operator?.trim();
+            if (!operator) {
+              return yield* Effect.fail(
+                new AuditError({
+                  reason: "appendRepairMarker requires operator (set CLAWQL_OPERATOR_ID)",
+                })
+              );
+            }
             const all = yield* replicator.all();
             if (findRepairMarkers(all).length > 0) {
               return yield* Effect.fail(
@@ -270,17 +332,19 @@ const makeWORMAuditTrailLayerWithMeta = (
             }
             const assess = yield* chain.verify(all, { mode: "assess-broken-era" });
             const assessed = [...(assess.mismatchedIndices ?? [])].sort((a, b) => a - b);
+            yield* assertNoPostFixMismatches(all, assessed);
             const sessionId =
-              input?.sessionId?.trim() || all[all.length - 1]?.sessionId || "worm-repair";
+              input.sessionId?.trim() || all[all.length - 1]?.sessionId || "worm-repair";
             return yield* self.svc!.append(
               {
                 type: WORM_HASH_DIALECT_REPAIRED,
                 timestamp: new Date().toISOString(),
                 sessionId,
                 metadata: {
-                  reason: input?.reason?.trim() || "bun_cbor_collapse",
+                  reason: input.reason?.trim() || "bun_cbor_collapse",
                   assessedMismatchedIndices: assessed,
                   assessedAt: new Date().toISOString(),
+                  repairedBy: operator,
                 },
               },
               { allowRepairMarker: true }
@@ -300,7 +364,23 @@ const makeWORMAuditTrailLayerWithMeta = (
       });
       self.svc = service;
 
-      let http: AuditHttpServerHandle | undefined;
+      // T1: first boot with the fixed encoder records WORM_DIALECT_FIXED once.
+      if (config.writeDialectFixedOnBoot !== false) {
+        const existing = yield* replicator.all();
+        if (findDialectFixedEntries(existing).length === 0) {
+          const sessionId = existing[existing.length - 1]?.sessionId || "worm-dialect";
+          yield* service.append(
+            {
+              type: WORM_DIALECT_FIXED,
+              timestamp: new Date().toISOString(),
+              sessionId,
+              metadata: { reason: "encodeCanonicalCbor_boot" },
+            },
+            { allowDialectFixed: true, appendedVia: "process" }
+          );
+        }
+      }
+
       if (config.httpPort !== undefined) {
         const apiKey = config.apiKey?.trim() || process.env.CLAWQL_AUDIT_API_KEY?.trim();
         if (!apiKey) {
@@ -350,7 +430,11 @@ export class WORMAuditTrail {
     return Effect.runPromise(this.service.append(entry, options));
   }
 
-  appendRepairMarker(input?: { reason?: string; sessionId?: string }): Promise<WORMEntry> {
+  appendRepairMarker(input: {
+    readonly operator: string;
+    reason?: string;
+    sessionId?: string;
+  }): Promise<WORMEntry> {
     return Effect.runPromise(this.service.appendRepairMarker(input));
   }
 

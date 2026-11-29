@@ -26,6 +26,15 @@ export {
   type RepairMarkerMetadata,
 } from "./chain-verify.js";
 export {
+  WORM_DIALECT_FIXED,
+  assertNoPostFixMismatches,
+  findDialectFixedEntries,
+  findDialectFixedIndex,
+  findPostFixMismatchRows,
+  listAssessedMismatchRows,
+  type AssessedMismatchRow,
+} from "./repair-dialect.js";
+export {
   DEFAULT_CBOR_CHAIN_METADATA,
   LEGACY_JSON_CHAIN_METADATA,
   WormSerialization,

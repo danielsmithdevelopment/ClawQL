@@ -23,6 +23,8 @@ export type RepairMarkerMetadata = {
   readonly reason: string;
   readonly assessedMismatchedIndices: readonly number[];
   readonly assessedAt?: string;
+  /** Operator id that ran `clawql worm repair-dialect` (S1). */
+  readonly repairedBy?: string;
 };
 
 /** Parse assessed mismatch list from a repair marker; null if missing/invalid. */

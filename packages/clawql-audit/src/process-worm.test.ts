@@ -54,6 +54,11 @@ describe("process WORM boot + append", () => {
     const svc = await Effect.runPromise(bootProcessWormFromEnvEffect());
     expect(svc).not.toBeNull();
 
+    const fixed = await Effect.runPromise(svc!.query({ type: "WORM_DIALECT_FIXED" }));
+    expect(fixed).toHaveLength(1);
+    expect(fixed[0]?.chainIndex).toBe(0);
+    expect(fixed[0]?.metadata?.appendedVia).toBe("process");
+
     const a = await Effect.runPromise(
       appendProcessWormEffect({
         type: "SESSION_START",
@@ -61,8 +66,9 @@ describe("process WORM boot + append", () => {
         sessionId: "",
       })
     );
-    expect(a?.chainIndex).toBe(0);
+    expect(a?.chainIndex).toBe(1);
     expect(a?.sessionId).toBe("sess-wire");
+    expect(a?.metadata?.appendedVia).toBe("process");
 
     const deny = await Effect.runPromise(
       Effect.gen(function* () {
@@ -71,7 +77,7 @@ describe("process WORM boot + append", () => {
       })
     );
     expect(deny?.type).toBe("PANGUARD_DENY");
-    expect(deny?.chainIndex).toBe(1);
+    expect(deny?.chainIndex).toBe(2);
     expect(deny?.prevHash).toBe(a!.hash);
 
     const web = await Effect.runPromise(

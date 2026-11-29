@@ -8,12 +8,14 @@
 import { Effect } from "effect";
 import { AuditError } from "../errors.js";
 import { WORM_HASH_DIALECT_REPAIRED } from "../chain-verify.js";
+import { WORM_DIALECT_FIXED } from "../repair-dialect.js";
 
 /** Explicitly forbidden even if they appear in the WORMEntryType union. */
 export const WORM_HTTP_APPEND_FORBIDDEN_TYPES: ReadonlySet<string> = new Set([
   "HUMAN_APPROVAL",
   "HUMAN_REJECTION",
   WORM_HASH_DIALECT_REPAIRED,
+  WORM_DIALECT_FIXED,
 ]);
 
 /**
