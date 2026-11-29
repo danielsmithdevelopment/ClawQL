@@ -26,6 +26,15 @@ on:
       - ".github/workflows/regulated-refusals.yml"
       - "package.json"
       - "src/server-http.ts"
+      - "apps/dashboard/src/app/api/managed/review/**"
+      - "apps/dashboard/src/app/api/managed/security-keys/**"
+      - "apps/dashboard/src/lib/api-auth.ts"
+      - "apps/dashboard/src/lib/managed/**"
+      - "apps/dashboard/src/middleware.ts"
+      - "apps/dashboard/src/**/*.wire.test.ts"
+      - "apps/dashboard/src/test-utils/d6b-wire-harness.ts"
+      - "apps/desktop/src/paths.mjs"
+      - "scripts/formal/ensure-tla2tools.sh"
   push:
     branches: [main]
     paths:
@@ -48,6 +57,15 @@ on:
       - ".github/workflows/regulated-refusals.yml"
       - "package.json"
       - "src/server-http.ts"
+      - "apps/dashboard/src/app/api/managed/review/**"
+      - "apps/dashboard/src/app/api/managed/security-keys/**"
+      - "apps/dashboard/src/lib/api-auth.ts"
+      - "apps/dashboard/src/lib/managed/**"
+      - "apps/dashboard/src/middleware.ts"
+      - "apps/dashboard/src/**/*.wire.test.ts"
+      - "apps/dashboard/src/test-utils/d6b-wire-harness.ts"
+      - "apps/desktop/src/paths.mjs"
+      - "scripts/formal/ensure-tla2tools.sh"
   workflow_dispatch:
 
 concurrency:
@@ -143,3 +161,27 @@ jobs:
           CLAWQL_WORM_S3_IT_ACCESS_KEY: test
           CLAWQL_WORM_S3_IT_SECRET_KEY: test
         run: npm run test:regulated-grpc-wire
+
+  d6b-wire:
+    name: D6b dashboard/desktop wire (DB1–DB9, DT1–DT6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build workspace deps (clawql-api for park)
+        run: npm run build -w clawql-merkle -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api
+
+      - name: Install dashboard deps
+        run: npm install --prefix apps/dashboard
+
+      - name: D6b wire suites
+        run: npm run test:d6b-wire --prefix apps/dashboard

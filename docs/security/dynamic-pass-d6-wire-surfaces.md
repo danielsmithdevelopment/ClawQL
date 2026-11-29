@@ -18,11 +18,12 @@ surfaces that the static audit fixed but never drove over the wire:
 - Matrix rows use **G\*** (gRPC), **DB\*** (dashboard), **DT\*** (desktop) so they
   never collide with the D1–D6 PR series or the D2 review IDs (E1–E9).
 
-This PR is the **spec only**. Implementation is a follow-up Cursor handoff (same
-shape as D1: harness + matrix + CI job). Do not weaken a gate to get green.
-There are **no** separate `docs/**/D[1-5]*.md` files — D1–D5 live as suites under
+**D6a** (Part A gRPC) and **D6b** (Parts B–C dashboard + desktop) are
+implemented as Vitest wire suites. Do not weaken a gate to get green. There are
+**no** separate `docs/**/D[1-5]*.md` files — D1–D5 live as suites under
 `scripts/security/` and kind scripts; match the D1 table style in
-`scripts/security/README.md`.
+`scripts/security/README.md`. D6b: `apps/dashboard` `*.wire.test.ts` +
+`npm run test:d6b-wire --prefix apps/dashboard`.
 
 ## Status of the rest of the pass
 
@@ -31,7 +32,7 @@ There are **no** separate `docs/**/D[1-5]*.md` files — D1–D5 live as suites 
 | D1–D5, Q1/Q2, P1, R1–R5, S1–S3, T1, advisory | On `main`                                                                                                                                                                                                                               |
 | U1 (`WORM_DIALECT_FIXED` boot race)          | Merged (#1581). Low follow-up: expression index on entry `type` for the under-lock lookup.                                                                                                                                              |
 | **D3 close-out**                             | Needs **three consecutive green scheduled** nights of `regulated-kind-signed.yml`. First scheduled green: run `46165711946` (2026-11-28). Manual `workflow_dispatch` greens and the fault-removal oracle do not count toward the three. |
-| **D6**                                       | This document. After merge: fix **V1**, then implement **D6a** (gRPC) and **D6b** (dashboard + desktop).                                                                                                                                |
+| **D6**                                       | Spec on `main`. **D6a** (gRPC) merged. **D6b** (dashboard + desktop) implements DB1–DB9 / DT1–DT6. **X1** (stable `tla2tools` pin) ships with D6b.                                                                                    |
 
 ## Rules (same as D1–D5)
 
