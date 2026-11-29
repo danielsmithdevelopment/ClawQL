@@ -12,7 +12,7 @@ import { Effect, Semaphore } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
 import type { MerkleRoot } from "../merkle.js";
-import type { LocalStorageBackend } from "./types.js";
+import type { AppendSealedFromTipResult, LocalStorageBackend } from "./types.js";
 
 type DatabaseSyncInstance = {
   exec(sql: string): void;
@@ -220,12 +220,31 @@ export class SQLiteBackend implements LocalStorageBackend {
     });
 
   appendSealedFromTip = (
-    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
-  ): Effect.Effect<WORMEntry, AuditError> =>
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
+    options?: { readonly returnExistingOfType?: string }
+  ): Effect.Effect<AppendSealedFromTipResult, AuditError> =>
     this.withGate("appendSealedFromTip", () => {
       this.clearStuckTxn();
       this.db.exec("BEGIN IMMEDIATE");
       try {
+        const existingType = options?.returnExistingOfType?.trim();
+        if (existingType) {
+          // U1: check-under-lock — earliest record of this type wins across processes.
+          const existingRow = this.db
+            .prepare(
+              `SELECT entry_json FROM worm_entries
+               WHERE json_extract(entry_json, '$.type') = ?
+               ORDER BY chain_index ASC LIMIT 1`
+            )
+            .get(existingType) as { entry_json: string } | undefined;
+          if (existingRow) {
+            this.db.exec("COMMIT");
+            return {
+              entry: JSON.parse(existingRow.entry_json) as WORMEntry,
+              inserted: false,
+            };
+          }
+        }
         const tipRow = this.db
           .prepare(`SELECT entry_json FROM worm_entries ORDER BY chain_index DESC LIMIT 1`)
           .get() as { entry_json: string } | undefined;
@@ -234,7 +253,7 @@ export class SQLiteBackend implements LocalStorageBackend {
         const entry: WORMEntry = { ...sealed, backendAcks: [] };
         this.insertEntryAndOutbox(entry);
         this.db.exec("COMMIT");
-        return entry;
+        return { entry, inserted: true };
       } catch (err) {
         try {
           this.db.exec("ROLLBACK");

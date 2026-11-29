@@ -1,18 +1,21 @@
 /**
  * Q2: two OS processes append to one SQLite file under BEGIN IMMEDIATE tip+insert.
+ * U1: two OS processes boot trails on one CLAWQL_HOME — at most one WORM_DIALECT_FIXED.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
-import { MemoryBackend, WORMAuditTrail } from "../index.js";
+import { beforeAll, describe, expect, it } from "vitest";
+import { MemoryBackend, WORM_DIALECT_FIXED, WORMAuditTrail } from "../index.js";
 import { SQLiteBackend } from "./sqlite.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const worker = join(here, "..", "..", "testdata", "sqlite-mp-append-worker.mjs");
+const bootWorker = join(here, "..", "..", "testdata", "sqlite-mp-dialect-boot-worker.mjs");
+const distIndex = join(here, "..", "..", "dist", "index.js");
 
 function runWorker(
   dbPath: string,
@@ -31,7 +34,34 @@ function runWorker(
   });
 }
 
+function runBootWorker(
+  home: string
+): Promise<{ code: number | null; stderr: string; stdout: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [bootWorker, home], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    let stdout = "";
+    child.stderr?.on("data", (d) => {
+      stderr += String(d);
+    });
+    child.stdout?.on("data", (d) => {
+      stdout += String(d);
+    });
+    child.on("close", (code) => resolve({ code, stderr, stdout }));
+  });
+}
+
 describe("SQLite multi-process append (BEGIN IMMEDIATE)", () => {
+  beforeAll(() => {
+    if (!existsSync(distIndex)) {
+      throw new Error(
+        `U1 boot worker needs built dist at ${distIndex}. Run: npm run build -w clawql-audit`
+      );
+    }
+  });
+
   it("two processes append without chain_index collisions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "worm-mp-"));
     const dbPath = join(dir, "w.sqlite");
@@ -80,4 +110,26 @@ describe("SQLite multi-process append (BEGIN IMMEDIATE)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("U1: two processes boot on a fresh CLAWQL_HOME write at most one WORM_DIALECT_FIXED", async () => {
+    const home = mkdtempSync(join(tmpdir(), "worm-u1-home-"));
+    try {
+      const [ra, rb] = await Promise.all([runBootWorker(home), runBootWorker(home)]);
+      expect(ra.code, ra.stderr).toBe(0);
+      expect(rb.code, rb.stderr).toBe(0);
+      expect(ra.stdout.trim()).toBe("ok");
+      expect(rb.stdout.trim()).toBe("ok");
+
+      const backend = new SQLiteBackend({
+        path: join(home, "worm", "clawql-worm.sqlite"),
+      });
+      const all = await Effect.runPromise(backend.all());
+      const fixed = all.filter((e) => e.type === WORM_DIALECT_FIXED);
+      expect(fixed).toHaveLength(1);
+      expect(fixed[0]!.chainIndex).toBe(0);
+      backend.close();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 90_000);
 });

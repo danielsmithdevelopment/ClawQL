@@ -217,6 +217,43 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
   });
 });
 
+describe("U1 WORM_DIALECT_FIXED idempotent boot", () => {
+  it("concurrent create on one SQLite file yields a single FIXED record", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "worm-u1-"));
+    try {
+      const path = join(dir, "w.sqlite");
+      // Seed schema so both opens race on an empty chain.
+      new SQLiteBackend({ path }).close();
+      const [a, b] = await Promise.all([
+        WORMAuditTrail.create({
+          local: new SQLiteBackend({ path }),
+          remote: new MemoryBackend(),
+          retryMaxAttempts: 2,
+          retryBackoffMs: 1,
+          reconcileIntervalMs: 0,
+          merkleBatchSize: 0,
+        }),
+        WORMAuditTrail.create({
+          local: new SQLiteBackend({ path }),
+          remote: new MemoryBackend(),
+          retryMaxAttempts: 2,
+          retryBackoffMs: 1,
+          reconcileIntervalMs: 0,
+          merkleBatchSize: 0,
+        }),
+      ]);
+      const all = await a.query({});
+      expect(all.filter((e) => e.type === "WORM_DIALECT_FIXED")).toHaveLength(1);
+      const v = await a.verify();
+      expect(v.valid).toBe(true);
+      await a.stop();
+      await b.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("SQLiteBackend", () => {
   it("persists chain across reopen and supports tip load", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clawql-audit-"));

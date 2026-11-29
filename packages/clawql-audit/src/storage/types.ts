@@ -12,6 +12,21 @@ export type StorageBackend = {
 };
 
 /**
+ * Options for {@link LocalStorageBackend.appendSealedFromTip}.
+ * `returnExistingOfType` (U1): under the write lock, if an entry of that type
+ * already exists, return the earliest one instead of inserting (idempotent boot).
+ */
+export type AppendSealedFromTipOptions = {
+  readonly returnExistingOfType?: string;
+};
+
+export type AppendSealedFromTipResult = {
+  readonly entry: WORMEntry;
+  /** False when `returnExistingOfType` found an existing row (no insert). */
+  readonly inserted: boolean;
+};
+
+/**
  * Local backend: authoritative reads + outbox for dual-ack replication.
  * `writeWithOutbox` must be atomic (same SQLite/Postgres transaction when applicable).
  *
@@ -26,8 +41,9 @@ export type LocalStorageBackend = StorageBackend & {
    * `seal` must be synchronous (no await) — called while the write lock is held.
    */
   readonly appendSealedFromTip: (
-    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
-  ) => Effect.Effect<WORMEntry, AuditError>;
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
+    options?: AppendSealedFromTipOptions
+  ) => Effect.Effect<AppendSealedFromTipResult, AuditError>;
   readonly outboxList: () => Effect.Effect<WORMEntry[], AuditError>;
   readonly outboxDelete: (id: string) => Effect.Effect<void, AuditError>;
   readonly storeMerkleRoot: (root: MerkleRoot) => Effect.Effect<void, AuditError>;

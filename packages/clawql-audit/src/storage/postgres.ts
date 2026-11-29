@@ -165,10 +165,12 @@ export class PostgresBackend implements LocalStorageBackend {
   }
 
   appendSealedFromTip(
-    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
-  ): Effect.Effect<WORMEntry, AuditError> {
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
+    options?: { readonly returnExistingOfType?: string }
+  ): Effect.Effect<{ entry: WORMEntry; inserted: boolean }, AuditError> {
     const pool = this.pool;
     const ensure = this.ensureSchema();
+    const returnExistingOfType = options?.returnExistingOfType?.trim();
     return Effect.gen(function* () {
       yield* ensure;
       return yield* Effect.tryPromise({
@@ -178,6 +180,22 @@ export class PostgresBackend implements LocalStorageBackend {
             await client.query("BEGIN");
             // Exclusive lock so tip read + insert cannot interleave across connections.
             await client.query("LOCK TABLE worm_entries IN EXCLUSIVE MODE");
+            if (returnExistingOfType) {
+              // U1: check-under-lock — earliest record of this type wins across connections.
+              const existingRes = await client.query(
+                `SELECT entry_json FROM worm_entries
+                 WHERE entry_json->>'type' = $1
+                 ORDER BY chain_index ASC LIMIT 1`,
+                [returnExistingOfType]
+              );
+              if (existingRes.rows[0] != null) {
+                await client.query("COMMIT");
+                return {
+                  entry: (existingRes.rows[0] as { entry_json: WORMEntry }).entry_json as WORMEntry,
+                  inserted: false,
+                };
+              }
+            }
             const tipRes = await client.query(
               `SELECT entry_json FROM worm_entries ORDER BY chain_index DESC LIMIT 1`
             );
@@ -205,7 +223,7 @@ export class PostgresBackend implements LocalStorageBackend {
               [entry.id, JSON.stringify(entry), new Date().toISOString()]
             );
             await client.query("COMMIT");
-            return entry;
+            return { entry, inserted: true };
           } catch (err) {
             await client.query("ROLLBACK");
             throw err;
