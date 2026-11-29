@@ -328,7 +328,8 @@ describe("regulated gRPC wire (D6a G0–G5)", () => {
         arguments: { operationId: "patchItem", args: { id: "g3" } },
       });
       const text = lastNonEmptyCallToolText(msgs);
-      expect(text).toMatch(/scope|out of scope|not in scope|ATR|denied|forbidden|CAPABILITY/i);
+      // Match D1 row 6 — specific ATR refuse, not bare "denied"/"forbidden".
+      expect(text).toMatch(/outside session ATR scope|empty ATR scope/i);
       expect(text).not.toMatch(/mandate_required/);
       expect(apiSink.requests.length).toBe(sinkBefore);
     }, 60_000);
