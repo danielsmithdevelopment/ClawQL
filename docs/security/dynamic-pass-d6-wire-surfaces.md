@@ -27,12 +27,12 @@ implemented as Vitest wire suites. Do not weaken a gate to get green. There are
 
 ## Status of the rest of the pass
 
-| Item                                         | Status                                                                                                                                                                                                                                  |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1–D5, Q1/Q2, P1, R1–R5, S1–S3, T1, advisory | On `main`                                                                                                                                                                                                                               |
-| U1 (`WORM_DIALECT_FIXED` boot race)          | Merged (#1581). Low follow-up: expression index on entry `type` for the under-lock lookup.                                                                                                                                              |
-| **D3 close-out**                             | Needs **three consecutive green scheduled** nights of `regulated-kind-signed.yml`. First scheduled green: run `46165711946` (2026-11-28). Manual `workflow_dispatch` greens and the fault-removal oracle do not count toward the three. |
-| **D6**                                       | Spec on `main`. **D6a** (gRPC) merged. **D6b** (dashboard + desktop) implements DB1–DB9 / DT1–DT6. **X1** (stable `tla2tools` pin) ships with D6b.                                                                                      |
+| Item                                         | Status                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1–D5, Q1/Q2, P1, R1–R5, S1–S3, T1, advisory | On `main`                                                                                                                                                                                                                                                                                                                                                                               |
+| U1 (`WORM_DIALECT_FIXED` boot race)          | Merged (#1581). Low follow-up: expression index on entry `type` for the under-lock lookup.                                                                                                                                                                                                                                                                                              |
+| **D3 close-out**                             | Needs **three consecutive green scheduled** nights of `regulated-kind-signed.yml`. First scheduled green: run `46165711946` (2026-11-28). Manual `workflow_dispatch` greens and the fault-removal oracle do not count toward the three.                                                                                                                                                 |
+| **D6**                                       | **D6a** merged. **D6b** (#1585) mergeable once CI is green (handlers + Effect 4 enroll message + fault proofs 1–5 + X1). After merge: **Y1** (desktop rows through middleware + `api/local/providers`; fault: drop route guard → DT1 red) and **Y2** (DB10 bad-signature WebAuthn 403; move DB8 onto a software authenticator). Then only **D3**’s three green scheduled nights remain. |
 
 ## Rules (same as D1–D5)
 
@@ -213,6 +213,13 @@ bearer turns DT1/DT2 red. CI job path-filtered on `apps/desktop/**` and
 
 Fix commit batch: `03505b30b` (8.01–8.08). Note MCP `MCP_ALLOWED_HOSTS` is a
 related idea on the gateway, not this desktop dashboard surface.
+
+### Review leftovers (Y1 / Y2 — after #1585)
+
+| #      | Severity | Finding                                                                                                                                                             | Fix                                                                                                                                                                                              |
+| ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Y1** | Medium   | DT1–DT4 and DT6 call `requireDesktopApiAuth` directly, never through `middleware.ts` or an `/api/local/*` handler. A route that dropped its guard would still pass. | Drive those rows through middleware + `api/local/providers`. Fault proof: remove that route’s guard → **DT1** must go red.                                                                       |
+| **Y2** | Medium   | DB8’s only successful approve uses non-prod `e2e-passkey`. Well-formed proofs that skip verification would not turn any negative row red.                           | Add **DB10**: well-formed assertion with a bad signature / wrong challenge → **403**, item still pending. Move **DB8** onto a software authenticator so the success path runs real verification. |
 
 ---
 
