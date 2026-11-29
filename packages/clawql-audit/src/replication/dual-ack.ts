@@ -49,14 +49,19 @@ export class DualAckReplicator {
    * then attempt remote. Returns the sealed entry plus backend ack labels.
    */
   writeFromTip(
-    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
-  ): Effect.Effect<{ entry: WORMEntry; acks: string[] }, AuditError> {
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
+    options?: { readonly returnExistingOfType?: string }
+  ): Effect.Effect<{ entry: WORMEntry; acks: string[]; inserted: boolean }, AuditError> {
     const local = this.local;
     const finishRemote = this.finishRemote.bind(this);
     return Effect.gen(function* () {
-      const entry = yield* local.appendSealedFromTip(seal);
+      const { entry, inserted } = yield* local.appendSealedFromTip(seal, options);
+      if (!inserted) {
+        const acks = entry.backendAcks?.length ? entry.backendAcks : ["local"];
+        return { entry: { ...entry, backendAcks: acks }, acks, inserted: false };
+      }
       const acks = yield* finishRemote(entry);
-      return { entry: { ...entry, backendAcks: acks }, acks };
+      return { entry: { ...entry, backendAcks: acks }, acks, inserted: true };
     });
   }
 

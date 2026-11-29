@@ -88,4 +88,31 @@ describe("repair-dialect T1 chain-index cutoff", () => {
       reason: expect.stringMatching(/at\/after WORM_DIALECT_FIXED|Investigate tampering/),
     });
   });
+
+  it("U1: duplicate WORM_DIALECT_FIXED records use the earliest as cutoff", async () => {
+    const entries = [
+      mk({ chainIndex: 0, type: "SESSION_START", writtenAt: "2026-11-20T00:00:00.000Z" }),
+      mk({
+        chainIndex: 1,
+        type: WORM_DIALECT_FIXED,
+        writtenAt: "2026-11-29T01:00:00.000Z",
+      }),
+      mk({
+        chainIndex: 2,
+        type: WORM_DIALECT_FIXED,
+        writtenAt: "2026-11-29T01:00:01.000Z",
+      }),
+      mk({ chainIndex: 3, type: "AGENT_ACTION", writtenAt: "2026-11-29T02:00:00.000Z" }),
+    ];
+    expect(findDialectFixedIndex(entries)).toBe(1);
+    expect(findPostFixMismatchRows(entries, [0, 3])).toEqual([
+      { chainIndex: 3, type: "AGENT_ACTION", writtenAt: "2026-11-29T02:00:00.000Z" },
+    ]);
+    await Effect.runPromise(assertNoPostFixMismatches(entries, [0]));
+    await expect(
+      Effect.runPromise(Effect.flip(assertNoPostFixMismatches(entries, [0, 2])))
+    ).resolves.toMatchObject({
+      reason: expect.stringMatching(/at\/after WORM_DIALECT_FIXED|Investigate tampering/),
+    });
+  });
 });

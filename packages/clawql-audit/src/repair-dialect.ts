@@ -27,7 +27,10 @@ export const findDialectFixedEntries = (entries: readonly WORMEntry[]): WORMEntr
     .filter((e) => e.type === WORM_DIALECT_FIXED)
     .sort((a, b) => a.chainIndex - b.chainIndex);
 
-/** chainIndex of the sole dialect-fixed record, or null if none. */
+/**
+ * chainIndex of the dialect-fixed cutoff, or null if none.
+ * U1: when duplicates exist (pre-lock race), the earliest record is the true cutoff.
+ */
 export const findDialectFixedIndex = (entries: readonly WORMEntry[]): number | null => {
   const fixed = findDialectFixedEntries(entries);
   if (fixed.length === 0) return null;
@@ -80,13 +83,7 @@ export const assertNoPostFixMismatches = (
         })
       );
     }
-    if (fixed.length > 1) {
-      return yield* Effect.fail(
-        new AuditError({
-          reason: "Chain has multiple WORM_DIALECT_FIXED records (at most one)",
-        })
-      );
-    }
+    // U1: duplicates (pre-lock race) — earliest index is the cutoff, do not refuse.
     const fixedAt = fixed[0]!.chainIndex;
     const post = findPostFixMismatchRows(entries, assessedIndices);
     if (post.length === 0) return;

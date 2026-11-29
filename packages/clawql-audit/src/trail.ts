@@ -1,11 +1,7 @@
 import { Context, Effect, Layer, Semaphore } from "effect";
 import { HashChain, makeHashChainLayer } from "./chain.js";
 import { findRepairMarkers, WORM_HASH_DIALECT_REPAIRED } from "./chain-verify.js";
-import {
-  assertNoPostFixMismatches,
-  findDialectFixedEntries,
-  WORM_DIALECT_FIXED,
-} from "./repair-dialect.js";
+import { assertNoPostFixMismatches, WORM_DIALECT_FIXED } from "./repair-dialect.js";
 import type {
   ChainVerifyOptions,
   ChainVerifyResult,
@@ -249,16 +245,6 @@ const makeWORMAuditTrailLayerWithMeta = (
                   );
                 }
               }
-              if (input.type === WORM_DIALECT_FIXED) {
-                const existing = yield* replicator.all();
-                if (findDialectFixedEntries(existing).length > 0) {
-                  return yield* Effect.fail(
-                    new AuditError({
-                      reason: "Chain already has a WORM_DIALECT_FIXED record (at most one)",
-                    })
-                  );
-                }
-              }
               // Strip client appendedVia; stamp process|http from options (default process).
               const { appendedVia: _dropVia, ...restMeta } = (input.metadata ?? {}) as Record<
                 string,
@@ -276,7 +262,12 @@ const makeWORMAuditTrailLayerWithMeta = (
               // MCP / CLI / inference processes cannot mint the same chain_index.
               // seal callback must stay synchronous while the write lock is held
               // (including TEE sign — TEESigner.sign must be Effect.sync-compatible).
-              const { entry: final } = yield* replicator.writeFromTip((prev) => {
+              // U1: WORM_DIALECT_FIXED check-under-lock via returnExistingOfType.
+              const tipOpts =
+                stampedInput.type === WORM_DIALECT_FIXED
+                  ? { returnExistingOfType: WORM_DIALECT_FIXED }
+                  : undefined;
+              const { entry: final, inserted } = yield* replicator.writeFromTip((prev) => {
                 const nextIndex = prev ? prev.chainIndex + 1 : 0;
                 const serializationVersion = formatAtIndex(meta, nextIndex);
                 const id = Effect.runSync(generateUUIDv7());
@@ -300,7 +291,13 @@ const makeWORMAuditTrailLayerWithMeta = (
                   };
                 }
                 return sealed;
-              });
+              }, tipOpts);
+              if (!inserted) {
+                // Idempotent boot: another process already wrote WORM_DIALECT_FIXED.
+                // Reload tip so this process's HashChain matches the durable chain.
+                yield* chain.loadTip(config.local);
+                return final;
+              }
               yield* chain.update(final);
               sinceLastRoot += 1;
               if (batchSize > 0 && sinceLastRoot >= batchSize) {
@@ -364,21 +361,21 @@ const makeWORMAuditTrailLayerWithMeta = (
       });
       self.svc = service;
 
-      // T1: first boot with the fixed encoder records WORM_DIALECT_FIXED once.
+      // T1/U1: first boot with the fixed encoder records WORM_DIALECT_FIXED.
+      // Append is idempotent under the write lock (returnExistingOfType) so concurrent
+      // MCP / CLI / inference boots sharing CLAWQL_HOME treat "already exists" as success.
       if (config.writeDialectFixedOnBoot !== false) {
         const existing = yield* replicator.all();
-        if (findDialectFixedEntries(existing).length === 0) {
-          const sessionId = existing[existing.length - 1]?.sessionId || "worm-dialect";
-          yield* service.append(
-            {
-              type: WORM_DIALECT_FIXED,
-              timestamp: new Date().toISOString(),
-              sessionId,
-              metadata: { reason: "encodeCanonicalCbor_boot" },
-            },
-            { allowDialectFixed: true, appendedVia: "process" }
-          );
-        }
+        const sessionId = existing[existing.length - 1]?.sessionId || "worm-dialect";
+        yield* service.append(
+          {
+            type: WORM_DIALECT_FIXED,
+            timestamp: new Date().toISOString(),
+            sessionId,
+            metadata: { reason: "encodeCanonicalCbor_boot" },
+          },
+          { allowDialectFixed: true, appendedVia: "process" }
+        );
       }
 
       if (config.httpPort !== undefined) {

@@ -28,7 +28,7 @@ The production MCP image runs on Bun (`ENTRYPOINT ["/usr/local/bin/bun", "--smol
 
 Hand-written `encodeCanonicalCbor` (RFC 8949 preferred floats + sorted map keys), byte-compatible with Node `cbor.encodeCanonical`. Decode still uses `cbor.decodeFirstSync` on valid bytes. Postgres and S3 backends never reseal — they store the sealed hash and `entry_json` from dual-ack.
 
-On first boot with the fixed encoder, the server appends a single `WORM_DIALECT_FIXED` record (never via HTTP). That chain index is the per-deployment cutoff: mismatches before it are broken-era; mismatches at or after it are post-fix tampering.
+On first boot with the fixed encoder, the server appends a `WORM_DIALECT_FIXED` record (never via HTTP). That chain index is the per-deployment cutoff: mismatches before it are broken-era; mismatches at or after it are post-fix tampering. Concurrent boots sharing one `CLAWQL_HOME` check under the write lock and treat an existing record as success; if a pre-lock race left duplicates, repair uses the earliest record as the cutoff.
 
 ## Operator actions
 
