@@ -836,11 +836,12 @@ async function main(): Promise<void> {
         reason: typeof flags.reason === "string" ? flags.reason : undefined,
         sessionId: typeof flags.sessionId === "string" ? flags.sessionId : undefined,
         dryRun: Boolean(flags.dryRun),
+        confirm: Boolean(flags.confirm),
       });
       return;
     }
     console.error(
-      "Usage: clawql worm repair-dialect [--home <path>] [--reason <text>] [--session-id <id>] [--dry-run]"
+      "Usage: clawql worm repair-dialect [--home <path>] [--reason <text>] [--session-id <id>] [--dry-run] [--confirm]"
     );
     process.exitCode = 1;
     return;

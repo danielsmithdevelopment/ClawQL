@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Semaphore } from "effect";
 import { HashChain, makeHashChainLayer } from "./chain.js";
 import { findRepairMarkers, WORM_HASH_DIALECT_REPAIRED } from "./chain-verify.js";
+import { assertNoPostFixMismatches } from "./repair-dialect.js";
 import type {
   ChainVerifyOptions,
   ChainVerifyResult,
@@ -70,9 +71,11 @@ export class WORMAuditTrailService extends Context.Service<
     ) => Effect.Effect<WORMEntry, AuditError>;
     /**
      * Assess the chain, then append a single repair marker with the assessed
-     * mismatch list. Fails if a marker already exists.
+     * mismatch list. Requires an operator id (S1). Fails if a marker already
+     * exists or any assessed mismatch has writtenAt at/after the dialect fix.
      */
-    readonly appendRepairMarker: (input?: {
+    readonly appendRepairMarker: (input: {
+      readonly operator: string;
       reason?: string;
       sessionId?: string;
     }) => Effect.Effect<WORMEntry, AuditError>;
@@ -260,6 +263,14 @@ const makeWORMAuditTrailLayerWithMeta = (
           ),
         appendRepairMarker: (input) =>
           Effect.gen(function* () {
+            const operator = input.operator?.trim();
+            if (!operator) {
+              return yield* Effect.fail(
+                new AuditError({
+                  reason: "appendRepairMarker requires operator (set CLAWQL_OPERATOR_ID)",
+                })
+              );
+            }
             const all = yield* replicator.all();
             if (findRepairMarkers(all).length > 0) {
               return yield* Effect.fail(
@@ -270,17 +281,19 @@ const makeWORMAuditTrailLayerWithMeta = (
             }
             const assess = yield* chain.verify(all, { mode: "assess-broken-era" });
             const assessed = [...(assess.mismatchedIndices ?? [])].sort((a, b) => a - b);
+            yield* assertNoPostFixMismatches(all, assessed);
             const sessionId =
-              input?.sessionId?.trim() || all[all.length - 1]?.sessionId || "worm-repair";
+              input.sessionId?.trim() || all[all.length - 1]?.sessionId || "worm-repair";
             return yield* self.svc!.append(
               {
                 type: WORM_HASH_DIALECT_REPAIRED,
                 timestamp: new Date().toISOString(),
                 sessionId,
                 metadata: {
-                  reason: input?.reason?.trim() || "bun_cbor_collapse",
+                  reason: input.reason?.trim() || "bun_cbor_collapse",
                   assessedMismatchedIndices: assessed,
                   assessedAt: new Date().toISOString(),
+                  repairedBy: operator,
                 },
               },
               { allowRepairMarker: true }
@@ -350,7 +363,11 @@ export class WORMAuditTrail {
     return Effect.runPromise(this.service.append(entry, options));
   }
 
-  appendRepairMarker(input?: { reason?: string; sessionId?: string }): Promise<WORMEntry> {
+  appendRepairMarker(input: {
+    readonly operator: string;
+    reason?: string;
+    sessionId?: string;
+  }): Promise<WORMEntry> {
     return Effect.runPromise(this.service.appendRepairMarker(input));
   }
 

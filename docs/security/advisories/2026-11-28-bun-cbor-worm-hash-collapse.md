@@ -1,9 +1,9 @@
 # Bun CBOR seal hashes covered almost no entry content
 
-**Status:** Encoder fix on `main` (PR #1573). Assess/Bun goldens (PR #1574). Hold publishing this advisory until R1/R2 land (repair-marker constraints + HTTP type allowlist) — step 3 below must not tell operators to write an unconstrained marker.  
+**Status:** Ready to publish once this document’s S1 gates are on `main` (encoder fix, R1/R2 #1577, S1 repair-dialect). Assign CVE on GitHub Security Advisories when disclosing.  
 **Severity:** Critical for any deployment that sealed WORM on the Bun production image with the default CBOR dialect.  
 **CVE:** TBD (assign when publishing on GitHub Security Advisories)  
-**Fix commits:** `9c7988c0f` (`encodeCanonicalCbor`); assess/verify + goldens in #1574; repair-marker constraints + HTTP allowlist in the R1/R2 follow-up.
+**Fix commits:** `9c7988c0f` (`encodeCanonicalCbor`); assess/verify + goldens in #1574; repair-marker constraints + HTTP allowlist in #1577; S1 post-fix refuse / `--confirm` / operator / harness refuse in the S1 follow-up.
 
 ## Summary
 
@@ -30,20 +30,25 @@ Hand-written `encodeCanonicalCbor` (RFC 8949 preferred floats + sorted map keys)
 
 ## Operator actions
 
-1. Upgrade to a release / image that includes `encodeCanonicalCbor` (`9c7988c0f` or later) **and** the R1 repair-marker constraints.
+1. Upgrade to a release / image that includes `encodeCanonicalCbor` (`9c7988c0f` or later), the R1 repair-marker constraints (#1577), and S1 repair-dialect gates.
 2. Assess existing trails:
    ```bash
    curl -sS -H "Authorization: ApiKey $CLAWQL_AUDIT_API_KEY" \
      "$CLAWQL_AUDIT_URL/chain/verify?mode=assess-broken-era"
    ```
    Or call `trail.verify(entries, { mode: "assess-broken-era" })`.
-3. Write a repair marker **only** via the operator CLI (not HTTP, not a raw append):
+3. Write a repair marker **only** via the operator CLI (not HTTP, not a raw append, not from an agent harness):
    ```bash
-   clawql worm repair-dialect [--home "$CLAWQL_HOME"] [--dry-run]
+   clawql worm repair-dialect --dry-run [--home "$CLAWQL_HOME"]
+   clawql worm repair-dialect --confirm [--home "$CLAWQL_HOME"]
    ```
-   The marker records `metadata.assessedMismatchedIndices`. Strict verify tolerates **only** those pre-marker mismatches, and each chain may have at most one marker. Earlier entries are never shown as verified.
+   - Prints each assessed mismatch with `chainIndex`, `type`, and `writtenAt`.
+   - Refuses if any mismatched entry has `writtenAt` at or after the dialect fix (`2026-11-28T19:48:55.000Z` / `9c7988c0f`) — treat those as post-fix tampering, not Bun CBOR collapse.
+   - Requires `--confirm` to write; records `metadata.repairedBy` from `CLAWQL_OPERATOR_ID` (or the OS username).
+   - Refused when `CLAWQL_HARNESS_ID` / `CLAWQL_IN_HARNESS` is set.
+   - The marker records `metadata.assessedMismatchedIndices`. Strict verify tolerates **only** those pre-marker mismatches, and each chain may have at most one marker. Earlier entries are never shown as verified.
 4. Hunt for duplicate hashes / failed appends in logs: `UNIQUE constraint failed: worm_entries.hash`.
 
 ## Disclosure plan
 
-Public advisory after operators have a patched image **and** R1/R2 are on `main`. Changelog Security note in 8.0.0 Unreleased. Transparency promise: plain-language window, effect, and fix (this document).
+Public advisory after operators have a patched image **and** R1/R2 + S1 are on `main`. Changelog Security note in 8.0.0 Unreleased. Transparency promise: plain-language window, effect, and fix (this document).
