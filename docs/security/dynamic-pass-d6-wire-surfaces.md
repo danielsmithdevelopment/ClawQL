@@ -32,7 +32,7 @@ implemented as Vitest wire suites. Do not weaken a gate to get green. There are
 | D1–D5, Q1/Q2, P1, R1–R5, S1–S3, T1, advisory | On `main`                                                                                                                                                                                                                               |
 | U1 (`WORM_DIALECT_FIXED` boot race)          | Merged (#1581). Low follow-up: expression index on entry `type` for the under-lock lookup.                                                                                                                                              |
 | **D3 close-out**                             | Needs **three consecutive green scheduled** nights of `regulated-kind-signed.yml`. First scheduled green: run `46165711946` (2026-11-28). Manual `workflow_dispatch` greens and the fault-removal oracle do not count toward the three. |
-| **D6**                                       | Spec on `main`. **D6a** (gRPC) merged. **D6b** (dashboard + desktop) implements DB1–DB9 / DT1–DT6. **X1** (stable `tla2tools` pin) ships with D6b.                                                                                    |
+| **D6**                                       | Spec on `main`. **D6a** (gRPC) merged. **D6b** (dashboard + desktop) implements DB1–DB9 / DT1–DT6. **X1** (stable `tla2tools` pin) ships with D6b.                                                                                      |
 
 ## Rules (same as D1–D5)
 
