@@ -51,7 +51,7 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
   it("rejects missing key and serves append/query/verify", async () => {
     const service = await Effect.runPromise(
       createWORMAuditTrailEffect({
-      writeDialectFixedOnBoot: false,
+        writeDialectFixedOnBoot: false,
         local: new MemoryBackend(),
         remote: new MemoryBackend(),
         ...trailDefaults,
@@ -158,7 +158,7 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
     try {
       const exit = await Effect.runPromiseExit(
         createWORMAuditTrailEffect({
-      writeDialectFixedOnBoot: false,
+          writeDialectFixedOnBoot: false,
           local: new MemoryBackend(),
           remote: new MemoryBackend(),
           ...trailDefaults,
@@ -208,7 +208,7 @@ describe("QR export (exportToQR + HTTP /export/qr)", () => {
   it("HTTP /export/qr returns 503 without env keys and rejects body keys", async () => {
     const service = await Effect.runPromise(
       createWORMAuditTrailEffect({
-      writeDialectFixedOnBoot: false,
+        writeDialectFixedOnBoot: false,
         local: new MemoryBackend(),
         remote: new MemoryBackend(),
         ...trailDefaults,
