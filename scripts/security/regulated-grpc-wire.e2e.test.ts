@@ -294,7 +294,14 @@ describe("regulated gRPC wire (D6a G0–G5)", () => {
       const expired = await oidc.mint({ scope: ["execute"], exp: "0s" });
       await new Promise((r) => setTimeout(r, 1100));
 
-      const badKey = await mintOidcMaterial(home, { forceGenerateKey: true });
+      // Mint into a separate dir — forceGenerateKey writes oidc-public.pem; using
+      // the server home would overwrite the verify key (HTTP D1 already avoids this).
+      const badKey = await mintOidcMaterial(await makeWorkDir("clawql-grpc-badkey-"), {
+        forceGenerateKey: true,
+        alg: oidc.alg,
+        issuer: oidc.issuer,
+        audience: oidc.audience,
+      });
       const badSig = await badKey.mint({ scope: ["execute"] });
 
       for (const token of [wrongAud, expired, badSig]) {

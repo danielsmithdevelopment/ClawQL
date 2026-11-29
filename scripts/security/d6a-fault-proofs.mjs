@@ -402,10 +402,11 @@ async function main() {
     "",
     "| Proof | Result | Detail |",
     "| --- | --- | --- |",
-    ...results.map(
-      (r) =>
-        `| ${r.proof} | ${r.ok ? "row goes red / fault admits" : "FAILED"} | ${r.detail.replace(/\|/g, "\\|")} |`
-    ),
+    ...results.map((r) => {
+      const cell = (s) =>
+        String(s).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
+      return `| ${cell(r.proof)} | ${r.ok ? "row goes red / fault admits" : "FAILED"} | ${cell(r.detail)} |`;
+    }),
     "",
     "## Rows that go red",
     "",
