@@ -12,10 +12,8 @@ import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
 import { managedOrgId } from "@/lib/managed/data-source";
-import {
-  type ManagedSession,
-  resolveManagedSessionEffect,
-} from "@/lib/managed/session";
+import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
+import { type ManagedSession, resolveManagedSessionEffect } from "@/lib/managed/session";
 
 /** Prefer Response over NextResponse so unit tests do not need the Next package. */
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
@@ -78,7 +76,7 @@ export function assertApiHostAllowed(req: Request): Response | null {
     (process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS ?? "127.0.0.1,localhost")
       .split(",")
       .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
+      .filter(Boolean)
   );
   const extra = process.env.CLAWQL_DASHBOARD_PUBLIC_HOST?.trim().toLowerCase();
   if (extra) allowed.add(extra.replace(/:\d+$/, ""));
@@ -95,7 +93,7 @@ export function assertDesktopApiToken(req: Request): Response | null {
   if (!expected) {
     return jsonResponse(
       { error: "Desktop API token is not configured (CLAWQL_DESKTOP_API_TOKEN)" },
-      { status: 503 },
+      { status: 503 }
     );
   }
   const got = extractDesktopToken(req) ?? "";
@@ -112,8 +110,7 @@ export function mintDesktopApiToken(): string {
 }
 
 export type ApiSessionResult =
-  | { ok: true; session: ManagedSession }
-  | { ok: false; response: Response };
+  { ok: true; session: ManagedSession } | { ok: false; response: Response };
 
 const DESKTOP_LOCAL_SESSION: ManagedSession = {
   mode: "mock",
@@ -144,9 +141,11 @@ export async function requireManagedApiSession(req: Request): Promise<ApiSession
   const accessToken = extractAccessToken(req);
   const env = process.env;
   const isProd = env.NODE_ENV === "production";
-  const e2e = env.CLAWQL_E2E_HARNESS === "1";
+  // V1: production managed never enables mock / e2e-passkey, even if harness flags are set.
+  const prodManaged = isProdManagedConsole(env);
+  const e2e = !prodManaged && env.CLAWQL_E2E_HARNESS === "1";
   const desktopFixture =
-    isDesktopMode() && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
+    !prodManaged && isDesktopMode() && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
 
   const exit = await Effect.runPromiseExit(
     resolveManagedSessionEffect({
@@ -155,7 +154,7 @@ export async function requireManagedApiSession(req: Request): Promise<ApiSession
         ...env,
         ...(isProd && !e2e && !desktopFixture ? { CLAWQL_MANAGED_AUTH_MOCK: "0" } : {}),
       },
-    }),
+    })
   );
 
   if (exit._tag === "Failure") {
@@ -195,7 +194,7 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
           error:
             "Organization membership required — ask an admin to set app_metadata.org_id (public sign-up alone is not enough)",
         },
-        { status: 403 },
+        { status: 403 }
       ),
     };
   }
@@ -207,7 +206,7 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
           error:
             "Organization mismatch — this deployment is bound to a different org (set app_metadata.org_id to match CLAWQL_MANAGED_ORG_ID)",
         },
-        { status: 403 },
+        { status: 403 }
       ),
     };
   }
@@ -249,15 +248,16 @@ export type ApprovalProofInput =
  * `verifyApproveAssertionEffect`. Arbitrary attestation / signature strings are rejected (AA2).
  */
 export function isWebAuthnApprovalProof(
-  proof: ApprovalProofInput,
+  proof: ApprovalProofInput
 ): proof is { readonly method: "webauthn"; readonly response: unknown } {
   if (proof == null || typeof proof !== "object") return false;
   if (proof.method !== "webauthn") return false;
   return proof.response != null && typeof proof.response === "object";
 }
 
-/** E2E harness only — never accepted in production builds. */
+/** E2E harness only — never accepted in production builds (V1 / audit 8.01). */
 export function isE2eApprovalProof(proof: ApprovalProofInput): boolean {
+  if (process.env.NODE_ENV === "production") return false;
   if (process.env.CLAWQL_E2E_HARNESS !== "1") return false;
   if (typeof proof === "string") return proof.trim() === "e2e-passkey";
   if (proof && typeof proof === "object" && proof.method === "e2e_passkey") return true;
@@ -271,7 +271,7 @@ export function sessionHasOrg(session: ManagedSession): boolean {
 /** CC1: when the deploy binds CLAWQL_MANAGED_ORG_ID, session org must match. */
 export function sessionMatchesDeployOrg(
   session: ManagedSession,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): boolean {
   const deployOrg = managedOrgId(env);
   if (!deployOrg) return true;

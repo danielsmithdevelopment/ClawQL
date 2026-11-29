@@ -1,4 +1,14 @@
 {{- if .Values.dashboard.enabled -}}
+{{- /* V1 / audit 8.01 — cluster dashboard must never ship harness / mock flags. */ -}}
+{{- $v1Forbidden := list "CLAWQL_E2E_HARNESS" "CLAWQL_MANAGED_AUTH_MOCK" "CLAWQL_DESKTOP_MANAGED_FIXTURE" -}}
+{{- range (.Values.dashboard.extraEnv | default list) -}}
+{{- if has .name $v1Forbidden -}}
+{{- $v := .value | default "" | toString | trim | lower -}}
+{{- if or (eq $v "1") (eq $v "true") (eq $v "yes") (eq $v "on") -}}
+{{- fail (printf "dashboard refuses truthy %s=%q (V1 / audit 8.01 — harness and mock auth are non-production only)" .name .value) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +17,7 @@ metadata:
     {{- include "clawql-mcp.labels" . | nindent 4 }}
     app: {{ include "clawql-mcp.dashboardName" . }}
     app.kubernetes.io/component: dashboard
-spec:
+  spec:
   replicas: {{ .Values.dashboard.replicaCount }}
   selector:
     matchLabels:
@@ -77,6 +87,9 @@ spec:
               value: {{ .Values.dashboard.vault.mount | quote }}
             - name: CLAWQL_DASHBOARD_VAULT_PATH
               value: {{ .Values.dashboard.vault.path | quote }}
+            {{- with .Values.dashboard.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.dashboard.service.targetPort | int }}

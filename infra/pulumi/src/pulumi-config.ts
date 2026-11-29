@@ -9,6 +9,10 @@ import {
 } from "./types.js";
 import { defaultProfileForCloud, parseProvisionProfile } from "./profiles.js";
 import { syncPrefixForTier, ssmParameterPrefixForTenant } from "./tiers.js";
+import {
+  assertNoDashboardHarnessFlags,
+  DASHBOARD_HARNESS_FORBIDDEN_FLAGS,
+} from "./dashboard-harness.js";
 
 function parseCsv(raw: string | undefined): string[] | undefined {
   if (!raw?.trim()) return undefined;
@@ -21,6 +25,29 @@ function parseCsv(raw: string | undefined): string[] | undefined {
 /** Load stack config from Pulumi config namespace `clawql`. */
 export function loadProvisionInputs(): ProvisionInputs {
   const cfg = new pulumi.Config("clawql");
+  // V1 / audit 8.01 — refuse dashboard harness / mock flags at provision time.
+  const harnessEnv: Record<string, string | undefined> = {};
+  for (const flag of DASHBOARD_HARNESS_FORBIDDEN_FLAGS) {
+    harnessEnv[flag] = cfg.get(flag) ?? undefined;
+  }
+  // Also accept a nested map clawql:dashboardExtraEnv (JSON object of name→value).
+  const extraRaw = cfg.get("dashboardExtraEnv");
+  if (extraRaw?.trim()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(extraRaw);
+    } catch {
+      throw new Error("clawql:dashboardExtraEnv must be a JSON object of env name→value");
+    }
+    if (parsed == null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("clawql:dashboardExtraEnv must be a JSON object of env name→value");
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      harnessEnv[k] = v == null ? undefined : String(v);
+    }
+  }
+  assertNoDashboardHarnessFlags(harnessEnv, "pulumi clawql config");
+
   const tier = parseManagedTier(cfg.get("tier"));
   const tenantId = cfg.get("tenantId") ?? undefined;
   const cloud = parseCloudTarget(cfg.require("cloud"));

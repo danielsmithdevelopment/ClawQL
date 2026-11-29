@@ -50,29 +50,45 @@ describe("api-auth", () => {
       isWebAuthnApprovalProof({
         method: "webauthn",
         response: { id: "cred", response: {} },
-      }),
+      })
     ).toBe(true);
     expect(
       isWebAuthnApprovalProof({
         method: "nfc_security_key",
         attestation: "fixture-nfc:deadbeef",
-      }),
+      })
     ).toBe(false);
     expect(
       isWebAuthnApprovalProof({
         method: "webauthn",
         signature: "deadbeef",
         credentialId: "cred",
-      }),
+      })
     ).toBe(false);
     expect(isWebAuthnApprovalProof("session_hmac_blob")).toBe(false);
   });
 
   it("rejects e2e proofs outside the harness", () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "development";
     delete process.env.CLAWQL_E2E_HARNESS;
     expect(isE2eApprovalProof("e2e-passkey")).toBe(false);
     process.env.CLAWQL_E2E_HARNESS = "1";
     expect(isE2eApprovalProof("e2e-passkey")).toBe(true);
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  });
+
+  it("rejects e2e-passkey in production even with CLAWQL_E2E_HARNESS=1 (V1)", () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevE2e = process.env.CLAWQL_E2E_HARNESS;
+    process.env.NODE_ENV = "production";
+    process.env.CLAWQL_E2E_HARNESS = "1";
+    expect(isE2eApprovalProof("e2e-passkey")).toBe(false);
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevE2e === undefined) delete process.env.CLAWQL_E2E_HARNESS;
+    else process.env.CLAWQL_E2E_HARNESS = prevE2e;
   });
 
   it("recognizes approver roles", () => {
@@ -89,18 +105,16 @@ describe("api-auth", () => {
   });
 
   it("requires session org to match CLAWQL_MANAGED_ORG_ID when set (CC1)", () => {
-    expect(
-      sessionMatchesDeployOrg(MOCK_MANAGED_SESSION, { CLAWQL_MANAGED_ORG_ID: "" }),
-    ).toBe(true);
+    expect(sessionMatchesDeployOrg(MOCK_MANAGED_SESSION, { CLAWQL_MANAGED_ORG_ID: "" })).toBe(true);
     expect(
       sessionMatchesDeployOrg(MOCK_MANAGED_SESSION, {
         CLAWQL_MANAGED_ORG_ID: MOCK_MANAGED_SESSION.orgId,
-      }),
+      })
     ).toBe(true);
     expect(
       sessionMatchesDeployOrg(MOCK_MANAGED_SESSION, {
         CLAWQL_MANAGED_ORG_ID: "org_other",
-      }),
+      })
     ).toBe(false);
   });
 });
@@ -119,8 +133,8 @@ describe("accessTokenAuthTimeSec (CC2)", () => {
             { method: "password", timestamp: 200 },
             { method: "otp", timestamp: 250 },
           ],
-        }),
-      ),
+        })
+      )
     ).toBe(250);
     expect(accessTokenAuthTimeSec(enc({ iat: 999 }))).toBeUndefined();
   });

@@ -39,33 +39,60 @@ describe("managed session", () => {
 
   it("fails closed in production when Supabase is not configured and mock is off", () => {
     const cfg = Effect.runSync(
-      loadManagedAuthConfigEffect({ NODE_ENV: "production", CLAWQL_MANAGED_AUTH_MOCK: "0" }),
+      loadManagedAuthConfigEffect({ NODE_ENV: "production", CLAWQL_MANAGED_AUTH_MOCK: "0" })
     );
     expect(cfg.allowMock).toBe(false);
   });
 
   it("refuses CLAWQL_MANAGED_AUTH_MOCK in cloud production (audit 8.01)", () => {
     const cfg = Effect.runSync(
-      loadManagedAuthConfigEffect({ NODE_ENV: "production", CLAWQL_MANAGED_AUTH_MOCK: "1" }),
+      loadManagedAuthConfigEffect({
+        NODE_ENV: "production",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+        CLAWQL_MANAGED_AUTH_MOCK: "1",
+      })
     );
     expect(cfg.allowMock).toBe(false);
   });
 
-  it("allows desktop managed fixture mock even when NODE_ENV=production", () => {
-    const cfg = Effect.runSync(
+  it("refuses E2E harness and desktop fixture mock in production managed (V1)", () => {
+    const e2e = Effect.runSync(
       loadManagedAuthConfigEffect({
         NODE_ENV: "production",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+        CLAWQL_E2E_HARNESS: "1",
+      })
+    );
+    expect(e2e.allowMock).toBe(false);
+
+    const desk = Effect.runSync(
+      loadManagedAuthConfigEffect({
+        NODE_ENV: "production",
+        CLAWQL_CONSOLE_SURFACE: "managed",
         CLAWQL_DESKTOP_MODE: "1",
         CLAWQL_DESKTOP_MANAGED_FIXTURE: "1",
         CLAWQL_MANAGED_AUTH_MOCK: "1",
-      }),
+      })
+    );
+    expect(desk.allowMock).toBe(false);
+  });
+
+  it("allows desktop managed fixture mock outside production managed", () => {
+    const cfg = Effect.runSync(
+      loadManagedAuthConfigEffect({
+        NODE_ENV: "development",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+        CLAWQL_DESKTOP_MODE: "1",
+        CLAWQL_DESKTOP_MANAGED_FIXTURE: "1",
+        CLAWQL_MANAGED_AUTH_MOCK: "1",
+      })
     );
     expect(cfg.allowMock).toBe(true);
   });
 
   it("resolves Acme fixture session in mock mode", async () => {
     const session = await Effect.runPromise(
-      resolveManagedSessionEffect({ env: { CLAWQL_MANAGED_AUTH_MOCK: "1" } }),
+      resolveManagedSessionEffect({ env: { CLAWQL_MANAGED_AUTH_MOCK: "1" } })
     );
     expect(session).toEqual(MOCK_MANAGED_SESSION);
     expect(session.displayName).toBe("Dana Reyes");
@@ -79,7 +106,7 @@ describe("managed session", () => {
           NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
           CLAWQL_MANAGED_AUTH_MOCK: "0",
         },
-      }),
+      })
     );
     expect(exit._tag).toBe("Failure");
   });
@@ -104,7 +131,7 @@ describe("managed session", () => {
             full_name: "Ada Lovelace",
           },
         }),
-        { status: 200 },
+        { status: 200 }
       )) as typeof fetch;
 
     try {
@@ -116,7 +143,7 @@ describe("managed session", () => {
             NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
             CLAWQL_MANAGED_AUTH_MOCK: "0",
           },
-        }),
+        })
       );
       expect(session.role).toBe("Member");
       expect(session.orgId).toBe("org_real");
@@ -137,7 +164,7 @@ describe("managed session", () => {
           app_metadata: {},
           user_metadata: { full_name: "Stranger" },
         }),
-        { status: 200 },
+        { status: 200 }
       )) as typeof fetch;
 
     try {
@@ -150,7 +177,7 @@ describe("managed session", () => {
             CLAWQL_MANAGED_AUTH_MOCK: "0",
             CLAWQL_MANAGED_ORG_ID: "org_deploy",
           },
-        }),
+        })
       );
       expect(session.orgId).toBe("");
       expect(session.role).toBe("Member");

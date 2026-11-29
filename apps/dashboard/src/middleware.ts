@@ -18,7 +18,7 @@ function apiHostAllowed(request: NextRequest): boolean {
     (process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS ?? "127.0.0.1,localhost")
       .split(",")
       .map((s) => s.trim().toLowerCase())
-      .filter(Boolean),
+      .filter(Boolean)
   );
   const extra = process.env.CLAWQL_DASHBOARD_PUBLIC_HOST?.trim().toLowerCase();
   if (extra) allowed.add(extra.replace(/:\d+$/, ""));
@@ -30,10 +30,8 @@ function hasApiCredential(request: NextRequest): boolean {
   if (auth.toLowerCase().startsWith("bearer ") && auth.length > 8) return true;
   if (request.headers.get("x-clawql-desktop-token")?.trim()) return true;
   const cookie = request.headers.get("cookie") ?? "";
-  return (
-    /(?:^|;\s*)(?:sb-access-token|clawql-supabase-access-token|clawql-desktop-api-token)=/.test(
-      cookie,
-    )
+  return /(?:^|;\s*)(?:sb-access-token|clawql-supabase-access-token|clawql-desktop-api-token)=/.test(
+    cookie
   );
 }
 
@@ -51,10 +49,7 @@ export function middleware(request: NextRequest) {
     }
 
     if (!apiHostAllowed(request)) {
-      return NextResponse.json(
-        { error: "Forbidden host" },
-        { status: 403 },
-      );
+      return NextResponse.json({ error: "Forbidden host" }, { status: 403 });
     }
 
     const needsCred =
@@ -68,7 +63,8 @@ export function middleware(request: NextRequest) {
       // Outside production, managed mock may still run — handlers decide.
       const isProd = process.env.NODE_ENV === "production";
       const desktop = process.env.CLAWQL_DESKTOP_MODE === "1";
-      const e2e = process.env.CLAWQL_E2E_HARNESS === "1";
+      // V1: CLAWQL_E2E_HARNESS must not skip auth in production (managed or otherwise).
+      const e2e = !isProd && process.env.CLAWQL_E2E_HARNESS === "1";
       if (desktop || (isProd && !e2e) || pathname.startsWith("/api/local/")) {
         return NextResponse.json({ error: "Authentication required" }, { status: 401 });
       }
