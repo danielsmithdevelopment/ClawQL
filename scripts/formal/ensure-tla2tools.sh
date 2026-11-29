@@ -5,8 +5,9 @@ set -euo pipefail
 
 TLA2TOOLS_URL="${TLA2TOOLS_URL:-https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar}"
 # sha256 of https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-# (re-verified 2026-11-26; GitHub release asset digest)
-TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928}"
+# GitHub re-uploaded the v1.8.0 asset on 2026-11-28 (digest changed from 67f9575c…);
+# pin matches the release API `assets[].digest` and a fresh curl (2026-11-29).
+TLA2TOOLS_SHA256="${TLA2TOOLS_SHA256:-df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469}"
 
 download_jar() {
   local dest="$1"

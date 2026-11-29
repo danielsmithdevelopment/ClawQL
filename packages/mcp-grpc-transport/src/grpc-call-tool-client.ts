@@ -34,6 +34,13 @@ export type CallToolGrpcClientOptions = {
   readyDeadlineMs?: number;
   /** Max send/receive message length for this client channel (bytes). */
   maxMessageLength?: number;
+  /**
+   * Optional Bearer token (without the `Bearer ` prefix, or with it).
+   * Set as gRPC metadata `authorization` for host OIDC / ATR (D6 G1–G3).
+   */
+  authorization?: string;
+  /** Extra metadata keys (merged after protocol version / authorization). */
+  metadata?: Record<string, string>;
 };
 
 /** Resolve default max message size (bytes) for gRPC client channels. */
@@ -118,6 +125,15 @@ async function callToolServerStreamingGrpcImpl(
 
   const md = new grpc.Metadata();
   md.set("mcp-protocol-version", options.protocolVersion?.trim() || LATEST_PROTOCOL_VERSION);
+  const auth = options.authorization?.trim();
+  if (auth) {
+    md.set("authorization", /^bearer\s+/i.test(auth) ? auth : `Bearer ${auth}`);
+  }
+  if (options.metadata) {
+    for (const [k, v] of Object.entries(options.metadata)) {
+      if (v != null && String(v).length > 0) md.set(k, String(v));
+    }
+  }
 
   const serialize = () => encodedRequest;
   const deserialize = (buf: Buffer) => CallToolResponse.decode(buf);

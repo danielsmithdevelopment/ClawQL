@@ -141,6 +141,9 @@ export type GrpcAuthContext = {
   readonly sessionId?: string;
   readonly atrScopeTokens?: readonly string[];
   readonly tenantId?: string;
+  /** Verified subject from claims (`sub`) — required for gRPC-T1 / D6 G4. */
+  readonly sub?: string;
+  readonly agentId?: string;
 };
 
 /**
@@ -160,10 +163,13 @@ export function grpcAuthContextFromAuthorizeResult(result: GrpcAuthorizeResult):
   } else {
     atrScopeTokens = undefined;
   }
+  const sub = result.sub?.trim() || undefined;
   return {
-    sessionId: result.sub ? `grpc:${result.sub}` : "grpc",
+    sessionId: sub ? `grpc:${sub}` : "grpc",
     atrScopeTokens,
     tenantId: result.tenantId,
+    sub,
+    agentId: sub,
   };
 }
 
