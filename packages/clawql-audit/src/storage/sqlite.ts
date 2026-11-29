@@ -46,6 +46,28 @@ function auditSqliteError(op: string, cause: unknown): AuditError {
   });
 }
 
+/** node:sqlite: SQLITE_CONSTRAINT=19; extended UNIQUE=2067, PRIMARYKEY=1555. */
+function isSqliteConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { errcode?: unknown }).errcode;
+  if (typeof code === "number" && (code & 0xff) === 19) return true;
+  return false;
+}
+
+function entryJsonMatches(storedJson: string, entry: WORMEntry): boolean {
+  try {
+    const stored = JSON.parse(storedJson) as WORMEntry;
+    return (
+      stored.id === entry.id &&
+      stored.hash === entry.hash &&
+      stored.chainIndex === entry.chainIndex &&
+      storedJson === JSON.stringify(entry)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type SQLiteBackendOptions = {
   path: string;
 };
@@ -120,33 +142,66 @@ export class SQLiteBackend implements LocalStorageBackend {
         );
     });
 
-  writeWithOutbox = (entry: WORMEntry): Effect.Effect<void, AuditError> =>
-    this.withGate("writeWithOutbox", () => {
-      // Clear a stuck txn (e.g. prior fiber interrupted mid-BEGIN) before starting.
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        /* no open transaction */
-      }
-      this.db.exec("BEGIN");
-      try {
-        this.db
-          .prepare(
-            `INSERT INTO worm_entries
-                (id, chain_index, hash, prev_hash, written_at, entry_json)
-               VALUES (?, ?, ?, ?, ?, ?)`
-          )
-          .run(
-            entry.id,
-            entry.chainIndex,
-            entry.hash,
-            entry.prevHash,
-            entry.writtenAt,
-            JSON.stringify(entry)
-          );
+  private clearStuckTxn(): void {
+    try {
+      this.db.exec("ROLLBACK");
+    } catch {
+      /* no open transaction */
+    }
+  }
+
+  private insertEntryAndOutbox(entry: WORMEntry): void {
+    const json = JSON.stringify(entry);
+    this.db
+      .prepare(
+        `INSERT INTO worm_entries
+            (id, chain_index, hash, prev_hash, written_at, entry_json)
+           VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(entry.id, entry.chainIndex, entry.hash, entry.prevHash, entry.writtenAt, json);
+    this.db
+      .prepare(`INSERT INTO worm_outbox (id, entry_json, enqueued_at) VALUES (?, ?, ?)`)
+      .run(entry.id, json, new Date().toISOString());
+  }
+
+  private resolveConstraintAsIdempotent(entry: WORMEntry, err: unknown): void {
+    const existing = this.db
+      .prepare(`SELECT id, hash, entry_json FROM worm_entries WHERE hash = ? OR id = ?`)
+      .get(entry.hash, entry.id) as { id?: string; hash?: string; entry_json?: string } | undefined;
+    if (
+      existing?.hash === entry.hash &&
+      existing?.id === entry.id &&
+      typeof existing.entry_json === "string" &&
+      entryJsonMatches(existing.entry_json, entry)
+    ) {
+      const inOutbox = this.db
+        .prepare(`SELECT 1 AS ok FROM worm_outbox WHERE id = ?`)
+        .get(entry.id) as { ok?: number } | undefined;
+      if (!inOutbox) {
         this.db
           .prepare(`INSERT INTO worm_outbox (id, entry_json, enqueued_at) VALUES (?, ?, ?)`)
           .run(entry.id, JSON.stringify(entry), new Date().toISOString());
+      }
+      return;
+    }
+    if (existing?.hash === entry.hash && existing.id && existing.id !== entry.id) {
+      throw new Error(
+        `UNIQUE constraint failed: worm_entries.hash ` +
+          `(existing id=${existing.id} vs new id=${entry.id} — seal payload likely missing id)`,
+        { cause: err }
+      );
+    }
+    throw err;
+  }
+
+  writeWithOutbox = (entry: WORMEntry): Effect.Effect<void, AuditError> =>
+    this.withGate("writeWithOutbox", () => {
+      // Clear a stuck txn (e.g. prior fiber interrupted mid-BEGIN) before starting.
+      this.clearStuckTxn();
+      // IMMEDIATE acquires the write lock up front (cross-process safe with WAL).
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        this.insertEntryAndOutbox(entry);
         this.db.exec("COMMIT");
       } catch (err) {
         try {
@@ -154,32 +209,37 @@ export class SQLiteBackend implements LocalStorageBackend {
         } catch {
           /* ignore */
         }
-        // Idempotent: a prior attempt may have committed the sealed row then failed
-        // the Effect (e.g. outboxDelete). Same id+hash → treat as success and ensure
-        // outbox has a row for remote drain.
-        const msg = err instanceof Error ? err.message : String(err);
-        if (/UNIQUE constraint failed:\s*worm_entries\.(hash|id)/i.test(msg)) {
-          const existing = this.db
-            .prepare(`SELECT hash, id FROM worm_entries WHERE hash = ? OR id = ?`)
-            .get(entry.hash, entry.id) as { hash?: string; id?: string } | undefined;
-          if (existing?.hash === entry.hash && existing?.id === entry.id) {
-            const inOutbox = this.db
-              .prepare(`SELECT 1 AS ok FROM worm_outbox WHERE id = ?`)
-              .get(entry.id) as { ok?: number } | undefined;
-            if (!inOutbox) {
-              this.db
-                .prepare(`INSERT INTO worm_outbox (id, entry_json, enqueued_at) VALUES (?, ?, ?)`)
-                .run(entry.id, JSON.stringify(entry), new Date().toISOString());
-            }
-            return;
-          }
-          if (existing?.hash === entry.hash && existing.id && existing.id !== entry.id) {
-            throw new Error(
-              `UNIQUE constraint failed: worm_entries.hash ` +
-                `(existing id=${existing.id} vs new id=${entry.id} — seal payload likely missing id)`,
-              { cause: err }
-            );
-          }
+        // Idempotent: prior attempt committed then failed the Effect (e.g. outboxDelete).
+        // Use errcode (not message regex) and require matching entry_json.
+        if (isSqliteConstraintError(err)) {
+          this.resolveConstraintAsIdempotent(entry, err);
+          return;
+        }
+        throw err;
+      }
+    });
+
+  appendSealedFromTip = (
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
+  ): Effect.Effect<WORMEntry, AuditError> =>
+    this.withGate("appendSealedFromTip", () => {
+      this.clearStuckTxn();
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const tipRow = this.db
+          .prepare(`SELECT entry_json FROM worm_entries ORDER BY chain_index DESC LIMIT 1`)
+          .get() as { entry_json: string } | undefined;
+        const tip = tipRow ? (JSON.parse(tipRow.entry_json) as WORMEntry) : null;
+        const sealed = seal(tip);
+        const entry: WORMEntry = { ...sealed, backendAcks: [] };
+        this.insertEntryAndOutbox(entry);
+        this.db.exec("COMMIT");
+        return entry;
+      } catch (err) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch {
+          /* ignore */
         }
         throw err;
       }

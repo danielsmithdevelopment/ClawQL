@@ -14,9 +14,20 @@ export type StorageBackend = {
 /**
  * Local backend: authoritative reads + outbox for dual-ack replication.
  * `writeWithOutbox` must be atomic (same SQLite/Postgres transaction when applicable).
+ *
+ * `appendSealedFromTip` reads the tip and inserts under one write lock so
+ * cross-process appenders (MCP + CLI + inference on one SQLite file) cannot
+ * mint the same `chain_index`. SQLite uses `BEGIN IMMEDIATE`.
  */
 export type LocalStorageBackend = StorageBackend & {
   readonly writeWithOutbox: (entry: WORMEntry) => Effect.Effect<void, AuditError>;
+  /**
+   * Seal against the durable tip and write entry+outbox atomically.
+   * `seal` must be synchronous (no await) — called while the write lock is held.
+   */
+  readonly appendSealedFromTip: (
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
+  ) => Effect.Effect<WORMEntry, AuditError>;
   readonly outboxList: () => Effect.Effect<WORMEntry[], AuditError>;
   readonly outboxDelete: (id: string) => Effect.Effect<void, AuditError>;
   readonly storeMerkleRoot: (root: MerkleRoot) => Effect.Effect<void, AuditError>;

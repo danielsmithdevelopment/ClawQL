@@ -67,6 +67,20 @@ export class MemoryBackend implements LocalStorageBackend {
       this.trim();
     });
 
+  appendSealedFromTip = (
+    seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">
+  ): Effect.Effect<WORMEntry, never> =>
+    Effect.sync(() => {
+      const tip = this.entries.length ? this.entries[this.entries.length - 1]! : null;
+      const sealed = seal(tip);
+      const entry: WORMEntry = { ...sealed, backendAcks: [] };
+      this.entries.push(entry);
+      this.entries.sort((a, b) => a.chainIndex - b.chainIndex);
+      this.outbox.push(entry);
+      this.trim();
+      return entry;
+    });
+
   outboxList = (): Effect.Effect<WORMEntry[], never> => Effect.sync(() => [...this.outbox]);
 
   outboxDelete = (id: string): Effect.Effect<void, never> =>

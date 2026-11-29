@@ -34,6 +34,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 ### Security
 
 - **Bun CBOR WORM hash collapse (critical).** On the Bun production image, `cbor.encodeCanonical` emitted only the CBOR map header, so default CBOR seal hashes covered almost none of an entry’s content (window: at least 2026-11-24 / #1508 through fix `9c7988c0f` on 2026-11-28). Effect: content tampering could go undetected; appends could fail with `UNIQUE worm_entries.hash` when field counts matched. Fix: hand-written `encodeCanonicalCbor` (Node-byte-compatible). Assess existing chains with `GET /chain/verify?mode=assess-broken-era`, then append a `WORM_HASH_DIALECT_REPAIRED` marker so earlier entries are never shown as verified. Advisory: [`docs/security/advisories/2026-11-28-bun-cbor-worm-hash-collapse.md`](docs/security/advisories/2026-11-28-bun-cbor-worm-hash-collapse.md).
+- **SQLite WORM append lock (Q2/Q3).** Tip read + seal + insert now share one `BEGIN IMMEDIATE` transaction (`appendSealedFromTip`), so MCP / CLI / inference processes sharing one SQLite file cannot mint the same `chain_index`. Idempotent retry uses SQLite `errcode` (constraint) and requires matching `entry_json`, not a message regex.
 
 ### Changed (folded from former Unreleased)
 
