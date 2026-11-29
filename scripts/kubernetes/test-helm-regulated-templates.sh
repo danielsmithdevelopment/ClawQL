@@ -95,6 +95,12 @@ echo "==> H5/L1: regulated without envFromSecret must fail on requireVaultBacked
 must_fail "missing envFromSecret" "requireVaultBackedSecrets|envFromSecret or envFromSecrets" \
   -f "${REG}" --set envFromSecret=
 
+echo "==> P1: empty publicEgressCidrs must fail render under regulated"
+must_fail "empty publicEgressCidrs" "publicEgressCidrs" \
+  -f "${REG}" \
+  --set "networkPolicy.defaultDeny.publicEgressCidrs=null" \
+  --set-string "envFromSecret=clawql-provider-env"
+
 echo "==> regulated + kind overlay must render (L4: assert values)"
 helm template reg-ok "${CHART}" \
   -f "${REG}" \
@@ -134,7 +140,22 @@ if re.search(r"name: CLAWQL_TIER\n\s+value: \"regulated\"", text) is None:
     print("ERROR: CLAWQL_TIER=regulated missing")
     sys.exit(1)
 
-print("OK: regulated + kind overlay rendered with expected env values")
+# P1: publicEgressCidrs rendered; no open 0.0.0.0/0 public rule.
+if "203.0.113.10/32" not in text:
+    print("ERROR: expected publicEgressCidrs entry 203.0.113.10/32 in NetworkPolicy")
+    sys.exit(1)
+if re.search(r"cidr:\s*[\"']?0\.0\.0\.0/0", text):
+    print("ERROR: NetworkPolicy still contains cidr 0.0.0.0/0")
+    sys.exit(1)
+# Public allowlist is TCP 443 only — port 80 may appear only under extraEgress
+# (in-cluster JWKS). Ensure the open-internet pair (0.0.0.0/0 + port 80) is gone.
+np = text[text.find("kind: NetworkPolicy") :]
+np = np.split("---", 1)[0]
+if "0.0.0.0/0" in np:
+    print("ERROR: NetworkPolicy cidr 0.0.0.0/0 still present")
+    sys.exit(1)
+
+print("OK: regulated + kind overlay rendered with expected env values + P1 CIDRs")
 PY
 
 echo "==> regulated + signed kind overlay must render"

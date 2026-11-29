@@ -8,6 +8,8 @@
 # - Local image repo/tag
 # - Host values: OIDC, LocalStack Object Lock S3, secret refs, CLAWQL_HOME
 # - NetworkPolicy extraEgress for in-cluster JWKS + LocalStack (private IPs)
+# - publicEgressCidrs inherited from values-regulated.yaml (TEST-NET placeholders;
+#   kind traffic stays in-cluster via extraEgress — K4 asserts 1.1.1.1:443 blocked)
 # - gRPC on with a self-signed TLS Secret created by the kind driver
 #
 # IMPORTANT: Helm replaces lists rather than merging them. Do NOT set
@@ -38,7 +40,7 @@ grpcTls:
   existingSecret: clawql-grpc-tls
 
 # Allow MCP pods to reach in-cluster JWKS (80), LocalStack S3 (4566), wire sink (8080).
-# Base default-deny only permits HTTP(S) to non-RFC1918 destinations.
+# Public HTTPS is only the regulated publicEgressCidrs list (TCP 443) — not 0.0.0.0/0.
 networkPolicy:
   defaultDeny:
     extraEgress:

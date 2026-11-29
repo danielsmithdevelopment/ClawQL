@@ -24,6 +24,14 @@ gatewayAuth:
 networkPolicy:
   defaultDeny:
     enabled: true
+    # REPLACE with your IdP / Object Lock S3 / OTLP CIDRs (TCP 443 only).
+    # Documentation TEST-NET-3 placeholders — not reachable; operators must
+    # substitute real peer CIDRs. Hostnames need Cilium/Calico FQDN policy or
+    # an egress proxy (NetworkPolicy cannot match FQDNs).
+    publicEgressCidrs:
+      - 203.0.113.10/32
+      - 203.0.113.20/32
+      - 203.0.113.30/32
 
 # Runtime + compliance flags (Pass 6 / Pass 7).
 # CLAWQL_TIER comes from pluginTiers.tier in the Deployment template — do not

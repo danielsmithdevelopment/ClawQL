@@ -72,6 +72,10 @@
 {{- if not (and .Values.networkPolicy .Values.networkPolicy.defaultDeny .Values.networkPolicy.defaultDeny.enabled) }}
 {{- fail "pluginTiers.tier=regulated requires networkPolicy.defaultDeny.enabled=true (audit 7.04)" }}
 {{- end }}
+{{- $pubCidrs := .Values.networkPolicy.defaultDeny.publicEgressCidrs | default list }}
+{{- if eq (len $pubCidrs) 0 }}
+{{- fail "pluginTiers.tier=regulated requires networkPolicy.defaultDeny.publicEgressCidrs (non-empty IdP/S3/OTLP CIDR list; P1 — no open 0.0.0.0/0 HTTPS)" }}
+{{- end }}
 {{- /* H3 — refuse overlays that weaken regulated flags via extraEnvAppend. */ -}}
 {{- $mustOne := list
   "CLAWQL_WORM_ENABLED"

@@ -90,8 +90,8 @@ Spawn-only rows (1/1b/2/3/4), inference row 10, and x402 row 13 are skipped
 `inference.enabled: false`, so row 10 stays process-level. JWKS is minted
 per run (EC P-256); empty JWKS would make every token a vacuous 401.
 K4 negatives use `kubectl debug` ephemeral curl on the MCP pod (digest-pinned
-`curlimages/curl`). Public `:443` remains allowed by the chart for IdP JWKS;
-the external deny probe uses `1.1.1.1:8443` (non-allowlisted port).
+`curlimages/curl`). Public egress is `networkPolicy.defaultDeny.publicEgressCidrs`
+(TCP 443 only); K4 asserts `1.1.1.1:443` is blocked when that address is not listed.
 
 Kata stays disabled on kind — not runtime-isolation evidence.
 ## Evidence wording

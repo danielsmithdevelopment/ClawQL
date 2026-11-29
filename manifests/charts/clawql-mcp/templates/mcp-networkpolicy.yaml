@@ -1,6 +1,10 @@
 {{- if and .Values.networkPolicy .Values.networkPolicy.defaultDeny .Values.networkPolicy.defaultDeny.enabled }}
-# Audit 7.04 — default-deny for the MCP Deployment; allow DNS + HTTPS egress and
-# same-namespace peer ingress on the MCP HTTP(/gRPC) ports.
+{{- $publicCidrs := .Values.networkPolicy.defaultDeny.publicEgressCidrs | default list }}
+# Audit 7.04 / P1 — default-deny for the MCP Deployment.
+# Egress: DNS + explicit publicEgressCidrs on TCP 443 (no open 0.0.0.0/0, no public :80)
+# + optional extraEgress (in-cluster private peers). Ingress: same-namespace MCP ports.
+# NetworkPolicy is IP-only: IdP/S3/OTLP known only by hostname need an FQDN-aware
+# CNI (Calico/Cilium) NetworkPolicy or an egress proxy — list resolved CIDRs here.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -40,20 +44,14 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    {{- range $publicCidrs }}
     - to:
         - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 169.254.0.0/16
-              - 127.0.0.0/8
+            cidr: {{ . | quote }}
       ports:
         - protocol: TCP
           port: 443
-        - protocol: TCP
-          port: 80
+    {{- end }}
     {{- with .Values.networkPolicy.defaultDeny.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
