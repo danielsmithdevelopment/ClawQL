@@ -55,7 +55,9 @@ export function desktopServiceEnv(home) {
     OPENCLAW_CHAT_BRIDGE_PORT: String(BRIDGE_PORT),
     PORT: String(DASHBOARD_PORT),
     HOSTNAME: '127.0.0.1',
-    NODE_ENV: 'production',
+    // V1: production managed refuses CLAWQL_DESKTOP_MANAGED_FIXTURE / mock.
+    // Local PhoneApprove fixture stays non-production only.
+    NODE_ENV: managedFixture ? 'development' : 'production',
     // Opt-in PhoneApprove / managed Review surface for local desktop (no cloud auth).
     ...(managedFixture
       ? {

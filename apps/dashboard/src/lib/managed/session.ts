@@ -1,8 +1,11 @@
 /**
  * Managed cloud.clawql.com console session.
  * Prefers Supabase Auth; falls back to Acme fixture when mock is allowed.
+ * Production managed never honors harness / mock flags (V1 / audit 8.01).
  */
 import { Context, Data, Effect, Layer } from "effect";
+
+import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 
 export type ManagedAuthMode = "supabase" | "mock";
 
@@ -49,13 +52,11 @@ export type ManagedAuthConfig = {
 
 /** Resolve public Supabase + mock flags for the managed console. */
 export const loadManagedAuthConfigEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<ManagedAuthConfig> =>
   Effect.sync(() => {
     const supabaseUrl =
-      env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
-      env.CLAWQL_SUPABASE_URL?.trim() ||
-      undefined;
+      env.NEXT_PUBLIC_SUPABASE_URL?.trim() || env.CLAWQL_SUPABASE_URL?.trim() || undefined;
     const supabaseAnonKey =
       env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
       env.CLAWQL_SUPABASE_ANON_KEY?.trim() ||
@@ -63,14 +64,16 @@ export const loadManagedAuthConfigEffect = (
     const forceMock = envTruthy(env.CLAWQL_MANAGED_AUTH_MOCK);
     const configured = Boolean(supabaseUrl && supabaseAnonKey);
     const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
+    const prodManaged = isProdManagedConsole(env);
     const e2e = env.CLAWQL_E2E_HARNESS === "1";
     const desktopFixture =
       envTruthy(env.CLAWQL_DESKTOP_MODE) && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
-    // Cloud production never allows mock (audit 8.01). Desktop local fixture and E2E may.
-    const allowMock =
-      e2e ||
-      desktopFixture ||
-      (!isProd && (forceMock || !configured));
+    // Cloud production never allows mock (V1 / audit 8.01). Harness / desktop
+    // fixture stay non-production only — boot also refuses those flags via
+    // instrumentation when the surface is managed.
+    const allowMock = prodManaged
+      ? false
+      : e2e || desktopFixture || (!isProd && (forceMock || !configured));
     return {
       supabaseUrl: supabaseUrl?.replace(/\/$/, ""),
       supabaseAnonKey,
@@ -117,7 +120,7 @@ export const resolveManagedSessionEffect = (input: {
       new ManagedSessionError({
         reason:
           "Supabase Auth is required for the managed console. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, or CLAWQL_MANAGED_AUTH_MOCK=1 for local UI work.",
-      }),
+      })
     );
   });
 
@@ -169,7 +172,10 @@ const fetchSupabaseUserEffect = (input: {
       };
       if (!res.ok) {
         throw new Error(
-          body.error_description || body.msg || body.message || `Supabase user lookup failed (${res.status})`,
+          body.error_description ||
+            body.msg ||
+            body.message ||
+            `Supabase user lookup failed (${res.status})`
         );
       }
       const userId = body.id?.trim();
@@ -187,8 +193,7 @@ const fetchSupabaseUserEffect = (input: {
       const role = app.role?.trim() || "Member";
       const orgId = app.org_id?.trim() || undefined;
       const orgName = app.org_name?.trim() || "Your organization";
-      const planLabel =
-        app.plan_label?.trim() || app.plan?.trim() || "Team plan";
+      const planLabel = app.plan_label?.trim() || app.plan?.trim() || "Team plan";
       return { userId, email, displayName, role, orgId, orgName, planLabel };
     },
     catch: (cause) =>
@@ -220,7 +225,7 @@ export const ManagedSessionServiceLive = Layer.succeed(
   ManagedSessionService.of({
     loadConfig: (env) => loadManagedAuthConfigEffect(env),
     resolve: (input) => resolveManagedSessionEffect(input),
-  }),
+  })
 );
 
 /** Host boundary for Next.js route handlers / server components. */
@@ -232,16 +237,18 @@ export function resolveManagedSessionSync(input: {
     resolveManagedSessionEffect(input).pipe(
       Effect.catchTag("ManagedSessionError", (e) => {
         const env = input.env ?? process.env;
+        const prodManaged = isProdManagedConsole(env);
         const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
         const e2e = env.CLAWQL_E2E_HARNESS === "1";
         const desktopFixture =
           envTruthy(env.CLAWQL_DESKTOP_MODE) && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
-        // Dev / E2E / desktop fixture only — never silently fixture an unauthenticated cloud prod session.
-        if (!isProd || e2e || desktopFixture) {
+        // Never silently fixture an unauthenticated cloud prod session (V1).
+        // Non-production (or non-managed) may still use E2E / desktop fixture.
+        if (!prodManaged && (!isProd || e2e || desktopFixture)) {
           return Effect.succeed(MOCK_MANAGED_SESSION);
         }
         return Effect.die(new Error(e.reason));
-      }),
-    ),
+      })
+    )
   );
 }

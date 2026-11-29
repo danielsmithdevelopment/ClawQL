@@ -69,4 +69,30 @@ if "CLAWQL_DASHBOARD_OPENCLAW_CHAT_URL" in disabled:
     sys.exit(1)
 PY
 
+# V1 / audit 8.01 — dashboard.extraEnv must refuse harness / mock flags.
+must_fail_dashboard_harness() {
+  local flag="$1"
+  local out
+  if out="$(
+    helm template test manifests/charts/clawql-mcp --namespace clawql \
+      "${_LINT_SECRET[@]}" \
+      --set dashboard.enabled=true \
+      --set "dashboard.extraEnv[0].name=${flag}" \
+      --set "dashboard.extraEnv[0].value=1" \
+      2>&1
+  )"; then
+    echo "ERROR: expected helm template to fail for dashboard.extraEnv ${flag}=1"
+    exit 1
+  fi
+  if ! grep -q "${flag}" <<<"${out}"; then
+    echo "ERROR: expected stderr to name ${flag}; got:"
+    echo "${out}"
+    exit 1
+  fi
+}
+
+must_fail_dashboard_harness "CLAWQL_E2E_HARNESS"
+must_fail_dashboard_harness "CLAWQL_MANAGED_AUTH_MOCK"
+must_fail_dashboard_harness "CLAWQL_DESKTOP_MANAGED_FIXTURE"
+
 echo "helm-ui-template-tests OK"

@@ -55,9 +55,25 @@ describe("desktop paths", () => {
       const env = desktopServiceEnv("/tmp/clawql-home-test");
       assert.equal(env.CLAWQL_CONSOLE_SURFACE, "managed");
       assert.equal(env.CLAWQL_DESKTOP_MANAGED_FIXTURE, "1");
+      // V1: fixture must not pair with NODE_ENV=production (boot refuse).
+      assert.equal(env.NODE_ENV, "development");
     } finally {
       if (prev === undefined) delete process.env.CLAWQL_DESKTOP_MANAGED_FIXTURE;
       else process.env.CLAWQL_DESKTOP_MANAGED_FIXTURE = prev;
+    }
+  });
+
+  it("desktopServiceEnv keeps NODE_ENV=production without managed fixture", () => {
+    const prev = process.env.CLAWQL_DESKTOP_MANAGED_FIXTURE;
+    const prevSurface = process.env.CLAWQL_CONSOLE_SURFACE;
+    delete process.env.CLAWQL_DESKTOP_MANAGED_FIXTURE;
+    delete process.env.CLAWQL_CONSOLE_SURFACE;
+    try {
+      const env = desktopServiceEnv("/tmp/clawql-home-test");
+      assert.equal(env.NODE_ENV, "production");
+    } finally {
+      if (prev !== undefined) process.env.CLAWQL_DESKTOP_MANAGED_FIXTURE = prev;
+      if (prevSurface !== undefined) process.env.CLAWQL_CONSOLE_SURFACE = prevSurface;
     }
   });
 

@@ -1432,6 +1432,9 @@ dashboard:
   chatStream: true
   # Extra Hostnames allowed by dashboard API Host checks (ingress hosts are appended automatically).
   allowedHosts: []
+  # Extra env for the dashboard Deployment. V1 / audit 8.01: CLAWQL_E2E_HARNESS,
+  # CLAWQL_MANAGED_AUTH_MOCK, and CLAWQL_DESKTOP_MANAGED_FIXTURE must stay unset / falsy.
+  extraEnv: []
   image:
     repository: ghcr.io/danielsmithdevelopment/clawql-dashboard
     tag: "8.0.0"
