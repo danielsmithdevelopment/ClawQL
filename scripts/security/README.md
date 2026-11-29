@@ -94,6 +94,19 @@ K4 negatives use `kubectl debug` ephemeral curl on the MCP pod (digest-pinned
 (TCP 443 only); K4 asserts `1.1.1.1:443` is blocked when that address is not listed.
 
 Kata stays disabled on kind — not runtime-isolation evidence.
+
+## D6 — surfaces D1 does not touch (spec)
+
+Wire checks for **gRPC** (audit S1/T1), the **dashboard managed approve** route
+(AA1/AA2/BB1/CC2), and **desktop** per-launch cookie + Host allowlist (8.02) are
+specified in
+[`docs/security/dynamic-pass-d6-wire-surfaces.md`](../../docs/security/dynamic-pass-d6-wire-surfaces.md).
+Implementation is a follow-up PR; today those gates have unit coverage only.
+
+**D3 close-out:** three consecutive **scheduled** greens of
+`regulated-kind-signed.yml` (first: run `46165711946` on 2026-11-28). Manual
+dispatch and the fault-removal oracle do not count toward that streak.
+
 ## Evidence wording
 
 These jobs are **test evidence** for the regulated profile, not certification
