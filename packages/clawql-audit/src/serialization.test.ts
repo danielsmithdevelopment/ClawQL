@@ -141,6 +141,7 @@ describe("WormSerialization", () => {
     const remote = new MemoryBackend();
 
     const legacy = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local,
       remote,
       ...trailDefaults,
@@ -159,6 +160,7 @@ describe("WormSerialization", () => {
     await legacy.stop();
 
     const migrated = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local,
       remote,
       ...trailDefaults,

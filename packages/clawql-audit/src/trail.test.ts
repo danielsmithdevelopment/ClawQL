@@ -86,6 +86,7 @@ describe("sealHashChainRecord", () => {
 describe("WORMAuditTrail (memory dual-ack)", () => {
   it("appends, queries, verifies, and builds merkle proofs", async () => {
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local: new MemoryBackend(),
       remote: new MemoryBackend(),
       ...trailDefaults,
@@ -131,6 +132,7 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
     const dir = mkdtempSync(join(tmpdir(), "worm-conc-"));
     try {
       const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
         local: new SQLiteBackend({ path: join(dir, "w.sqlite") }),
         remote: new MemoryBackend(),
         ...trailDefaults,
@@ -169,6 +171,7 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
     };
 
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local,
       remote,
       ...trailDefaults,
@@ -193,6 +196,7 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
 
   it("detects tampering on verify", async () => {
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local: new MemoryBackend(),
       remote: new MemoryBackend(),
       ...trailDefaults,
@@ -221,6 +225,7 @@ describe("SQLiteBackend", () => {
       const local = new SQLiteBackend({ path });
       const remote = new MemoryBackend();
       const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
         local,
         remote,
         ...trailDefaults,
@@ -234,6 +239,7 @@ describe("SQLiteBackend", () => {
 
       const local2 = new SQLiteBackend({ path });
       const worm2 = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
         local: local2,
         remote: new MemoryBackend(),
         ...trailDefaults,

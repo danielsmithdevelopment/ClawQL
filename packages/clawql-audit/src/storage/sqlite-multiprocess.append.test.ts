@@ -58,6 +58,7 @@ describe("SQLite multi-process append (BEGIN IMMEDIATE)", () => {
     const dir = mkdtempSync(join(tmpdir(), "worm-trail-mp-"));
     try {
       const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
         local: new SQLiteBackend({ path: join(dir, "t.sqlite") }),
         remote: new MemoryBackend(),
         retryMaxAttempts: 2,

@@ -63,6 +63,7 @@ describe("Phase 3 TEE ECDSA", () => {
   it("WORMAuditTrail appends teeSignature when tee configured", async () => {
     const signer = await Effect.runPromise(createSimulatedTeeSigner());
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local: new MemoryBackend(),
       remote: new MemoryBackend(),
       tee: signer,

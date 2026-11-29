@@ -1,5 +1,5 @@
 /**
- * Operator WORM maintenance CLI — dialect repair marker (R1/S1).
+ * Operator WORM maintenance CLI — dialect repair marker (R1/S1/T1).
  * `clawql worm repair-dialect` is the only supported writer of WORM_HASH_DIALECT_REPAIRED.
  */
 
@@ -10,7 +10,7 @@ import {
   getProcessWormService,
   listAssessedMismatchRows,
   findPostFixMismatchRows,
-  WORM_CBOR_DIALECT_FIXED_AT,
+  findDialectFixedIndex,
   type WORMEntry,
 } from "clawql-audit";
 
@@ -68,6 +68,7 @@ export async function runWormRepairDialect(options: {
   const assess = await Effect.runPromise(trail.verify(undefined, { mode: "assess-broken-era" }));
   const assessed = [...(assess.mismatchedIndices ?? [])].sort((a, b) => a - b);
   const all = await Effect.runPromise(trail.query({}));
+  const dialectFixedIndex = findDialectFixedIndex(all);
   const mismatchRows = listAssessedMismatchRows(all, assessed);
   const postFix = findPostFixMismatchRows(all, assessed);
 
@@ -75,7 +76,7 @@ export async function runWormRepairDialect(options: {
     JSON.stringify(
       {
         assessValid: assess.valid,
-        dialectFixedAt: WORM_CBOR_DIALECT_FIXED_AT,
+        dialectFixedIndex,
         operator: operatorId,
         assessedMismatchedIndices: assessed,
         mismatches: mismatchRows,
@@ -98,9 +99,16 @@ export async function runWormRepairDialect(options: {
     console.log("worm repair-dialect: no hash mismatches (marker would record an empty list)");
   }
 
+  if (dialectFixedIndex === null) {
+    console.error(
+      "worm repair-dialect: refused — chain has no WORM_DIALECT_FIXED record. Boot the fixed encoder once so the server can write it, then re-run."
+    );
+    return 1;
+  }
+
   if (postFix.length > 0) {
     console.error(
-      `worm repair-dialect: refused — ${postFix.length} mismatch(es) written at/after dialect fix ${WORM_CBOR_DIALECT_FIXED_AT} (possible post-fix tampering). Investigate; do not write a repair marker.`
+      `worm repair-dialect: refused — ${postFix.length} mismatch(es) at/after WORM_DIALECT_FIXED (index ${dialectFixedIndex}) (possible post-fix tampering). Investigate; do not write a repair marker.`
     );
     return 1;
   }

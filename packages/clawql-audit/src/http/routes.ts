@@ -92,9 +92,9 @@ export const handleAuditHttpRequest = (
         Effect.catchTag("AuditError", (err) => Effect.succeed(err.reason))
       );
       if (typeGate) return json(400, { error: typeGate });
-      // S2: server stamps appendedVia=http; strip any client-supplied value.
+      // S2/T1: append options force appendedVia=http (strips any client value).
       const stamped = stampHttpAppendedVia(body) as WORMAppendInput;
-      const outcome = yield* trail.append(stamped).pipe(
+      const outcome = yield* trail.append(stamped, { appendedVia: "http" }).pipe(
         Effect.map((written) => ({ ok: true as const, written })),
         Effect.catchTag("AuditError", (err) =>
           Effect.succeed({ ok: false as const, reason: err.reason })

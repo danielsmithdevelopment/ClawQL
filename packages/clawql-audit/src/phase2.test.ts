@@ -23,6 +23,7 @@ const qrKeys = {
 describe("WORMAuditTrail Merkle batch sealing", () => {
   it("auto-seals roots every N appends and lists them", async () => {
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local: new MemoryBackend(),
       remote: new MemoryBackend(),
       ...trailDefaults,
@@ -50,6 +51,7 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
   it("rejects missing key and serves append/query/verify", async () => {
     const service = await Effect.runPromise(
       createWORMAuditTrailEffect({
+      writeDialectFixedOnBoot: false,
         local: new MemoryBackend(),
         remote: new MemoryBackend(),
         ...trailDefaults,
@@ -127,6 +129,7 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
     });
 
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local: new MemoryBackend(),
       remote: new MemoryBackend(),
       ...trailDefaults,
@@ -155,6 +158,7 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
     try {
       const exit = await Effect.runPromiseExit(
         createWORMAuditTrailEffect({
+      writeDialectFixedOnBoot: false,
           local: new MemoryBackend(),
           remote: new MemoryBackend(),
           ...trailDefaults,
@@ -176,6 +180,7 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
 describe("QR export (exportToQR + HTTP /export/qr)", () => {
   it("exports CBOR/RaptorQ/ChaCha20/HMAC QR chunks when keys are set", async () => {
     const worm = await WORMAuditTrail.create({
+      writeDialectFixedOnBoot: false,
       local: new MemoryBackend(),
       remote: new MemoryBackend(),
       ...trailDefaults,
@@ -203,6 +208,7 @@ describe("QR export (exportToQR + HTTP /export/qr)", () => {
   it("HTTP /export/qr returns 503 without env keys and rejects body keys", async () => {
     const service = await Effect.runPromise(
       createWORMAuditTrailEffect({
+      writeDialectFixedOnBoot: false,
         local: new MemoryBackend(),
         remote: new MemoryBackend(),
         ...trailDefaults,

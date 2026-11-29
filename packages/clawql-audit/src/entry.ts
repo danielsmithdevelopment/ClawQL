@@ -63,6 +63,11 @@ export type WORMEntryType =
   | "SESSION_SCOPE_WIDENED"
   /** Marks the start of a post-repair segment after Bun CBOR hash collapse (Q1). */
   | "WORM_HASH_DIALECT_REPAIRED"
+  /**
+   * Server-written on first boot with the fixed encoder (T1). Mismatches before
+   * this index are broken-era; mismatches at/after it are post-fix tampering.
+   */
+  | "WORM_DIALECT_FIXED"
   | (string & {});
 
 export type WORMEntry = {
