@@ -1,6 +1,8 @@
 /**
  * Types that may be written via the audit HTTP API (`POST /entries`).
- * Privileged types (human decisions, dialect repair) are process/CLI only.
+ * S2: only external-harness event types (Cline, OpenHands, agent events).
+ * Privileged / in-process types (approvals, Panguard, promotions, inference, …)
+ * remain process/CLI only.
  */
 
 import { Effect } from "effect";
@@ -15,27 +17,19 @@ export const WORM_HTTP_APPEND_FORBIDDEN_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Closed allowlist for HTTP append. Unknown strings (open `| (string & {})` on
- * WORMEntryType) are refused — only these agent/system event types may be posted.
+ * Closed allowlist for HTTP append — external harness surfaces only (S2).
+ * Unknown strings are refused.
  */
 export const WORM_HTTP_APPEND_ALLOWED_TYPES: ReadonlySet<string> = new Set([
-  "SESSION_START",
-  "SESSION_END",
-  "INFERENCE_CALL",
-  "INFERENCE_RESULT",
-  "TOOL_CALL_ATTEMPT",
-  "TOOL_CALL_RESULT",
-  "PANGUARD_DENY",
-  "PANGUARD_ALLOW",
-  "BUDGET_EXHAUSTED",
-  "BUDGET_WARNING",
   "AGENT_ACTION",
   "AGENT_OBSERVATION",
   "AGENT_DELEGATION",
   "AGENT_DELEGATION_RESULT",
-  "HERMES_SKILL_QUERY",
-  "HERMES_SKILL_UPDATE",
-  "CRON_TRIGGER",
+  "AGENT_SUBSTRATE_SESSION_CREATED",
+  "AGENT_SUBSTRATE_SESSION_SUSPENDED",
+  "AGENT_SUBSTRATE_SESSION_RESUMED",
+  "AGENT_SUBSTRATE_SESSION_TERMINATED",
+  "AGENT_SUBSTRATE_EXEC_COMPLETED",
   "CLINE_FILE_WRITE_ATTEMPT",
   "CLINE_FILE_WRITE_RESULT",
   "CLINE_TERMINAL_EXEC_ATTEMPT",
@@ -44,35 +38,11 @@ export const WORM_HTTP_APPEND_ALLOWED_TYPES: ReadonlySet<string> = new Set([
   "CLINE_SESSION_END",
   "OPENHANDS_ACTION",
   "OPENHANDS_OBSERVATION",
-  "REASONING_CAPTURED_PLAINTEXT",
-  "REASONING_CAPTURED_ENCRYPTED",
-  "HUMAN_DECISION_REQUESTED",
-  "BENCHMARK_TASK",
-  "SUSPICIOUS_MEMORY_CONTENT",
-  "AGENT_SUBSTRATE_SESSION_CREATED",
-  "AGENT_SUBSTRATE_SESSION_SUSPENDED",
-  "AGENT_SUBSTRATE_SESSION_RESUMED",
-  "AGENT_SUBSTRATE_SESSION_TERMINATED",
-  "AGENT_SUBSTRATE_EXEC_COMPLETED",
-  "FAST_DECISION_ATTEMPTED",
-  "FAST_DECISION_ABOVE_THRESHOLD",
-  "FAST_DECISION_BELOW_THRESHOLD_FALLBACK",
-  "SKILL_FAST_PATH_EXECUTED",
-  "SKILL_FAST_PATH_REJECTED_STALE_SKILL",
-  "ONTOLOGY_STANDARD_TERM_USED",
-  "ONTOLOGY_NOVEL_FIELD_FALLBACK",
-  "SGDOP_PREFILTER_APPLIED",
-  "SGDOP_CANDIDATE_INCLUDED",
-  "PRE_COMPACTION_CACHE_CHECK_RUN",
-  "PRE_COMPACTION_CACHE_ITEM_WRITTEN",
-  "CAPABILITY_WRITE_INTERCEPTED",
-  "SLOW_PATH_COMPLETED_NO_NEW_CAPABILITY",
-  "PROMOTION_PROPOSED",
-  "PROMOTION_ACCEPTED",
-  "PROMOTION_REJECTED",
-  "SESSION_CATALOG_REBOUND",
-  "SESSION_SCOPE_WIDENED",
 ]);
+
+/** Server-stamped metadata key; HTTP callers cannot choose its value (S2). */
+export const WORM_HTTP_APPENDED_VIA = "appendedVia" as const;
+export const WORM_HTTP_APPENDED_VIA_VALUE = "http" as const;
 
 export const assertHttpAppendTypeAllowed = (type: unknown): Effect.Effect<void, AuditError> =>
   Effect.gen(function* () {
@@ -89,8 +59,27 @@ export const assertHttpAppendTypeAllowed = (type: unknown): Effect.Effect<void, 
     if (!WORM_HTTP_APPEND_ALLOWED_TYPES.has(type)) {
       return yield* Effect.fail(
         new AuditError({
-          reason: `POST /entries refuses unknown or disallowed type ${type}`,
+          reason: `POST /entries refuses unknown or disallowed type ${type} (HTTP allowlist is Cline/OpenHands/agent events only)`,
         })
       );
     }
   });
+
+/**
+ * Stamp HTTP provenance on append input. Strips any client-supplied `appendedVia`
+ * so callers cannot forge process/CLI provenance.
+ */
+export const stampHttpAppendedVia = (input: {
+  metadata?: Record<string, unknown>;
+  [key: string]: unknown;
+}): { metadata: Record<string, unknown>; [key: string]: unknown } => {
+  const { appendedVia: _drop, ...restMeta } = (input.metadata ?? {}) as Record<string, unknown>;
+  void _drop;
+  return {
+    ...input,
+    metadata: {
+      ...restMeta,
+      [WORM_HTTP_APPENDED_VIA]: WORM_HTTP_APPENDED_VIA_VALUE,
+    },
+  };
+};

@@ -71,15 +71,19 @@ describe("Audit HTTP ApiKey routes (handleAuditHttpRequest)", () => {
           url: "/entries",
           headers: { authorization: "ApiKey secret" },
           body: {
-            type: "SESSION_START",
+            type: "CLINE_SESSION_START",
             timestamp: "2026-08-01T12:00:00.000Z",
             sessionId: "http_sess",
+            metadata: { appendedVia: "cli-forge" },
           },
         },
         { trail: service, apiKey: "secret" }
       )
     );
     expect(created.status).toBe(201);
+    expect((created.body as { metadata?: { appendedVia?: string } }).metadata?.appendedVia).toBe(
+      "http"
+    );
 
     const listed = await Effect.runPromise(
       handleAuditHttpRequest(

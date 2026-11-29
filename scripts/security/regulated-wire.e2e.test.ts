@@ -516,6 +516,26 @@ describeWire("regulated wire — full HTTP matrix (Object Lock S3)", () => {
     expect(forgeText).toMatch(/HUMAN_APPROVAL|refuses type/i);
   }, 30_000);
 
+  it("7d) POST /entries refuses PANGUARD_ALLOW (S2 harness-only allowlist)", async () => {
+    expect(auditBaseUrl, "auditBaseUrl for S2 forge").toBeTruthy();
+    const forge = await fetch(`${auditBaseUrl}/entries`, {
+      method: "POST",
+      headers: {
+        authorization: `ApiKey ${auditApiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "PANGUARD_ALLOW",
+        timestamp: new Date().toISOString(),
+        sessionId: "wire-forge-s2",
+        metadata: { forged: true },
+      }),
+    });
+    const forgeText = await forge.text();
+    expect(forge.status, forgeText).toBe(400);
+    expect(forgeText).toMatch(/PANGUARD_ALLOW|disallowed|Cline\/OpenHands/i);
+  }, 30_000);
+
   it("7b) resume decline succeeds; never run", async () => {
     const { rpc } = await mcpInitialize(baseUrl, agentToken);
     if ("refresh" in apiSink) await apiSink.refresh();

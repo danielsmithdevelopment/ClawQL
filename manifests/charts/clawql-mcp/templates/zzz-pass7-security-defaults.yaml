@@ -76,19 +76,47 @@
 {{- if eq (len $pubCidrs) 0 }}
 {{- fail "pluginTiers.tier=regulated requires networkPolicy.defaultDeny.publicEgressCidrs (non-empty IdP/S3/OTLP CIDR list; P1 — no open 0.0.0.0/0 HTTPS)" }}
 {{- end }}
+{{- /* R3/S3: refuse open CIDRs and wide prefixes (< /16 IPv4, < /32 IPv6). */ -}}
 {{- range $pubCidrs }}
 {{- $c := . | toString | trim }}
 {{- if or (eq $c "0.0.0.0/0") (eq $c "::/0") }}
 {{- fail (printf "pluginTiers.tier=regulated refuses publicEgressCidrs entry %q (R3 — no open internet CIDR)" $c) }}
 {{- end }}
+{{- if not (contains "/" $c) }}
+{{- fail (printf "pluginTiers.tier=regulated refuses publicEgressCidrs entry %q (S3 — CIDR must include a prefix length)" $c) }}
 {{- end }}
-{{- /* R3: extraEgress must not re-open the internet via ipBlock 0.0.0.0/0. */ -}}
+{{- $pref := atoi (last (splitList "/" $c)) }}
+{{- if contains ":" $c }}
+{{- if lt $pref 32 }}
+{{- fail (printf "pluginTiers.tier=regulated refuses publicEgressCidrs entry %q (S3 — IPv6 prefix must be /32 or longer)" $c) }}
+{{- end }}
+{{- else }}
+{{- if lt $pref 16 }}
+{{- fail (printf "pluginTiers.tier=regulated refuses publicEgressCidrs entry %q (S3 — IPv4 prefix must be /16 or longer)" $c) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- range (.Values.networkPolicy.defaultDeny.extraEgress | default list) }}
 {{- range (.to | default list) }}
 {{- if .ipBlock }}
 {{- $bc := .ipBlock.cidr | default "" | toString | trim }}
 {{- if or (eq $bc "0.0.0.0/0") (eq $bc "::/0") }}
 {{- fail (printf "pluginTiers.tier=regulated refuses extraEgress ipBlock.cidr=%q (R3 — no open internet; use publicEgressCidrs for IdP/S3)" $bc) }}
+{{- end }}
+{{- if $bc }}
+{{- if not (contains "/" $bc) }}
+{{- fail (printf "pluginTiers.tier=regulated refuses extraEgress ipBlock.cidr=%q (S3 — CIDR must include a prefix length)" $bc) }}
+{{- end }}
+{{- $pref := atoi (last (splitList "/" $bc)) }}
+{{- if contains ":" $bc }}
+{{- if lt $pref 32 }}
+{{- fail (printf "pluginTiers.tier=regulated refuses extraEgress ipBlock.cidr=%q (S3 — IPv6 prefix must be /32 or longer)" $bc) }}
+{{- end }}
+{{- else }}
+{{- if lt $pref 16 }}
+{{- fail (printf "pluginTiers.tier=regulated refuses extraEgress ipBlock.cidr=%q (S3 — IPv4 prefix must be /16 or longer)" $bc) }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

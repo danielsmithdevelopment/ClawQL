@@ -115,6 +115,27 @@ must_fail "extraEgress ipBlock 0.0.0.0/0" "extraEgress ipBlock|0.0.0.0/0" \
   --set "networkPolicy.defaultDeny.extraEgress[0].ports[0].port=443" \
   --set-string "envFromSecret=clawql-provider-env"
 
+echo "==> S3: publicEgressCidrs=0.0.0.0/1 must fail (IPv4 prefix shorter than /16)"
+must_fail "publicEgressCidrs=0.0.0.0/1" "S3|IPv4 prefix|/16" \
+  -f "${REG}" \
+  --set-string "networkPolicy.defaultDeny.publicEgressCidrs[0]=0.0.0.0/1" \
+  --set-string "networkPolicy.defaultDeny.publicEgressCidrs[1]=128.0.0.0/1" \
+  --set-string "envFromSecret=clawql-provider-env"
+
+echo "==> S3: publicEgressCidrs IPv6 /24 must fail (prefix shorter than /32)"
+must_fail "publicEgressCidrs=2001:db8::/24" "S3|IPv6 prefix|/32" \
+  -f "${REG}" \
+  --set-string "networkPolicy.defaultDeny.publicEgressCidrs[0]=2001:db8::/24" \
+  --set-string "envFromSecret=clawql-provider-env"
+
+echo "==> S3: extraEgress ipBlock 10.0.0.0/8 must fail"
+must_fail "extraEgress ipBlock 10.0.0.0/8" "S3|IPv4 prefix|/16" \
+  -f "${REG}" \
+  --set-string "networkPolicy.defaultDeny.extraEgress[0].to[0].ipBlock.cidr=10.0.0.0/8" \
+  --set-string "networkPolicy.defaultDeny.extraEgress[0].ports[0].protocol=TCP" \
+  --set "networkPolicy.defaultDeny.extraEgress[0].ports[0].port=443" \
+  --set-string "envFromSecret=clawql-provider-env"
+
 echo "==> regulated + kind overlay must render (L4: assert values)"
 helm template reg-ok "${CHART}" \
   -f "${REG}" \
