@@ -180,6 +180,7 @@ import {
 } from "./ontology-cli.js";
 import { runMemoryLint, runMemoryMigrate, runMemoryQuery } from "./memory-cli.js";
 import { runSecurityCelld, runSecurityInject } from "./security-cli.js";
+import { runWormRepairDialect } from "./worm-cli.js";
 
 type Command =
   | "init"
@@ -202,6 +203,7 @@ type Command =
   | "streams"
   | "payments"
   | "security"
+  | "worm"
   | "claude"
   | "codex"
   | "cursor"
@@ -396,6 +398,7 @@ function parse(argv: string[]): {
     else if (a === "--action-id") flags.actionId = argv[++i] ?? "";
     else if (a === "--code") flags.code = argv[++i] ?? "";
     else if (a === "--reason") flags.reason = argv[++i] ?? "";
+    else if (a === "--session-id") flags.sessionId = argv[++i] ?? "";
     else if (a === "--recruitment-id") flags.recruitmentId = argv[++i] ?? "";
     else if (a === "--source") flags.source = argv[++i] ?? "";
     else if (a === "--confirm") flags.confirm = true;
@@ -822,6 +825,24 @@ async function main(): Promise<void> {
       decline: Boolean(flags.decline),
       home,
     });
+    return;
+  }
+
+  if (cmd === "worm") {
+    const home = typeof flags.home === "string" && flags.home ? flags.home : undefined;
+    if (subcmd === "repair-dialect") {
+      process.exitCode = await runWormRepairDialect({
+        home,
+        reason: typeof flags.reason === "string" ? flags.reason : undefined,
+        sessionId: typeof flags.sessionId === "string" ? flags.sessionId : undefined,
+        dryRun: Boolean(flags.dryRun),
+      });
+      return;
+    }
+    console.error(
+      "Usage: clawql worm repair-dialect [--home <path>] [--reason <text>] [--session-id <id>] [--dry-run]"
+    );
+    process.exitCode = 1;
     return;
   }
 

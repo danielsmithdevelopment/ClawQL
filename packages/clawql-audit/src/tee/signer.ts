@@ -7,6 +7,11 @@ import { Effect } from "effect";
 import type { WORMEntry } from "../entry.js";
 import { verifyEntryHashEcdsa } from "./ecdsa.js";
 
+/**
+ * Optional TEE signer. **Must be synchronous** (`Effect.sync` / `Effect.try` only):
+ * append seals under SQLite `BEGIN IMMEDIATE` and runs `Effect.runSync(tee.sign(hash))`
+ * while the write lock is held (R5). Do not return Promise-backed Effects.
+ */
 export type TEESigner = {
   readonly sign: (hash: string) => Effect.Effect<string, import("../errors.js").AuditError>;
 };

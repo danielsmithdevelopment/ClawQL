@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, Semaphore } from "effect";
 import { HashChain, makeHashChainLayer } from "./chain.js";
+import { findRepairMarkers, WORM_HASH_DIALECT_REPAIRED } from "./chain-verify.js";
 import type {
   ChainVerifyOptions,
   ChainVerifyResult,
@@ -52,10 +53,29 @@ export type WORMAuditTrailConfig = {
   chainMetadata?: ChainMetadata;
 };
 
+export type WORMAppendOptions = {
+  /**
+   * Allow writing `WORM_HASH_DIALECT_REPAIRED`. Default false — only the operator
+   * CLI / {@link WORMAuditTrailService.appendRepairMarker} may set this.
+   */
+  readonly allowRepairMarker?: boolean;
+};
+
 export class WORMAuditTrailService extends Context.Service<
   WORMAuditTrailService,
   {
-    readonly append: (entry: WORMAppendInput) => Effect.Effect<WORMEntry, AuditError>;
+    readonly append: (
+      entry: WORMAppendInput,
+      options?: WORMAppendOptions
+    ) => Effect.Effect<WORMEntry, AuditError>;
+    /**
+     * Assess the chain, then append a single repair marker with the assessed
+     * mismatch list. Fails if a marker already exists.
+     */
+    readonly appendRepairMarker: (input?: {
+      reason?: string;
+      sessionId?: string;
+    }) => Effect.Effect<WORMEntry, AuditError>;
     readonly query: (filter: WORMFilter) => Effect.Effect<WORMEntry[], AuditError>;
     readonly verify: (
       entries?: readonly WORMEntry[],
@@ -154,72 +174,131 @@ const makeWORMAuditTrailLayerWithMeta = (
       // and/or identical payloads that collide on worm_entries.hash.
       const appendGate = Effect.runSync(Semaphore.make(1));
 
-      const service: Context.Service.Shape<typeof WORMAuditTrailService> = WORMAuditTrailService.of(
-        {
-          merkle,
-          drainOutbox: () => replicator.drainOutbox(),
-          listMerkleRoots: () => config.local.listMerkleRoots(),
-          sealMerkleBatch,
-          stop: () =>
+      // Mutable holder so appendRepairMarker can call append after construction.
+      const self: {
+        svc?: Context.Service.Shape<typeof WORMAuditTrailService>;
+      } = {};
+      const service = WORMAuditTrailService.of({
+        merkle,
+        drainOutbox: () => replicator.drainOutbox(),
+        listMerkleRoots: () => config.local.listMerkleRoots(),
+        sealMerkleBatch,
+        stop: () =>
+          Effect.gen(function* () {
+            if (reconciler) yield* reconciler.stop();
+            if (http) yield* http.close();
+          }),
+        append: (input, options) =>
+          appendGate.withPermits(1)(
             Effect.gen(function* () {
-              if (reconciler) yield* reconciler.stop();
-              if (http) yield* http.close();
-            }),
-          append: (input) =>
-            appendGate.withPermits(1)(
-              Effect.gen(function* () {
-                // Tip read + seal + local insert share one BEGIN IMMEDIATE (SQLite) so
-                // MCP / CLI / inference processes cannot mint the same chain_index.
-                // seal callback must stay synchronous while the write lock is held.
-                const { entry: final } = yield* replicator.writeFromTip((prev) => {
-                  const nextIndex = prev ? prev.chainIndex + 1 : 0;
-                  const serializationVersion = formatAtIndex(meta, nextIndex);
-                  const id = Effect.runSync(generateUUIDv7());
-                  const writtenAt = new Date().toISOString();
-                  // id + writtenAt MUST win over input — callers must not overwrite them.
-                  let sealed = Effect.runSync(
-                    sealHashChainRecord({
-                      prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
-                      body: {
-                        ...input,
-                        id,
-                        writtenAt,
-                      },
-                      serializationVersion,
+              if (input.type === WORM_HASH_DIALECT_REPAIRED && !options?.allowRepairMarker) {
+                return yield* Effect.fail(
+                  new AuditError({
+                    reason:
+                      "WORM_HASH_DIALECT_REPAIRED may only be written via appendRepairMarker / operator CLI",
+                  })
+                );
+              }
+              if (input.type === WORM_HASH_DIALECT_REPAIRED) {
+                const existing = yield* replicator.all();
+                if (findRepairMarkers(existing).length > 0) {
+                  return yield* Effect.fail(
+                    new AuditError({
+                      reason: "Chain already has a WORM_HASH_DIALECT_REPAIRED marker (at most one)",
                     })
                   );
-                  if (tee) {
-                    sealed = {
-                      ...sealed,
-                      teeSignature: Effect.runSync(tee.sign(sealed.hash)),
-                    };
-                  }
-                  return sealed;
-                });
-                yield* chain.update(final);
-                sinceLastRoot += 1;
-                if (batchSize > 0 && sinceLastRoot >= batchSize) {
-                  const from = lastRootToIndex + 1;
-                  const all = yield* replicator.all();
-                  const slice = all.filter((e) => e.chainIndex >= from);
-                  if (slice.length) yield* sealMerkleBatch(slice);
                 }
-                return final;
-              })
-            ),
-          query: (filter) => replicator.query(filter),
-          verify: (entries, options) =>
-            Effect.gen(function* () {
-              const toVerify = entries ?? (yield* replicator.all());
-              return yield* chain.verify(toVerify, options);
-            }),
-          exportEntries: (filter, format, options) =>
-            Effect.gen(function* () {
-              const rows = yield* replicator.query(filter);
-              return yield* exportEntries(rows, format, options);
-            }),
-        }
-      );
+                const assessed = input.metadata?.assessedMismatchedIndices;
+                if (!Array.isArray(assessed)) {
+                  return yield* Effect.fail(
+                    new AuditError({
+                      reason:
+                        "Repair marker requires metadata.assessedMismatchedIndices (number[])",
+                    })
+                  );
+                }
+              }
+              // Tip read + seal + local insert share one BEGIN IMMEDIATE (SQLite) so
+              // MCP / CLI / inference processes cannot mint the same chain_index.
+              // seal callback must stay synchronous while the write lock is held
+              // (including TEE sign — TEESigner.sign must be Effect.sync-compatible).
+              const { entry: final } = yield* replicator.writeFromTip((prev) => {
+                const nextIndex = prev ? prev.chainIndex + 1 : 0;
+                const serializationVersion = formatAtIndex(meta, nextIndex);
+                const id = Effect.runSync(generateUUIDv7());
+                const writtenAt = new Date().toISOString();
+                // id + writtenAt MUST win over input — callers must not overwrite them.
+                let sealed = Effect.runSync(
+                  sealHashChainRecord({
+                    prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
+                    body: {
+                      ...input,
+                      id,
+                      writtenAt,
+                    },
+                    serializationVersion,
+                  })
+                );
+                if (tee) {
+                  sealed = {
+                    ...sealed,
+                    teeSignature: Effect.runSync(tee.sign(sealed.hash)),
+                  };
+                }
+                return sealed;
+              });
+              yield* chain.update(final);
+              sinceLastRoot += 1;
+              if (batchSize > 0 && sinceLastRoot >= batchSize) {
+                const from = lastRootToIndex + 1;
+                const all = yield* replicator.all();
+                const slice = all.filter((e) => e.chainIndex >= from);
+                if (slice.length) yield* sealMerkleBatch(slice);
+              }
+              return final;
+            })
+          ),
+        appendRepairMarker: (input) =>
+          Effect.gen(function* () {
+            const all = yield* replicator.all();
+            if (findRepairMarkers(all).length > 0) {
+              return yield* Effect.fail(
+                new AuditError({
+                  reason: "Chain already has a WORM_HASH_DIALECT_REPAIRED marker (at most one)",
+                })
+              );
+            }
+            const assess = yield* chain.verify(all, { mode: "assess-broken-era" });
+            const assessed = [...(assess.mismatchedIndices ?? [])].sort((a, b) => a - b);
+            const sessionId =
+              input?.sessionId?.trim() || all[all.length - 1]?.sessionId || "worm-repair";
+            return yield* self.svc!.append(
+              {
+                type: WORM_HASH_DIALECT_REPAIRED,
+                timestamp: new Date().toISOString(),
+                sessionId,
+                metadata: {
+                  reason: input?.reason?.trim() || "bun_cbor_collapse",
+                  assessedMismatchedIndices: assessed,
+                  assessedAt: new Date().toISOString(),
+                },
+              },
+              { allowRepairMarker: true }
+            );
+          }),
+        query: (filter) => replicator.query(filter),
+        verify: (entries, options) =>
+          Effect.gen(function* () {
+            const toVerify = entries ?? (yield* replicator.all());
+            return yield* chain.verify(toVerify, options);
+          }),
+        exportEntries: (filter, format, options) =>
+          Effect.gen(function* () {
+            const rows = yield* replicator.query(filter);
+            return yield* exportEntries(rows, format, options);
+          }),
+      });
+      self.svc = service;
 
       let http: AuditHttpServerHandle | undefined;
       if (config.httpPort !== undefined) {
@@ -267,8 +346,12 @@ export class WORMAuditTrail {
     );
   }
 
-  append(entry: WORMAppendInput): Promise<WORMEntry> {
-    return Effect.runPromise(this.service.append(entry));
+  append(entry: WORMAppendInput, options?: WORMAppendOptions): Promise<WORMEntry> {
+    return Effect.runPromise(this.service.append(entry, options));
+  }
+
+  appendRepairMarker(input?: { reason?: string; sessionId?: string }): Promise<WORMEntry> {
+    return Effect.runPromise(this.service.appendRepairMarker(input));
   }
 
   query(filter: WORMFilter): Promise<WORMEntry[]> {

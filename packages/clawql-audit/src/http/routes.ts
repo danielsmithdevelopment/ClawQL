@@ -6,6 +6,7 @@
 import { Effect, type Context } from "effect";
 import type { WORMAppendInput, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
+import { assertHttpAppendTypeAllowed } from "./append-type-allowlist.js";
 import type { WORMAuditTrailService } from "../trail.js";
 
 export type AuditHttpDeps = {
@@ -85,7 +86,13 @@ export const handleAuditHttpRequest = (
     const trail = deps.trail;
 
     if (req.method === "POST" && pathname === "/entries") {
-      const outcome = yield* trail.append(req.body as WORMAppendInput).pipe(
+      const body = (req.body ?? {}) as Partial<WORMAppendInput>;
+      const typeGate = yield* assertHttpAppendTypeAllowed(body.type).pipe(
+        Effect.as(null as string | null),
+        Effect.catchTag("AuditError", (err) => Effect.succeed(err.reason))
+      );
+      if (typeGate) return json(400, { error: typeGate });
+      const outcome = yield* trail.append(body as WORMAppendInput).pipe(
         Effect.map((written) => ({ ok: true as const, written })),
         Effect.catchTag("AuditError", (err) =>
           Effect.succeed({ ok: false as const, reason: err.reason })

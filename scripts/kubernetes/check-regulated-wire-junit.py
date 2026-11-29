@@ -10,6 +10,7 @@ REQUIRED_PREFIXES = (
     "6) valid token without execute scope",
     "7) resume approve via MCP refused",
     "7b) resume decline succeeds",
+    "7c) POST /entries refuses forged HUMAN_APPROVAL",
     "9) webhook POST no token",
     "11) SSRF: sources_propose",
     "12) GET /chain/verify",
