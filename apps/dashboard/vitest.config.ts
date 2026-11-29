@@ -13,7 +13,9 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.wire.test.ts', 'e2e-cloud/catalog/**/*.test.ts'],
+    // Wire suites (*.wire.test.ts) need a full apps/dashboard install (next/server).
+    // Run them via `npm run test:d6b-wire` (regulated-refusals d6b-wire job), not default `npm test`.
+    include: ['src/**/*.test.ts', 'e2e-cloud/catalog/**/*.test.ts'],
     pool: 'forks',
   },
 })
