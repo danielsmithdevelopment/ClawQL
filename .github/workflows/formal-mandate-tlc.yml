@@ -30,6 +30,8 @@ concurrency:
   group: formal-mandate-tlc-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# X1: TLC downloads a pinned stable tla2tools.jar — keep this job read-only so a
+# compromised jar cannot push or mutate repo contents with the workflow token.
 permissions:
   contents: read
 
@@ -38,6 +40,8 @@ jobs:
     name: Mandate TLC (atomic pass + weak counterexample)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
