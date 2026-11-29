@@ -1,9 +1,9 @@
 # Bun CBOR seal hashes covered almost no entry content
 
-**Status:** Ready to publish once S1/T1 repair-dialect gates are on `main` (encoder fix, R1/R2 #1577, S1/T1 #1578). Assign CVE on GitHub Security Advisories when disclosing.  
+**Status:** Published 2026-11-28 (America/Los_Angeles). Encoder fix, R1/R2 (#1577), S2/S3 (#1579), and S1/T1 (#1578) are on `main`. Assign CVE when filing the GitHub Security Advisory.  
 **Severity:** Critical for any deployment that sealed WORM on the Bun production image with the default CBOR dialect.  
-**CVE:** TBD (assign when publishing on GitHub Security Advisories)  
-**Fix commits:** `9c7988c0f` (`encodeCanonicalCbor`); assess/verify + goldens in #1574; repair-marker constraints + HTTP allowlist in #1577; S1/T1 chain-index `WORM_DIALECT_FIXED` + `--confirm` / operator / harness refuse in #1578.
+**CVE:** TBD (assign when filing on GitHub Security Advisories)  
+**Fix commits:** `9c7988c0f` (`encodeCanonicalCbor`); assess/verify + goldens in #1574; repair-marker constraints + HTTP allowlist in #1577; S2/S3 harness-only HTTP + CIDR prefix refuse in #1579; S1/T1 chain-index `WORM_DIALECT_FIXED` + `--confirm` / operator / harness refuse in #1578.
 
 ## Summary
 
@@ -53,4 +53,4 @@ On first boot with the fixed encoder, the server appends a single `WORM_DIALECT_
 
 ## Disclosure plan
 
-Public advisory after operators have a patched image **and** R1/R2 + S1/T1 are on `main`. Changelog Security note in 8.0.0 Unreleased. Transparency promise: plain-language window, effect, and fix (this document).
+Published in-repo (this document + `SECURITY.md` + changelog Security note in 8.0.0 Unreleased) after R1/R2 + S2/S3 + S1/T1 landed on `main`. Operators should upgrade images and run `clawql worm repair-dialect` as above. Optional next step: file a GitHub Security Advisory / CVE when ready. Transparency promise: plain-language window, effect, and fix (this document).
