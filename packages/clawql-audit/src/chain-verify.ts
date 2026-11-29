@@ -1,5 +1,9 @@
 /**
  * Chain verification helpers — strict segment verify + assess-broken-era scan.
+ *
+ * R1: a `WORM_HASH_DIALECT_REPAIRED` marker records `assessedMismatchedIndices`.
+ * Strict verify tolerates only those pre-marker mismatches — not every hash
+ * failure before the marker. At most one marker per chain.
  */
 
 import { Effect } from "effect";
@@ -15,13 +19,33 @@ import { formatAtIndex, type ChainMetadata } from "./serialization.js";
 
 export const WORM_HASH_DIALECT_REPAIRED = "WORM_HASH_DIALECT_REPAIRED" as const;
 
-/** Latest repair-marker chainIndex, or null if none. */
-export const findRepairSegmentAt = (sorted: readonly WORMEntry[]): number | null => {
-  let at: number | null = null;
-  for (const e of sorted) {
-    if (e.type === WORM_HASH_DIALECT_REPAIRED) at = e.chainIndex;
+export type RepairMarkerMetadata = {
+  readonly reason: string;
+  readonly assessedMismatchedIndices: readonly number[];
+  readonly assessedAt?: string;
+};
+
+/** Parse assessed mismatch list from a repair marker; null if missing/invalid. */
+export const parseAssessedMismatchedIndices = (marker: WORMEntry): number[] | null => {
+  const raw = marker.metadata?.assessedMismatchedIndices;
+  if (!Array.isArray(raw)) return null;
+  const out: number[] = [];
+  for (const x of raw) {
+    if (typeof x !== "number" || !Number.isInteger(x) || x < 0) return null;
+    out.push(x);
   }
-  return at;
+  return out;
+};
+
+/** All repair markers in chain order. */
+export const findRepairMarkers = (sorted: readonly WORMEntry[]): WORMEntry[] =>
+  sorted.filter((e) => e.type === WORM_HASH_DIALECT_REPAIRED);
+
+/** Sole repair-marker chainIndex, or null if none. */
+export const findRepairSegmentAt = (sorted: readonly WORMEntry[]): number | null => {
+  const markers = findRepairMarkers(sorted);
+  if (markers.length === 0) return null;
+  return markers[0]!.chainIndex;
 };
 
 export const verifyHashChain = (
@@ -32,8 +56,36 @@ export const verifyHashChain = (
   Effect.gen(function* () {
     const mode: ChainVerifyMode = options.mode ?? "strict";
     const sorted = [...entries].sort((a, b) => a.chainIndex - b.chainIndex);
-    const repairSegmentAt = findRepairSegmentAt(sorted);
-    const verifiedFromIndex = repairSegmentAt ?? 0;
+    const markers = findRepairMarkers(sorted);
+
+    if (markers.length > 1) {
+      return {
+        valid: false,
+        invalidAt: markers[1]!.chainIndex,
+        reason: `Multiple WORM_HASH_DIALECT_REPAIRED markers (at most one per chain)`,
+        mode,
+        mismatchedIndices: mode === "assess-broken-era" ? [] : undefined,
+      };
+    }
+
+    const marker = markers[0];
+    const repairSegmentAt = marker?.chainIndex ?? null;
+    let assessedSet: Set<number> | null = null;
+    if (marker) {
+      const assessed = parseAssessedMismatchedIndices(marker);
+      if (assessed === null) {
+        return {
+          valid: false,
+          invalidAt: marker.chainIndex,
+          reason: `Repair marker at ${marker.chainIndex} missing valid metadata.assessedMismatchedIndices`,
+          mode,
+          repairSegmentAt: marker.chainIndex,
+          verifiedFromIndex: marker.chainIndex,
+        };
+      }
+      assessedSet = new Set(assessed);
+    }
+
     const mismatchedIndices: number[] = [];
 
     for (let i = 0; i < sorted.length; i++) {
@@ -76,20 +128,29 @@ export const verifyHashChain = (
         }
       }
 
-      const inVerifiedSegment = entry.chainIndex >= verifiedFromIndex;
       const version = formatAtIndex(metadata, entry.chainIndex);
       const recomputed = yield* recomputeEntryHash(entry, version);
       if (recomputed !== entry.hash) {
         mismatchedIndices.push(entry.chainIndex);
-        if (mode === "strict" && inVerifiedSegment) {
-          return {
-            valid: false,
-            invalidAt: entry.chainIndex,
-            reason: `Hash mismatch at index ${entry.chainIndex}: stored ${entry.hash}, computed ${recomputed}`,
-            mode,
-            verifiedFromIndex: repairSegmentAt ?? undefined,
-            repairSegmentAt: repairSegmentAt ?? undefined,
-          };
+        if (mode === "strict") {
+          const tolerated =
+            assessedSet !== null &&
+            repairSegmentAt !== null &&
+            entry.chainIndex < repairSegmentAt &&
+            assessedSet.has(entry.chainIndex);
+          if (!tolerated) {
+            return {
+              valid: false,
+              invalidAt: entry.chainIndex,
+              reason: assessedSet
+                ? `Hash mismatch at index ${entry.chainIndex} not on repair marker assessed list (stored ${entry.hash}, computed ${recomputed})`
+                : `Hash mismatch at index ${entry.chainIndex}: stored ${entry.hash}, computed ${recomputed}`,
+              mode,
+              verifiedFromIndex: repairSegmentAt ?? undefined,
+              repairSegmentAt: repairSegmentAt ?? undefined,
+              mismatchedIndices,
+            };
+          }
         }
       }
     }
@@ -120,5 +181,6 @@ export const verifyHashChain = (
       mode,
       verifiedFromIndex: repairSegmentAt ?? undefined,
       repairSegmentAt: repairSegmentAt ?? undefined,
+      mismatchedIndices: assessedSet ? [...assessedSet].sort((a, b) => a - b) : undefined,
     };
   });

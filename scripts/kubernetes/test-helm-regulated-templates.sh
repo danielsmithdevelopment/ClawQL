@@ -101,6 +101,20 @@ must_fail "empty publicEgressCidrs" "publicEgressCidrs" \
   --set "networkPolicy.defaultDeny.publicEgressCidrs=null" \
   --set-string "envFromSecret=clawql-provider-env"
 
+echo "==> R3: publicEgressCidrs=0.0.0.0/0 must fail render under regulated"
+must_fail "publicEgressCidrs=0.0.0.0/0" "0.0.0.0/0|refuses publicEgressCidrs" \
+  -f "${REG}" \
+  --set-string "networkPolicy.defaultDeny.publicEgressCidrs[0]=0.0.0.0/0" \
+  --set-string "envFromSecret=clawql-provider-env"
+
+echo "==> R3: extraEgress ipBlock 0.0.0.0/0 must fail render under regulated"
+must_fail "extraEgress ipBlock 0.0.0.0/0" "extraEgress ipBlock|0.0.0.0/0" \
+  -f "${REG}" \
+  --set-string "networkPolicy.defaultDeny.extraEgress[0].to[0].ipBlock.cidr=0.0.0.0/0" \
+  --set-string "networkPolicy.defaultDeny.extraEgress[0].ports[0].protocol=TCP" \
+  --set "networkPolicy.defaultDeny.extraEgress[0].ports[0].port=443" \
+  --set-string "envFromSecret=clawql-provider-env"
+
 echo "==> regulated + kind overlay must render (L4: assert values)"
 helm template reg-ok "${CHART}" \
   -f "${REG}" \

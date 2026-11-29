@@ -19,8 +19,11 @@ export {
 export { HashChain, HashChainLive, makeHashChainLayer } from "./chain.js";
 export {
   WORM_HASH_DIALECT_REPAIRED,
+  findRepairMarkers,
   findRepairSegmentAt,
+  parseAssessedMismatchedIndices,
   verifyHashChain,
+  type RepairMarkerMetadata,
 } from "./chain-verify.js";
 export {
   DEFAULT_CBOR_CHAIN_METADATA,
@@ -49,6 +52,7 @@ export {
   makeWORMAuditTrailLayer,
   WORMAuditTrail,
   WORMAuditTrailService,
+  type WORMAppendOptions,
   type WORMAuditTrailConfig,
 } from "./trail.js";
 export {
@@ -93,9 +97,15 @@ export { createWormTeeSignerFromEnvEffect } from "./tee/env.js";
 export {
   handleAuditHttpRequest,
   authorizeApiKey,
+  type AuditHttpDeps,
   type HttpRequest,
   type HttpResponse,
 } from "./http/routes.js";
+export {
+  assertHttpAppendTypeAllowed,
+  WORM_HTTP_APPEND_ALLOWED_TYPES,
+  WORM_HTTP_APPEND_FORBIDDEN_TYPES,
+} from "./http/append-type-allowlist.js";
 export { startAuditHttpServer, type AuditHttpServerHandle } from "./http/server.js";
 export {
   createWormTrailConfigFromEnvEffect,

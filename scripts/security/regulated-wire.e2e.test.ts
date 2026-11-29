@@ -496,6 +496,26 @@ describeWire("regulated wire — full HTTP matrix (Object Lock S3)", () => {
     expect(flat.some((e: { type?: string }) => e.type === "HUMAN_APPROVAL")).toBe(false);
   }, 90_000);
 
+  it("7c) POST /entries refuses forged HUMAN_APPROVAL (R2)", async () => {
+    expect(auditBaseUrl, "auditBaseUrl for forge attempt").toBeTruthy();
+    const forge = await fetch(`${auditBaseUrl}/entries`, {
+      method: "POST",
+      headers: {
+        authorization: `ApiKey ${auditApiKey}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        type: "HUMAN_APPROVAL",
+        timestamp: new Date().toISOString(),
+        sessionId: "wire-forge-r2",
+        metadata: { forged: true },
+      }),
+    });
+    const forgeText = await forge.text();
+    expect(forge.status, forgeText).toBe(400);
+    expect(forgeText).toMatch(/HUMAN_APPROVAL|refuses type/i);
+  }, 30_000);
+
   it("7b) resume decline succeeds; never run", async () => {
     const { rpc } = await mcpInitialize(baseUrl, agentToken);
     if ("refresh" in apiSink) await apiSink.refresh();

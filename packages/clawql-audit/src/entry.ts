@@ -112,7 +112,8 @@ export type ChainVerifyResult = {
   mode?: ChainVerifyMode;
   /**
    * When a `WORM_HASH_DIALECT_REPAIRED` marker is present, only entries at or after
-   * this index may be reported as verified. Earlier entries are never claimed verified.
+   * this index may be reported as verified. Earlier entries are never claimed verified
+   * (R1: pre-marker hash failures are tolerated only if listed on the marker).
    */
   verifiedFromIndex?: number;
   /** Indices whose stored hash ≠ recomputed with the current encoder (assess mode). */

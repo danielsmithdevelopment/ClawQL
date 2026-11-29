@@ -76,6 +76,23 @@
 {{- if eq (len $pubCidrs) 0 }}
 {{- fail "pluginTiers.tier=regulated requires networkPolicy.defaultDeny.publicEgressCidrs (non-empty IdP/S3/OTLP CIDR list; P1 — no open 0.0.0.0/0 HTTPS)" }}
 {{- end }}
+{{- range $pubCidrs }}
+{{- $c := . | toString | trim }}
+{{- if or (eq $c "0.0.0.0/0") (eq $c "::/0") }}
+{{- fail (printf "pluginTiers.tier=regulated refuses publicEgressCidrs entry %q (R3 — no open internet CIDR)" $c) }}
+{{- end }}
+{{- end }}
+{{- /* R3: extraEgress must not re-open the internet via ipBlock 0.0.0.0/0. */ -}}
+{{- range (.Values.networkPolicy.defaultDeny.extraEgress | default list) }}
+{{- range (.to | default list) }}
+{{- if .ipBlock }}
+{{- $bc := .ipBlock.cidr | default "" | toString | trim }}
+{{- if or (eq $bc "0.0.0.0/0") (eq $bc "::/0") }}
+{{- fail (printf "pluginTiers.tier=regulated refuses extraEgress ipBlock.cidr=%q (R3 — no open internet; use publicEgressCidrs for IdP/S3)" $bc) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- /* H3 — refuse overlays that weaken regulated flags via extraEnvAppend. */ -}}
 {{- $mustOne := list
   "CLAWQL_WORM_ENABLED"
