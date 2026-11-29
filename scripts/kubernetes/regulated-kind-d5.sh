@@ -223,12 +223,11 @@ EOF
   echo "K4 positive OK: LocalStack + JWKS reachable from MCP pod netns"
 
   # Negatives — each must be connect timeout (000), not DNS failure.
-  # Chart default-deny allows public :80/:443 for IdP JWKS; 1.1.1.1:443 is therefore
-  # NOT a deny target. Use 1.1.1.1:8443 (non-allowlisted port) as the external-IP deny.
-  # 169.254.169.254 is in the ipBlock except list; clawql-net-deny is cross-ns.
+  # P1: public egress is an explicit CIDR allowlist (no 0.0.0.0/0 :443).
+  # 1.1.1.1:443 must be blocked. Link-local and cross-ns deny-ns remain blocked.
   local neg_cmd neg_log
   neg_log="${ARTIFACT_DIR}/k4-neg-ephemeral.log"
-  neg_cmd="set +e; fail=0; for t in 'http://1.1.1.1:8443/' 'http://169.254.169.254:80/' 'http://clawql-deny-http.clawql-net-deny.svc.cluster.local/'; do out=\$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}:%{errormsg}' \"\$t\" 2>&1 || true); echo \"neg \$t => \$out\"; echo \"\$out\" | grep -qi 'Could not resolve host' && { echo DNS_FAIL; fail=1; continue; }; echo \"\$out\" | grep -E '^(000:|000\$)' >/dev/null || { echo NOT_TIMEOUT; fail=1; }; done; exit \$fail"
+  neg_cmd="set +e; fail=0; for t in 'https://1.1.1.1:443/' 'http://169.254.169.254:80/' 'http://clawql-deny-http.clawql-net-deny.svc.cluster.local/'; do out=\$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}:%{errormsg}' \"\$t\" 2>&1 || true); echo \"neg \$t => \$out\"; echo \"\$out\" | grep -qi 'Could not resolve host' && { echo DNS_FAIL; fail=1; continue; }; echo \"\$out\" | grep -E '^(000:|000\$)' >/dev/null || { echo NOT_TIMEOUT; fail=1; }; done; exit \$fail"
   set +e
   d5_ephemeral_curl "${pod}" "${container}" "${neg_cmd}" "${neg_log}"
   local neg_rc=$?
@@ -237,7 +236,7 @@ EOF
     echo "K4 FAIL: a negative probe did not fail by connect timeout (000)" >&2
     return 1
   fi
-  echo "K4 OK: external non-allowlisted port, link-local, and cross-ns Service blocked (000)"
+  echo "K4 OK: public 1.1.1.1:443, link-local, and cross-ns Service blocked (000)"
 }
 
 # Deploy the wire sink only. MCP wire env / worm-http port / netpol ingress

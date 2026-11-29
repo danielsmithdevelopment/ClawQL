@@ -136,15 +136,21 @@ if "networkPolicy" in doc:
     if set(np) - {"defaultDeny"}:
         raise SystemExit(f"networkPolicy keys not allowed: {sorted(set(np)-{'defaultDeny'})}")
     dd = np.get("defaultDeny") or {}
-    if set(dd) - {"extraEgress", "extraIngressPorts"}:
+    if set(dd) - {"extraEgress", "extraIngressPorts", "publicEgressCidrs"}:
         raise SystemExit(
-            "networkPolicy.defaultDeny may only set extraEgress/extraIngressPorts "
-            f"(got {sorted(set(dd)-{'extraEgress','extraIngressPorts'})})"
+            "networkPolicy.defaultDeny may only set extraEgress/extraIngressPorts/publicEgressCidrs "
+            f"(got {sorted(set(dd)-{'extraEgress','extraIngressPorts','publicEgressCidrs'})})"
         )
     if "extraEgress" in dd and not isinstance(dd["extraEgress"], list):
         raise SystemExit("networkPolicy.defaultDeny.extraEgress must be a list")
     if "extraIngressPorts" in dd and not isinstance(dd["extraIngressPorts"], list):
         raise SystemExit("networkPolicy.defaultDeny.extraIngressPorts must be a list")
+    if "publicEgressCidrs" in dd:
+        if not isinstance(dd["publicEgressCidrs"], list):
+            raise SystemExit("networkPolicy.defaultDeny.publicEgressCidrs must be a list")
+        for c in dd["publicEgressCidrs"]:
+            if not isinstance(c, str) or not c.strip():
+                raise SystemExit("networkPolicy.defaultDeny.publicEgressCidrs entries must be non-empty strings")
 if "service" in doc:
     svc = doc["service"]
     if set(svc) - {"extraPorts"}:

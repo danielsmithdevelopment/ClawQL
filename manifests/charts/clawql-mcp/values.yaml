@@ -26,10 +26,13 @@ pluginTiers:
 networkPolicy:
   defaultDeny:
     enabled: false
-    # Extra egress rules appended to the MCP NetworkPolicy (Kubernetes
-    # NetworkPolicyEgressRule shape). Use for in-cluster Object Lock S3 /
-    # JWKS lab endpoints on private pod IPs — the base policy only allows
-    # DNS plus HTTP(S) to non-RFC1918 destinations (external IdP / S3).
+    # Explicit public HTTPS allowlist (TCP 443 only). Empty = no public IP egress
+    # beyond DNS + extraEgress. Under pluginTiers.tier=regulated this list must
+    # be non-empty (IdP / Object Lock S3 / OTLP CIDRs). Hostnames need an
+    # FQDN-aware CNI policy or egress proxy — NetworkPolicy is IP-only.
+    publicEgressCidrs: []
+    # Extra egress rules (Kubernetes NetworkPolicyEgressRule shape). Use for
+    # in-cluster Object Lock S3 / JWKS on private pod IPs.
     extraEgress: []
     # Extra same-namespace ingress ports (e.g. WORM HTTP on kind). Shape:
     # [{ protocol: TCP, port: 9090 }].
