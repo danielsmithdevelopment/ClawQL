@@ -67,11 +67,15 @@ export function createSoftAuthenticator(): SoftAuthenticator {
         crossOrigin: false,
       };
       const clientDataJSON = Buffer.from(JSON.stringify(clientData), "utf8");
+      // WebAuthn Level 2 §6.1 / §5.2.2: rpIdHash and clientDataHash are SHA-256 digests of
+      // protocol fields, not password hashes (CodeQL js/insufficient-password-hash FP).
+      // codeql[js/insufficient-password-hash]
       const rpIdHash = createHash("sha256").update(input.rpId, "utf8").digest();
       const flags = Buffer.from([0x05]); // UP | UV
       const counter = Buffer.alloc(4);
       counter.writeUInt32BE(input.counter ?? 1, 0);
       const authenticatorData = Buffer.concat([rpIdHash, flags, counter]);
+      // codeql[js/insufficient-password-hash]
       const clientHash = createHash("sha256").update(clientDataJSON).digest();
       const toSign = Buffer.concat([authenticatorData, clientHash]);
       // Node's sign() for ECDSA returns ASN.1 DER; simplewebauthn accepts DER.
