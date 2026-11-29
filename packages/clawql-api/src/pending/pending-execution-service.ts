@@ -5,6 +5,7 @@
 
 import { hostname } from "node:os";
 import { Context, Effect, Layer } from "effect";
+import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { appendProcessWormLazyEffect } from "../audit/clawql-audit-lazy.js";
 import type { OperationRisk } from "../risk/operation-risk-types.js";
 import {
@@ -141,10 +142,20 @@ export const PendingExecutionLive = Layer.succeed(
           redriveClaimedBy: null,
         };
         yield* writePendingExecutionEffect(record, home);
+        // D6 G4 / gRPC-T1: stamp verified ALS claims so wire suites can assert
+        // tenant + subject survived Session message rebinding.
+        const mcpCtx = getMcpRequestContext();
+        const tenantId = mcpCtx?.tenantId?.trim() || undefined;
+        const sub = mcpCtx?.sub?.trim() || mcpCtx?.agentId?.trim() || undefined;
+        const sessionId =
+          tenantScopedSessionId(mcpCtx) ||
+          mcpCtx?.sessionId?.trim() ||
+          process.env.CLAWQL_SESSION_ID?.trim() ||
+          "pending-execute";
         yield* appendProcessWormLazyEffect({
           type: "HUMAN_DECISION_REQUESTED",
           timestamp: createdAt,
-          sessionId: process.env.CLAWQL_SESSION_ID?.trim() || "pending-execute",
+          sessionId,
           metadata: {
             executionId,
             operationId: input.operationId,
@@ -153,6 +164,8 @@ export const PendingExecutionLive = Layer.succeed(
             riskLevel: input.risk.level,
             expiresAt,
             idempotencyKey: mandateIdempotencyKey(executionId),
+            ...(tenantId ? { tenantId } : {}),
+            ...(sub ? { sub } : {}),
           },
         });
         return {

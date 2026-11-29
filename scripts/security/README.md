@@ -95,13 +95,17 @@ K4 negatives use `kubectl debug` ephemeral curl on the MCP pod (digest-pinned
 
 Kata stays disabled on kind — not runtime-isolation evidence.
 
-## D6 — surfaces D1 does not touch (spec)
+## D6 — surfaces D1 does not touch
 
-Wire checks for **gRPC** (audit S1/T1), the **dashboard managed approve** route
-(AA1/AA2/BB1/CC2), and **desktop** per-launch cookie + Host allowlist (8.02) are
-specified in
+Spec:
 [`docs/security/dynamic-pass-d6-wire-surfaces.md`](../../docs/security/dynamic-pass-d6-wire-surfaces.md).
-Implementation is a follow-up PR; today those gates have unit coverage only.
+
+**D6a (gRPC G0–G5):** `regulated-grpc-wire.e2e.test.ts` — same LocalStack +
+`dist/server-http.js` harness as D1, with `ENABLE_GRPC=1` and the package TLS
+fixtures (`packages/mcp-grpc-transport/test-fixtures/tls`). CI:
+`npm run test:regulated-grpc-wire` in `regulated-refusals.yml`.
+
+**D6b (dashboard DB\* + desktop DT\*):** still a follow-up after V1 (merged).
 
 **D3 close-out:** three consecutive **scheduled** greens of
 `regulated-kind-signed.yml` (first: run `46165711946` on 2026-11-28). Manual

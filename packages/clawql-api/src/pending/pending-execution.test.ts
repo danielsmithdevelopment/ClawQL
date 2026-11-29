@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "clawql-audit";
+import { runWithMcpRequestContext } from "clawql-core";
 import { executeClawqlOperationEffect } from "../execute/execute-core.js";
 import { resumeClawqlExecutionEffect } from "../execute/resume-core.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -116,6 +117,30 @@ describe("pending execute park + resume", () => {
       executionId: parked.executionId,
       operationId: "createItem",
     });
+
+    // D6 G4: park under ALS stamps tenant + subject onto HUMAN_DECISION_REQUESTED.
+    const parkedScoped = await runWithMcpRequestContext(
+      {
+        sessionId: "sess-als",
+        tenantId: "tenant-als",
+        sub: "subject-als",
+      },
+      () =>
+        parkMandateExecute({
+          operationId: "createItem",
+          args: { name: "scoped" },
+          risk: writeOp.risk!,
+          home,
+        }),
+    );
+    const scopedEntry = (await Effect.runPromise(trail!.query({}))).find(
+      (e) =>
+        e.type === "HUMAN_DECISION_REQUESTED" &&
+        e.metadata?.executionId === parkedScoped.executionId,
+    );
+    expect(scopedEntry?.metadata?.tenantId).toBe("tenant-als");
+    expect(scopedEntry?.metadata?.sub).toBe("subject-als");
+    expect(String(scopedEntry?.sessionId ?? "")).toContain("tenant-als");
 
     // Tampered args must not run even with approved id
     await decidePendingExecution(parked.executionId, "approve", {
