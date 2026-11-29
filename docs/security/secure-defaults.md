@@ -98,8 +98,11 @@ Process-level regulated refusals (WORM off, MCP resume approve, `noAuth`, GraphQ
 
 **Third-party images** in `values-regulated.yaml` (nginx proxy, LocalStack stand-ins, etc.) are **digest-pinned only**. Cosign `verifyImages` covers `ghcr.io/danielsmithdevelopment/clawql-*` (and the openclaw-vendor mirror) — do not describe Hub/third-party digests as signature verification.
 
+**D6 (planned):** wire-level suites for gRPC (S1/T1), dashboard managed approve (AA1/AA2/BB1/CC2), and desktop Host + per-launch token (8.02) — see [`dynamic-pass-d6-wire-surfaces.md`](./dynamic-pass-d6-wire-surfaces.md).
+
 ## Related
 
+- [`dynamic-pass-d6-wire-surfaces.md`](./dynamic-pass-d6-wire-surfaces.md)
 - [`ai-enforcement-default-posture.md`](./ai-enforcement-default-posture.md)
 - [`outbound-payment-approve.md`](./outbound-payment-approve.md)
 - [`clawql-auth-oidc-stepup.md`](./clawql-auth-oidc-stepup.md)
