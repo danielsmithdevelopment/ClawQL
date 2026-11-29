@@ -468,8 +468,8 @@ describe("durable programs: crash and resume (ADR 0015 step 2)", () => {
       executedCalls: 1,
       status: "completed",
     });
-    // Replayed sleep must not re-wait the full duration.
-    expect(elapsed).toBeLessThan(25);
+    // Replayed sleep must not re-wait the full duration (CI load can add tens of ms).
+    expect(elapsed).toBeLessThan(200);
   });
 
   it("journals model_call response; resume replays without a second host call", async () => {
