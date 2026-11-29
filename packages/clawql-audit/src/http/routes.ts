@@ -6,7 +6,7 @@
 import { Effect, type Context } from "effect";
 import type { WORMAppendInput, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
-import { assertHttpAppendTypeAllowed } from "./append-type-allowlist.js";
+import { assertHttpAppendTypeAllowed, stampHttpAppendedVia } from "./append-type-allowlist.js";
 import type { WORMAuditTrailService } from "../trail.js";
 
 export type AuditHttpDeps = {
@@ -92,7 +92,9 @@ export const handleAuditHttpRequest = (
         Effect.catchTag("AuditError", (err) => Effect.succeed(err.reason))
       );
       if (typeGate) return json(400, { error: typeGate });
-      const outcome = yield* trail.append(body as WORMAppendInput).pipe(
+      // S2: server stamps appendedVia=http; strip any client-supplied value.
+      const stamped = stampHttpAppendedVia(body) as WORMAppendInput;
+      const outcome = yield* trail.append(stamped).pipe(
         Effect.map((written) => ({ ok: true as const, written })),
         Effect.catchTag("AuditError", (err) =>
           Effect.succeed({ ok: false as const, reason: err.reason })
