@@ -28,12 +28,15 @@ on:
       - "src/server-http.ts"
       - "apps/dashboard/src/app/api/managed/review/**"
       - "apps/dashboard/src/app/api/managed/security-keys/**"
+      - "apps/dashboard/src/app/api/local/**"
       - "apps/dashboard/src/lib/api-auth.ts"
       - "apps/dashboard/src/lib/managed/**"
       - "apps/dashboard/src/middleware.ts"
+      - "apps/dashboard/src/instrumentation.ts"
       - "apps/dashboard/src/**/*.wire.test.ts"
       - "apps/dashboard/src/test-utils/d6b-wire-harness.ts"
       - "apps/desktop/src/paths.mjs"
+      - "apps/desktop/src/paths.test.mjs"
       - "scripts/formal/ensure-tla2tools.sh"
   push:
     branches: [main]
@@ -59,12 +62,15 @@ on:
       - "src/server-http.ts"
       - "apps/dashboard/src/app/api/managed/review/**"
       - "apps/dashboard/src/app/api/managed/security-keys/**"
+      - "apps/dashboard/src/app/api/local/**"
       - "apps/dashboard/src/lib/api-auth.ts"
       - "apps/dashboard/src/lib/managed/**"
       - "apps/dashboard/src/middleware.ts"
+      - "apps/dashboard/src/instrumentation.ts"
       - "apps/dashboard/src/**/*.wire.test.ts"
       - "apps/dashboard/src/test-utils/d6b-wire-harness.ts"
       - "apps/desktop/src/paths.mjs"
+      - "apps/desktop/src/paths.test.mjs"
       - "scripts/formal/ensure-tla2tools.sh"
   workflow_dispatch:
 
