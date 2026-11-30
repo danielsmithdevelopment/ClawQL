@@ -47,6 +47,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 - **D6b Y1/Y2.** Desktop DT rows go through `middleware.ts` then `api/local/providers` (fault: drop route guard → DT2 red). DB8 uses an in-process ES256 software authenticator; DB10 is a well-formed assertion with a corrupted signature (403, still pending).
 - **D3 signed `:nightly` freshness + K2 log capture.** Signed kind job prints OCI `org.opencontainers.image.revision` / `Created` and fails early if the revision lacks WORM S3 fail-fast (`2cad86add`) or the image is older than ~26h. K2 collects previous+current logs (no `--tail`) and waits for at least one restart before judging a missing credential line.
 - **Docker publish MCP job timeout.** `build-push-mcp` timeout raised 60→120m so the OCI layout build is not cancelled mid-job (that left `:nightly` stale and broke D3 K2).
+- **D3 revision from cosign when OCI Labels are null.** Signed stale-image gate falls back to Fulcio `githubWorkflowSha` (`1.3.6.1.4.1.57264.1.3`) when `org.opencontainers.image.revision` is missing on the promoted `:nightly` index.
 
 ### Changed (folded from former Unreleased)
 

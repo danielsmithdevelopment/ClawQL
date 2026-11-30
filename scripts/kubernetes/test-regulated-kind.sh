@@ -246,16 +246,45 @@ if [[ "${MODE}" == "signed" ]]; then
   echo "${PUBLISHED_DIGEST}" >"${ARTIFACT_DIR}/published-digest.txt"
 
   # D3: refuse a stale :nightly before K2 (pre-fail-fast images hang with restartCount=0).
+  # Prefer OCI config Labels; docker-publish currently often leaves Labels null on the
+  # promoted index, so fall back to Fulcio/OIDC githubWorkflowSha from cosign verify.
   IMAGE_REV="$(skopeo inspect "docker://${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" \
     --format '{{ index .Labels "org.opencontainers.image.revision" }}' 2>/dev/null || true)"
+  IMAGE_REV_SOURCE="oci-label"
   IMAGE_CREATED="$(skopeo inspect "docker://${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" \
     --format '{{.Created}}' 2>/dev/null || true)"
-  echo "Published image org.opencontainers.image.revision=${IMAGE_REV:-<missing>}"
-  echo "Published image Created=${IMAGE_CREATED:-<missing>}"
-  echo "revision=${IMAGE_REV}" >"${ARTIFACT_DIR}/published-image-revision.txt"
-  echo "created=${IMAGE_CREATED}" >>"${ARTIFACT_DIR}/published-image-revision.txt"
   if [[ -z "${IMAGE_REV}" ]]; then
-    echo "FAIL: stale image — missing org.opencontainers.image.revision on ${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" >&2
+    if ! command -v cosign >/dev/null 2>&1; then
+      curl -fsSL -o /tmp/cosign \
+        "https://github.com/sigstore/cosign/releases/download/v2.4.3/cosign-linux-amd64"
+      chmod +x /tmp/cosign
+      sudo mv /tmp/cosign /usr/local/bin/cosign
+    fi
+    need_cmd cosign
+    COSIGN_ID_RE="${CLAWQL_COSIGN_IDENTITY_REGEXP:-${REAL_SUBJECT}}"
+    COSIGN_ISS_RE="${CLAWQL_COSIGN_ISSUER_REGEXP:-^https://token\\.actions\\.githubusercontent\\.com.*}"
+    IMAGE_REV="$(
+      cosign verify "${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" \
+        --certificate-identity-regexp "${COSIGN_ID_RE}" \
+        --certificate-oidc-issuer-regexp "${COSIGN_ISS_RE}" 2>/dev/null \
+        | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+opt = (data[0].get("optional") or {}) if data else {}
+print(opt.get("1.3.6.1.4.1.57264.1.3") or opt.get("githubWorkflowSha") or "")
+'
+    )"
+    IMAGE_REV_SOURCE="cosign-githubWorkflowSha"
+  fi
+  echo "Published image revision=${IMAGE_REV:-<missing>} (source=${IMAGE_REV_SOURCE})"
+  echo "Published image Created=${IMAGE_CREATED:-<missing>}"
+  {
+    echo "revision=${IMAGE_REV}"
+    echo "revision_source=${IMAGE_REV_SOURCE}"
+    echo "created=${IMAGE_CREATED}"
+  } >"${ARTIFACT_DIR}/published-image-revision.txt"
+  if [[ -z "${IMAGE_REV}" ]]; then
+    echo "FAIL: stale image — could not resolve image revision from OCI Labels or cosign githubWorkflowSha on ${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" >&2
     exit 1
   fi
   if ! git cat-file -e "${IMAGE_REV}^{commit}" 2>/dev/null; then
