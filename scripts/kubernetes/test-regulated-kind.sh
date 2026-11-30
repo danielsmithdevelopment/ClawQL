@@ -35,6 +35,11 @@ CALICO_VERSION="${CLAWQL_CALICO_VERSION:-v3.29.2}"
 KYVERNO_CHART_VERSION="${CLAWQL_KYVERNO_CHART_VERSION:-3.7.2}"
 SIGNED_IMAGE_REPO="${CLAWQL_SIGNED_IMAGE_REPO:-ghcr.io/danielsmithdevelopment/clawql-mcp}"
 SIGNED_IMAGE_TAG="${CLAWQL_SIGNED_IMAGE_TAG:-nightly}"
+# Partial WORM S3 credentials fail-fast (`2cad86add`, #1573). Signed :nightly must
+# include this revision or K2 hangs Running with no credential log line.
+SIGNED_MIN_IMAGE_SHA="${CLAWQL_SIGNED_MIN_IMAGE_SHA:-2cad86addb2e9497f5ff2de6df5e05ed548ebd78}"
+# Refuse a :nightly older than this many hours (docker-publish schedule is daily).
+SIGNED_MAX_IMAGE_AGE_HOURS="${CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS:-26}"
 # Must match values-regulated.yaml kyverno.imageSignaturePolicy.cosign.subjectRegExp.
 REAL_SUBJECT='^https://github\.com/danielsmithdevelopment/ClawQL/\.github/workflows/docker-publish\.yml@refs/(heads/main|tags/v.*)$'
 # D3 fault-removal oracle (workflow_dispatch only): undo one deliberate fault so
@@ -239,6 +244,45 @@ if [[ "${MODE}" == "signed" ]]; then
   fi
   echo "Published digest: ${PUBLISHED_DIGEST}"
   echo "${PUBLISHED_DIGEST}" >"${ARTIFACT_DIR}/published-digest.txt"
+
+  # D3: refuse a stale :nightly before K2 (pre-fail-fast images hang with restartCount=0).
+  IMAGE_REV="$(skopeo inspect "docker://${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" \
+    --format '{{ index .Labels "org.opencontainers.image.revision" }}' 2>/dev/null || true)"
+  IMAGE_CREATED="$(skopeo inspect "docker://${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" \
+    --format '{{.Created}}' 2>/dev/null || true)"
+  echo "Published image org.opencontainers.image.revision=${IMAGE_REV:-<missing>}"
+  echo "Published image Created=${IMAGE_CREATED:-<missing>}"
+  echo "revision=${IMAGE_REV}" >"${ARTIFACT_DIR}/published-image-revision.txt"
+  echo "created=${IMAGE_CREATED}" >>"${ARTIFACT_DIR}/published-image-revision.txt"
+  if [[ -z "${IMAGE_REV}" ]]; then
+    echo "FAIL: stale image — missing org.opencontainers.image.revision on ${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" >&2
+    exit 1
+  fi
+  if ! git cat-file -e "${IMAGE_REV}^{commit}" 2>/dev/null; then
+    echo "FAIL: stale image — revision ${IMAGE_REV} is not in this checkout (fetch deeper history or refresh :nightly)" >&2
+    exit 1
+  fi
+  if ! git merge-base --is-ancestor "${SIGNED_MIN_IMAGE_SHA}" "${IMAGE_REV}"; then
+    echo "FAIL: stale image — revision ${IMAGE_REV} is older than fail-fast ${SIGNED_MIN_IMAGE_SHA} (K2 would hang without credential logs)" >&2
+    exit 1
+  fi
+  if [[ -n "${IMAGE_CREATED}" ]]; then
+    created_epoch="$(date -u -d "${IMAGE_CREATED}" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "${IMAGE_CREATED}" +%s 2>/dev/null || true)"
+    now_epoch="$(date -u +%s)"
+    if [[ -n "${created_epoch}" ]]; then
+      age_hours=$(( (now_epoch - created_epoch) / 3600 ))
+      echo "Published image age_hours=${age_hours} (max ${SIGNED_MAX_IMAGE_AGE_HOURS})"
+      if (( age_hours > SIGNED_MAX_IMAGE_AGE_HOURS )); then
+        echo "FAIL: stale image — Created ${IMAGE_CREATED} is ${age_hours}h old (max ${SIGNED_MAX_IMAGE_AGE_HOURS}h); promote a fresh :nightly via docker-publish" >&2
+        exit 1
+      fi
+    else
+      echo "WARN: could not parse image Created=${IMAGE_CREATED}; skipping age check"
+    fi
+  else
+    echo "FAIL: stale image — missing Created timestamp on ${SIGNED_IMAGE_REPO}@${PUBLISHED_DIGEST}" >&2
+    exit 1
+  fi
   # M5: do not kind-load the tag — pods pull by digest from public GHCR.
   # A tag load often carries no repo digest, so it does not prevent ImagePullBackOff
   # when the pod asks for @sha256:…. Let the node pull the digest directly.
