@@ -13,6 +13,12 @@ import {
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
+import {
+  corruptAssertionSignature,
+  createSoftAuthenticator,
+} from "@/test-utils/soft-webauthn";
+import { Effect } from "effect";
+import { enrollApproveCredentialEffect } from "@/lib/managed/approve-webauthn";
 
 const ORG_A = "org_wire_a";
 const ORG_B = "org_wire_b";
@@ -215,17 +221,51 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     expect(body.error ?? "").toMatch(/Organization mismatch/i);
   });
 
-  it("DB8) soft positive — Approver + e2e-passkey under non-prod harness (crypto WebAuthn covered in unit tests)", async () => {
-    process.env.CLAWQL_E2E_HARNESS = "1";
-    process.env.NODE_ENV = "development";
+  it("DB8) Approver + software-authenticator WebAuthn assertion → approve succeeds (Y2)", async () => {
     const token = "tok-db8";
+    const userId = "user-db8";
     register(token, {
-      id: "user-db8",
+      id: userId,
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
     });
+    const soft = createSoftAuthenticator();
+    await Effect.runPromise(
+      enrollApproveCredentialEffect(
+        {
+          subjectId: userId,
+          credentialId: soft.credentialId,
+          publicKeyBase64Url: soft.publicKeyCoseBase64Url,
+          counter: 0,
+          canApprove: true,
+          transports: ["internal"],
+          orgId: ORG_A,
+        },
+        process.env
+      )
+    );
     const execId = await parkHighRiskChange(home);
     const { POST } = await import("./route");
+    const challengeRes = await POST(
+      managedRequest(token, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "approve_challenge",
+          id: execId,
+          kind: "change",
+          decision: "approve",
+        }),
+      })
+    );
+    expect(challengeRes.status).toBe(200);
+    const challengeBody = (await challengeRes.json()) as { challenge?: string };
+    expect(challengeBody.challenge).toBeTruthy();
+    const assertion = soft.signAssertion({
+      challenge: challengeBody.challenge!,
+      rpId: "localhost",
+      origin: "http://127.0.0.1:3040",
+      counter: 1,
+    });
     const res = await POST(
       managedRequest(token, {
         method: "POST",
@@ -233,7 +273,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
           id: execId,
           kind: "change",
           decision: "approve",
-          approvalProof: "e2e-passkey",
+          approvalProof: { method: "webauthn", response: assertion },
         }),
       })
     );
@@ -241,6 +281,69 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     const { loadPendingExecution } = await import("clawql-api");
     const after = await loadPendingExecution(execId, home);
     expect(after?.status).not.toBe("pending");
+  });
+
+  it("DB10) well-formed assertion with bad signature → 403; still pending (Y2)", async () => {
+    const token = "tok-db10";
+    const userId = "user-db10";
+    register(token, {
+      id: userId,
+      email: "approver@example.com",
+      app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
+    });
+    const soft = createSoftAuthenticator();
+    await Effect.runPromise(
+      enrollApproveCredentialEffect(
+        {
+          subjectId: userId,
+          credentialId: soft.credentialId,
+          publicKeyBase64Url: soft.publicKeyCoseBase64Url,
+          counter: 0,
+          canApprove: true,
+          transports: ["internal"],
+          orgId: ORG_A,
+        },
+        process.env
+      )
+    );
+    const execId = await parkHighRiskChange(home);
+    const { POST } = await import("./route");
+    const challengeRes = await POST(
+      managedRequest(token, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "approve_challenge",
+          id: execId,
+          kind: "change",
+          decision: "approve",
+        }),
+      })
+    );
+    expect(challengeRes.status).toBe(200);
+    const challengeBody = (await challengeRes.json()) as { challenge?: string };
+    const good = soft.signAssertion({
+      challenge: challengeBody.challenge!,
+      rpId: "localhost",
+      origin: "http://127.0.0.1:3040",
+      counter: 1,
+    });
+    const bad = corruptAssertionSignature(good);
+    const res = await POST(
+      managedRequest(token, {
+        method: "POST",
+        body: JSON.stringify({
+          id: execId,
+          kind: "change",
+          decision: "approve",
+          approvalProof: { method: "webauthn", response: bad },
+        }),
+      })
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error ?? "").toMatch(/Passkey assertion failed|WebAuthn/i);
+    const { loadPendingExecution } = await import("clawql-api");
+    expect((await loadPendingExecution(execId, home))?.status).toBe("pending");
   });
 
   it("DB9) V1 — production managed refuses harness flags; e2e-passkey rejected", async () => {

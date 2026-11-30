@@ -105,12 +105,12 @@ Spec:
 fixtures (`packages/mcp-grpc-transport/test-fixtures/tls`). CI:
 `npm run test:regulated-grpc-wire` in `regulated-refusals.yml`.
 
-**D6b (dashboard DB1–DB9 + desktop DT1–DT6):** Vitest wire suites under
+**D6b (dashboard DB1–DB10 + desktop DT1–DT6):** Vitest wire suites under
 `apps/dashboard` (`*.wire.test.ts`) — loopback Supabase stub, route handlers,
-desktop Host/token gates. Run: `npm run test:d6b-wire -w` from
-`apps/dashboard` (or CI job `D6b dashboard/desktop wire`). DB8 uses the
-non-prod `e2e-passkey` soft fixture; cryptographic WebAuthn stays in unit
-tests. X1 (stable `tla2tools` v1.7.4 pin) ships in the same PR family.
+desktop Host/token via middleware + `api/local/providers` (Y1). Run:
+`npm run test:d6b-wire --prefix apps/dashboard` (CI job `D6b dashboard/desktop wire`).
+DB8 uses an in-process ES256 software authenticator; DB10 is bad-signature (Y2).
+X1 (stable `tla2tools` v1.7.4 pin) shipped with #1585.
 
 **D3 close-out:** three consecutive **scheduled** greens of
 `regulated-kind-signed.yml` (first: run `46165711946` on 2026-11-28). Manual
