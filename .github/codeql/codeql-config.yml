@@ -11,4 +11,3 @@ query-filters:
       id: js/path-injection
   - exclude:
       id: js/polynomial-redos
-
