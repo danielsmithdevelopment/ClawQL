@@ -5,7 +5,7 @@ export const governmentIndustry: Industry = {
   name: 'Government',
   headline: 'Outcome accountability for the programs voters fund.',
   subheadline:
-    "ClawQL's government vertical (clawql-government) turns bond authorizations and public programs into independently verifiable outcome records — measurable definitions at authorization, immutable baselines, Merkle-chained WORM audit, and Arweave anchoring — so spending accountability and outcome accountability finally share the same infrastructure.",
+    "ClawQL's government vertical (clawql-government) turns bond authorizations and public programs into independently verifiable outcome records — measurable definitions at authorization, immutable baselines, and Merkle-chained WORM audit — so spending accountability and outcome accountability finally share the same infrastructure. Arweave permanence in clawql-release today anchors release artifacts (manifests and bundles), not the gateway WORM trail; program-outcome root anchoring is planned for the vertical.",
   packageName: 'clawql-government',
   status: 'partial',
   statusLabel: 'Outcome audit infrastructure available · domain package planned',
@@ -20,7 +20,7 @@ export const governmentIndustry: Industry = {
     'A CalMatters commentary put the gap bluntly: after hundreds of billions in bond authorization, whether outcomes materialized is "surprisingly difficult to answer." Outcome records are harder than spending ledgers because results are distributed, delayed, and contested — but "hard to measure" is not the same as "not measured at all." The current failure mode is structural: bond language often promises goals that cannot survive contact with data, baselines are not recorded immutably before programs start, and operational logs live inside systems controlled by the programs being measured. The Oak Park, Illinois surveillance case is the same pattern at contract scale — cameras paid for on promised crime-reduction outcomes, operated for years without measurement, then found to have played no meaningful role in investigations once an oversight board actually checked. New California measures — including university facilities/housing and a proposed $10 billion housing bond — will again promise outcomes without requiring independently verifiable measurement. The legislative opening is clear: write measurable outcomes and baselines into authorization language, require WORM storage with external anchoring for outcome records, expose public verification APIs, and give auditors a standing mandate to cryptographically verify active programs. clawql-government is the infrastructure that makes those requirements implementable rather than aspirational.',
   audiencesHeadline: 'Two audiences, one outcome engine',
   audiencesSubheadline:
-    'Same Merkle-chained WORM audit and Arweave anchoring — positioned for agencies that must prove program results, and for legislators and auditors who need machine-verifiable accountability without trusting program self-reporting.',
+    'Same Merkle-chained WORM audit — positioned for agencies that must prove program results, and for legislators and auditors who need machine-verifiable accountability without trusting program self-reporting. External Arweave anchors for program outcome roots remain planned; clawql-release Arweave today covers release permanence only.',
   audiences: [
     {
       id: 'agencies',
@@ -75,7 +75,7 @@ export const governmentIndustry: Industry = {
   ],
   painPointsHeadline: 'Problems clawql-government solves',
   painPointsSubheadline:
-    'These are the structural gaps the vertical targets — on top of ClawQL Core WORM audit, Arweave anchoring, document IDP, FOIA-oriented redaction, and self-hosted deployment patterns for agencies (no FedRAMP authorization).',
+    'These are the structural gaps the vertical targets — on top of ClawQL Core Merkle-chained WORM audit, document IDP, FOIA-oriented redaction, clawql-release Arweave permanence for release artifacts, and self-hosted deployment patterns for agencies (no FedRAMP authorization).',
   painPoints: [
     {
       title: 'Spending trails exist; outcome trails do not',
@@ -102,10 +102,10 @@ export const governmentIndustry: Industry = {
     'Every vertical package composes these horizontal layers — security, audit, documents, and supply chain integrity.',
   platformCapabilities: [
     'WORM forensic audit — Merkle-chained, hash-linked outcome and access events; same architecture as ClawQL inference and payments audit',
-    'Arweave anchoring — external immutable roots for baselines and outcome windows; publicly verifiable; typically under $1/day per program',
+    'Arweave permanence (clawql-release) — release manifests and bundles can be anchored permanently; this is not the gateway WORM audit trail. Program baseline/outcome root anchoring is planned for clawql-government',
     'IDP pipeline — FOIA packets, permit applications, tax forms, bid documents: classify, extract, redact, archive',
     'Vault memory — durable program context, authorization language, and prior audit findings across agent sessions',
-    'Supply chain signing — Cosign-signed images, CycloneDX SBOM, startup hash verification via clawql-release',
+    'Supply chain signing — Cosign-signed images, CycloneDX SBOM, startup hash verification and optional Arweave release permanence via clawql-release',
     'Self-hosted agency patterns — deployment defaults for agencies that cannot put program data in unmanaged SaaS',
   ],
   domainToolsSubheadline: 'Registered when CLAWQL_GOVERNMENT_ENABLED=1 (planned package enable flag):',

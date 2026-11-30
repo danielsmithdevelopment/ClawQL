@@ -2,7 +2,7 @@
 
 **ClawQL is agentic infrastructure for production work in regulated industries.**
 
-Autonomous event-driven agents, structured institutional knowledge recall, hardware-verified trusted execution, and a hash-chained WORM audit trail on every action — local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile. Apache 2.0. Self-host with no product telemetry ([privacy](https://clawql.com/privacy-policy)).
+Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation ([clawql-tee](docs/streams/clawql-tee.md)), and a hash-chained WORM audit trail on every action — local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile. Apache 2.0. Self-hosted ClawQL is designed to send no product telemetry ([privacy](https://clawql.com/privacy-policy)).
 
 Four rules the gateway enforces:
 

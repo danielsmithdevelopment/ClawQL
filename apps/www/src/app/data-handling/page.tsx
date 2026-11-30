@@ -77,7 +77,7 @@ export default function Page() {
                 <strong>Credentials</strong>
               </td>
               <td>API keys and tokens you add to the vault</td>
-              <td>Encrypted in the vault; injected at the gateway, never shown to agents</td>
+              <td>Encrypted in the vault; injected at the gateway</td>
               <td>Until you remove them or close the account</td>
             </tr>
             <tr>
