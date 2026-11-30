@@ -78,6 +78,12 @@ jobs.
   shape admitted under the real subject) and match verifyImages vs
   webhook-unreachable denials specifically. N1 `cosign verify` defaults to
   the same `REAL_SUBJECT` pin as Kyverno (`docker-publish.yml`).
+  Before K2, signed mode prints `org.opencontainers.image.revision` / `Created`
+  and fails early if the revision does not contain fail-fast
+  `CLAWQL_SIGNED_MIN_IMAGE_SHA` (default `2cad86add…`) or the image is older
+  than `CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS` (default 26). K2 reads previous +
+  current logs (no `--tail`) and waits for at least one container restart
+  before judging a missing credential line.
   **Fault-removal oracle:** `workflow_dispatch` with `run_fault_oracle=true`
   runs N2/N3/N4 arms in parallel (`fail-fast: false`). Each arm undoes one
   deliberate fault and must fail at exactly that check; the arm is green only

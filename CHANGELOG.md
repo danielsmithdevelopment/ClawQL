@@ -45,6 +45,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 - **TLC jar pin is a stable release (X1).** `ensure-tla2tools.sh` pins `tlaplus` **v1.7.4** (non-prerelease) by SHA-256. Do not pin `v1.8.0` / `rolling` — those tags rebuild and overwrite the same URL. Bumps require a reviewed PR. Formal TLC workflows keep `contents: read` only.
 - **D6b dashboard/desktop wire (DB1–DB9, DT1–DT6).** Vitest suites under `apps/dashboard` drive managed review / security-keys / desktop Host+token gates over the real route handlers (loopback Supabase stub). Effect 4 exit failures now surface `cause.failures[0].error` so first-passkey enroll returns `recent_sign_in_required` instead of a generic challenge error. CI: `d6b-wire` job in `regulated-refusals.yml`.
 - **D6b Y1/Y2.** Desktop DT rows go through `middleware.ts` then `api/local/providers` (fault: drop route guard → DT2 red). DB8 uses an in-process ES256 software authenticator; DB10 is a well-formed assertion with a corrupted signature (403, still pending).
+- **D3 signed `:nightly` freshness + K2 log capture.** Signed kind job prints OCI `org.opencontainers.image.revision` / `Created` and fails early if the revision lacks WORM S3 fail-fast (`2cad86add`) or the image is older than ~26h. K2 collects previous+current logs (no `--tail`) and waits for at least one restart before judging a missing credential line.
 
 ### Changed (folded from former Unreleased)
 

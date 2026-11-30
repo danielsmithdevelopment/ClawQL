@@ -55,6 +55,35 @@ d5_apply_wire_signing_secret() {
   kubectl -n "${NS}" label secret clawql-wire-signing clawql-kind-fixture=true --overwrite
 }
 
+# K2 credential/WORM log oracle (P4). Prefer full previous+current streams —
+# CrashLoopBackOff can leave `kubectl logs -l` empty without --previous, and
+# --tail=80 can miss the fail-fast line behind a stack trace.
+K2_CRED_WORM_RE='Could not load credentials|CredentialsProviderError|Resolved credential object is not valid|Missing credentials|UnrecognizedClientException|InvalidAccessKeyId|SignatureDoesNotMatch|AccessDenied|WORM remote backend config failed|configuration check failed'
+
+d5_k2_collect_logs() {
+  local deploy="$1"
+  local current previous
+  current="$(kubectl -n "${NS}" logs -l "app=${deploy}" --all-containers 2>/dev/null || true)"
+  previous="$(kubectl -n "${NS}" logs -l "app=${deploy}" --all-containers --previous 2>/dev/null || true)"
+  printf '%s\n%s\n' "${previous}" "${current}"
+}
+
+d5_k2_restart_count() {
+  local deploy="$1"
+  local n
+  n="$(kubectl -n "${NS}" get pods -l "app=${deploy}" \
+    -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}' 2>/dev/null || true)"
+  if [[ -z "${n}" ]]; then
+    echo 0
+  else
+    echo "${n}"
+  fi
+}
+
+d5_k2_logs_match_cred_worm() {
+  echo "$1" | grep -Eiq "${K2_CRED_WORM_RE}"
+}
+
 # K2: second release whose Secret omits CLAWQL_WORM_S3_SECRET_ACCESS_KEY.
 d5_run_k2_missing_secret() {
   echo "==> K2: release with incomplete provider Secret (missing S3 secret key)"
@@ -80,47 +109,63 @@ EOF
 
   local deploy="clawql-mcp-http-k2"
   # Wait briefly for pod creation, then assert never Ready + log line.
-  local _i ready_ok=0
+  local _i ready_ok=0 logs="" restarts=0 saw_restart=0
   for _i in $(seq 1 36); do
-    local phase logs
+    local phase
     phase="$(kubectl -n "${NS}" get pods -l "app=${deploy}" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)"
     if [[ -n "${phase}" ]]; then
       break
     fi
     sleep 5
   done
-  for _i in $(seq 1 24); do
+  # Poll up to ~6m (startup probe can take that long before first restart).
+  for _i in $(seq 1 72); do
     local ready
     ready="$(kubectl -n "${NS}" get deploy "${deploy}" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
     if [[ "${ready}" == "1" ]]; then
       ready_ok=1
       break
     fi
-    logs="$(kubectl -n "${NS}" logs -l "app=${deploy}" --tail=80 2>/dev/null || true)"
-    # P4: match missing-credential / WORM backend failure — not bare "WORM"/"S3" in startup.
-    if echo "${logs}" | grep -Eiq 'Could not load credentials|CredentialsProviderError|Resolved credential object is not valid|Missing credentials|UnrecognizedClientException|InvalidAccessKeyId|SignatureDoesNotMatch|AccessDenied|WORM remote backend config failed|configuration check failed'; then
+    logs="$(d5_k2_collect_logs "${deploy}")"
+    if d5_k2_logs_match_cred_worm "${logs}"; then
       echo "K2 OK: incomplete Secret → credential/WORM error in logs (main release is positive control)"
-      echo "${logs}" | tail -20
+      echo "${logs}" | tail -40
       rm -f "${k2_vals}"
       return 0
+    fi
+    restarts="$(d5_k2_restart_count "${deploy}")"
+    if [[ "${restarts}" -ge 1 ]]; then
+      saw_restart=1
+      # After at least one restart, give the previous stream a moment, then judge.
+      sleep 5
+      logs="$(d5_k2_collect_logs "${deploy}")"
+      if d5_k2_logs_match_cred_worm "${logs}"; then
+        echo "K2 OK: incomplete Secret → credential/WORM error after restartCount=${restarts}"
+        echo "${logs}" | tail -40
+        rm -f "${k2_vals}"
+        return 0
+      fi
+      break
     fi
     sleep 5
   done
   if [[ "${ready_ok}" == "1" ]]; then
     echo "K2 FAIL: k2 release became Ready without S3 secret key" >&2
-    kubectl -n "${NS}" logs -l "app=${deploy}" --tail=100 >&2 || true
+    d5_k2_collect_logs "${deploy}" >&2 || true
     rm -f "${k2_vals}"
     return 1
   fi
-  logs="$(kubectl -n "${NS}" logs -l "app=${deploy}" --tail=100 2>/dev/null || true)"
-  if echo "${logs}" | grep -Eiq 'Could not load credentials|CredentialsProviderError|Resolved credential object is not valid|Missing credentials|UnrecognizedClientException|InvalidAccessKeyId|SignatureDoesNotMatch|AccessDenied|WORM remote backend config failed|configuration check failed'; then
+  logs="$(d5_k2_collect_logs "${deploy}")"
+  restarts="$(d5_k2_restart_count "${deploy}")"
+  if d5_k2_logs_match_cred_worm "${logs}"; then
     echo "K2 OK: pod not Ready; logs carry credential/WORM error"
     rm -f "${k2_vals}"
     return 0
   fi
-  echo "K2 FAIL: pod not Ready but logs lack credential/WORM error" >&2
+  echo "K2 FAIL: pod not Ready but logs lack credential/WORM error (restartCount=${restarts} saw_restart=${saw_restart})" >&2
   echo "${logs}" >&2
   kubectl -n "${NS}" describe deploy "${deploy}" >&2 || true
+  kubectl -n "${NS}" describe pods -l "app=${deploy}" >&2 || true
   rm -f "${k2_vals}"
   return 1
 }
