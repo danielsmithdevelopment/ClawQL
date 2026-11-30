@@ -1,0 +1,63 @@
+# C15 — default-profile no product telemetry wire suite
+# Boots dist/server-http.js under unshare --net with a recording sink.
+
+name: No-telemetry wire (C15)
+
+on:
+  pull_request:
+    paths:
+      - "scripts/security/no-telemetry-wire.e2e.test.ts"
+      - "scripts/security/c15-*.mjs"
+      - "scripts/security/c15-*.py"
+      - "scripts/security/README.md"
+      - "docs/security/claims-ledger.md"
+      - ".github/workflows/no-telemetry-wire.yml"
+      - "package.json"
+      - "src/server-http.ts"
+      - "src/observability/**"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/security/no-telemetry-wire.e2e.test.ts"
+      - "scripts/security/c15-*.mjs"
+      - "scripts/security/c15-*.py"
+      - "scripts/security/README.md"
+      - "docs/security/claims-ledger.md"
+      - ".github/workflows/no-telemetry-wire.yml"
+      - "package.json"
+      - "src/server-http.ts"
+      - "src/observability/**"
+  workflow_dispatch:
+
+concurrency:
+  group: no-telemetry-wire-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  c15-wire:
+    name: C15 no-telemetry wire (default profile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build root + workspace (dist/server-http.js)
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build
+
+      - name: C15 no-telemetry wire e2e
+        env:
+          CLAWQL_WIRE_REQUIRED: "1"
+        run: npm run test:no-telemetry-wire
