@@ -2,7 +2,7 @@ name: ClawQL CodeQL
 paths-ignore:
   # In-process WebAuthn soft authenticator uses SHA-256 for protocol digests
   # (rpIdHash / clientDataHash), which CodeQL mislabels as password hashing.
-  - apps/dashboard/src/test-utils/**
+  - apps/dashboard/src/test-utils/soft-webauthn.ts
 query-filters:
   # Custom sources intentionally fetch user URLs after assertSafeSourceFetchUrl validation.
   - exclude:
