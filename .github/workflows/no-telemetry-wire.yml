@@ -15,7 +15,6 @@ on:
       - "package.json"
       - "src/server-http.ts"
       - "src/http/mcp-http-server.ts"
-      - "src/composition/c15-fault-inject.ts"
       - "src/observability/**"
   push:
     branches: [main]
@@ -29,7 +28,6 @@ on:
       - "package.json"
       - "src/server-http.ts"
       - "src/http/mcp-http-server.ts"
-      - "src/composition/c15-fault-inject.ts"
       - "src/observability/**"
   workflow_dispatch:
 
@@ -56,10 +54,10 @@ jobs:
       - name: Install packet-capture tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq iproute2 tcpdump curl
 
-      - name: Install Bun (Z3 second runtime)
-        run: |
-          curl -fsSL https://bun.sh/install | bash
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+      # oven-sh/setup-bun@v2.0.2 — same pin as ci.yml / memory-plateau.yml (AA2)
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76
+        with:
+          bun-version: "1.4.5"
 
       - name: Install dependencies
         run: npm ci

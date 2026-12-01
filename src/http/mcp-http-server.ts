@@ -1160,10 +1160,6 @@ export async function startMcpHttpServer(): Promise<void> {
     console.error(
       `[clawql-mcp-http] Streamable HTTP MCP listening on http://${listenHost}:${PORT}${path}`
     );
-    // C15 Z2: test-only multi-vector outbound inject (NODE_ENV=test + CLAWQL_C15_FAULT_INJECT).
-    void import("../composition/c15-fault-inject.js")
-      .then((m) => m.maybeScheduleC15FaultInject(process.env))
-      .catch(() => undefined);
   });
 
   const grpc = await grpcPromise;

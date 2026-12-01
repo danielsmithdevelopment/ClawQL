@@ -2,7 +2,7 @@
 # Enter a user+mount+net namespace with:
 #   - loopback up (operator / sink traffic)
 #   - TUN c15tun as the only default route (leaving packets)
-#   - private resolv.conf pointing at 10.255.255.1 on the TUN
+#   - private resolv.conf pointing at 10.255.255.254 (off-box via TUN)
 #   - tcpdump capturing SYN/UDP on c15tun
 #
 # Dummy interfaces are unavailable in many CI images; TUN + default-route +

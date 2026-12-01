@@ -131,10 +131,12 @@ Loopback carries the MCP session and recording sink. A TUN (`c15tun`) holds the
 leaving the namespace (Z1). Dummy interfaces are unavailable on many runners; TUN
 is the packet-layer equivalent.
 
-Fault proofs (Z2) set `CLAWQL_C15_FAULT_INJECT` to `server-fetch`, `worker`,
-`curl`, or `udp` via a test-only server hook (`src/composition/c15-fault-inject.ts`).
-Each must produce leaving packets. The session idles ≥90s and drives
-`search` / `execute` / `audit` (Z3/Z4). Bun is exercised when installed.
+Fault proofs (Z2/AA1) set `CLAWQL_C15_FAULT_INJECT` to `server-fetch`, `worker`,
+`curl`, or `udp` via harness preload `c15-fault-preload.mjs` (`--import` /
+Bun `--preload`) — **not** product `src/`. Each must produce non-canary leaving
+packets. Every run sends a harness canary UDP to `10.255.255.253` and requires
+it on the capture (AA3). The session idles ≥90s and drives `search` / `execute`
+/ `audit` (Z3/Z4). Bun is required in CI (`oven-sh/setup-bun`, pinned).
 
 ```bash
 sudo apt-get install -y iproute2 tcpdump

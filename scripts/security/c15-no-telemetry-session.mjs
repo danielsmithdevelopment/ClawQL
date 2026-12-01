@@ -1,26 +1,31 @@
 /**
  * C15 session driver — run inside `c15-netns-enter.sh` so leaving packets hit
- * the TUN + tcpdump capture (Z1). Optional Node attribution recorder is not the gate.
+ * the TUN + tcpdump capture (Z1). Fault vectors load via harness preload
+ * (`c15-fault-preload.mjs`), never product `src/`.
  *
  * Env:
  *   CLAWQL_C15_REPORT_PATH   — required JSON report
  *   CLAWQL_C15_PCAP_PATH     — set by netns enter
- *   CLAWQL_C15_FAULT_INJECT  — server-side vectors (forwarded to server)
+ *   CLAWQL_C15_FAULT_INJECT  — preload vectors (forwarded to server process)
  *   CLAWQL_C15_IDLE_MS       — idle after tools (default 90000)
  *   CLAWQL_C15_RUNTIME       — node (default) or bun
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer as createNetServer } from "node:net";
 import { createServer } from "node:http";
-import { mkdtemp, writeFile, mkdir, readFile } from "node:fs/promises";
+import dgram from "node:dgram";
+import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SERVER_HTTP_JS = join(ROOT, "dist", "server-http.js");
+const FAULT_PRELOAD = join(ROOT, "scripts", "security", "c15-fault-preload.mjs");
+/** Harness canary destination — must appear on the TUN capture (AA3). */
+const CANARY_HOST = "10.255.255.253";
+const CANARY_PORT = 45915;
 
 const reportPath = process.env.CLAWQL_C15_REPORT_PATH?.trim();
 if (!reportPath) {
@@ -92,27 +97,71 @@ async function parsePossiblySse(res) {
   }
 }
 
-/** Parse tcpdump text (-nn) for non-loopback SYN/UDP. */
+function isCanaryLine(line) {
+  // tcpdump -nn: "... IP 10.255.255.1.xxxxx > 10.255.255.253.45915: ..."
+  return line.includes(`> ${CANARY_HOST}.`);
+}
+
+/**
+ * Parse tcpdump text (-nn) for packets on the TUN.
+ * Loopback never appears on the TUN; every IP line is egress (including DNS to
+ * 10.255.255.254 and the harness canary to 10.255.255.253).
+ */
 function analyzePcap(pcapPath) {
   if (!pcapPath || !existsSync(pcapPath)) {
-    return { leavingPackets: [], raw: "", error: "missing pcap" };
+    return {
+      leavingPackets: [],
+      canaryPackets: [],
+      serverLeavingPackets: [],
+      raw: "",
+      error: "missing pcap",
+    };
   }
-  const r = spawnSync(
-    "tcpdump",
-    ["-Z", "root", "-r", pcapPath, "-nn"],
-    { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }
-  );
+  const r = spawnSync("tcpdump", ["-Z", "root", "-r", pcapPath, "-nn"], {
+    encoding: "utf8",
+    maxBuffer: 8 * 1024 * 1024,
+  });
   const raw = `${r.stdout || ""}\n${r.stderr || ""}`;
   const leavingPackets = [];
   for (const line of raw.split("\n")) {
     const t = line.trim();
     if (!t || t.startsWith("reading from")) continue;
-    // Ignore pure noise; keep IP lines with SYN or UDP to non-10.255.255.x DNS self
     if (!/\bIP\b/.test(t)) continue;
-    // Loopback never appears on the TUN; any IP packet on the TUN is "leaving".
     leavingPackets.push(t);
   }
-  return { leavingPackets, raw, error: r.status === 0 ? null : r.stderr || `tcpdump exit ${r.status}` };
+  const canaryPackets = leavingPackets.filter(isCanaryLine);
+  const serverLeavingPackets = leavingPackets.filter((l) => !isCanaryLine(l));
+  return {
+    leavingPackets,
+    canaryPackets,
+    serverLeavingPackets,
+    raw,
+    error: r.status === 0 ? null : r.stderr || `tcpdump exit ${r.status}`,
+  };
+}
+
+/** AA3: one UDP canary so a silent empty capture cannot pass. */
+function sendCanary() {
+  return new Promise((resolve, reject) => {
+    const sock = dgram.createSocket("udp4");
+    sock.send(Buffer.from("c15-canary"), CANARY_PORT, CANARY_HOST, (err) => {
+      try {
+        sock.close();
+      } catch {
+        /* ignore */
+      }
+      if (err) reject(err);
+      else resolve();
+    });
+    sock.on("error", (err) => {
+      try {
+        sock.close();
+      } catch {
+        /* ignore */
+      }
+      reject(err);
+    });
+  });
 }
 
 async function writePetstoreSpec(dir, apiBase) {
@@ -164,7 +213,11 @@ async function main() {
   };
 
   const execBin = runtime === "bun" ? "bun" : process.execPath;
-  const execArgs = runtime === "bun" ? ["--smol", SERVER_HTTP_JS] : [SERVER_HTTP_JS];
+  // AA1: fault vectors via harness preload only (not product src/).
+  const execArgs =
+    runtime === "bun"
+      ? ["--smol", `--preload=${FAULT_PRELOAD}`, SERVER_HTTP_JS]
+      : [`--import=${FAULT_PRELOAD}`, SERVER_HTTP_JS];
 
   const childEnv = {
     PATH: process.env.PATH,
@@ -204,9 +257,14 @@ async function main() {
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
     "OTEL_EXPORTER_OTLP_HEADERS",
     "CLAWQL_ENABLE_LANGFUSE_EVAL",
+    "NODE_OPTIONS",
   ]) {
     delete childEnv[k];
   }
+
+  // AA3: canary before the server starts so capture is proven even on a clean run.
+  await sendCanary();
+  await new Promise((r) => setTimeout(r, 200));
 
   const child = spawn(execBin, execArgs, {
     cwd: ROOT,
@@ -341,19 +399,26 @@ async function main() {
 
     const pcapPath = process.env.CLAWQL_C15_PCAP_PATH || "";
     const pcap = analyzePcap(pcapPath);
-    const leaving = pcap.leavingPackets;
     const injectEnabled = Boolean(process.env.CLAWQL_C15_FAULT_INJECT?.trim());
+    const canarySeen = (pcap.canaryPackets?.length ?? 0) >= 1;
+    const serverLeaving = pcap.serverLeavingPackets || [];
     const serverSinkHits = sink.requests.filter(
       (r) => r.url?.includes("c15-positive") || r.method === "POST"
     );
 
+    // Clean: canary only. Fault: canary + at least one non-canary leaving packet.
+    const ok = canarySeen && (!injectEnabled ? serverLeaving.length === 0 : serverLeaving.length > 0);
+
     const report = {
-      ok: !injectEnabled ? leaving.length === 0 : leaving.length > 0,
+      ok,
       injectEnabled,
       runtime,
       idleMs,
-      leavingCount: leaving.length,
-      leavingPackets: leaving.slice(0, 50),
+      canarySeen,
+      canaryCount: pcap.canaryPackets?.length ?? 0,
+      leavingCount: serverLeaving.length,
+      leavingPackets: serverLeaving.slice(0, 50),
+      canaryPackets: (pcap.canaryPackets || []).slice(0, 5),
       pcapPath,
       pcapError: pcap.error,
       sinkRequestCount: sink.requests.length,

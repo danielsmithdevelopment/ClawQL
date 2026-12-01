@@ -1,10 +1,9 @@
 /**
- * C15 — no product telemetry on the default profile (wire), packet layer (Z1).
+ * C15 — no product telemetry on the default profile (wire), packet layer.
  *
  * Boots dist/server-http.js inside `c15-netns-enter.sh` (TUN default route +
- * tcpdump). Asserts zero SYN/UDP packets leave loopback. Fault proofs inject
- * from server-fetch, worker, curl, and udp (Z2). Session idles ≥90s and drives
- * search/execute/audit (Z3/Z4). Optional Bun runtime when CLAWQL_C15_RUNTIME=bun.
+ * tcpdump). Harness canary UDP proves capture works (AA3). Fault proofs load
+ * `c15-fault-preload.mjs` into the server process (AA1 — not product src/).
  *
  * Run: `npm run test:no-telemetry-wire` (requires build, iproute2, tcpdump, /dev/net/tun).
  */
@@ -29,11 +28,7 @@ const canRun =
   spawnSync("ip", ["-V"], { encoding: "utf8" }).status === 0 &&
   spawnSync("tcpdump", ["--version"], { encoding: "utf8" }).status === 0;
 
-const describeC15 = !canRun
-  ? required
-    ? describe
-    : describe.skip
-  : describe;
+const describeC15 = !canRun ? (required ? describe : describe.skip) : describe;
 
 if (required && !canRun) {
   throw new Error(
@@ -50,8 +45,10 @@ try {
 type C15Report = {
   ok: boolean;
   injectEnabled?: boolean;
+  canarySeen?: boolean;
   leavingCount?: number;
   leavingPackets?: string[];
+  canaryPackets?: string[];
   serverSinkHits?: number;
   sinkRequestCount?: number;
   error?: string;
@@ -71,9 +68,15 @@ async function runSession(opts: {
     opts.runtime !== "bun" ||
     spawnSync("bun", ["--version"], { encoding: "utf8" }).status === 0;
   if (opts.runtime === "bun" && !bunOk) {
+    // AA2: never soft-pass when the wire suite is required.
+    if (required) {
+      throw new Error(
+        "CLAWQL_WIRE_REQUIRED=1 but bun is not installed — Bun row must not skip (AA2)"
+      );
+    }
     return {
       status: 0,
-      report: { ok: true, error: "bun-not-installed-skip" },
+      report: { ok: false, error: "bun-not-installed-skip" },
       stderr: "bun not installed",
     };
   }
@@ -117,13 +120,13 @@ async function runSession(opts: {
 
 describeC15("C15 no product telemetry (packet layer, default profile)", () => {
   it(
-    "Z1: clean session — zero leaving SYN/UDP on TUN capture",
+    "Z1/AA3: clean session — canary seen, zero non-canary leaving packets",
     async () => {
       const { report, stderr } = await runSession({ idleMs: 90_000 });
       expect(report.error, stderr).toBeUndefined();
+      expect(report.canarySeen, "AA3 canary must appear on TUN capture").toBe(true);
       expect(report.leavingCount, JSON.stringify(report.leavingPackets)).toBe(0);
       expect(report.ok).toBe(true);
-      // Z4: server-originated execute hit the sink
       expect(report.serverSinkHits ?? 0, "server-originated sink hits").toBeGreaterThan(0);
     },
     180_000
@@ -131,37 +134,39 @@ describeC15("C15 no product telemetry (packet layer, default profile)", () => {
 
   for (const vector of ["server-fetch", "worker", "curl", "udp"] as const) {
     it(
-      `Z2 fault proof: ${vector} turns the packet check red`,
+      `Z2 fault proof: preload ${vector} turns the packet check red`,
       async () => {
         const { report, stderr } = await runSession({
           faultInject: vector,
           idleMs: 2_000,
         });
         expect(report.error, stderr).toBeUndefined();
+        expect(report.canarySeen, "AA3 canary").toBe(true);
         expect(report.injectEnabled).toBe(true);
         expect(
           (report.leavingCount ?? 0) > 0,
-          `expected leaving packets for ${vector}; got ${JSON.stringify(report.leavingPackets)}`
+          `expected non-canary leaving packets for ${vector}; got ${JSON.stringify(report.leavingPackets)}`
         ).toBe(true);
-        expect(report.ok).toBe(true); // ok means "check behaved as expected for inject mode"
+        expect(report.ok).toBe(true);
       },
       120_000
     );
   }
 
   it(
-    "Z3: Bun runtime (skipped if bun missing)",
+    "Z3/AA2: Bun runtime (fails when required and bun missing)",
     async () => {
       const { report, stderr } = await runSession({
         runtime: "bun",
         idleMs: 5_000,
       });
       if (report.error === "bun-not-installed-skip") {
-        expect(true).toBe(true);
+        expect(required, "skip only allowed when wire suite is not required").toBe(false);
         return;
       }
       expect(report.error, stderr).toBeUndefined();
       expect(report.runtime).toBe("bun");
+      expect(report.canarySeen).toBe(true);
       expect(report.leavingCount, JSON.stringify(report.leavingPackets)).toBe(0);
       expect(report.ok).toBe(true);
     },
