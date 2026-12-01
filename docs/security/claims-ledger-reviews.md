@@ -20,3 +20,14 @@ This log collects the reviews of PRs that add evidence for the security claims l
 | Z4 | Low | The sink's positive control is hit by the test session, not the server, so it only shows the sink works. | Add a server-originated positive: configure `execute` against a sink spec, and assert the sink and the packet capture both see the server's request. |
 
 **Order:** merge #1593 and #1594. Hold #1596 until Z1 and Z2 are fixed, and keep C15 at "Documented only" in the ledger until then. The same packet-layer detection should then serve C17 and the red-team suite.
+
+### Remediation on #1596 (2026-12-01)
+
+| # | Status | Notes |
+| --- | --- | --- |
+| Z1 | Fixed | Packet gate is `tcpdump` on TUN `c15tun` (dummy type unavailable on runners). Default route + `resolv.conf` → `10.255.255.254` so DNS/SYN/UDP leave via the TUN. Node module patch is no longer the gate. |
+| Z2 | Fixed | `src/composition/c15-fault-inject.ts` (test-only, `NODE_ENV=test`): `server-fetch`, `worker`, `curl`, `udp` each produce leaving packets. |
+| Z3 | Fixed | Idle default 90s; session drives `search` / `execute` / `audit`. Bun runtime exercised when `bun` is on `PATH` (CI installs it). |
+| Z4 | Fixed | Server `execute` against sink spec (`CLAWQL_CAPABILITY_LIFECYCLE=0`); assert `serverSinkHits > 0`. |
+
+#1593 and #1594 merged to `main` before this remediation.

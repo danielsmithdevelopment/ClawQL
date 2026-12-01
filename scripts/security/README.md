@@ -122,16 +122,22 @@ X1 (stable `tla2tools` v1.7.4 pin) shipped with #1585.
 `regulated-kind-signed.yml` (first: run `46165711946` on 2026-11-28). Manual
 dispatch and the fault-removal oracle do not count toward that streak.
 
-## C15 — no product telemetry (default profile)
+## C15 — no product telemetry (default profile, packet layer)
 
 `no-telemetry-wire.e2e.test.ts` boots `dist/server-http.js` under the **default**
-profile (not regulated) inside `unshare --user --map-root-user --net` so the only
-working network path is loopback. A recording sink and an outbound-connect
-recorder (`c15-outbound-recorder.mjs`) assert zero connections to hosts the
-operator did not configure. The fault proof sets `CLAWQL_C15_INJECT_OUTBOUND` and
-expects the same check to go red.
+profile inside `c15-netns-enter.sh` (`unshare --user --map-root-user --mount --net`).
+Loopback carries the MCP session and recording sink. A TUN (`c15tun`) holds the
+**default route**; `tcpdump` on that interface records every SYN or UDP packet
+leaving the namespace (Z1). Dummy interfaces are unavailable on many runners; TUN
+is the packet-layer equivalent.
+
+Fault proofs (Z2) set `CLAWQL_C15_FAULT_INJECT` to `server-fetch`, `worker`,
+`curl`, or `udp` via a test-only server hook (`src/composition/c15-fault-inject.ts`).
+Each must produce leaving packets. The session idles ≥90s and drives
+`search` / `execute` / `audit` (Z3/Z4). Bun is exercised when installed.
 
 ```bash
+sudo apt-get install -y iproute2 tcpdump
 npm run build
 npm run test:no-telemetry-wire
 ```

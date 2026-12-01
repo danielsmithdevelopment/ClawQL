@@ -1,5 +1,5 @@
-# C15 — default-profile no product telemetry wire suite
-# Boots dist/server-http.js under unshare --net with a recording sink.
+# C15 — default-profile no product telemetry (packet-layer capture)
+# Boots dist/server-http.js under unshare netns with TUN + tcpdump.
 
 name: No-telemetry wire (C15)
 
@@ -7,25 +7,29 @@ on:
   pull_request:
     paths:
       - "scripts/security/no-telemetry-wire.e2e.test.ts"
-      - "scripts/security/c15-*.mjs"
-      - "scripts/security/c15-*.py"
+      - "scripts/security/c15-*"
       - "scripts/security/README.md"
       - "docs/security/claims-ledger.md"
+      - "docs/security/claims-ledger-reviews.md"
       - ".github/workflows/no-telemetry-wire.yml"
       - "package.json"
       - "src/server-http.ts"
+      - "src/http/mcp-http-server.ts"
+      - "src/composition/c15-fault-inject.ts"
       - "src/observability/**"
   push:
     branches: [main]
     paths:
       - "scripts/security/no-telemetry-wire.e2e.test.ts"
-      - "scripts/security/c15-*.mjs"
-      - "scripts/security/c15-*.py"
+      - "scripts/security/c15-*"
       - "scripts/security/README.md"
       - "docs/security/claims-ledger.md"
+      - "docs/security/claims-ledger-reviews.md"
       - ".github/workflows/no-telemetry-wire.yml"
       - "package.json"
       - "src/server-http.ts"
+      - "src/http/mcp-http-server.ts"
+      - "src/composition/c15-fault-inject.ts"
       - "src/observability/**"
   workflow_dispatch:
 
@@ -38,9 +42,9 @@ permissions:
 
 jobs:
   c15-wire:
-    name: C15 no-telemetry wire (default profile)
+    name: C15 no-telemetry wire (default profile, packet layer)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -48,6 +52,14 @@ jobs:
         with:
           node-version: "25"
           cache: npm
+
+      - name: Install packet-capture tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq iproute2 tcpdump curl
+
+      - name: Install Bun (Z3 second runtime)
+        run: |
+          curl -fsSL https://bun.sh/install | bash
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: npm ci
@@ -57,7 +69,7 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
         run: npm run build
 
-      - name: C15 no-telemetry wire e2e
+      - name: C15 no-telemetry wire e2e (Node + Bun)
         env:
           CLAWQL_WIRE_REQUIRED: "1"
         run: npm run test:no-telemetry-wire
