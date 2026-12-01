@@ -7,7 +7,7 @@ const industry = industriesBySlug.government
 export const metadata = pageMetadata({
   title: industry.name,
   description:
-    "ClawQL's government vertical (clawql-government) provides independently verifiable outcome accountability for bond-funded and public programs — measurable definitions at authorization, immutable baselines, Merkle-chained WORM audit, and Arweave anchoring.",
+    "ClawQL's government vertical (clawql-government) provides independently verifiable outcome accountability for bond-funded and public programs — measurable definitions at authorization, write-once baselines, and Merkle-chained WORM audit (Arweave permanence today anchors release artifacts via clawql-release; program-outcome roots are planned).",
   path: '/industries/government',
   absoluteTitle: 'Government · ClawQL',
 })

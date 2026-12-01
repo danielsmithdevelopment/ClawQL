@@ -64,8 +64,8 @@ export default function Page() {
         subheadline={
           <p>
             ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven
-            agents. Structured institutional knowledge recall. Hardware-verified trusted execution. A WORM audit trail
-            on every action — before every acknowledgment.
+            agents. Structured institutional knowledge recall. Optional hardware attestation (clawql-tee). A WORM audit
+            trail on every action — before every acknowledgment.
           </p>
         }
         cta={

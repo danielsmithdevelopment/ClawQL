@@ -27,11 +27,11 @@ export default function Page() {
           &quot;<strong>Services</strong>&quot;).
         </p>
 
-        <h2>Self-hosted ClawQL (no product telemetry)</h2>
+        <h2>Self-hosted ClawQL (designed for no product telemetry)</h2>
         <p>
-          When you run ClawQL yourself (npm, Docker, Helm), the gateway does <strong>not</strong> phone home. We do not
-          collect usage telemetry, crash reports, or vault contents from self-hosted deployments. Operators control
-          their own logs, WORM trails, and observability exporters.
+          When you run ClawQL yourself (npm, Docker, Helm), the gateway is designed not to phone home. We do not
+          intentionally collect usage telemetry, crash reports, or vault contents from self-hosted deployments.
+          Operators control their own logs, WORM trails, and observability exporters.
         </p>
 
         <h2>Data categories</h2>
