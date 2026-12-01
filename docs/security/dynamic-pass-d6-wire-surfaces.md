@@ -2,6 +2,10 @@
 
 Nov 28, 2026 · dynamic pass follow-up
 
+Claims-ledger evidence PRs (C15+ open gaps, including #1593/#1594/#1596) are
+reviewed in [`claims-ledger-reviews.md`](./claims-ledger-reviews.md) — not in this
+D6 surface matrix.
+
 D1–D5 prove regulated refusals on Streamable HTTP and on kind. They leave three
 surfaces that the static audit fixed but never drove over the wire:
 
