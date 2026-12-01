@@ -129,4 +129,4 @@ Two more items aren't claims but should be on record:
 - **C20 wording:** checked — `clawql-release` Arweave anchors release artifacts only; government copy updated accordingly.
 - **No independent review:** every review so far has been an AI model checking another model's code. Before a regulated customer relies on C1–C14, get a penetration test and a cryptographic review of the WORM sealing from an independent human security firm.
 
-**Keeping this current:** update the ledger in the same PR that changes a claim's evidence. A copy change that strengthens a claim needs a ledger row first.
+**Keeping this current:** update the ledger in the same PR that changes a claim's evidence. A copy change that strengthens a claim needs a ledger row first. Evidence-PR reviews: [`claims-ledger-reviews.md`](./claims-ledger-reviews.md).
