@@ -33,7 +33,7 @@ export type MemoryEditInput = {
    */
   expected_hash?: string;
   /** Optional IFC / provenance labels for the replacement text (C18). */
-  sourceLabels?: string[];
+  sourceLabels?: readonly string[];
   sessionId?: string;
   correlationId?: string;
 };
