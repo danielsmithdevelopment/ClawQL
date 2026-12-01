@@ -2,6 +2,7 @@ export {
   createMemoryPlugin,
   createMemoryProviderPlugin,
   handleMemoryIngestToolInput,
+  handleMemoryEditToolInput,
   handleMemoryRecallToolInput,
   handleReadAroundToolInput,
   MEMORY_PLUGIN_ID,
@@ -12,12 +13,16 @@ export {
 export {
   MemoryIngestInputSchema,
   MemoryRecallInputSchema,
+  MemoryEditInputSchema,
   decodeMemoryIngestInput,
   decodeMemoryRecallInput,
+  decodeMemoryEditInput,
   memoryIngestToolZodShape,
   memoryRecallToolZodShape,
+  memoryEditToolZodShape,
   type MemoryIngestInputDecoded,
   type MemoryRecallInputDecoded,
+  type MemoryEditInputDecoded,
 } from "../schema/index.js";
 export { makeMemoryLayer, type MemoryLayerError } from "./memory-layer.js";
 export {

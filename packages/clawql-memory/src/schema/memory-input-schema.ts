@@ -67,6 +67,22 @@ export const MEMORY_INGEST_REBUILD_DESCRIPTION =
 export const MEMORY_INGEST_REBUILD_EMBEDDINGS_DESCRIPTION =
   "Ensure memory.db chunk/embedding sync after write (default on when memory.db enabled). Set false to skip.";
 
+export const MEMORY_EDIT_PATH_DESCRIPTION =
+  "Vault-relative Markdown path under Memory/ (e.g. Memory/handbook.md).";
+export const MEMORY_EDIT_OLD_STRING_DESCRIPTION =
+  "Exact substring to replace. Must match exactly once in the current note.";
+export const MEMORY_EDIT_NEW_STRING_DESCRIPTION =
+  "Replacement text for the single old_string match.";
+export const MEMORY_EDIT_EXPECTED_HASH_DESCRIPTION =
+  "Optional sha256 of the current note content (with or without sha256: prefix). " +
+  "When set, concurrent edits fail closed instead of overwriting.";
+export const MEMORY_EDIT_SOURCE_LABELS_DESCRIPTION =
+  "Optional IFC / provenance labels for the replacement text (e.g. source:untrusted-email). " +
+  "Untrusted labels are stamped onto the note (C18).";
+export const MEMORY_EDIT_SESSION_ID_DESCRIPTION = "Optional session label for WORM correlation.";
+export const MEMORY_EDIT_CORRELATION_ID_DESCRIPTION =
+  "Optional correlation id linking this edit to WORM / session trails.";
+
 export const MEMORY_RECALL_QUERY_DESCRIPTION =
   "Natural language or keywords to find in vault Markdown (filename + body + headings).";
 export const MEMORY_RECALL_LIMIT_DESCRIPTION =
@@ -269,6 +285,33 @@ const _recallAssignability: MemoryRecallInputDecoded extends MemoryRecallInput ?
   true;
 void _recallAssignability;
 
+/** MCP `memory_edit` tool arguments — string-replace format (ADR 0019). */
+export const MemoryEditInputSchema = Schema.Struct({
+  path: Schema.String.pipe(Schema.check(Schema.isMinLength(1))).annotate({
+    description: MEMORY_EDIT_PATH_DESCRIPTION,
+  }),
+  old_string: Schema.String.pipe(Schema.check(Schema.isMinLength(1))).annotate({
+    description: MEMORY_EDIT_OLD_STRING_DESCRIPTION,
+  }),
+  new_string: Schema.String.annotate({ description: MEMORY_EDIT_NEW_STRING_DESCRIPTION }),
+  expected_hash: Schema.optional(
+    Schema.String.pipe(Schema.check(Schema.isMinLength(1))).annotate({
+      description: MEMORY_EDIT_EXPECTED_HASH_DESCRIPTION,
+    })
+  ),
+  sourceLabels: Schema.optional(
+    Schema.Array(Schema.String).annotate({ description: MEMORY_EDIT_SOURCE_LABELS_DESCRIPTION })
+  ),
+  sessionId: Schema.optional(
+    Schema.String.annotate({ description: MEMORY_EDIT_SESSION_ID_DESCRIPTION })
+  ),
+  correlationId: Schema.optional(
+    Schema.String.annotate({ description: MEMORY_EDIT_CORRELATION_ID_DESCRIPTION })
+  ),
+});
+
+export type MemoryEditInputDecoded = Schema.Schema.Type<typeof MemoryEditInputSchema>;
+
 function formatParseError(err: Schema.SchemaError): Error {
   const formatted = SchemaIssue.makeFormatterStandardSchemaV1()(err.issue);
   return new Error(JSON.stringify(formatted.issues));
@@ -288,6 +331,13 @@ export function decodeMemoryRecallInput(
   raw: unknown
 ): Effect.Effect<MemoryRecallInputDecoded, Error> {
   return Schema.decodeUnknownEffect(MemoryRecallInputSchema)(raw).pipe(
+    Effect.mapError(formatParseError)
+  );
+}
+
+/** Decode unknown MCP memory_edit args into {@link MemoryEditInputDecoded}. */
+export function decodeMemoryEditInput(raw: unknown): Effect.Effect<MemoryEditInputDecoded, Error> {
+  return Schema.decodeUnknownEffect(MemoryEditInputSchema)(raw).pipe(
     Effect.mapError(formatParseError)
   );
 }

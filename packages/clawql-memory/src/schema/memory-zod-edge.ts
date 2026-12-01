@@ -31,6 +31,13 @@ import {
   MEMORY_INGEST_SOURCES_DESCRIPTION,
   MEMORY_INGEST_WIKILINKS_DESCRIPTION,
   MEMORY_INGEST_WORM_REF_DESCRIPTION,
+  MEMORY_EDIT_PATH_DESCRIPTION,
+  MEMORY_EDIT_OLD_STRING_DESCRIPTION,
+  MEMORY_EDIT_NEW_STRING_DESCRIPTION,
+  MEMORY_EDIT_EXPECTED_HASH_DESCRIPTION,
+  MEMORY_EDIT_SOURCE_LABELS_DESCRIPTION,
+  MEMORY_EDIT_SESSION_ID_DESCRIPTION,
+  MEMORY_EDIT_CORRELATION_ID_DESCRIPTION,
   MEMORY_RECALL_LIMIT_DESCRIPTION,
   MEMORY_RECALL_MAX_DEPTH_DESCRIPTION,
   MEMORY_RECALL_MIN_SCORE_DESCRIPTION,
@@ -135,4 +142,15 @@ export const memoryRecallToolZodShape = {
     .enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"])
     .optional()
     .describe(MEMORY_RECALL_CONFIDENCE_MINIMUM_DESCRIPTION),
+} as const;
+
+/** Zod raw shape for MCP `memory_edit` — mirrors {@link MemoryEditInputSchema}. */
+export const memoryEditToolZodShape = {
+  path: z.string().min(1).describe(MEMORY_EDIT_PATH_DESCRIPTION),
+  old_string: z.string().min(1).describe(MEMORY_EDIT_OLD_STRING_DESCRIPTION),
+  new_string: z.string().describe(MEMORY_EDIT_NEW_STRING_DESCRIPTION),
+  expected_hash: z.string().min(1).optional().describe(MEMORY_EDIT_EXPECTED_HASH_DESCRIPTION),
+  sourceLabels: z.array(z.string()).optional().describe(MEMORY_EDIT_SOURCE_LABELS_DESCRIPTION),
+  sessionId: z.string().optional().describe(MEMORY_EDIT_SESSION_ID_DESCRIPTION),
+  correlationId: z.string().optional().describe(MEMORY_EDIT_CORRELATION_ID_DESCRIPTION),
 } as const;

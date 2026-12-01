@@ -80,6 +80,7 @@ export const LIVE_DEFAULT_CORE_MCP_TOOL_NAMES = [
   "sources_propose",
   "sources_approve",
   "memory_ingest",
+  "memory_edit",
   "memory_recall",
   "read_around",
   "memory_sync",
