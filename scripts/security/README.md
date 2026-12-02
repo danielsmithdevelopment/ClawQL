@@ -122,6 +122,31 @@ X1 (stable `tla2tools` v1.7.4 pin) shipped with #1585.
 `regulated-kind-signed.yml` (first: run `46165711946` on 2026-11-28). Manual
 dispatch and the fault-removal oracle do not count toward that streak.
 
+## C15 — no product telemetry (default profile, packet layer)
+
+`no-telemetry-wire.e2e.test.ts` boots `dist/server-http.js` under the **default**
+profile inside `c15-netns-enter.sh` (prefers `unshare --user --map-root-user
+--mount --net`; falls back to `sudo unshare --mount --net` when AppArmor denies
+`uid_map`). Loopback carries the MCP session and recording sink. A TUN
+(`c15tun`) holds the **default route**; `tcpdump` on that interface records
+every SYN or UDP packet leaving the namespace (Z1). Dummy interfaces are
+unavailable on many runners; TUN is the packet-layer equivalent.
+
+Fault proofs (Z2/AA1) set `CLAWQL_C15_FAULT_INJECT` to `server-fetch`, `worker`,
+`curl`, or `udp` via harness preload `c15-fault-preload.mjs` (`--import` /
+Bun `--preload`) — **not** product `src/`. Each must produce non-canary leaving
+packets. Every run sends harness canary UDP to `10.255.255.253` **before** the
+server and **after** the idle window, and requires `canaryCount >= 2` (AA3 +
+end-of-idle follow-up). The session idles ≥90s and drives `search` / `execute`
+/ `audit` (Z3/Z4). Bun is required in CI (`oven-sh/setup-bun`, pinned). Limit:
+repo-build Node/Bun; production image join is still to come.
+
+```bash
+sudo apt-get install -y iproute2 tcpdump
+npm run build
+npm run test:no-telemetry-wire
+```
+
 ## Evidence wording
 
 These jobs are **test evidence** for the regulated profile, not certification

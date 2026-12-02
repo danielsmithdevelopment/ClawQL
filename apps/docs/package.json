@@ -91,7 +91,7 @@
     "@opentelemetry/core": "2.8.0",
     "form-data": "4.0.6",
     "js-yaml": "4.3.2",
-    "ws": "8.21.0",
+    "ws": "8.23.1",
     "basic-ftp": "6.2.4",
     "ip-address": "10.7.4",
     "@types/react": "19.2.14",
@@ -114,7 +114,11 @@
     "proxy-addr": "2.0.8",
     "source-map-js": "1.2.2",
     "zod": "4.6.7",
-    "minimatch": "11.0.3",
-    "glob": "14.0.3"
+    "minimatch": "11.0.10",
+    "glob": "14.0.6",
+    "cross-spawn": "7.1.0",
+    "tar": "8.0.5",
+    "terser": "5.51.4",
+    "node-forge": "1.4.4"
   }
 }

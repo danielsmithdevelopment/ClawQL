@@ -27,6 +27,12 @@
   },
   "overrides": {
     "postcss-selector-parser": "6.1.5",
-    "esbuild": ">=0.28.1"
+    "esbuild": ">=0.28.1",
+    "cross-spawn": "7.1.0",
+    "ws": "8.23.1",
+    "tar": "8.0.5",
+    "glob": "14.0.6",
+    "terser": "5.51.4",
+    "node-forge": "1.4.4"
   }
 }

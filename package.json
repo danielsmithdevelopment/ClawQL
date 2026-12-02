@@ -175,7 +175,8 @@
     "check:gdp": "npm run test:gdp-mistakes",
     "test:regulated-refusals": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-refusals.e2e.test.ts",
     "test:regulated-wire": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-wire.e2e.test.ts",
-    "test:regulated-grpc-wire": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-grpc-wire.e2e.test.ts"
+    "test:regulated-grpc-wire": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-grpc-wire.e2e.test.ts",
+    "test:no-telemetry-wire": "vitest run --config vitest.e2e.config.ts scripts/security/no-telemetry-wire.e2e.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1127.0",
@@ -287,7 +288,7 @@
         "protobufjs": "8.7.1"
       }
     },
-    "ws": "8.21.3",
+    "ws": "8.23.1",
     "vite": "8.3.4",
     "tsup": {
       "esbuild": "0.28.1"
@@ -305,7 +306,11 @@
     "@kubernetes/client-node": {
       "undici": "8.12.3"
     },
-    "minimatch": "11.0.3",
-    "glob": "14.0.3"
+    "minimatch": "11.0.10",
+    "cross-spawn": "7.1.0",
+    "glob": "14.0.6",
+    "tar": "8.0.5",
+    "terser": "5.51.4",
+    "node-forge": "1.4.4"
   }
 }
