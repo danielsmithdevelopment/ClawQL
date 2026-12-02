@@ -1,6 +1,7 @@
 # Build and push ClawQL container images (MCP, website, dashboard, Panguard bridge) to GitHub Container Registry (GHCR).
 # Daily schedule keeps `latest` / `nightly` fresh; manual runs via workflow_dispatch; path-filtered
 # pushes to `main` (Docker/Helm packaging) also publish so Kyverno verifyImages can pull without waiting on cron.
+# D3 signed kind refuses :nightly older than ~26h — a missed/failed publish breaks the regulated streak.
 #
 # Golden-image pipeline (this workflow): same **repo** supply-chain gates as CI (**OSV-Scanner**, **Trivy** fs,
 # **Syft** SBOM artifact); **one BuildKit build** exports a **local OCI image layout** → **Trivy** scans it → **skopeo copy**
