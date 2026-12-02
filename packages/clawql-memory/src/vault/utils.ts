@@ -15,6 +15,10 @@ import {
   maybeDecryptVaultReadEffect,
   maybeEncryptForVaultWriteEffect,
 } from "../crypto/shred.js";
+import {
+  assertVaultWriteAllowedEffect,
+  PolicyVaultWriteRefusedError,
+} from "./policy-protected-paths.js";
 
 /** Identity of a regular file as seen by a prior realpath + stat guard. */
 export type VaultFileIdentity = {
@@ -219,6 +223,15 @@ export function writeVaultTextFileAtomicEffect(
   content: string
 ): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
+    // C19: shared choke point — ingest / edit / import all go through here.
+    const policy = yield* assertVaultWriteAllowedEffect({
+      path: relativePath,
+      content,
+    });
+    if (policy.protected) {
+      return yield* Effect.fail(new PolicyVaultWriteRefusedError(policy));
+    }
+
     const p = resolveVaultPath(vaultRoot, relativePath);
     yield* fromPromise(() => mkdir(dirname(p), { recursive: true }).then(() => undefined));
     let priorNoteId: string | undefined;

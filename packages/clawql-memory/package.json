@@ -31,6 +31,11 @@
       "import": "./dist/vault/read-guard.js",
       "require": "./dist/vault/read-guard.cjs"
     },
+    "./vault/policy-protected-paths": {
+      "types": "./dist/vault/policy-protected-paths.d.ts",
+      "import": "./dist/vault/policy-protected-paths.js",
+      "require": "./dist/vault/policy-protected-paths.cjs"
+    },
     "./vault/slug-index": {
       "types": "./dist/vault/slug-index.d.ts",
       "import": "./dist/vault/slug-index.js",

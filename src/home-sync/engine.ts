@@ -259,6 +259,12 @@ async function applyDownloads(
     if (expected) {
       assertManifestSha256(a.path, body, expected);
     }
+    // C19: refuse pulling policy-feeding vault notes (same denylist as writeVaultTextFileAtomic).
+    if (await isPolicyProtectedSyncDownload(a.path, body)) {
+      a.action = "skip";
+      a.reason = "policy path refused (C19)";
+      continue;
+    }
     const abs = absPathForRel(home, a.path);
     await mkdir(dirname(abs), { recursive: true });
     const tmp = `${abs}.clawql-sync-tmp`;
@@ -267,6 +273,32 @@ async function applyDownloads(
     count += 1;
   }
   return count;
+}
+
+/** True when a sync download would write a C19-protected Memory note. */
+async function isPolicyProtectedSyncDownload(
+  relPath: string,
+  body: Buffer | Uint8Array
+): Promise<boolean> {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalized.startsWith("Memory/") || !/\.(md|cqk)$/i.test(normalized)) {
+    return false;
+  }
+  try {
+    const { assertVaultWriteAllowed } = await import("clawql-memory/vault/policy-protected-paths");
+    const text = Buffer.from(body).toString("utf8");
+    const check = await assertVaultWriteAllowed({ path: normalized, content: text });
+    return check.protected;
+  } catch {
+    // If the memory package export is unavailable, fail closed for Memory/*.md only
+    // by treating known prefixes as protected (path-only).
+    return (
+      /Memory\/(policy|panguard|mandates?|agent-instructions?|rules|atr)\//i.test(normalized) ||
+      /(^|\/)(panguard|mandate|mandates|agent-instructions?|atr-rules?|policy-rules?)\b/i.test(
+        normalized
+      )
+    );
+  }
 }
 
 /**

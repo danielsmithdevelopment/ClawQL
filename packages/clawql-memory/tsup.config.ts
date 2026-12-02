@@ -6,6 +6,7 @@ const library = defineConfig({
     "vault/config": "src/vault/config.ts",
     "vault/utils": "src/vault/utils.ts",
     "vault/read-guard": "src/vault/read-guard.ts",
+    "vault/policy-protected-paths": "src/vault/policy-protected-paths.ts",
     "vault/slug-index": "src/vault/slug-index.ts",
     "vault/provider-index": "src/vault/provider-index.ts",
     "okf/index": "src/okf/index.ts",

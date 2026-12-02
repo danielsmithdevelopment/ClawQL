@@ -14,7 +14,11 @@ import {
 } from "../vault/utils.js";
 import { VaultConfigService } from "../effect/vault-config-service.js";
 import { capWormTextEffect } from "./diff-cap.js";
-import { assertEditableVaultNoteEffect } from "./policy-protected-paths.js";
+import {
+  assertEditableVaultNoteEffect,
+  assertVaultWriteAllowedEffect,
+  extractOkfTypeFromMarkdownEffect,
+} from "./policy-protected-paths.js";
 import { applyExactStringReplaceEffect } from "./string-replace.js";
 import { stampIfcLabelsOnMarkdownEffect } from "./ifc-note-labels.js";
 
@@ -199,6 +203,24 @@ export function executeMemoryEditEffect(
           } satisfies MemoryEditResult;
         }
 
+        // BB2: refuse if the *result* would become a policy note (e.g. type → panguard_rule).
+        const nextType = yield* extractOkfTypeFromMarkdownEffect(nextBody);
+        const postCheck = yield* assertVaultWriteAllowedEffect({
+          path: rel,
+          content: nextBody,
+        });
+        if (postCheck.protected) {
+          return {
+            ok: false,
+            path: rel,
+            beforeHash,
+            error:
+              postCheck.detail ??
+              `Refusing edit that would produce policy-feeding note (OKF type ${nextType ?? "unknown"})`,
+            code: "policy_path_refused",
+          } satisfies MemoryEditResult;
+        }
+
         const afterHash = contentHashRef(nextBody);
         const when = new Date().toISOString();
         const oldCap = yield* capWormTextEffect(input.old_string);
@@ -214,6 +236,7 @@ export function executeMemoryEditEffect(
         };
 
         // Write first, then record WORM. On regulated WORM failure, roll back.
+        // Shared writeVaultTextFileAtomicEffect also enforces C19 (BB1).
         yield* writeVaultTextFileAtomicEffect(vault, rel, nextBody);
 
         const wormEvent = {
