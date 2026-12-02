@@ -27,6 +27,8 @@ on:
       - "docker/panguard-mcp-bridge/Dockerfile"
       - "deploy/helm/clawql-mcp/**"
       - ".github/workflows/docker-publish.yml"
+      - "scripts/ci/docker-login-ghcr-retry.sh"
+      - "scripts/ci/skopeo-copy-ghcr-retry.sh"
 
 concurrency:
   group: docker-publish-${{ github.workflow }}
@@ -98,12 +100,12 @@ jobs:
       # docker/setup-buildx-action@v4.2.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
-      # docker/login-action@v4.4.0
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # Retry GHCR login — login-action fails hard on registry EOF (46941997094 dashboard).
+      - name: Login to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
 
       # docker/metadata-action@v6.1.0 — only **immutable** tags on registry push; `latest` / `nightly` promoted after gates.
       - name: Docker metadata
@@ -167,8 +169,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
-            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
+            # Outer script retries cover tags/list EOF after blobs; inner --retry-times for mid-PUT.
+            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
@@ -219,11 +221,11 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
 
       - name: Docker metadata
         id: meta
@@ -298,8 +300,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
-            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
+            # Outer script retries cover tags/list EOF after blobs; inner --retry-times for mid-PUT.
+            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
@@ -349,11 +351,11 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
 
       - name: Docker metadata
         id: meta
@@ -414,8 +416,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
-            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
+            # Outer script retries cover tags/list EOF after blobs; inner --retry-times for mid-PUT.
+            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
@@ -467,12 +469,12 @@ jobs:
       # docker/setup-buildx-action@v4.2.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
-      # docker/login-action@v4.4.0
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      # Retry GHCR login — login-action fails hard on registry EOF (46941997094 dashboard).
+      - name: Login to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
 
       - name: Read package metadata
         id: pkg
@@ -542,8 +544,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
-            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
+            # Outer script retries cover tags/list EOF after blobs; inner --retry-times for mid-PUT.
+            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
