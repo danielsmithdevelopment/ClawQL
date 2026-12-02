@@ -194,4 +194,29 @@ describe("C18/C19 memory write suite", () => {
     expect(still).toContain('type: "context"');
     expect(still).not.toContain("panguard_rule");
   });
+
+  it("C19 CC1: refuses edit that adds a second type: line", async () => {
+    const r = await runMemoryEdit({
+      path: "Memory/lessons.md",
+      old_string: 'type: "context"',
+      new_string: 'type: "context"\ntype: "panguard_rule"',
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("policy_path_refused");
+    const still = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
+    expect(still).toContain('type: "context"');
+    expect(still).not.toContain("panguard_rule");
+  });
+
+  it("C19 CC1: refuses edit that sets unicode-escaped policy type", async () => {
+    const r = await runMemoryEdit({
+      path: "Memory/lessons.md",
+      old_string: 'type: "context"',
+      new_string: 'type: "panguard\\u005frule"',
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("policy_path_refused");
+    const still = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
+    expect(still).toContain('type: "context"');
+  });
 });
