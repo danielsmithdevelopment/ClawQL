@@ -20,8 +20,10 @@ describe("native tool policy", () => {
     expect(NATIVE_TOOL_GOVERNANCE_MODULE_ID).toMatch(/native-tool-governance/);
   });
 
-  it("classifies memory_ingest as write and memory_recall as read", () => {
+  it("classifies memory_ingest/memory_edit as write and memory_recall as read", () => {
     expect(resolveNativeToolPolicy("memory_ingest").kind).toBe("write");
+    expect(resolveNativeToolPolicy("memory_edit").kind).toBe("write");
+    expect(resolveNativeToolPolicy("memory_edit").specLabel).toBe("clawql-memory");
     expect(resolveNativeToolPolicy("memory_recall").kind).toBe("read");
     expect(classifyNativeTool("execute").executePath).toBe(true);
   });

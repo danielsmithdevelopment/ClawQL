@@ -10,6 +10,7 @@ import { Effect } from "effect";
 
 export const MEMORY_WORM_EVENT_KINDS = [
   "MEMORY_INGESTED",
+  "MEMORY_EDITED",
   "MEMORY_RECALL",
   "MEMORY_VERIFIED",
   "MEMORY_STALE",
@@ -62,9 +63,39 @@ export function emitMemoryWormEventEffect(event: MemoryWormEvent): Effect.Effect
   });
 }
 
+/**
+ * Strict emit for regulated memory_edit: fails when no sinks are registered
+ * or any sink throws. Best-effort ingest still uses {@link emitMemoryWormEventEffect}.
+ */
+export function emitMemoryWormEventStrictEffect(
+  event: MemoryWormEvent
+): Effect.Effect<{ readonly recorded: true }, Error> {
+  return Effect.gen(function* () {
+    if (sinks.length === 0) {
+      return yield* Effect.fail(new Error("No MEMORY_* WORM sinks registered"));
+    }
+    for (const sink of sinks) {
+      yield* Effect.tryPromise({
+        try: async () => {
+          await sink(event);
+        },
+        catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+      });
+    }
+    return { recorded: true as const };
+  });
+}
+
 /** Promise façade. */
 export async function emitMemoryWormEvent(event: MemoryWormEvent): Promise<void> {
   return Effect.runPromise(emitMemoryWormEventEffect(event));
+}
+
+/** Promise façade for strict emit. */
+export async function emitMemoryWormEventStrict(
+  event: MemoryWormEvent
+): Promise<{ readonly recorded: true }> {
+  return Effect.runPromise(emitMemoryWormEventStrictEffect(event));
 }
 
 export function memoryWormEventFromStatus(input: {

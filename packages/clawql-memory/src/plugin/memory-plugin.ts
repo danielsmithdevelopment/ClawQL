@@ -2,11 +2,14 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { logMcpToolShape } from "clawql-api/mcp/tool-shape-log";
 import { runMemoryIngest } from "../ingest/ingest.js";
+import { runMemoryEdit } from "../edit/memory-edit.js";
 import { runMemoryRecall } from "../recall/recall.js";
 import { executeReadAroundEffect, type ReadAroundInput } from "../recall/read-around.js";
 import {
+  decodeMemoryEditInput,
   decodeMemoryIngestInput,
   decodeMemoryRecallInput,
+  memoryEditToolZodShape,
   memoryIngestToolZodShape,
   memoryRecallToolZodShape,
 } from "../schema/index.js";
@@ -114,18 +117,41 @@ export async function handleReadAroundToolInput(
   };
 }
 
-/** Registers `memory_ingest`, `memory_recall`, and `read_around` MCP tools. */
+export async function handleMemoryEditToolInput(
+  params: unknown
+): Promise<{ content: { type: "text"; text: string }[] }> {
+  const parsed = await Effect.runPromise(decodeMemoryEditInput(params));
+  logMcpToolShape("memory_edit", {
+    path: parsed.path,
+    oldChars: parsed.old_string?.length ?? 0,
+    newChars: parsed.new_string?.length ?? 0,
+    hasExpectedHash: Boolean(parsed.expected_hash?.trim()),
+    sourceLabelCount: parsed.sourceLabels?.length ?? 0,
+    hasSessionId: Boolean(parsed.sessionId?.trim()),
+  });
+  const result = await runMemoryEdit(parsed);
+  return {
+    content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+  };
+}
+
+/** Registers `memory_ingest`, `memory_edit`, `memory_recall`, and `read_around` MCP tools. */
 export function createMemoryPlugin(): ProviderPlugin {
   return defineRegisteringProviderPlugin({
     id: MEMORY_PLUGIN_ID,
     version: "0.1.0",
-    description: "ClawQL memory vault ingest/recall tools",
+    description: "ClawQL memory vault ingest/recall/edit tools",
     register: (api) =>
       Effect.gen(function* () {
         yield* api.registerMcpTool({
           name: "memory_ingest",
           schema: memoryIngestToolZodShape,
           handler: (args) => handleMemoryIngestToolInput(args),
+        });
+        yield* api.registerMcpTool({
+          name: "memory_edit",
+          schema: memoryEditToolZodShape,
+          handler: (args) => handleMemoryEditToolInput(args),
         });
         yield* api.registerMcpTool({
           name: "memory_recall",

@@ -63,6 +63,11 @@ export const NATIVE_TOOL_POLICY: Readonly<Record<string, NativeToolPolicy>> = {
     specLabel: "clawql-memory",
     notes: "vault write — session IFC; no mandate park",
   },
+  memory_edit: {
+    kind: "write",
+    specLabel: "clawql-memory",
+    notes: "vault string-replace — session IFC; policy paths refused (C19); no mandate park",
+  },
   memory_recall: { kind: "read", specLabel: "clawql-memory" },
   read_around: { kind: "read", specLabel: "clawql-memory" },
 

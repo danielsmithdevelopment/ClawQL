@@ -13,6 +13,7 @@ export const DEFAULT_SAAS_ATR_TOOLS = [
   "skills_list",
   "skills_get",
   "memory_ingest",
+  "memory_edit",
   "memory_recall",
 ] as const;
 

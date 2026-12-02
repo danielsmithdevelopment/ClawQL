@@ -26,6 +26,11 @@
       "import": "./dist/vault/utils.js",
       "require": "./dist/vault/utils.cjs"
     },
+    "./vault/policy-protected-paths": {
+      "types": "./dist/vault/policy-protected-paths.d.ts",
+      "import": "./dist/vault/policy-protected-paths.js",
+      "require": "./dist/vault/policy-protected-paths.cjs"
+    },
     "./vault/slug-index": {
       "types": "./dist/vault/slug-index.d.ts",
       "import": "./dist/vault/slug-index.js",
@@ -50,6 +55,11 @@
       "types": "./dist/ingest/ingest.d.ts",
       "import": "./dist/ingest/ingest.js",
       "require": "./dist/ingest/ingest.cjs"
+    },
+    "./edit/memory-edit": {
+      "types": "./dist/edit/memory-edit.d.ts",
+      "import": "./dist/edit/memory-edit.js",
+      "require": "./dist/edit/memory-edit.cjs"
     },
     "./erase/erase": {
       "types": "./dist/erase/erase.d.ts",
