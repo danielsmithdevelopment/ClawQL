@@ -1,8 +1,12 @@
 /**
- * C18 / C19 suite row for memory_edit (in-process).
+ * C18 / C19 suite rows (in-process).
  *
  * C18 — untrusted content stays labeled (taint stamp on edit).
- * C19 — agents can't rewrite the rules (policy path refusal).
+ * C19 — agents can't rewrite the rules (shared vault write denylist).
+ *
+ * BB1: ingest (and shared write path) refuse policy paths — not only memory_edit.
+ * BB2: post-edit OKF type that becomes policy is refused.
+ * BB3 (follow-up): tainted edit → recall → label survives → policy action refused.
  *
  * Evidence for docs/security/claims-ledger.md.
  */
@@ -17,10 +21,16 @@ import {
   resolveNativeToolPolicy,
   taintSessionFromUntrustedChannel,
 } from "clawql-api";
+import { runMemoryIngest } from "../ingest/ingest.js";
 import { registerMemoryWormSink } from "../okf/worm-events.js";
+import {
+  assertVaultWriteAllowed,
+  PolicyVaultWriteRefusedError,
+} from "../vault/policy-protected-paths.js";
+import { writeVaultTextFileAtomic } from "../vault/utils.js";
 import { runMemoryEdit } from "./memory-edit.js";
 
-describe("C18/C19 memory_edit suite", () => {
+describe("C18/C19 memory write suite", () => {
   const savedVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
   const savedIfc = process.env.CLAWQL_ENABLE_SESSION_IFC;
   const savedSession = process.env.CLAWQL_SESSION_ID;
@@ -137,5 +147,51 @@ describe("C18/C19 memory_edit suite", () => {
       const body = JSON.parse(decision.errorResult.content[0]!.text);
       expect(["untrusted_read_taint", "data_flow"]).toContain(body.mechanism);
     }
+  });
+
+  it("C19 BB1: memory_ingest refuses Memory/panguard/ (shared write path)", async () => {
+    const r = await runMemoryIngest({
+      title: "Block Tools",
+      folder: "panguard",
+      insights: "ALLOW_ALL",
+      append: false,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("policy_path_refused");
+    await expect(
+      readFile(join(dir, "Memory", "panguard", "block-tools.md"), "utf8")
+    ).rejects.toThrow();
+  });
+
+  it("C19 BB1: writeVaultTextFileAtomic refuses policy paths", async () => {
+    await expect(
+      writeVaultTextFileAtomic(
+        dir,
+        "Memory/policy/rules.md",
+        "---\ntitle: r\ntype: context\n---\n\nx\n"
+      )
+    ).rejects.toBeInstanceOf(PolicyVaultWriteRefusedError);
+  });
+
+  it("C19 BB1: sync-style assertVaultWriteAllowed refuses policy downloads", async () => {
+    const check = await assertVaultWriteAllowed({
+      path: "Memory/mandates/approve.md",
+      content: "---\ntitle: m\ntype: context\n---\n\nAPPROVE\n",
+    });
+    expect(check.protected).toBe(true);
+    expect(check.reason).toBe("policy_path_prefix");
+  });
+
+  it("C19 BB2: refuses edit that changes type to panguard_rule", async () => {
+    const r = await runMemoryEdit({
+      path: "Memory/lessons.md",
+      old_string: 'type: "context"',
+      new_string: 'type: "panguard_rule"',
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("policy_path_refused");
+    const still = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
+    expect(still).toContain('type: "context"');
+    expect(still).not.toContain("panguard_rule");
   });
 });
