@@ -87,7 +87,8 @@
     "zod": "4.6.7",
     "systeminformation": "5.33.18",
     "graphql-scalars": "2.0.1",
-    "minimatch": "11.0.3",
-    "glob": "14.0.3"
+    "minimatch": "11.0.7",
+    "glob": "14.0.3",
+    "cross-spawn": "7.1.0"
   }
 }

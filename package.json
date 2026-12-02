@@ -306,7 +306,8 @@
     "@kubernetes/client-node": {
       "undici": "8.12.3"
     },
-    "minimatch": "11.0.3",
+    "minimatch": "11.0.7",
+    "cross-spawn": "7.1.0",
     "glob": "14.0.3"
   }
 }

@@ -43,8 +43,9 @@
   },
   "overrides": {
     "undici": "7.30.1",
-    "minimatch": "11.0.3",
-    "glob": "14.0.3"
+    "minimatch": "11.0.7",
+    "glob": "14.0.3",
+    "cross-spawn": "7.1.0"
   },
   "dependencies": {
     "undici": "7.30.1"
