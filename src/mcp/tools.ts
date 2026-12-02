@@ -68,6 +68,7 @@ import { resolvePluginCompositionFlags } from "../composition/resolve-plugin-fla
 import { handleCacheToolInput } from "./clawql-cache.js";
 import { handleAuditToolInput } from "./clawql-audit.js";
 import { wrapRegisteredMcpToolHandler } from "./mcp-tool-wrap.js";
+import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import { noteProcessRegisteredCapabilityTools } from "clawql-core";
 
 /** Lazily loaded when INSTANCE_SPEC/tier enables the matching surface (§11.1 zero-import). */
@@ -226,6 +227,8 @@ export async function handleClawqlExecuteToolInput(
   return getClawqlApi().run(
     Effect.gen(function* () {
       const params = yield* decodeExecuteInput(raw);
+      // Host-only: bind IFC labels to this MCP session (never from agent args).
+      const sessionId = tenantScopedSessionId(getMcpRequestContext());
       const useCelld = yield* Effect.promise(() => coreCelldProxyEnabledAsync());
       if (useCelld) {
         const proxied = yield* callCoreCelldToolEffect("execute", {
@@ -236,7 +239,10 @@ export async function handleClawqlExecuteToolInput(
         return { content: [...proxied.content] };
       }
       const execute = yield* ExecuteService;
-      const { content } = yield* execute.execute(params);
+      const { content } = yield* execute.execute({
+        ...params,
+        ...(sessionId ? { sessionId } : {}),
+      });
       return { content: [...content] };
     })
   );
