@@ -33,16 +33,40 @@ describe("policy-protected vault paths (C19)", () => {
     expect(r.reason).toBe("policy_okf_type");
   });
 
-  it("assertVaultWriteAllowed reads type from content", () => {
+  it("assertVaultWriteAllowed reads type from content via parseVaultFrontmatter", () => {
+    const body = ["---", 'title: "x"', 'type: "panguard_rule"', "---", "", "rules", ""].join("\n");
+    const r = Effect.runSync(
+      assertVaultWriteAllowedEffect({ path: "Memory/harmless.md", content: body })
+    );
+    expect(r.protected).toBe(true);
+    expect(r.reason).toBe("policy_okf_type");
+  });
+
+  it("CC1: refuses duplicate top-level type keys", () => {
     const body = [
       "---",
       'title: "x"',
+      "type: note",
       'type: "panguard_rule"',
       "---",
       "",
-      "rules",
+      "sneak",
       "",
     ].join("\n");
+    const r = Effect.runSync(
+      assertVaultWriteAllowedEffect({ path: "Memory/harmless.md", content: body })
+    );
+    expect(r.protected).toBe(true);
+    expect(r.reason).toBe("duplicate_type_key");
+  });
+
+  it("CC1: refuses unicode-escaped policy type (same as readers)", () => {
+    // JSON-style \u005f → "_" so readers see panguard_rule; gate must match.
+    const body = ["---", 'title: "x"', 'type: "panguard\\u005frule"', "---", "", "sneak", ""].join(
+      "\n"
+    );
+    const t = Effect.runSync(extractOkfTypeFromMarkdownEffect(body));
+    expect(t).toBe("panguard_rule");
     const r = Effect.runSync(
       assertVaultWriteAllowedEffect({ path: "Memory/harmless.md", content: body })
     );

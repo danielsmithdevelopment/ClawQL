@@ -42,6 +42,7 @@ worm_ref: sha256:abc
 
     const migrated = await migrateVaultToOkfV02({ vault: root });
     expect(migrated.migrated).toBeGreaterThanOrEqual(1);
+    expect(migrated.skippedPolicy).toBe(0);
     const legacy = await readFile(join(mem, "legacy.md"), "utf8");
     expect(legacy).toMatch(/okf_version/);
     expect(legacy).toMatch(/status:\s*"?current"?/);
@@ -56,5 +57,45 @@ worm_ref: sha256:abc
     });
     expect(q.count).toBe(1);
     expect(q.rows[0]?.path).toContain("decision.cqk");
+  });
+
+  it("CC2: skips policy notes during migrate and continues the walk", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-okf-policy-"));
+    const mem = join(root, "Memory");
+    const policyDir = join(mem, "panguard");
+    await mkdir(policyDir, { recursive: true });
+    await writeFile(
+      join(mem, "legacy.md"),
+      `---
+title: Legacy note
+---
+
+body
+`,
+      "utf8"
+    );
+    await writeFile(
+      join(policyDir, "rule.md"),
+      `---
+title: Policy rule needing migrate
+type: panguard_rule
+---
+
+do not rewrite via migrate
+`,
+      "utf8"
+    );
+
+    const migrated = await migrateVaultToOkfV02({ vault: root });
+    expect(migrated.ok).toBe(true);
+    expect(migrated.migrated).toBeGreaterThanOrEqual(1);
+    expect(migrated.skippedPolicy).toBeGreaterThanOrEqual(1);
+    expect(migrated.skippedPolicyFiles?.some((p) => p.includes("panguard"))).toBe(true);
+
+    const legacy = await readFile(join(mem, "legacy.md"), "utf8");
+    expect(legacy).toMatch(/okf_version/);
+    const policy = await readFile(join(policyDir, "rule.md"), "utf8");
+    expect(policy).not.toMatch(/okf_version/);
+    expect(policy).toContain("type: panguard_rule");
   });
 });

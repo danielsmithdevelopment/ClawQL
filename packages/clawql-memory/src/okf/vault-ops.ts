@@ -9,6 +9,10 @@ import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { getObsidianVaultPath } from "../vault/config.js";
 import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
+import {
+  assertVaultWriteAllowed,
+  PolicyVaultWriteRefusedError,
+} from "../vault/policy-protected-paths.js";
 import { writeVaultTextFileAtomic } from "../vault/utils.js";
 import { migrateOkfFrontmatterToV02, parseVaultFrontmatter } from "./frontmatter.js";
 import { lintOkfMarkdown, type OkfLintIssue } from "./lint.js";
@@ -72,8 +76,12 @@ export type MigrateResult = {
   scanned: number;
   migrated: number;
   unchanged: number;
+  /** Notes skipped because the C19 policy write gate refused them (CC2). */
+  skippedPolicy: number;
   dryRun: boolean;
   files: string[];
+  /** Paths that needed migration but were refused by the policy write gate. */
+  skippedPolicyFiles?: string[];
 };
 
 /** Non-destructive OKF v0.2 frontmatter migration across the vault. */
@@ -90,8 +98,10 @@ export function migrateVaultToOkfV02Effect(
     const maxFiles = opts.maxFiles ?? 50_000;
     const notes = await loadVaultNotes(vault, root, maxFiles);
     const files: string[] = [];
+    const skippedPolicyFiles: string[] = [];
     let migrated = 0;
     let unchanged = 0;
+    let skippedPolicy = 0;
 
     for (const note of notes) {
       const titleFallback = basename(note.rel).replace(/\.(md|cqk)$/i, "");
@@ -100,10 +110,27 @@ export function migrateVaultToOkfV02Effect(
         unchanged++;
         continue;
       }
-      migrated++;
-      files.push(note.rel);
+
+      // CC2: skip + report when C19 would refuse the write (dry-run and live).
+      const policy = await assertVaultWriteAllowed({ path: note.rel, content: next });
+      if (policy.protected) {
+        skippedPolicy++;
+        skippedPolicyFiles.push(note.rel);
+        continue;
+      }
+
       if (!opts.dryRun) {
-        await writeVaultTextFileAtomic(vault, note.rel, next);
+        try {
+          await writeVaultTextFileAtomic(vault, note.rel, next);
+        } catch (e) {
+          // Defense in depth if the shared write path refuses after the pre-check.
+          if (e instanceof PolicyVaultWriteRefusedError) {
+            skippedPolicy++;
+            skippedPolicyFiles.push(note.rel);
+            continue;
+          }
+          throw e;
+        }
         await emitMemoryWormEvent({
           kind: "MEMORY_MIGRATED",
           at: new Date().toISOString(),
@@ -111,6 +138,8 @@ export function migrateVaultToOkfV02Effect(
           detail: { okf_version: OKF_FORMAT_VERSION },
         });
       }
+      migrated++;
+      files.push(note.rel);
     }
 
     return {
@@ -119,8 +148,10 @@ export function migrateVaultToOkfV02Effect(
       scanned: notes.length,
       migrated,
       unchanged,
+      skippedPolicy,
       dryRun: Boolean(opts.dryRun),
       files,
+      ...(skippedPolicyFiles.length ? { skippedPolicyFiles } : {}),
     };
   });
 }

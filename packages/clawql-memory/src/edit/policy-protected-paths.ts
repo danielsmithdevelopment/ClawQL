@@ -11,6 +11,7 @@ export {
   assertEditableVaultNoteEffect,
   assertVaultWriteAllowed,
   assertVaultWriteAllowedEffect,
+  countTopLevelFrontmatterTypeKeysEffect,
   extractOkfTypeFromMarkdownEffect,
   isPolicyProtectedOkfTypeEffect,
   isPolicyProtectedVaultPath,

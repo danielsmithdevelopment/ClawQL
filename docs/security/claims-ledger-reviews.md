@@ -23,7 +23,7 @@ This log collects the reviews of PRs that add evidence for the security claims l
 
 ## Review: #1597 (2026-12-01)
 
-Hold #1597 for two fixes. The edit itself is right, but the C19 refusal was easy to get around. Reviewed `159d6250`.
+Hold #1597 for BB1/BB2, then CC1/CC2. The edit itself is right; C19 refusal had gate/parser gaps. Reviewed `159d6250` then BB1/BB2 at `32b47a05`.
 
 **What works:** matching (exact once + `expected_hash`), vault lock, WORM capped diffs + regulated rollback, paths outside `Memory/` or with `..` refused.
 
@@ -33,9 +33,11 @@ Hold #1597 for two fixes. The edit itself is right, but the C19 refusal was easy
 | --- | -------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | BB1 | High     | Only `memory_edit` called the policy guard; `memory_ingest` / sync / import could write `Memory/policy/…` | Shared denylist in `writeVaultTextFileAtomic` + sync pull skip; ingest returns `policy_path_refused`; suite rows for ingest + sync assert |
 | BB2 | High     | Frontmatter type checked only before edit; could change `type` to `panguard_rule`                         | Check the edited result (and shared write path reads content type)                                                                        |
+| CC1 | High     | Gate regex vs `parseVaultFrontmatter`: first vs last `type`, and `\u` escapes decoded only by readers     | Gate uses `parseVaultFrontmatter`; refuse duplicate top-level `type:`; suite covers both bypasses                                         |
+| CC2 | Medium   | OKF migrate aborted mid-walk when C19 refused a policy note                                               | Skip + `skippedPolicy` / `skippedPolicyFiles` report; continue walk                                                                       |
 
 **Worth knowing (BB3):** denylist protects a convention — no Panguard/mandate loader reads the vault today. Keep as defense in depth. Real risk is tainted notes recalled as instructions; suite should later cover edit → recall → label → refuse.
 
-**Low, can follow:** BB4 case-insensitive / symlink paths; BB5 gateway attaches session taint (don't trust caller `sourceLabels` alone).
+**Follow-on with BB3–BB5:** CC3 normalize denylist spellings (`panguard-rule` vs `panguard_rule`); CC4 sync-pull import fallback must fail closed on type when memory package is missing. BB4 case-insensitive / symlink paths; BB5 gateway attaches session taint (don't trust caller `sourceLabels` alone).
 
 Keep C19 at **Partly assessed** until BB3 (and remaining surface coverage) land.

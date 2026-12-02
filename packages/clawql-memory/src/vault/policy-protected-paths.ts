@@ -6,10 +6,15 @@
  * Defense in depth: no in-repo Panguard/mandate loader reads these paths today;
  * the denylist protects the convention and future loaders.
  *
+ * OKF `type` is read with the same parser as note readers (`parseVaultFrontmatter`)
+ * so escape decoding and last-key semantics stay aligned. Repeated top-level
+ * `type:` keys are refused outright (CC1).
+ *
  * Effect-primary predicates; keep the list small and explicit.
  */
 
 import { Effect } from "effect";
+import { parseVaultFrontmatter, splitFrontmatter } from "../okf/frontmatter.js";
 
 /** Vault-relative prefixes under `Memory/` that are policy-feeding. */
 export const POLICY_PROTECTED_VAULT_PREFIXES = [
@@ -39,7 +44,8 @@ export const POLICY_PROTECTED_OKF_TYPES = new Set([
   "atr_rule",
 ]);
 
-export type PolicyPathRefuseReason = "policy_path_prefix" | "policy_basename" | "policy_okf_type";
+export type PolicyPathRefuseReason =
+  "policy_path_prefix" | "policy_basename" | "policy_okf_type" | "duplicate_type_key";
 
 export type PolicyPathCheck = {
   readonly protected: boolean;
@@ -63,23 +69,38 @@ function normalizeVaultRel(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\/+/, "");
 }
 
-/** Best-effort OKF `type` from Markdown frontmatter (no full YAML parse). */
+/**
+ * Count top-level `type:` lines in YAML frontmatter (not nested under another key).
+ * Duplicate keys are a C19 bypass when gate and readers disagree on first vs last.
+ */
+export function countTopLevelFrontmatterTypeKeysEffect(markdown: string): Effect.Effect<number> {
+  return Effect.sync(() => {
+    const { frontmatter } = splitFrontmatter(markdown);
+    if (!frontmatter) return 0;
+    let count = 0;
+    for (const line of frontmatter.split("\n")) {
+      if (/^type:\s*/.test(line)) count++;
+    }
+    return count;
+  });
+}
+
+/**
+ * OKF `type` from Markdown — same parser as recall / OKF readers (`parseVaultFrontmatter`).
+ * Decodes JSON-style escapes in quoted scalars (e.g. `\u005f` → `_`).
+ */
 export function extractOkfTypeFromMarkdownEffect(
   markdown: string
 ): Effect.Effect<string | undefined> {
   return Effect.sync(() => {
-    if (!markdown.startsWith("---\n") && !markdown.startsWith("---\r\n")) return undefined;
-    const end = markdown.indexOf("\n---\n", 4);
-    const endAlt = end === -1 ? markdown.indexOf("\n---\r\n", 4) : end;
-    if (endAlt === -1) return undefined;
-    const fm = markdown.slice(4, endAlt);
-    const m = fm.match(/^type:\s*(.+)$/m);
-    if (!m?.[1]) return undefined;
-    let raw = m[1].trim();
-    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
-      raw = raw.slice(1, -1);
+    const fm = parseVaultFrontmatter(markdown);
+    const t = fm.type;
+    if (typeof t === "string") {
+      const trimmed = t.trim();
+      return trimmed || undefined;
     }
-    return raw.trim() || undefined;
+    if (typeof t === "number" && Number.isFinite(t)) return String(t);
+    return undefined;
   });
 }
 
@@ -156,6 +177,16 @@ export function assertVaultWriteAllowedEffect(input: {
     const byPath = yield* isPolicyProtectedVaultPathEffect(input.path);
     if (byPath.protected) return byPath;
     if (input.content == null) return { protected: false };
+
+    const typeKeyCount = yield* countTopLevelFrontmatterTypeKeysEffect(input.content);
+    if (typeKeyCount > 1) {
+      return {
+        protected: true,
+        reason: "duplicate_type_key" as const,
+        detail: `Refusing write with ${typeKeyCount} top-level type: keys in frontmatter (C19)`,
+      };
+    }
+
     const okfType = yield* extractOkfTypeFromMarkdownEffect(input.content);
     return yield* isPolicyProtectedOkfTypeEffect(okfType);
   });
