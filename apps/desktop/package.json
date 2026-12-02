@@ -102,7 +102,7 @@
     "fast-uri": "3.1.9",
     "zod": "4.6.7",
     "undici": "7.30.1",
-    "minimatch": "11.0.7",
+    "minimatch": "11.0.10",
     "glob": "14.0.3",
     "cross-spawn": "7.1.0"
   },
