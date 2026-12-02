@@ -147,6 +147,27 @@ npm run build
 npm run test:no-telemetry-wire
 ```
 
+## C17 — vault credentials never shown to the agent
+
+`secret-echo-wire.e2e.test.ts` mints a canary token into
+`$CLAWQL_HOME/vault/providers.json`, boots `dist/server-http.js` inside the
+same `c15-netns-enter.sh` harness (TUN + start/end canaries), and drives
+`search` / `execute` / `execute` error / `read_around` / `audit` against an
+echo sink that reflects the injected `Authorization` header. Clean runs must
+see gateway injection and zero secret bytes in tool results, stderr/stdout, or
+WORM. The fault proof loads `c17-fault-preload.mjs` (`disable-secret-scrub` →
+`CLAWQL_DISABLE_SECRET_SCRUB=1`) and must turn red (secret visible on execute
+surfaces). Product scrub lives in `clawql-api` (`secret-value-scrub`) and
+`mcp-tool-wrap` / `mcp-tool-audit` — not in the harness.
+
+```bash
+sudo apt-get install -y iproute2 tcpdump
+npm run build
+npm run test:secret-echo-wire
+```
+
+Workflow: `.github/workflows/secret-echo-wire.yml` (path-filtered).
+
 ## Evidence wording
 
 These jobs are **test evidence** for the regulated profile, not certification

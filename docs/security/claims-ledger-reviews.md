@@ -85,3 +85,7 @@ AA1–AA4 all hold on `775711f5` (and the Prettier tip `d5af931b`). #1596 can me
 | ShellCheck SC2016 | Fixed  | Inner namespace setup moved to `c15-netns-inner.sh` so enter no longer uses a single-quoted `bash -c`.                             |
 | GHA userns        | Fixed  | Best-effort AppArmor relax; `c15-netns-enter.sh` falls back to `sudo unshare --mount --net` when unprivileged `uid_map` is denied. |
 | Ledger limit      | Fixed  | C15 Limits: covers Node and Bun on the repo build; production image join remains a follow-up.                                      |
+
+## C17 secret-echo wire (follow-on to #1596)
+
+C17 reuses `c15-netns-enter.sh` (TUN + start/end canaries). Product path: always-on value scrub in `clawql-api` (`secret-value-scrub`) + MCP wrap/audit; vault `providers.json` → gateway inject → echo sink. Fault proof: `c17-fault-preload.mjs` (`disable-secret-scrub`). Ledger C17 → **Tested on the wire** with repo-build HTTP MCP host limit (production image still to come).
