@@ -89,3 +89,7 @@ AA1–AA4 all hold on `775711f5` (and the Prettier tip `d5af931b`). #1596 can me
 ## C17 secret-echo wire (follow-on to #1596)
 
 C17 reuses `c15-netns-enter.sh` (TUN + start/end canaries). Product path: always-on value scrub in `clawql-api` (`secret-value-scrub`) + MCP wrap/audit; vault `providers.json` → gateway inject → echo sink. Fault proof: `c17-fault-preload.mjs` (`disable-secret-scrub`). Ledger C17 → **Tested on the wire** with repo-build HTTP MCP host limit (production image still to come).
+
+## C18/C19 taint-policy wire (follow-on to #1598)
+
+Shared suite `taint-policy-wire.e2e.test.ts` (no netns). C18: hostile plant under `untrusted-web` → session labels → `memory_ingest` blocked. C19: `sandbox_exec` parks policy rewrite; MCP resume approve decline-only. Fault: `c18-fault-preload.mjs` (`disable-session-ifc`). IFC deny JSON now includes `sessionLabels` / `destLabels`.

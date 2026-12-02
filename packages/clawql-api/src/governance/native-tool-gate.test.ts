@@ -81,6 +81,7 @@ describe("native tool gate", () => {
       const body = JSON.parse(decision.errorResult.content[0]!.text);
       expect(body.status).toBe("blocked");
       expect(["untrusted_read_taint", "data_flow"]).toContain(body.mechanism);
+      expect(body.sessionLabels?.some((l: string) => l.includes("untrusted"))).toBe(true);
     }
   });
 

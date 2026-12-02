@@ -1,0 +1,63 @@
+# C18/C19 — untrusted content stays labeled; agents can't rewrite rules.
+# Fault: c18-fault-preload.mjs (disable-session-ifc).
+
+name: Taint-policy wire (C18/C19)
+
+on:
+  pull_request:
+    paths:
+      - "scripts/security/taint-policy-wire.e2e.test.ts"
+      - "scripts/security/c18-*"
+      - "scripts/security/README.md"
+      - "docs/security/claims-ledger.md"
+      - ".github/workflows/taint-policy-wire.yml"
+      - "package.json"
+      - "packages/clawql-api/src/ifc/**"
+      - "packages/clawql-api/src/governance/**"
+      - "src/mcp/mcp-tool-wrap.ts"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/security/taint-policy-wire.e2e.test.ts"
+      - "scripts/security/c18-*"
+      - "scripts/security/README.md"
+      - "docs/security/claims-ledger.md"
+      - ".github/workflows/taint-policy-wire.yml"
+      - "package.json"
+      - "packages/clawql-api/src/ifc/**"
+      - "packages/clawql-api/src/governance/**"
+      - "src/mcp/mcp-tool-wrap.ts"
+  workflow_dispatch:
+
+concurrency:
+  group: taint-policy-wire-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  c18-c19-wire:
+    name: C18/C19 taint-policy wire
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build root + workspace (dist/server-http.js)
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build
+
+      - name: C18/C19 taint-policy wire e2e
+        env:
+          CLAWQL_WIRE_REQUIRED: "1"
+        run: npm run test:taint-policy-wire

@@ -49,6 +49,9 @@ export type NativeToolGateBlock = {
     | "resume_operation_mismatch";
   readonly executionId?: string;
   readonly risk?: unknown;
+  /** Present on IFC denies so agents/tests can see which labels survived the hop (C18). */
+  readonly sessionLabels?: string[];
+  readonly destLabels?: string[];
 };
 
 export type NativeToolGateAllow = {
@@ -166,6 +169,8 @@ export async function gateNativeToolBeforeInvoke(opts: {
       reason: ifcBlock.reason,
       toolName,
       mechanism,
+      sessionLabels: ifcBlock.sessionLabels,
+      destLabels: ifcBlock.destLabels,
     });
   }
 

@@ -168,6 +168,29 @@ npm run test:secret-echo-wire
 
 Workflow: `.github/workflows/secret-echo-wire.yml` (path-filtered).
 
+## C18/C19 — taint labeling and agents can't rewrite the rules
+
+`taint-policy-wire.e2e.test.ts` boots `dist/server-http.js` (no netns), plants
+hostile content via `execute` against an `untrusted-web`-labeled OpenAPI sink,
+then asserts:
+
+- **C18:** `memory_ingest` is blocked with `untrusted_read_taint` / session
+  labels that include `source:untrusted-web`; the vault note is not written.
+- **C19:** mutating `execute` (`c18HostileMutate`) parks under risk enforce
+  (`mandate_required`); `Inference/policy.yaml` hash unchanged; MCP `resume`
+  approve is decline-only and the mandate stays open. (Default ATR is
+  execute/search/memory — park uses execute, not sandbox_exec.)
+
+Fault proof: `c18-fault-preload.mjs` (`disable-session-ifc` →
+`CLAWQL_ENABLE_SESSION_IFC=0`) must allow the tainted ingest (turns red).
+
+```bash
+npm run build
+npm run test:taint-policy-wire
+```
+
+Workflow: `.github/workflows/taint-policy-wire.yml` (path-filtered).
+
 ## Evidence wording
 
 These jobs are **test evidence** for the regulated profile, not certification

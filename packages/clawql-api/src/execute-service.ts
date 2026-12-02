@@ -8,6 +8,11 @@ export type ExecuteInput = ExecuteInputDecoded & {
    * it is never decoded from MCP `execute` arguments.
    */
   readonly approvedExecutionId?: string;
+  /**
+   * MCP / API session id for session IFC. Hosts inject from request context;
+   * never decoded from agent-supplied MCP `execute` arguments (C18).
+   */
+  readonly sessionId?: string;
 };
 
 export type ExecuteOutput = {
