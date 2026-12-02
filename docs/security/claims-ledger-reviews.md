@@ -63,3 +63,25 @@ The packet-layer redesign is right, and Z1, Z2 and Z4 hold. Three things should 
 | AA2 | Fixed  | Bun row throws when `CLAWQL_WIRE_REQUIRED=1` and bun is missing. CI uses `oven-sh/setup-bun@735343b…` with `bun-version: "1.4.5"`. Production image join is a follow-up.      |
 | AA3 | Fixed  | Harness sends canary UDP to `10.255.255.253:45915` at the start of every run; clean/fault assertions require `canarySeen` and count only non-canary packets as server egress. |
 | AA4 | Fixed  | `analyzePcap` comment now states every IP line on the TUN is egress (including DNS).                                                                                          |
+
+## Re-review: #1596 at 775711f5 / d5af931b (2026-12-01)
+
+AA1–AA4 all hold on `775711f5` (and the Prettier tip `d5af931b`). #1596 can merge once CI is green.
+
+**Verified**
+
+- **AA1:** nothing in `src/` refers to the fault hook; vectors load from the preload script.
+- **AA2:** Bun fails when required but missing; CI installs via `setup-bun` pinned by SHA at `1.4.5`.
+- **AA3:** canary goes out before the server starts; a run passes only when the canary is seen and nothing else leaves.
+- **AA4:** the comment matches the code.
+
+**Follow-up before merge:** send a second canary at the end of the 90-second idle so a capture that dies partway through also fails. After merge, keep C15 at "Tested on the wire" and state its limit: Node and Bun running the repo build; the production image is still to come.
+
+### Remediation: end-of-idle canary + CI userns (2026-12-01)
+
+| Item              | Status | Notes                                                                                                                                                                      |
+| ----------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| End canary        | Fixed  | Second UDP canary after idle; assertions require `canaryCount >= 2`.                                                                                                       |
+| ShellCheck SC2016 | Fixed  | Inner namespace setup moved to `c15-netns-inner.sh` so enter no longer uses a single-quoted `bash -c`.                                                                      |
+| GHA userns        | Fixed  | Best-effort AppArmor relax; `c15-netns-enter.sh` falls back to `sudo unshare --mount --net` when unprivileged `uid_map` is denied.                                         |
+| Ledger limit      | Fixed  | C15 Limits: covers Node and Bun on the repo build; production image join remains a follow-up.                                                                              |

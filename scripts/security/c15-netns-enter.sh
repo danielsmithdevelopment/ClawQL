@@ -8,6 +8,10 @@
 # Dummy interfaces are unavailable in many CI images; TUN + default-route +
 # tcpdump is the packet-layer equivalent of the Z1 review fix.
 #
+# Prefer unprivileged user namespaces. On hosts that block uid_map writes
+# (Ubuntu 24.04 AppArmor on GitHub Actions), fall back to sudo unshare
+# without --user so mount+net still isolate the capture.
+#
 # Usage: c15-netns-enter.sh <work-dir> -- <command...>
 set -euo pipefail
 
@@ -20,6 +24,7 @@ if [[ "$#" -lt 1 ]]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+INNER="$ROOT/scripts/security/c15-netns-inner.sh"
 PCAP="$WORK/c15-egress.pcap"
 TDERR="$WORK/tcpdump.err"
 HOLDER_LOG="$WORK/tun-holder.log"
@@ -30,41 +35,19 @@ mkdir -p "$WORK" "$RESOLV_DIR"
 # (and appear in tcpdump). Do not use the TUN's own address as nameserver.
 echo "nameserver 10.255.255.254" >"$RESOLV_DIR/resolv.conf"
 
-exec unshare --user --map-root-user --mount --net bash -c '
-set -euo pipefail
-WORK="$1"; ROOT="$2"; PCAP="$3"; TDERR="$4"; HOLDER_LOG="$5"; RESOLV_DIR="$6"
-shift 6
+chmod +x "$INNER" 2>/dev/null || true
 
-ip link set lo up
-ip tuntap add mode tun name c15tun
-ip link set c15tun up
-ip addr add 10.255.255.1/24 dev c15tun
-ip route add default dev c15tun
+# Probe unprivileged userns; AppArmor on ubuntu-latest often denies uid_map.
+if unshare --user --map-root-user --mount --net true >/dev/null 2>&1; then
+  exec unshare --user --map-root-user --mount --net \
+    "$INNER" "$WORK" "$ROOT" "$PCAP" "$TDERR" "$HOLDER_LOG" "$RESOLV_DIR" -- "$@"
+fi
 
-mount --bind "$RESOLV_DIR/resolv.conf" /etc/resolv.conf
+if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+  exec sudo -n unshare --mount --net \
+    "$INNER" "$WORK" "$ROOT" "$PCAP" "$TDERR" "$HOLDER_LOG" "$RESOLV_DIR" -- "$@"
+fi
 
-python3 "$ROOT/scripts/security/c15-tun-holder.py" c15tun "$HOLDER_LOG" &
-HOLDER_PID=$!
-
-# Capture every SYN or UDP leaving via the TUN (packet layer — not Node hooks).
-rm -f "$PCAP"
-tcpdump -Z root -i c15tun -n -U -w "$PCAP" \
-  "(tcp[tcpflags] & (tcp-syn) != 0) or udp" \
-  >"$TDERR" 2>&1 &
-TD_PID=$!
-sleep 0.3
-
-cleanup() {
-  kill -INT "$TD_PID" 2>/dev/null || true
-  wait "$TD_PID" 2>/dev/null || true
-  kill "$HOLDER_PID" 2>/dev/null || true
-  wait "$HOLDER_PID" 2>/dev/null || true
-}
-trap cleanup EXIT
-
-export CLAWQL_C15_PCAP_PATH="$PCAP"
-export CLAWQL_C15_TCPDUMP_ERR="$TDERR"
-"$@"
-STATUS=$?
-exit "$STATUS"
-' _ "$WORK" "$ROOT" "$PCAP" "$TDERR" "$HOLDER_LOG" "$RESOLV_DIR" "$@"
+echo "c15-netns-enter: unprivileged userns denied and passwordless sudo unavailable" >&2
+echo "  (try: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0)" >&2
+exit 1

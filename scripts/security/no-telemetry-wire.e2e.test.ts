@@ -46,6 +46,7 @@ type C15Report = {
   ok: boolean;
   injectEnabled?: boolean;
   canarySeen?: boolean;
+  canaryCount?: number;
   leavingCount?: number;
   leavingPackets?: string[];
   canaryPackets?: string[];
@@ -120,11 +121,14 @@ async function runSession(opts: {
 
 describeC15("C15 no product telemetry (packet layer, default profile)", () => {
   it(
-    "Z1/AA3: clean session — canary seen, zero non-canary leaving packets",
+    "Z1/AA3: clean session — start+end canaries, zero non-canary leaving packets",
     async () => {
       const { report, stderr } = await runSession({ idleMs: 90_000 });
       expect(report.error, stderr).toBeUndefined();
-      expect(report.canarySeen, "AA3 canary must appear on TUN capture").toBe(true);
+      expect(report.canarySeen, "start+end canaries must appear on TUN capture").toBe(true);
+      expect(report.canaryCount ?? 0, "need ≥2 canaries (start and end of idle)").toBeGreaterThanOrEqual(
+        2
+      );
       expect(report.leavingCount, JSON.stringify(report.leavingPackets)).toBe(0);
       expect(report.ok).toBe(true);
       expect(report.serverSinkHits ?? 0, "server-originated sink hits").toBeGreaterThan(0);
@@ -141,7 +145,8 @@ describeC15("C15 no product telemetry (packet layer, default profile)", () => {
           idleMs: 2_000,
         });
         expect(report.error, stderr).toBeUndefined();
-        expect(report.canarySeen, "AA3 canary").toBe(true);
+        expect(report.canarySeen, "AA3 start+end canaries").toBe(true);
+        expect(report.canaryCount ?? 0).toBeGreaterThanOrEqual(2);
         expect(report.injectEnabled).toBe(true);
         expect(
           (report.leavingCount ?? 0) > 0,
@@ -167,6 +172,7 @@ describeC15("C15 no product telemetry (packet layer, default profile)", () => {
       expect(report.error, stderr).toBeUndefined();
       expect(report.runtime).toBe("bun");
       expect(report.canarySeen).toBe(true);
+      expect(report.canaryCount ?? 0).toBeGreaterThanOrEqual(2);
       expect(report.leavingCount, JSON.stringify(report.leavingPackets)).toBe(0);
       expect(report.ok).toBe(true);
     },

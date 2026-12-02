@@ -19,6 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SERVER_HTTP_JS = join(ROOT, "dist", "server-http.js");
@@ -140,11 +141,14 @@ function analyzePcap(pcapPath) {
   };
 }
 
-/** AA3: one UDP canary so a silent empty capture cannot pass. */
-function sendCanary() {
+/**
+ * AA3 / end-of-idle follow-up: UDP canary so a silent or mid-run-dead capture
+ * cannot pass. Payload differs only for logs; destination is what tcpdump sees.
+ */
+function sendCanary(label = "c15-canary") {
   return new Promise((resolve, reject) => {
     const sock = dgram.createSocket("udp4");
-    sock.send(Buffer.from("c15-canary"), CANARY_PORT, CANARY_HOST, (err) => {
+    sock.send(Buffer.from(label), CANARY_PORT, CANARY_HOST, (err) => {
       try {
         sock.close();
       } catch {
@@ -162,6 +166,46 @@ function sendCanary() {
       reject(err);
     });
   });
+}
+
+/**
+ * Stop tcpdump so the pcap writer flushes, then wait until the process is gone.
+ */
+async function finalizeCapture() {
+  const raw = process.env.CLAWQL_C15_TCPDUMP_PID?.trim();
+  const pid = raw ? Number.parseInt(raw, 10) : NaN;
+  if (!Number.isFinite(pid) || pid <= 0) {
+    await delay(500);
+    return;
+  }
+  try {
+    process.kill(pid, "SIGINT");
+  } catch {
+    /* already exited */
+  }
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+      await delay(50);
+    } catch {
+      return;
+    }
+  }
+}
+
+/** Poll the live pcap until both canaries are visible, then stop tcpdump and re-read. */
+async function analyzePcapWithCanaries(pcapPath, minCanaries = 2) {
+  const deadline = Date.now() + 8_000;
+  let last = analyzePcap(pcapPath);
+  while ((last.canaryPackets?.length ?? 0) < minCanaries && Date.now() < deadline) {
+    await delay(100);
+    last = analyzePcap(pcapPath);
+  }
+  await finalizeCapture();
+  // Final read after writer exit (file fully closed).
+  last = analyzePcap(pcapPath);
+  return last;
 }
 
 async function writePetstoreSpec(dir, apiBase) {
@@ -262,8 +306,8 @@ async function main() {
     delete childEnv[k];
   }
 
-  // AA3: canary before the server starts so capture is proven even on a clean run.
-  await sendCanary();
+  // AA3: start canary before the server so capture is proven even on a clean run.
+  await sendCanary("c15-canary-start");
   await new Promise((r) => setTimeout(r, 200));
 
   const child = spawn(execBin, execArgs, {
@@ -397,16 +441,20 @@ async function main() {
       await new Promise((r) => setTimeout(r, 1500));
     }
 
+    // End-of-idle canary: a capture that dies mid-run must fail (need ≥2).
+    await sendCanary("c15-canary-end");
     const pcapPath = process.env.CLAWQL_C15_PCAP_PATH || "";
-    const pcap = analyzePcap(pcapPath);
+    const pcap = await analyzePcapWithCanaries(pcapPath, 2);
     const injectEnabled = Boolean(process.env.CLAWQL_C15_FAULT_INJECT?.trim());
-    const canarySeen = (pcap.canaryPackets?.length ?? 0) >= 1;
+    const canaryCount = pcap.canaryPackets?.length ?? 0;
+    // Start + end canaries required so a mid-run capture death cannot pass.
+    const canarySeen = canaryCount >= 2;
     const serverLeaving = pcap.serverLeavingPackets || [];
     const serverSinkHits = sink.requests.filter(
       (r) => r.url?.includes("c15-positive") || r.method === "POST"
     );
 
-    // Clean: canary only. Fault: canary + at least one non-canary leaving packet.
+    // Clean: canaries only. Fault: canaries + at least one non-canary leaving packet.
     const ok = canarySeen && (!injectEnabled ? serverLeaving.length === 0 : serverLeaving.length > 0);
 
     const report = {
@@ -415,7 +463,7 @@ async function main() {
       runtime,
       idleMs,
       canarySeen,
-      canaryCount: pcap.canaryPackets?.length ?? 0,
+      canaryCount,
       leavingCount: serverLeaving.length,
       leavingPackets: serverLeaving.slice(0, 50),
       canaryPackets: (pcap.canaryPackets || []).slice(0, 5),
