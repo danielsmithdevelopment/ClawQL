@@ -167,7 +167,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            skopeo copy "${AUTH[@]}" --all "${SRC}" "docker://${dest}"
+            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
+            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
@@ -297,7 +298,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            skopeo copy "${AUTH[@]}" --all "${SRC}" "docker://${dest}"
+            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
+            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
@@ -412,7 +414,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            skopeo copy "${AUTH[@]}" --all "${SRC}" "docker://${dest}"
+            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
+            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
@@ -539,7 +542,8 @@ jobs:
           fi
           while IFS= read -r dest; do
             [ -z "${dest// }" ] && continue
-            skopeo copy "${AUTH[@]}" --all "${SRC}" "docker://${dest}"
+            # GHCR blob uploads occasionally EOF mid-PUT; retry instead of failing the job.
+            skopeo copy "${AUTH[@]}" --retry-times 5 --all "${SRC}" "docker://${dest}"
           done <<< "${IMAGE_TAGS}"
           FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
           DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
