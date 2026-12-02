@@ -88,9 +88,12 @@
     "systeminformation": "5.33.18",
     "graphql-scalars": "2.0.1",
     "minimatch": "11.0.10",
-    "glob": "14.0.3",
+    "glob": "14.0.6",
     "cross-spawn": "7.1.0",
     "ws": "8.23.1",
-    "ws@7": "7.5.14"
+    "ws@7": "7.5.14",
+    "tar": "8.0.5",
+    "terser": "5.51.4",
+    "node-forge": "1.4.4"
   }
 }
