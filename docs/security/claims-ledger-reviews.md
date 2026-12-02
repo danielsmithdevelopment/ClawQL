@@ -92,4 +92,18 @@ C17 reuses `c15-netns-enter.sh` (TUN + start/end canaries). Product path: always
 
 ## C18/C19 taint-policy wire (follow-on to #1598)
 
-Shared suite `taint-policy-wire.e2e.test.ts` (no netns). C18: hostile plant under `untrusted-web` → session labels → `memory_ingest` blocked. C19: `sandbox_exec` parks policy rewrite; MCP resume approve decline-only. Fault: `c18-fault-preload.mjs` (`disable-session-ifc`). IFC deny JSON now includes `sessionLabels` / `destLabels`.
+Shared suite `taint-policy-wire.e2e.test.ts` (no netns). C18: hostile plant under `untrusted-web` → session labels → `memory_ingest` blocked. C19: mutating `execute` parks under risk enforce; MCP resume approve decline-only. Fault: `c18-fault-preload.mjs` (`disable-session-ifc`). IFC deny JSON now includes `sessionLabels` / `destLabels`.
+
+## Review: #1599 (2026-12-01)
+
+With C15, C17, C18 and C19 on the wire, that series is done apart from C16 (TEE).
+
+**C18** may stay **Tested on the wire**.
+
+**C19** must stay **Partly assessed** until **CC1** lands. The hole is in the write gate in front of the taint policy that #1599 tests: `gateNativeToolBeforeInvoke` says write natives park when risk enforce is on, but only `kind: "destructive"` calls `parkMandateExecute`; `kind: "write"` falls through to `allow()` after the IFC check. Untainted (or same-family) write tools can therefore mutate without a mandate, which the taint-policy suite does not turn red for.
+
+| #   | Severity | Finding                                                                                                                                     | Fix                                                                                                    |
+| --- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| CC1 | High     | Native `kind: "write"` skips mandate park after IFC; comment and risk-enforce entry condition imply write parks, but only destructive does. | Park (or otherwise refuse silent rule rewrites) for write natives under risk enforce; extend C19 wire. |
+
+**Order:** keep C19 partly assessed in the ledger; land CC1; then raise C19 to tested on the wire.
