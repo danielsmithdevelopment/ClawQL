@@ -4,6 +4,7 @@
  */
 
 import { Effect } from "effect";
+import { scrubTextWithEnvSecretsEffect } from "clawql-api";
 import { handleAuditToolInput } from "./clawql-audit.js";
 
 const SENSITIVE_KEY =
@@ -120,7 +121,10 @@ export const buildMcpToolAuditAppend = (
     const argsPart = summarizeMcpToolArgs(toolName, event.args);
     const errPart = event.errorMessage ? ` error=${truncate(event.errorMessage, 80)}` : "";
     const resultPart = resultSnippet(event.result);
-    const summary = truncate(`${event.outcome} ${argsPart}${resultPart}${errPart}`.trim(), 512);
+    // C17: scrub vault secret *values* (e.g. search query echo) before durable audit.
+    const summary = yield* scrubTextWithEnvSecretsEffect(
+      truncate(`${event.outcome} ${argsPart}${resultPart}${errPart}`.trim(), 512)
+    );
     const correlationId = correlationIdFromArgs(event.args);
     return {
       operation: "append" as const,

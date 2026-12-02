@@ -9,6 +9,7 @@ import { loadSpec, resolveApiBaseUrlForOperation, type OpenAPIDoc } from "../spe
 import type { Operation } from "../spec/operation-types.js";
 import type { LoadSpecFn } from "../search/search-core.js";
 import { gatewayRedactionEnabled, maybeGatewayRedactText } from "../redaction/gateway-redact.js";
+import { scrubTextWithEnvSecretsEffect } from "../redaction/secret-value-scrub.js";
 import { hashPendingArgsEffect } from "../pending/args-hash.js";
 import {
   loadPendingExecution,
@@ -44,9 +45,11 @@ function fromPromise<A>(fn: () => Promise<A>): Effect.Effect<A, Error> {
 
 function textContentEffect(text: string): Effect.Effect<McpTextContent[], Error> {
   return Effect.gen(function* () {
-    const body = gatewayRedactionEnabled()
-      ? yield* fromPromise(() => maybeGatewayRedactText(text))
-      : text;
+    // C17: always scrub vault/env credential *values* before agent-visible text.
+    let body = yield* scrubTextWithEnvSecretsEffect(text);
+    if (gatewayRedactionEnabled()) {
+      body = yield* fromPromise(() => maybeGatewayRedactText(body));
+    }
     return [{ type: "text" as const, text: body }];
   });
 }

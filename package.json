@@ -176,7 +176,8 @@
     "test:regulated-refusals": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-refusals.e2e.test.ts",
     "test:regulated-wire": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-wire.e2e.test.ts",
     "test:regulated-grpc-wire": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-grpc-wire.e2e.test.ts",
-    "test:no-telemetry-wire": "vitest run --config vitest.e2e.config.ts scripts/security/no-telemetry-wire.e2e.test.ts"
+    "test:no-telemetry-wire": "vitest run --config vitest.e2e.config.ts scripts/security/no-telemetry-wire.e2e.test.ts",
+    "test:secret-echo-wire": "vitest run --config vitest.e2e.config.ts scripts/security/secret-echo-wire.e2e.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1127.0",

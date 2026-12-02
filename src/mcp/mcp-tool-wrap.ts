@@ -4,6 +4,8 @@ import {
   gateNativeToolBeforeInvoke,
   markPendingCompleted,
   NATIVE_TOOL_GOVERNANCE_MODULE_ID,
+  scrubTextWithEnvSecretsSync,
+  scrubUnknownWithEnvSecretsSync,
 } from "clawql-api";
 import { runMcpProxyBeforeCallTool } from "../composition/clawql-api-adapters.js";
 import { recordMcpToolCallAudit, type McpToolAuditOutcome } from "./mcp-tool-audit.js";
@@ -60,6 +62,16 @@ function toolResultLooksOk(result: unknown): boolean {
   if (!result || typeof result !== "object") return true;
   const rec = result as { isError?: boolean };
   return rec.isError !== true;
+}
+
+/** C17: scrub vault secret values out of MCP tool results before they reach the agent. */
+function scrubToolResult<T>(result: T): T {
+  return scrubUnknownWithEnvSecretsSync(result) as T;
+}
+
+function scrubDetail(detail: string | undefined): string | undefined {
+  if (detail === undefined) return undefined;
+  return scrubTextWithEnvSecretsSync(detail);
 }
 
 async function auditWrappedTool(
@@ -147,9 +159,10 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
 
     const scopeDecision = decideAtrToolScope(toolName, getMcpRequestContext()?.atrScopeTokens);
     if (!scopeDecision.allow) {
-      await Effect.runPromise(appendMcpToolResultEffect(toolName, false, scopeDecision.reason));
+      const reason = scrubTextWithEnvSecretsSync(scopeDecision.reason);
+      await Effect.runPromise(appendMcpToolResultEffect(toolName, false, reason));
       return {
-        content: [{ type: "text" as const, text: scopeDecision.reason }],
+        content: [{ type: "text" as const, text: reason }],
         isError: true,
       } as TResult;
     }
@@ -162,8 +175,9 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
         tenantId: mcpCtx?.tenantId,
       });
     } catch (err: unknown) {
-      const errDetail =
-        clawqlPolicyBlockMessage(err) ?? (err instanceof Error ? err.message : String(err));
+      const errDetail = scrubDetail(
+        clawqlPolicyBlockMessage(err) ?? (err instanceof Error ? err.message : String(err))
+      )!;
       await Effect.runPromise(appendMcpToolResultEffect(toolName, false, errDetail));
 
       if (looksLikePaymentToolResultError(err)) {
@@ -172,18 +186,19 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
           import("clawql-payments/x402"),
         ]);
         if (isMppMcpJsonRpcPaymentError(err)) {
-          const result = err.toToolResult() as TResult;
+          const result = scrubToolResult(err.toToolResult() as TResult);
           await auditWrappedTool(toolName, args[0], "payment_required", result);
           return result;
         }
         if (isX402McpPaymentError(err)) {
-          const result = err.toToolResult() as TResult;
+          const result = scrubToolResult(err.toToolResult() as TResult);
           await auditWrappedTool(toolName, args[0], "payment_required", result);
           return result;
         }
       }
-      const blocked = clawqlPolicyBlockMessage(err);
-      if (blocked) {
+      const blockedRaw = clawqlPolicyBlockMessage(err);
+      if (blockedRaw) {
+        const blocked = scrubTextWithEnvSecretsSync(blockedRaw);
         await Effect.runPromise(emitPanguardDenyTelemetryEffect(toolName, blocked));
         try {
           const { emitHookBlocked } = await import("clawql-mcp-events");
@@ -220,27 +235,27 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
         sessionId: tenantScopedSessionId(mcpCtxGate),
       });
       if (decision.blocked) {
-        const nativeBlock = decision.errorResult;
-        const detail = JSON.stringify(nativeBlock).slice(0, 500);
+        const nativeBlock = scrubToolResult(decision.errorResult);
+        const detail = scrubDetail(JSON.stringify(nativeBlock).slice(0, 500))!;
         await Effect.runPromise(appendMcpToolResultEffect(toolName, false, detail));
         await auditWrappedTool(toolName, args[0], "blocked", nativeBlock as TResult, detail);
         return nativeBlock as TResult;
       }
       consumedExecutionId = decision.consumedExecutionId;
     } catch (err: unknown) {
-      const errDetail = err instanceof Error ? err.message : String(err);
+      const errDetail = scrubDetail(err instanceof Error ? err.message : String(err))!;
       await Effect.runPromise(appendMcpToolResultEffect(toolName, false, errDetail));
       await auditWrappedTool(toolName, args[0], "thrown", undefined, errDetail);
       throw err;
     }
 
     try {
-      const result = await handler(...args);
+      const result = scrubToolResult(await handler(...args));
       const ok = toolResultLooksOk(result);
       if (consumedExecutionId) {
         await markPendingCompleted(consumedExecutionId, {
           ok,
-          error: ok ? undefined : JSON.stringify(result).slice(0, 500),
+          error: ok ? undefined : scrubDetail(JSON.stringify(result).slice(0, 500)),
         });
       }
       const mcpCtxAfter = getMcpRequestContext();
@@ -255,13 +270,13 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
         appendMcpToolResultEffect(
           toolName,
           ok,
-          ok ? undefined : JSON.stringify(result).slice(0, 500)
+          ok ? undefined : scrubDetail(JSON.stringify(result).slice(0, 500))
         )
       );
       await auditWrappedTool(toolName, args[0], resultLooksError(result) ? "error" : "ok", result);
       return result;
     } catch (err: unknown) {
-      const errDetail = err instanceof Error ? err.message : String(err);
+      const errDetail = scrubDetail(err instanceof Error ? err.message : String(err))!;
       if (consumedExecutionId) {
         await markPendingCompleted(consumedExecutionId, { ok: false, error: errDetail });
       }

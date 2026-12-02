@@ -6,6 +6,7 @@ export * from "./auth/aws-sigv4.js";
 export * from "./presidio/client.js";
 export * from "./privacy-filter/client.js";
 export * from "./redaction/gateway-redact.js";
+export * from "./redaction/secret-value-scrub.js";
 export * from "./plugins/presidio-gateway-plugin.js";
 export * from "./plugins/privacy-filter-gateway-plugin.js";
 export * from "./plugins/webmcp-draft-gateway-plugin.js";
