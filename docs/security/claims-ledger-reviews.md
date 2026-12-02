@@ -79,9 +79,9 @@ AA1–AA4 all hold on `775711f5` (and the Prettier tip `d5af931b`). #1596 can me
 
 ### Remediation: end-of-idle canary + CI userns (2026-12-01)
 
-| Item              | Status | Notes                                                                                                                                                                      |
-| ----------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| End canary        | Fixed  | Second UDP canary after idle; assertions require `canaryCount >= 2`.                                                                                                       |
-| ShellCheck SC2016 | Fixed  | Inner namespace setup moved to `c15-netns-inner.sh` so enter no longer uses a single-quoted `bash -c`.                                                                      |
-| GHA userns        | Fixed  | Best-effort AppArmor relax; `c15-netns-enter.sh` falls back to `sudo unshare --mount --net` when unprivileged `uid_map` is denied.                                         |
-| Ledger limit      | Fixed  | C15 Limits: covers Node and Bun on the repo build; production image join remains a follow-up.                                                                              |
+| Item              | Status | Notes                                                                                                                              |
+| ----------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| End canary        | Fixed  | Second UDP canary after idle; assertions require `canaryCount >= 2`.                                                               |
+| ShellCheck SC2016 | Fixed  | Inner namespace setup moved to `c15-netns-inner.sh` so enter no longer uses a single-quoted `bash -c`.                             |
+| GHA userns        | Fixed  | Best-effort AppArmor relax; `c15-netns-enter.sh` falls back to `sudo unshare --mount --net` when unprivileged `uid_map` is denied. |
+| Ledger limit      | Fixed  | C15 Limits: covers Node and Bun on the repo build; production image join remains a follow-up.                                      |
