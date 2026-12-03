@@ -1,50 +1,55 @@
 #!/usr/bin/env npx tsx
 /**
- * Microbench: collectLocalSyncFiles with vs without prior size+mtime sha reuse.
+ * Microbench: collectLocalSyncFiles cold (no cache) vs warm local hash cache.
  */
-import { mkdir, writeFile, rm, stat } from "node:fs/promises";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createHash } from "node:crypto";
-import { collectLocalSyncFiles, type SyncFileEntry } from "../../src/home-sync/collect.ts";
+import { collectLocalSyncFiles } from "../../src/home-sync/collect.ts";
 
 async function main(): Promise<void> {
   const home = join(tmpdir(), `clawql-sync-micro-${process.pid}`);
   await rm(home, { recursive: true, force: true });
   await mkdir(join(home, "Memory"), { recursive: true });
   const n = Number(process.env.N ?? 400);
-  const prior: Record<string, SyncFileEntry> = {};
   for (let i = 0; i < n; i++) {
     const body = `# Note ${i}\n\ncontent-${i}-${"x".repeat(200)}\n`;
-    const path = `Memory/note-${i}.md`;
-    const abs = join(home, path);
-    await writeFile(abs, body);
-    const st = await stat(abs);
-    prior[path] = {
-      sha256: createHash("sha256").update(body).digest("hex"),
-      size: st.size,
-      mtimeMs: st.mtimeMs,
-    };
+    await writeFile(join(home, `Memory/note-${i}.md`), body);
   }
 
-  const warm = async (label: string, opts?: { priorEntries?: typeof prior }) => {
-    // discard cold
-    await collectLocalSyncFiles(home, ["Memory"], opts);
-    const t0 = performance.now();
-    const rounds = 5;
-    for (let r = 0; r < rounds; r++) {
-      await collectLocalSyncFiles(home, ["Memory"], opts);
-    }
-    const ms = (performance.now() - t0) / rounds;
-    console.log(JSON.stringify({ label, n, msPerCollect: Number(ms.toFixed(3)) }));
-  };
+  delete process.env.CLAWQL_SYNC_ALWAYS_HASH;
 
-  delete process.env.CLAWQL_SYNC_ALWAYS_HASH;
-  await warm("no-prior-full-hash");
-  await warm("with-prior-reuse", { priorEntries: prior });
+  // Cold: empty cache (first collect writes cache)
+  await rm(join(home, ".clawql"), { recursive: true, force: true }).catch(() => undefined);
+  const tCold0 = performance.now();
+  await collectLocalSyncFiles(home, ["Memory"]);
+  const coldMs = performance.now() - tCold0;
+
+  // Warm: local inode/size/mtimeNs/ctimeMs cache hits
+  const rounds = 5;
+  const tWarm0 = performance.now();
+  for (let r = 0; r < rounds; r++) {
+    await collectLocalSyncFiles(home, ["Memory"]);
+  }
+  const warmMs = (performance.now() - tWarm0) / rounds;
+
   process.env.CLAWQL_SYNC_ALWAYS_HASH = "1";
-  await warm("always-hash-with-prior", { priorEntries: prior });
+  const tForce0 = performance.now();
+  for (let r = 0; r < rounds; r++) {
+    await collectLocalSyncFiles(home, ["Memory"]);
+  }
+  const forceMs = (performance.now() - tForce0) / rounds;
   delete process.env.CLAWQL_SYNC_ALWAYS_HASH;
+
+  console.log(
+    JSON.stringify({
+      n,
+      coldFirstMs: Number(coldMs.toFixed(3)),
+      warmLocalCacheMs: Number(warmMs.toFixed(3)),
+      alwaysHashMs: Number(forceMs.toFixed(3)),
+      speedupWarmVsCold: Number((coldMs / warmMs).toFixed(1)),
+    })
+  );
 
   await rm(home, { recursive: true, force: true });
 }

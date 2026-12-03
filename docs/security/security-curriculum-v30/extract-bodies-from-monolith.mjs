@@ -2,6 +2,12 @@
 /**
  * Split docs/security/archive/security-guide-series.md "Module N:" narratives into
  * docs/security/security-curriculum-v30/bodies/NN.md (strips emoji, normalizes headings).
+ *
+ * The monolith on `main` is an archive stub (optimization pass 2). Restore first:
+ *
+ *   git checkout 3d7ac2138b14e655e4cb16f6c9a861edbba3d180 -- docs/security/archive/security-guide-series.md
+ *
+ * Prefer editing bodies/ + build-modules.mjs for new curriculum work.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,6 +25,15 @@ const manifest = JSON.parse(
 )
 
 const raw = fs.readFileSync(monolith, 'utf8')
+if (raw.includes('removed from tree') || raw.length < 10_000) {
+  console.error(
+    'security-guide-series.md looks like an archive stub.\n' +
+      'Restore the monolith before extracting:\n' +
+      '  git checkout 3d7ac2138b14e655e4cb16f6c9a861edbba3d180 -- docs/security/archive/security-guide-series.md\n' +
+      'Or edit bodies/ directly and run build-modules.mjs.',
+  )
+  process.exit(1)
+}
 const moduleRe = /^Module (\d+):[^\n]*\n/gm
 const outlineRe = /^## \*\*MODULE (\d+)\*\*/gm
 const hits = [...raw.matchAll(moduleRe)]

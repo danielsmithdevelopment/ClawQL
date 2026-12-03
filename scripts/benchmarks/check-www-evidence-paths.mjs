@@ -119,14 +119,29 @@ function main() {
 
   const missing = [];
   const present = [];
+  /** Cited evidence replaced by an optimization-campaign stub — not real data. */
+  const archivedStubs = [];
   for (const [p, reason] of [...all.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    if (pathExists(p)) {
-      present.push(p);
-      console.log(`OK   ${p}`);
-    } else {
+    if (!pathExists(p)) {
       missing.push({ p, reason });
       console.error(`MISS ${p}  (${reason})`);
+      continue;
     }
+    const abs = join(ROOT, p.replace(/\/+$/, ""));
+    if (statSync(abs).isFile()) {
+      try {
+        const body = readFileSync(abs, "utf8");
+        if (body.includes("_clawqlArchive")) {
+          archivedStubs.push({ p, reason });
+          console.error(`STUB ${p}  (contains _clawqlArchive; ${reason})`);
+          continue;
+        }
+      } catch {
+        // unreadable → treat as present; spot-checks may still fail
+      }
+    }
+    present.push(p);
+    console.log(`OK   ${p}`);
   }
 
   const spotFails = [];
@@ -137,6 +152,10 @@ function main() {
       continue;
     }
     const body = readFileSync(abs, "utf8");
+    if (body.includes("_clawqlArchive")) {
+      spotFails.push(`${check.label}: ${check.path} is an archive stub (_clawqlArchive)`);
+      continue;
+    }
     for (const needle of check.needles) {
       if (!body.includes(needle)) {
         spotFails.push(`${check.label}: ${check.path} missing substring ${JSON.stringify(needle)}`);
@@ -146,7 +165,7 @@ function main() {
 
   console.log("");
   console.log(
-    `Cited paths: ${all.size} · present ${present.length} · missing ${missing.length}`
+    `Cited paths: ${all.size} · present ${present.length} · missing ${missing.length} · stubs ${archivedStubs.length}`
   );
   if (spotFails.length) {
     console.error("Headline spot-check failures:");
@@ -155,7 +174,7 @@ function main() {
     console.log(`Headline spot-checks: ${HEADLINE_SPOT_CHECKS.length} OK`);
   }
 
-  if (missing.length || spotFails.length) {
+  if (missing.length || spotFails.length || archivedStubs.length) {
     process.exit(1);
   }
 }

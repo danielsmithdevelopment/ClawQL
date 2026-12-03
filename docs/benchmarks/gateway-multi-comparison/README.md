@@ -2,8 +2,6 @@
 
 Publish posture: **most efficient governed gateway** — claims only what holds under equal topology, equal task success, and an honest path matrix. Numbers below are host-bound; re-run on a dedicated bench host before external publish.
 
-**Archive note (optimization pass 2):** large multiturn JSON boards are **stubs** with in-file restore commands. Headline numbers in this README and www provenance stay authoritative. Restore: `git checkout 86f756c750a8d400e72ba752b3db1a5433561a52 -- docs/benchmarks/gateway-multi-comparison/<file>.json`.
-
 | Artifact                                                                         | What it proves                                                              |
 | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
 | [`gateway-multi-cmp-10k.json`](./gateway-multi-cmp-10k.json)                     | Interleaved latency / gateway_cost / RSS (n=10 000)                         |
