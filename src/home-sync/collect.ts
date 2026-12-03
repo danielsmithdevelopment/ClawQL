@@ -14,6 +14,31 @@ async function sha256File(absPath: string): Promise<string> {
   return createHash("sha256").update(buf).digest("hex");
 }
 
+/**
+ * Force full content hashing even when size+mtime match a prior entry.
+ * Break-glass for clock-skew / copy-without-mtime-preserve environments.
+ */
+export function syncAlwaysHashEnabled(): boolean {
+  const v = process.env.CLAWQL_SYNC_ALWAYS_HASH?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+/**
+ * Reuse a prior sha256 when size and mtimeMs both match. Avoids reading file
+ * contents on every collect for the common "already in sync" path.
+ */
+export function reuseSha256IfUnchanged(
+  st: { size: number; mtimeMs: number },
+  prior: SyncFileEntry | undefined,
+  alwaysHash: boolean
+): string | undefined {
+  if (alwaysHash || !prior) return undefined;
+  if (prior.size !== st.size) return undefined;
+  if (prior.mtimeMs !== st.mtimeMs) return undefined;
+  if (!/^[a-f0-9]{64}$/i.test(prior.sha256)) return undefined;
+  return prior.sha256.toLowerCase();
+}
+
 function toPosixRel(home: string, absPath: string): string {
   return relative(home, absPath).split("\\").join("/");
 }
@@ -56,14 +81,17 @@ export function assertSafeSyncRelPath(home: string, relPath: string): string {
 async function walkFile(
   absPath: string,
   home: string,
-  out: Map<string, SyncFileEntry>
+  out: Map<string, SyncFileEntry>,
+  priorByRel: ReadonlyMap<string, SyncFileEntry> | undefined,
+  alwaysHash: boolean
 ): Promise<void> {
   const rel = toPosixRel(home, absPath);
   if (isExcludedRel(rel)) return;
   const st = await stat(absPath);
   if (!st.isFile()) return;
+  const reused = reuseSha256IfUnchanged(st, priorByRel?.get(rel), alwaysHash);
   out.set(rel, {
-    sha256: await sha256File(absPath),
+    sha256: reused ?? (await sha256File(absPath)),
     size: st.size,
     mtimeMs: st.mtimeMs,
   });
@@ -72,7 +100,9 @@ async function walkFile(
 async function walkDir(
   absDir: string,
   home: string,
-  out: Map<string, SyncFileEntry>
+  out: Map<string, SyncFileEntry>,
+  priorByRel: ReadonlyMap<string, SyncFileEntry> | undefined,
+  alwaysHash: boolean
 ): Promise<void> {
   const relDir = toPosixRel(home, absDir);
   if (relDir !== "" && isExcludedRel(relDir)) return;
@@ -87,19 +117,38 @@ async function walkDir(
   for (const ent of entries) {
     if (ent.name.startsWith(".")) continue;
     const abs = join(absDir, ent.name);
-    if (ent.isDirectory()) await walkDir(abs, home, out);
-    else if (ent.isFile()) await walkFile(abs, home, out);
+    if (ent.isDirectory()) await walkDir(abs, home, out, priorByRel, alwaysHash);
+    else if (ent.isFile()) await walkFile(abs, home, out, priorByRel, alwaysHash);
   }
+}
+
+export type CollectLocalSyncOptions = {
+  /**
+   * Prior entries (usually the remote manifest). When size+mtime match, the
+   * prior sha256 is reused without reading file bytes.
+   */
+  priorEntries?: ReadonlyMap<string, SyncFileEntry> | Readonly<Record<string, SyncFileEntry>>;
+};
+
+function asPriorMap(
+  prior: CollectLocalSyncOptions["priorEntries"]
+): ReadonlyMap<string, SyncFileEntry> | undefined {
+  if (!prior) return undefined;
+  if (prior instanceof Map) return prior;
+  return new Map(Object.entries(prior));
 }
 
 /** Collect syncable files under CLAWQL_HOME (Effect-primary). */
 export function collectLocalSyncFilesEffect(
   home: string,
-  include: string[]
+  include: string[],
+  opts: CollectLocalSyncOptions = {}
 ): Effect.Effect<Map<string, SyncFileEntry>, Error> {
   return Effect.tryPromise({
     try: async () => {
       const out = new Map<string, SyncFileEntry>();
+      const priorByRel = asPriorMap(opts.priorEntries);
+      const alwaysHash = syncAlwaysHashEnabled();
       for (const item of include) {
         const rel = item.replace(/\\/g, "/").replace(/^\/+/, "");
         if (!rel || isExcludedRel(rel)) continue;
@@ -109,8 +158,8 @@ export function collectLocalSyncFilesEffect(
           throw e;
         });
         if (!st) continue;
-        if (st.isDirectory()) await walkDir(abs, home, out);
-        else if (st.isFile()) await walkFile(abs, home, out);
+        if (st.isDirectory()) await walkDir(abs, home, out, priorByRel, alwaysHash);
+        else if (st.isFile()) await walkFile(abs, home, out, priorByRel, alwaysHash);
       }
       return out;
     },
@@ -121,9 +170,10 @@ export function collectLocalSyncFilesEffect(
 /** Promise façade — prefer {@link collectLocalSyncFilesEffect}. */
 export async function collectLocalSyncFiles(
   home: string,
-  include: string[]
+  include: string[],
+  opts: CollectLocalSyncOptions = {}
 ): Promise<Map<string, SyncFileEntry>> {
-  return Effect.runPromise(collectLocalSyncFilesEffect(home, include));
+  return Effect.runPromise(collectLocalSyncFilesEffect(home, include, opts));
 }
 
 export function absPathForRel(home: string, relPath: string): string {

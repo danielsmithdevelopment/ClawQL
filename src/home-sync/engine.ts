@@ -253,8 +253,11 @@ function writeRemoteManifestEffect(
 export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<SyncRunResult, Error> {
   return Effect.gen(function* () {
     const { client, config } = yield* createDefaultObjectStorageClientEffect();
-    const local = yield* collectLocalSyncFilesEffect(config.home, config.include);
+    // Fetch remote first so collect can reuse sha256 when size+mtime match.
     const remote = yield* fetchRemoteManifestEffect(client, config);
+    const local = yield* collectLocalSyncFilesEffect(config.home, config.include, {
+      priorEntries: remote?.files,
+    });
     const localHashes = new Map([...local.entries()].map(([k, v]) => [k, { sha256: v.sha256 }]));
     const localTombs = yield* Effect.tryPromise({
       try: () => loadLocalErasureTombstones(config.home),
@@ -304,8 +307,10 @@ export async function runSyncPush(opts: SyncRunOptions = {}): Promise<SyncRunRes
 export function runSyncPullEffect(opts: SyncRunOptions = {}): Effect.Effect<SyncRunResult, Error> {
   return Effect.gen(function* () {
     const { client, config } = yield* createDefaultObjectStorageClientEffect();
-    const local = yield* collectLocalSyncFilesEffect(config.home, config.include);
     const remote = yield* fetchRemoteManifestEffect(client, config);
+    const local = yield* collectLocalSyncFilesEffect(config.home, config.include, {
+      priorEntries: remote?.files,
+    });
     const localHashes = new Map([...local.entries()].map(([k, v]) => [k, { sha256: v.sha256 }]));
     const localTombs = yield* Effect.tryPromise({
       try: () => loadLocalErasureTombstones(config.home),
@@ -349,8 +354,10 @@ export async function runSyncPull(opts: SyncRunOptions = {}): Promise<SyncRunRes
 export function runSyncStatusEffect(): Effect.Effect<SyncStatusResult, Error> {
   return Effect.gen(function* () {
     const { client, config } = yield* createDefaultObjectStorageClientEffect();
-    const local = yield* collectLocalSyncFilesEffect(config.home, config.include);
     const remote = yield* fetchRemoteManifestEffect(client, config);
+    const local = yield* collectLocalSyncFilesEffect(config.home, config.include, {
+      priorEntries: remote?.files,
+    });
     const remoteFiles = remote?.files ?? {};
     const localOnly: string[] = [];
     const remoteOnly: string[] = [];

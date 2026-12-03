@@ -493,6 +493,29 @@ async function loadExistingChunkEmbeddings(
   return out;
 }
 
+/** Load path → body_sha256 for skip-unchanged sync. */
+export function loadExistingBodyShaByPath(
+  db: Database,
+  paths: readonly string[]
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (paths.length === 0) return out;
+  const sel = db.prepare("SELECT path, body_sha256 FROM vault_document WHERE path = ?");
+  try {
+    for (const path of paths) {
+      sel.bind([path]);
+      if (sel.step()) {
+        const row = sel.getAsObject() as { path: string; body_sha256: string };
+        if (row.body_sha256) out.set(path, row.body_sha256);
+      }
+      sel.reset();
+    }
+  } finally {
+    sel.free();
+  }
+  return out;
+}
+
 export function syncMemoryDbFromDocumentsEffect(
   vaultRoot: string,
   documents: { path: string; text: string; mtimeMs: number }[]
@@ -507,13 +530,24 @@ export function syncMemoryDbFromDocumentsEffect(
       migrate(db);
 
       const normPaths = documents.map((d) => d.path.replace(/\\/g, "/"));
+      const existingBodySha = loadExistingBodyShaByPath(db, normPaths);
+      const docsWithSha = documents.map((doc, i) => {
+        const path = normPaths[i]!;
+        const bodySha = sha256HexUtf8(doc.text);
+        return { doc, path, bodySha, unchanged: existingBodySha.get(path) === bodySha };
+      });
+      const dirty = docsWithSha.filter((d) => !d.unchanged);
+      // Nothing changed — skip chunk rewrite, embeddings, and sql.js export.
+      if (dirty.length === 0) return;
+
+      const dirtyPaths = dirty.map((d) => d.path);
       const vb = effectiveVectorBackend();
       const oldEmbByPath =
         vb === "sqlite"
-          ? await loadExistingChunkEmbeddings(db, normPaths)
+          ? await loadExistingChunkEmbeddings(db, dirtyPaths)
           : new Map<string, Map<string, OldChunkEmb>>();
       const pgChunkMap =
-        vb === "postgres" ? await loadPostgresChunkVectorsByPaths(normPaths) : new Map();
+        vb === "postgres" ? await loadPostgresChunkVectorsByPaths(dirtyPaths) : new Map();
       const embedConfig = resolveEmbeddingConfig();
 
       type PlannedChunk = {
@@ -532,14 +566,13 @@ export function syncMemoryDbFromDocumentsEffect(
         path: string;
         plan: ReturnType<typeof planVaultMarkdownChunks>;
         chunks: PlannedChunk[];
+        bodySha: string;
       }[] = [];
 
       const toEmbedTexts: string[] = [];
       const toEmbedRef: { pi: number; ci: number }[] = [];
 
-      for (let pi = 0; pi < documents.length; pi++) {
-        const doc = documents[pi]!;
-        const path = doc.path.replace(/\\/g, "/");
+      for (const { doc, path, bodySha } of dirty) {
         const plan = planVaultMarkdownChunks(doc.text);
         const oldMap = oldEmbByPath.get(path) ?? new Map<string, OldChunkEmb>();
         const chunks: PlannedChunk[] = [];
@@ -606,7 +639,7 @@ export function syncMemoryDbFromDocumentsEffect(
           });
         }
 
-        planned.push({ doc, path, plan, chunks });
+        planned.push({ doc, path, plan, chunks, bodySha });
       }
 
       if (embedConfig && toEmbedTexts.length > 0) {
@@ -633,6 +666,7 @@ export function syncMemoryDbFromDocumentsEffect(
         }
       }
 
+      // Slug map from the full batch so unchanged notes can resolve new titles.
       const slugMap = buildSlugToVaultPath(documents);
       const indexedAt = isoNow();
 
@@ -655,8 +689,7 @@ export function syncMemoryDbFromDocumentsEffect(
       let artifactPayload: MemoryArtifactPayload = { cuckooBlob: null, merkle: null };
       db.run("BEGIN");
       try {
-        for (const { doc, path, plan, chunks } of planned) {
-          const bodySha = sha256HexUtf8(doc.text);
+        for (const { doc, path, plan, chunks, bodySha } of planned) {
           const byteLen = Buffer.byteLength(doc.text, "utf8");
           const title = extractTitle(doc.text);
 
@@ -692,6 +725,17 @@ export function syncMemoryDbFromDocumentsEffect(
             ]);
           }
 
+          for (const target of extractWikilinkTargets(doc.text)) {
+            const slug = slugifyTitle(target);
+            const resolved = slugMap.get(slug) ?? null;
+            insEdge.run([path, target, resolved]);
+          }
+        }
+        // Refresh edges for unchanged notes so new/renamed titles resolve without
+        // rewriting their chunks or embeddings.
+        for (const { doc, path, unchanged } of docsWithSha) {
+          if (!unchanged) continue;
+          delEdges.run([path]);
           for (const target of extractWikilinkTargets(doc.text)) {
             const slug = slugifyTitle(target);
             const resolved = slugMap.get(slug) ?? null;

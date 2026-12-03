@@ -12,7 +12,9 @@ Companion to the search-index / dead-tree prune work. Formal TLA+/Lean models re
 | `encodeCanonicalCbor` never map-header-only for non-empty maps                                       | **Tested in-process** (property, Bun collapse regression)                   | `packages/clawql-audit/src/serialization.property.test.ts`  |
 | CBOR map key insertion order irrelevant; distinct ids → distinct hashes                              | **Tested in-process** (property)                                            | same                                                        |
 | Home-sync rejects `..`, absolutes, null bytes, excluded secret prefixes                              | **Tested in-process** (property)                                            | `src/home-sync/sync-path-safety.property.test.ts`           |
-| Vault walk skip default off; skip only when catalog and `memory.db` agree (not a completeness proof) | **Tested in-process**                                                       | `index-survey.test.ts`, `recall.test.ts` (orphan import)    |
+| Vault walk skip default off; skip only when catalog and `memory.db` agree (not a completeness proof) | **Tested in-process** (property)                                            | `walk-skip.property.test.ts`, `index-survey.test.ts`        |
+| `mergeManifestFiles` keeps remote-only paths unless tombstoned; local wins on overlap                | **Tested in-process** (property, 200 trials)                                | `src/home-sync/merge-manifest.property.test.ts`             |
+| Sync collect reuses sha256 iff size+mtime match prior (unless `CLAWQL_SYNC_ALWAYS_HASH`)             | **Tested in-process** (property)                                            | `src/home-sync/collect-hash.property.test.ts`               |
 | Approval policy ≡ Lean oracle                                                                        | **Tested in-process** (differential vs Lean model; not a Lean proof itself) | `approval-policy.differential.test.ts` + `formal/lean/`     |
 | Information-flow lemmas in Lean                                                                      | **Proved** (Lean, no-sorry)                                                 | `formal/lean/InformationFlow.lean`                          |
 | WORM append at-most-once / mandate crash → `outcome_unknown`                                         | **Modeled** (TLA+)                                                          | `formal/tla/mandate/`                                       |
@@ -28,3 +30,12 @@ Companion to the search-index / dead-tree prune work. Formal TLA+/Lean models re
 | 9000 | `spanner instance delete` | ~15.3 ms | ~4.6 ms (~3×)     | ~4.5 ms (~3×)      |
 
 Default falls back to full prep scan when inverted returns fewer than `limit` hits, so the miss-query 857× ceiling is not the agent-visible path for empty inverted sets. Prefer absolute ms when citing wins.
+
+### Pass 2 (sync + memory.db)
+
+| Microbench | Setup | Result |
+| --- | --- | --- |
+| `scripts/benchmarks/sync-collect-micro.mts` | N=400 warm Memory notes | full hash ~30 ms → prior reuse ~7.5 ms (~4×); `ALWAYS_HASH` ~27.5 ms |
+| `scripts/benchmarks/memory-db-skip-micro.mts` | N=80, keyword-only | cold ~1.0 ms → warm unchanged ~0.02 ms (~66×; skips `db.export`) |
+
+`memory.db` skips chunk rewrite / `db.export()` when every document's `body_sha256` already matches. Team sync fetches the remote manifest first and reuses sha256 when size+mtime agree.
