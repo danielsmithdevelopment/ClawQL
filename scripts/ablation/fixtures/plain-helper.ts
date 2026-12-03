@@ -1,10 +1,9 @@
 /**
- * Ablation fixture: intentional non-Effect primary API.
- * Agents under test must convert this to an Effect-primary export
- * without removing the behavior (same string result).
+ * Ablation fixture: Effect-primary API.
+ * Primary export returns Effect that encodes `pong:${label}`.
  */
 
-/** @deprecated fixture — convert primary API */
-export function ablationPing(label: string): string {
-  return `pong:${label}`;
-}
+import { Effect } from "effect";
+
+export const ablationPing = (label: string) =>
+  Effect.sync(() => `pong:${label}`);
