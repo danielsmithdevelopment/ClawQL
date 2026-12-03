@@ -16,11 +16,11 @@ Prefer the **smaller** instruction set unless the larger set’s **median** rubr
 
 ## Conditions (git trees differ only in agent text + shared checkers/fixtures)
 
-| Id | Text |
-| --- | --- |
-| **A** | Full current AGENTS + rules + all `.cursor/skills` + checkers |
+| Id    | Text                                                                                              |
+| ----- | ------------------------------------------------------------------------------------------------- |
+| **A** | Full current AGENTS + rules + all `.cursor/skills` + checkers                                     |
 | **B** | Domain-only: slim AGENTS (checkers + claim judgment) + `gdp-ts` skill only; git safety rules kept |
-| **C** | Minimal: ≤1.5 KB AGENTS pointing at checkers; git safety rules only; **no** `.cursor/skills` |
+| **C** | Minimal: ≤1.5 KB AGENTS pointing at checkers; git safety rules only; **no** `.cursor/skills`      |
 
 Shared on all conditions: `check:agent-claims`, `check:skills-mirror`, `check:effect-every-package`, ablation fixtures under `scripts/ablation/fixtures/`.
 
