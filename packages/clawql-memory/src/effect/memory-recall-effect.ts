@@ -42,6 +42,7 @@ import {
   surveyOkfIndex,
   type OkfIndexSurvey,
 } from "../recall/index-survey.js";
+import { countVaultDocumentsInMemoryDb } from "../db/memory-db.js";
 import { rerankNormalizedHitsRrf } from "../recall/hybrid-rerank.js";
 
 const VAULT_NOT_CONFIGURED =
@@ -238,9 +239,15 @@ export function executeMemoryRecallCoreEffect(
         ? catalogCandidatePaths(indexSurvey, bodyCandidateLimit)
         : [];
 
+      // Completeness: OKF noteCount must match memory.db before any walk skip.
+      const dbDocumentCount = yield* memoryFromPromise(() =>
+        countVaultDocumentsInMemoryDb(vault)
+      ).pipe(Effect.catch(() => Effect.succeed(undefined as number | undefined)));
+      const skipFullWalk = shouldSkipFullVaultScan(indexSurvey, dbDocumentCount);
+
       let mdFiles: string[];
-      if (shouldSkipFullVaultScan(indexSurvey) && indexSurvey) {
-        // Large vault + OKF catalog: skip recursive readdir; seed from index/log/catalog.
+      if (skipFullWalk && indexSurvey) {
+        // Opt-in + complete catalog only: seed from index/log/catalog.
         mdFiles = indexSurveySeedPaths(indexSurvey, bodyCandidateLimit);
         truncated = true;
       } else {
@@ -259,7 +266,7 @@ export function executeMemoryRecallCoreEffect(
       // Prefer catalog + recent-log paths for body load when vault is large.
       const restrictBodies =
         useIndexFirst &&
-        (shouldSkipFullVaultScan(indexSurvey) || mdFiles.length > indexFirstBodyLoadThreshold()) &&
+        (skipFullWalk || mdFiles.length > indexFirstBodyLoadThreshold()) &&
         catalogPaths.length > 0;
       indexFirstBodyLoad = restrictBodies;
 

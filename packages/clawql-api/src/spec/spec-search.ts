@@ -204,18 +204,23 @@ export function invertedCandidateIndices(
 }
 
 /**
- * Default **on**: score only exact-token inverted candidates (large-catalog fast
- * path). Substring-only matches (e.g. query `micro` vs description `microservice`)
- * are dropped — see property COUNTEREXAMPLE. Opt into full prep scan:
- * `CLAWQL_SEARCH_FULL_SCAN=1`.
+ * Prefer inverted-token candidates first (large-catalog fast path). When the
+ * inverted pass returns fewer hits than `limit`, {@link searchOperations} falls
+ * back to a full prep scan so partial-word matches are not dropped.
+ * Force full scan always: `CLAWQL_SEARCH_FULL_SCAN=1`.
+ * Force inverted-only with no fallback: `CLAWQL_SEARCH_INVERTED_ONLY=1` and
+ * unset FULL_SCAN (tests / microbench).
  */
 export function searchInvertedOnlyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const full = (env.CLAWQL_SEARCH_FULL_SCAN ?? "").trim().toLowerCase();
   if (full === "1" || full === "true" || full === "yes" || full === "on") return false;
-  const inv = (env.CLAWQL_SEARCH_INVERTED_ONLY ?? "").trim().toLowerCase();
-  if (inv === "0" || inv === "false" || inv === "no" || inv === "off") return false;
-  // Default on — agent queries are almost always whole tokens from search UX.
   return true;
+}
+
+/** When true, never fall back to full scan after a short inverted result set. */
+export function searchInvertedNoFallbackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const t = (env.CLAWQL_SEARCH_INVERTED_ONLY ?? "").trim().toLowerCase();
+  return t === "1" || t === "true" || t === "yes" || t === "on";
 }
 
 function scorePreparedOperation(
@@ -262,29 +267,12 @@ function scorePreparedOperation(
   return { score, matchedOn: [...new Set(matchedOn)] };
 }
 
-/**
- * Search operations by natural-language query.
- * Returns top `limit` results sorted by descending score.
- *
- * Uses a WeakMap-cached prep index (tokenize-once / Set membership) plus an
- * inverted token index. Default scores inverted candidates only (fast on large
- * catalogs). Set `CLAWQL_SEARCH_FULL_SCAN=1` for ranking-identical full prep scan
- * including substring `.includes` matches.
- */
-export function searchOperations(
-  operations: Operation[],
-  query: string,
-  limit = 5
-): OperationSearchResult[] {
-  const terms = tokenize(query);
-  if (terms.length === 0) return [];
-
-  const index = getOperationSearchIndex(operations);
+function scoreIndices(
+  index: OperationSearchIndex,
+  indices: readonly number[],
+  terms: readonly string[]
+): Array<OperationSearchResult & { readonly index: number }> {
   const scored: Array<OperationSearchResult & { readonly index: number }> = [];
-  const indices = searchInvertedOnlyEnabled()
-    ? invertedCandidateIndices(index, terms)
-    : index.prep.map((_, i) => i);
-
   for (const i of indices) {
     const prep = index.prep[i]!;
     const { score, matchedOn } = scorePreparedOperation(prep, terms);
@@ -298,9 +286,48 @@ export function searchOperations(
       });
     }
   }
-
-  // Score desc, then original catalog order (stable vs full-scan push order).
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  return scored;
+}
+
+/**
+ * Search operations by natural-language query.
+ * Returns top `limit` results sorted by descending score.
+ *
+ * Uses a WeakMap-cached prep index plus an inverted token index. Default tries
+ * inverted candidates first; if that yields fewer than `limit` hits, falls back
+ * to a full prep scan so partial-word matches are not lost. Set
+ * `CLAWQL_SEARCH_FULL_SCAN=1` to always full-scan, or
+ * `CLAWQL_SEARCH_INVERTED_ONLY=1` to disable the short-result fallback.
+ */
+export function searchOperations(
+  operations: Operation[],
+  query: string,
+  limit = 5
+): OperationSearchResult[] {
+  const terms = tokenize(query);
+  if (terms.length === 0) return [];
+
+  const index = getOperationSearchIndex(operations);
+  const preferInverted = searchInvertedOnlyEnabled();
+  const noFallback = searchInvertedNoFallbackEnabled();
+
+  let scored = preferInverted
+    ? scoreIndices(index, invertedCandidateIndices(index, terms), terms)
+    : scoreIndices(
+        index,
+        index.prep.map((_, i) => i),
+        terms
+      );
+
+  if (preferInverted && !noFallback && scored.length < limit) {
+    scored = scoreIndices(
+      index,
+      index.prep.map((_, i) => i),
+      terms
+    );
+  }
+
   return scored.slice(0, limit).map(({ kind, operation, score, matchedOn }) => ({
     kind,
     operation,

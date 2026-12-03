@@ -262,6 +262,44 @@ export async function deleteDocumentFromMemoryDb(
   return Effect.runPromise(deleteDocumentFromMemoryDbEffect(vaultRoot, documentPath));
 }
 
+/**
+ * Count rows in `vault_document` for catalog-completeness checks.
+ * Returns `undefined` when sync is disabled or the DB cannot be opened.
+ */
+export function countVaultDocumentsInMemoryDbEffect(
+  vaultRoot: string
+): Effect.Effect<number | undefined, never> {
+  return memoryFromPromise(async () => {
+    if (!memoryDbSyncEnabled()) return undefined;
+    const absDb = resolveMemoryDatabasePath(vaultRoot);
+    let db: Database;
+    try {
+      db = await openOrCreateDb(absDb);
+    } catch {
+      return undefined;
+    }
+    try {
+      migrate(db);
+      const row = db.exec("SELECT COUNT(*) AS n FROM vault_document");
+      const cell = row[0]?.values?.[0]?.[0];
+      if (cell === null || cell === undefined) return 0;
+      const n = Number(cell);
+      return Number.isFinite(n) ? n : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      db.close();
+    }
+  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+}
+
+/** Promise façade for {@link countVaultDocumentsInMemoryDbEffect}. */
+export async function countVaultDocumentsInMemoryDb(
+  vaultRoot: string
+): Promise<number | undefined> {
+  return Effect.runPromise(countVaultDocumentsInMemoryDbEffect(vaultRoot));
+}
+
 /** `mtimeMs` + `size` — invalidates when `persistDb` rewrites the file. */
 async function memoryDbFileSignature(absDbPath: string): Promise<string | null> {
   try {

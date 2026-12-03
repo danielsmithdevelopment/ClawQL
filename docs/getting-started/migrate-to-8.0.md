@@ -158,9 +158,16 @@ node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN
 
 # Rewrite: demote matching ## lines to plain text
 node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN_VAULT_PATH" --write
+
+# Optional: restore the archived vault artifact scanner (reports TOC/list ATX headings)
+git checkout 791093f995245ecba1ea96dfba10c2b12d664c32 -- \
+  docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py \
+  docs/benchmarks/archive/pageindex-ab/scripts/build_hard_candidate.py
+python3 docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py \
+  --vault "$CLAWQL_OBSIDIAN_VAULT_PATH"
 ```
 
-Regression coverage: TOC + numbered-list + postal-junk cases in `packages/clawql-memory/src/recall/read-around.test.ts`. The old PageIndex A/B scan notes + `flag_artifact_gold_keys.py` live only in git history — see [`docs/benchmarks/archive/pageindex-ab/ARCHIVE.md`](../benchmarks/archive/pageindex-ab/ARCHIVE.md).
+Regression coverage: TOC + numbered-list + postal-junk cases in `packages/clawql-memory/src/recall/read-around.test.ts`. Full PageIndex A/B tree: [`docs/benchmarks/archive/pageindex-ab/ARCHIVE.md`](../benchmarks/archive/pageindex-ab/ARCHIVE.md) (pinned restore commit in that file).
 
 ## Docs
 

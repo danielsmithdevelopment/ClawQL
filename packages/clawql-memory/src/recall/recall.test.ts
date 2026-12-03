@@ -131,6 +131,63 @@ describe("memory-recall vault", () => {
     expect(r.error).toMatch(/CLAWQL_OBSIDIAN_VAULT_PATH/);
   });
 
+  it("finds a note missing from the OKF catalog (import/Obsidian path)", async () => {
+    // Incomplete catalog: claims 1 note and only lists alpha — orphan is absent.
+    await writeFile(
+      join(dir, "Memory/index.md"),
+      [
+        "---",
+        'type: "index"',
+        'title: "Memory index"',
+        "---",
+        "",
+        "# Memory index",
+        "",
+        "## Summary",
+        "",
+        "- **Notes:** 1",
+        "",
+        "## By folder",
+        "",
+        "### `Memory/`",
+        "",
+        "- [[Alpha]] `(Memory/alpha.md)`",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    await writeFile(
+      join(dir, "Memory/orphan-imported.md"),
+      [
+        "---",
+        'title: "Orphan imported"',
+        "---",
+        "",
+        "# Orphan imported",
+        "",
+        "Unique xylophone-import token for funnel imports.",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+    // Even with skip opt-in, mismatched noteCount vs memory.db keeps the full walk.
+    const savedSkip = process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+    process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN = "1";
+    try {
+      const r = await runMemoryRecall({
+        query: "xylophone-import",
+        sources: ["vault"],
+        limit: 5,
+        minScore: 0.1,
+      });
+      expect(r.ok).toBe(true);
+      expect(r.results?.some((x) => x.path.includes("orphan-imported.md"))).toBe(true);
+    } finally {
+      if (savedSkip === undefined) delete process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+      else process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN = savedSkip;
+    }
+  });
+
   it("includes merkleSnapshot when CLAWQL_MERKLE_ENABLED and memory.db has a row", async () => {
     process.env.CLAWQL_MERKLE_ENABLED = "1";
     const alpha = await readFile(join(dir, "Memory/alpha.md"), "utf8");

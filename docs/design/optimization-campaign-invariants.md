@@ -1,26 +1,30 @@
-# Optimization campaign — implicit invariants (proved or counterexampled)
+# Optimization campaign — implicit invariants
 
-Companion to the search-index / dead-tree prune work. Formal TLA+/Lean models remain under [`formal/`](../../formal/README.md); these are **runtime** invariants locked by property tests.
+Companion to the search-index / dead-tree prune work. Formal TLA+/Lean models remain under [`formal/`](../../formal/README.md); these are **runtime** invariants locked by tests. Status labels follow the claims ledger: **Tested on the wire**, **Tested in-process**, **Modeled**, **Render-checked**, **Documented** — not “Proved” unless a Lean/Verus proof exists.
 
-| Invariant                                                               | Status                                         | Evidence                                                                                                                                                                  |
-| ----------------------------------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| MCP `search` FULL_SCAN ranking ≡ naive weighted scorer                  | **Proved** (differential, 200 random catalogs) | `packages/clawql-api/src/spec/spec-search.property.test.ts`                                                                                                               |
-| Default inverted search: scores non-increasing; `\|hits\| ≤ limit`      | **Proved**                                     | same                                                                                                                                                                      |
-| Catalog meta: `matched ≤ total`; `partial` iff `matched < total`        | **Proved**                                     | same                                                                                                                                                                      |
-| `tokenize` drops single-char tokens                                     | **Documented** (intentional)                   | same + COUNTEREXAMPLE for query `"a"`                                                                                                                                     |
-| Mid-token / non-prefix substring may miss under inverted default        | **Counterexample**                             | query `"micro"` needs `CLAWQL_SEARCH_FULL_SCAN=1` when only `microservice` exists as a token _and_ the term is not a prefix… (prefix expansion covers `widget`→`widgets`) |
-| `encodeCanonicalCbor` never map-header-only for non-empty maps          | **Proved** (Bun collapse regression)           | `packages/clawql-audit/src/serialization.property.test.ts`                                                                                                                |
-| CBOR map key insertion order irrelevant; distinct ids → distinct hashes | **Proved**                                     | same                                                                                                                                                                      |
-| Home-sync rejects `..`, absolutes, null bytes, excluded secret prefixes | **Proved**                                     | `src/home-sync/sync-path-safety.property.test.ts`                                                                                                                         |
-| Approval policy ≡ Lean oracle                                           | **Proved** (pre-existing)                      | `approval-policy.differential.test.ts` + `formal/lean/`                                                                                                                   |
-| WORM append at-most-once / mandate crash → `outcome_unknown`            | **Modeled** (TLA+)                             | `formal/tla/mandate/`                                                                                                                                                     |
+| Invariant                                                                          | Status                                                                      | Evidence                                                    |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| MCP `search` FULL_SCAN ranking ≡ naive weighted scorer                             | **Tested in-process** (property, 200 catalogs)                              | `packages/clawql-api/src/spec/spec-search.property.test.ts` |
+| Default search: scores non-increasing; `\|hits\| ≤ limit`                          | **Tested in-process** (property, 50 trials)                                 | same                                                        |
+| Short inverted result → full-scan fallback finds mid-token substrings              | **Tested in-process**                                                       | same (`micro` inside `foomicroservicebar`)                  |
+| Catalog meta: `matched ≤ total`; `partial` iff `matched < total`                   | **Tested in-process** (property, 100 trials)                                | same                                                        |
+| `tokenize` drops single-char tokens                                                | **Documented** (intentional)                                                | same                                                        |
+| `encodeCanonicalCbor` never map-header-only for non-empty maps                     | **Tested in-process** (property, Bun collapse regression)                   | `packages/clawql-audit/src/serialization.property.test.ts`  |
+| CBOR map key insertion order irrelevant; distinct ids → distinct hashes            | **Tested in-process** (property)                                            | same                                                        |
+| Home-sync rejects `..`, absolutes, null bytes, excluded secret prefixes            | **Tested in-process** (property)                                            | `src/home-sync/sync-path-safety.property.test.ts`           |
+| Vault walk skip default off; completeness requires `noteCount === memory.db` count | **Tested in-process**                                                       | `index-survey.test.ts`, `recall.test.ts` (orphan import)    |
+| Approval policy ≡ Lean oracle                                                      | **Tested in-process** (differential vs Lean model; not a Lean proof itself) | `approval-policy.differential.test.ts` + `formal/lean/`     |
+| Information-flow lemmas in Lean                                                    | **Proved** (Lean, no-sorry)                                                 | `formal/lean/InformationFlow.lean`                          |
+| WORM append at-most-once / mandate crash → `outcome_unknown`                       | **Modeled** (TLA+)                                                          | `formal/tla/mandate/`                                       |
 
-## Perf notes (measured)
+## Perf notes (measured absolute timings)
 
-`scripts/benchmarks/search-index-micro.mts` on synthetic catalogs (warm indexed vs naive re-tokenize scan):
+`scripts/benchmarks/search-index-micro.mts` on synthetic catalogs (warm). Absolute times matter: at N≈9k a few ms is already below a typical network RTT.
 
-- Miss / ultra-selective query (`xyzzyunlikely`, N=9000): **~1475×**
-- Selective hit (`spanner`, N=9000): **~10×**
-- Multi-term common (`spanner instance delete`, N=9000): **~4×**
+| N    | Query                     | Naive    | Inverted-only     | Default (fallback) |
+| ---- | ------------------------- | -------- | ----------------- | ------------------ |
+| 9000 | `xyzzyunlikely` (miss)    | ~5.6 ms  | ~0.007 ms (~857×) | ~0.87 ms (~6.5×)   |
+| 9000 | `spanner`                 | ~6.2 ms  | ~0.68 ms (~9×)    | ~0.61 ms (~10×)    |
+| 9000 | `spanner instance delete` | ~15.3 ms | ~4.6 ms (~3×)     | ~4.5 ms (~3×)      |
 
-Not a universal 100× on every query — scoring cost grows with candidate cardinality. SQLite FTS remains a follow-up for all-providers (~9k real ops) if needed.
+Default falls back to full prep scan when inverted returns fewer than `limit` hits, so the miss-query 857× ceiling is not the agent-visible path for empty inverted sets. Prefer absolute ms when citing wins.

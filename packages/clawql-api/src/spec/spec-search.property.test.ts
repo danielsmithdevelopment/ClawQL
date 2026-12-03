@@ -176,17 +176,52 @@ describe("spec-search properties", () => {
     expect(hits.some((h) => h.operation.id === "x.svc.list")).toBe(true);
   });
 
-  it("COUNTEREXAMPLE: inverted path misses non-tokenized substring spans", () => {
-    // Description has no separators: one token "abcmicroxyz". Query "micro" expands
-    // via token.includes — this one IS found. Craft a match only via path.includes
-    // on a segment that tokenize drops (single-char) glued... Use specLabel that
-    // matches via includes but whose tokens don't contain the term:
-    // label "X-Y" → tokens ["x"] filtered (len≤1) + "y" filtered → empty tokens;
-    // labelLower.includes("x-y" wait). Simpler: method matching is exact === only.
-    // Real gap: id segment "v2" — tokenize keeps "v2";
-    // Gap: query term appears only inside a number-letter mash already tokenized away.
-    // Documented intentional gap: tokenize drops single-char tokens, so query "a"
-    // never matches even under FULL_SCAN.
+  it("short inverted result falls back to full scan for mid-token substring", () => {
+    const ops: Operation[] = [
+      {
+        id: "x.other.noop",
+        method: "GET",
+        path: "v1/other",
+        flatPath: "v1/other",
+        description: "entirely unrelated",
+        resource: "other",
+        parameters: {},
+        scopes: [],
+      },
+      {
+        id: "x.svc.noop",
+        method: "GET",
+        path: "v1/svc",
+        flatPath: "v1/svc",
+        // Mid-token (not a prefix): inverted prefix expansion misses this.
+        description: "runs foomicroservicebar worker",
+        resource: "svc",
+        parameters: {},
+        scopes: [],
+      },
+    ];
+    const savedInv = process.env.CLAWQL_SEARCH_INVERTED_ONLY;
+    const savedFull = process.env.CLAWQL_SEARCH_FULL_SCAN;
+    delete process.env.CLAWQL_SEARCH_INVERTED_ONLY;
+    delete process.env.CLAWQL_SEARCH_FULL_SCAN;
+    try {
+      expect(invertedCandidateIndices(getOperationSearchIndex(ops), tokenize("micro"))).toEqual([]);
+      // Default: inverted empty → fall back → descLower.includes("micro")
+      const withFallback = searchOperations(ops, "micro", 5);
+      expect(withFallback.some((h) => h.operation.id === "x.svc.noop")).toBe(true);
+
+      process.env.CLAWQL_SEARCH_INVERTED_ONLY = "1";
+      const noFallback = searchOperations(ops, "micro", 5);
+      expect(noFallback.some((h) => h.operation.id === "x.svc.noop")).toBe(false);
+    } finally {
+      if (savedInv === undefined) delete process.env.CLAWQL_SEARCH_INVERTED_ONLY;
+      else process.env.CLAWQL_SEARCH_INVERTED_ONLY = savedInv;
+      if (savedFull === undefined) delete process.env.CLAWQL_SEARCH_FULL_SCAN;
+      else process.env.CLAWQL_SEARCH_FULL_SCAN = savedFull;
+    }
+  });
+
+  it("tokenize drops single-char tokens even under FULL_SCAN (documented)", () => {
     expect(tokenize("a list")).toEqual(["list"]);
     const ops: Operation[] = [
       {
@@ -200,18 +235,12 @@ describe("spec-search properties", () => {
         scopes: [],
       },
     ];
-    expect(searchOperations(ops, "a", Number.POSITIVE_INFINITY)).toEqual([]);
-    const saved = process.env.CLAWQL_SEARCH_FULL_SCAN;
     process.env.CLAWQL_SEARCH_FULL_SCAN = "1";
     try {
       expect(searchOperations(ops, "a", Number.POSITIVE_INFINITY)).toEqual([]);
     } finally {
-      if (saved === undefined) delete process.env.CLAWQL_SEARCH_FULL_SCAN;
-      else process.env.CLAWQL_SEARCH_FULL_SCAN = saved;
+      delete process.env.CLAWQL_SEARCH_FULL_SCAN;
     }
-    // inverted expansion still empty for single-char (tokenize filtered)
-    const index = getOperationSearchIndex(ops);
-    expect(invertedCandidateIndices(index, tokenize("a"))).toEqual([]);
   });
 
   it("warm search over 5k ops beats cold prep+search budget (order-of-magnitude)", () => {

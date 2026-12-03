@@ -17,8 +17,8 @@
  * in-process persist path with **`CLAWQL_CATALOG_SQLITE_BUILD=inprocess`**.
  *
  * Search uses a WeakMap-cached prep + inverted token index over in-memory
- * `operations` (see `spec-search.ts`; default inverted-only, `CLAWQL_SEARCH_FULL_SCAN=1`
- * for substring parity). Still no SQLite FTS/BM25.
+ * `operations` (see `spec-search.ts`; short inverted results fall back to full
+ * scan; `CLAWQL_SEARCH_FULL_SCAN=1` always full-scans). Still no SQLite FTS/BM25.
  */
 
 import { gzipSync, gunzipSync } from "node:zlib";

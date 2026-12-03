@@ -88,11 +88,26 @@ const tNaive0 = performance.now();
 for (let i = 0; i < ROUNDS; i++) naiveSearch(ops, QUERY, 10);
 const naiveMs = performance.now() - tNaive0;
 
+// Pure inverted (no short-result fallback) — ceiling speedup.
+const savedInv = process.env.CLAWQL_SEARCH_INVERTED_ONLY;
+const savedFull = process.env.CLAWQL_SEARCH_FULL_SCAN;
+process.env.CLAWQL_SEARCH_INVERTED_ONLY = "1";
+delete process.env.CLAWQL_SEARCH_FULL_SCAN;
 const tIdx0 = performance.now();
 for (let i = 0; i < ROUNDS; i++) searchOperations(ops, QUERY, 10);
 const idxMs = performance.now() - tIdx0;
 
-const speedup = naiveMs / idxMs;
+// Default production path (inverted + fall back when hits < limit).
+delete process.env.CLAWQL_SEARCH_INVERTED_ONLY;
+const tDef0 = performance.now();
+for (let i = 0; i < ROUNDS; i++) searchOperations(ops, QUERY, 10);
+const defMs = performance.now() - tDef0;
+
+if (savedInv === undefined) delete process.env.CLAWQL_SEARCH_INVERTED_ONLY;
+else process.env.CLAWQL_SEARCH_INVERTED_ONLY = savedInv;
+if (savedFull === undefined) delete process.env.CLAWQL_SEARCH_FULL_SCAN;
+else process.env.CLAWQL_SEARCH_FULL_SCAN = savedFull;
+
 console.log(
   JSON.stringify(
     {
@@ -100,10 +115,13 @@ console.log(
       ROUNDS,
       QUERY,
       naiveTotalMs: +naiveMs.toFixed(2),
-      indexedTotalMs: +idxMs.toFixed(2),
+      invertedOnlyTotalMs: +idxMs.toFixed(2),
+      defaultWithFallbackTotalMs: +defMs.toFixed(2),
       naivePerSearchMs: +(naiveMs / ROUNDS).toFixed(4),
-      indexedPerSearchMs: +(idxMs / ROUNDS).toFixed(4),
-      speedup: +speedup.toFixed(1),
+      invertedOnlyPerSearchMs: +(idxMs / ROUNDS).toFixed(4),
+      defaultWithFallbackPerSearchMs: +(defMs / ROUNDS).toFixed(4),
+      invertedOnlySpeedup: +(naiveMs / idxMs).toFixed(1),
+      defaultWithFallbackSpeedup: +(naiveMs / defMs).toFixed(1),
     },
     null,
     2

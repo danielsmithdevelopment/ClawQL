@@ -76,14 +76,36 @@ export function indexFirstBodyLoadThreshold(): number {
 }
 
 /**
- * When index-first and the OKF catalog reports a large noteCount, skip the full
- * vault `readdir` and only touch catalog/log/index seed paths.
- * Default on. Opt out: `CLAWQL_MEMORY_RECALL_FULL_SCAN=1`.
+ * Opt-in: skip full vault `readdir` and only touch catalog/log/index seed paths.
+ * **Default off** — `index.md` is updated only after successful `memory_ingest`
+ * and can be disabled with `CLAWQL_MEMORY_INDEX_PAGE=0`; Obsidian edits, sync
+ * pulls, and imports would otherwise disappear from keyword recall.
+ *
+ * Enable: `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` (still requires a completeness
+ * check — see {@link shouldSkipFullVaultScan}).
+ * Force walk even when opt-in: `CLAWQL_MEMORY_RECALL_FULL_SCAN=1`.
  */
 export function indexFirstSkipFullScanEnabled(): boolean {
-  const v = process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN?.trim().toLowerCase();
-  if (v === "1" || v === "true" || v === "yes" || v === "on") return false;
-  return true;
+  const forceFull = process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN?.trim().toLowerCase();
+  if (forceFull === "1" || forceFull === "true" || forceFull === "yes" || forceFull === "on") {
+    return false;
+  }
+  const v = process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+/**
+ * Catalog is "complete" only when OKF `noteCount` matches `memory.db`'s
+ * `vault_document` count. Mismatch (or missing DB count) → keep the full walk.
+ */
+export function catalogLooksComplete(
+  survey: OkfIndexSurvey,
+  dbDocumentCount: number | undefined
+): boolean {
+  const noteCount = survey.noteCount;
+  if (noteCount == null || noteCount <= 0) return false;
+  if (dbDocumentCount == null || !Number.isFinite(dbDocumentCount)) return false;
+  return noteCount === dbDocumentCount;
 }
 
 /**
@@ -110,12 +132,19 @@ export function indexSurveySeedPaths(survey: OkfIndexSurvey, limit: number): str
   return out;
 }
 
-/** Prefer skipping the full walk when noteCount is known and above threshold. */
-export function shouldSkipFullVaultScan(survey: OkfIndexSurvey | undefined): boolean {
+/**
+ * Prefer skipping the full walk only when opt-in is on, noteCount is large,
+ * catalog has path hits, **and** noteCount matches memory.db document count.
+ */
+export function shouldSkipFullVaultScan(
+  survey: OkfIndexSurvey | undefined,
+  dbDocumentCount?: number
+): boolean {
   if (!survey || !indexFirstRecallEnabled() || !indexFirstSkipFullScanEnabled()) return false;
   if (!survey.indexFound) return false;
   const noteCount = survey.noteCount;
   if (noteCount == null || noteCount <= indexFirstBodyLoadThreshold()) return false;
+  if (!catalogLooksComplete(survey, dbDocumentCount)) return false;
   return catalogCandidatePaths(survey, 1).length > 0;
 }
 
