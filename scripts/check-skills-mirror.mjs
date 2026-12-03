@@ -27,17 +27,14 @@ function sha(p) {
   return createHash("sha256").update(readFileSync(p)).digest("hex");
 }
 
-if (!existsSync(srcRoot)) {
-  console.error("Missing .cursor/skills");
-  process.exit(1);
-}
-if (!existsSync(mirrorRoot)) {
-  console.error("Missing apps/docs/public/.well-known/agent-skills");
-  process.exit(1);
-}
-
-const srcFiles = walkFiles(srcRoot).map((p) => relative(srcRoot, p).split("\\").join("/"));
-const mirFiles = walkFiles(mirrorRoot).map((p) => relative(mirrorRoot, p).split("\\").join("/"));
+// Empty trees are valid (ablation prune may delete all skills). Missing dirs
+// count as empty; tracked `.gitkeep` keeps both paths in git.
+const srcFiles = walkFiles(srcRoot)
+  .map((p) => relative(srcRoot, p).split("\\").join("/"))
+  .filter((f) => f !== ".gitkeep" && !f.endsWith("/.gitkeep"));
+const mirFiles = walkFiles(mirrorRoot)
+  .map((p) => relative(mirrorRoot, p).split("\\").join("/"))
+  .filter((f) => f !== ".gitkeep" && !f.endsWith("/.gitkeep"));
 const srcSet = new Set(srcFiles);
 const mirSet = new Set(mirFiles);
 
