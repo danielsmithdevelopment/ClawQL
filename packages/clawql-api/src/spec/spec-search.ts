@@ -358,6 +358,8 @@ export function scoreSkillIndexEntry(
   const nameLower = entry.name.toLowerCase();
   const descLower = entry.description.toLowerCase();
   const descWords = tokenize(descLower);
+  const nameWords = tokenize(nameLower);
+  const idParts = idLower.split(/[^a-z0-9]+/);
 
   if (terms.length === 0) {
     if (entry.applicability === "always") {
@@ -367,11 +369,11 @@ export function scoreSkillIndexEntry(
   }
 
   for (const term of terms) {
-    if (idLower.includes(term) || idLower.split(/[^a-z0-9]+/).includes(term)) {
+    if (idLower.includes(term) || idParts.includes(term)) {
       score += SKILL_WEIGHTS.skillId;
       matchedOn.push(`skillId:${entry.skillId}`);
     }
-    if (nameLower.includes(term) || tokenize(nameLower).includes(term)) {
+    if (nameLower.includes(term) || nameWords.includes(term)) {
       score += SKILL_WEIGHTS.name;
       matchedOn.push(`name:${entry.name}`);
     }

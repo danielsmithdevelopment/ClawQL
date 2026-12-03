@@ -19,13 +19,15 @@ export const ALWAYS_EXCLUDE_REL = new Set([
   "sources.json",
 ]);
 
-/** Prefixes never pulled (even if a remote manifest lists them). */
+/** Prefixes never pulled/pushed (even if a remote manifest or broad include lists them). */
 export const ALWAYS_EXCLUDE_PREFIXES = [
   "vault/",
   "Auth/",
   "worm/",
   "pending-executions/",
   "sources/",
+  // Local machine state (hash cache, sync manifest key area) — never team-share.
+  ".clawql/",
 ] as const;
 
 export function getSyncConfigPath(home = getClawqlHome()): string {

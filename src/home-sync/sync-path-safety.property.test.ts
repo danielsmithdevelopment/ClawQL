@@ -25,6 +25,8 @@ const EXCLUDED = [
   "clawql.env",
   "sources.json",
   "sources/custom/foo.json",
+  ".clawql/sync-local-hash-cache.v1.json",
+  ".clawql/sync/manifest.v1.json",
 ];
 
 describe("home-sync path safety properties", () => {
