@@ -16,7 +16,9 @@
  * runtimes rarely return that RSS to the OS otherwise. Opt into the old
  * in-process persist path with **`CLAWQL_CATALOG_SQLITE_BUILD=inprocess`**.
  *
- * Search stays the in-memory weighted keyword scan over `operations` — no FTS/BM25.
+ * Search uses a WeakMap-cached prep + inverted token index over in-memory
+ * `operations` (see `spec-search.ts`; default inverted-only, `CLAWQL_SEARCH_FULL_SCAN=1`
+ * for substring parity). Still no SQLite FTS/BM25.
  */
 
 import { gzipSync, gunzipSync } from "node:zlib";

@@ -37,6 +37,8 @@ import {
   catalogCandidatePaths,
   indexFirstBodyLoadThreshold,
   indexFirstRecallEnabled,
+  indexSurveySeedPaths,
+  shouldSkipFullVaultScan,
   surveyOkfIndex,
   type OkfIndexSurvey,
 } from "../recall/index-survey.js";
@@ -228,26 +230,37 @@ export function executeMemoryRecallCoreEffect(
         );
       }
 
-      const scanExit = yield* Effect.exit(
-        memoryFromPromise(() => listVaultMarkdownRelPaths(vault, scanRoot, maxFiles))
+      const bodyCandidateLimit = envInt(
+        "CLAWQL_MEMORY_RECALL_INDEX_BODY_CANDIDATES",
+        Math.max(limit * 4, 24)
       );
-      if (Exit.isFailure(scanExit)) {
-        const reason = Cause.squash(scanExit.cause);
-        const msg = reason instanceof Error ? reason.message : String(reason);
-        return { ok: false, error: `Cannot scan vault: ${msg}`, sourcesUsed, indexSurvey };
+      const catalogPaths = indexSurvey
+        ? catalogCandidatePaths(indexSurvey, bodyCandidateLimit)
+        : [];
+
+      let mdFiles: string[];
+      if (shouldSkipFullVaultScan(indexSurvey) && indexSurvey) {
+        // Large vault + OKF catalog: skip recursive readdir; seed from index/log/catalog.
+        mdFiles = indexSurveySeedPaths(indexSurvey, bodyCandidateLimit);
+        truncated = true;
+      } else {
+        const scanExit = yield* Effect.exit(
+          memoryFromPromise(() => listVaultMarkdownRelPaths(vault, scanRoot, maxFiles))
+        );
+        if (Exit.isFailure(scanExit)) {
+          const reason = Cause.squash(scanExit.cause);
+          const msg = reason instanceof Error ? reason.message : String(reason);
+          return { ok: false, error: `Cannot scan vault: ${msg}`, sourcesUsed, indexSurvey };
+        }
+        mdFiles = scanExit.value;
+        truncated = mdFiles.length >= maxFiles;
       }
-      const mdFiles = scanExit.value;
-      truncated = mdFiles.length >= maxFiles;
 
       // Prefer catalog + recent-log paths for body load when vault is large.
-      const catalogPaths = indexSurvey
-        ? catalogCandidatePaths(
-            indexSurvey,
-            envInt("CLAWQL_MEMORY_RECALL_INDEX_BODY_CANDIDATES", Math.max(limit * 4, 24))
-          )
-        : [];
       const restrictBodies =
-        useIndexFirst && mdFiles.length > indexFirstBodyLoadThreshold() && catalogPaths.length > 0;
+        useIndexFirst &&
+        (shouldSkipFullVaultScan(indexSurvey) || mdFiles.length > indexFirstBodyLoadThreshold()) &&
+        catalogPaths.length > 0;
       indexFirstBodyLoad = restrictBodies;
 
       // Always include index/log so catalog stays in the graph; plus catalog candidates.

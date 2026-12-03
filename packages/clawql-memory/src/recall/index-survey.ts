@@ -75,6 +75,50 @@ export function indexFirstBodyLoadThreshold(): number {
   return Number.isFinite(n) && n >= 0 ? n : 48;
 }
 
+/**
+ * When index-first and the OKF catalog reports a large noteCount, skip the full
+ * vault `readdir` and only touch catalog/log/index seed paths.
+ * Default on. Opt out: `CLAWQL_MEMORY_RECALL_FULL_SCAN=1`.
+ */
+export function indexFirstSkipFullScanEnabled(): boolean {
+  const v = process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN?.trim().toLowerCase();
+  if (v === "1" || v === "true" || v === "yes" || v === "on") return false;
+  return true;
+}
+
+/**
+ * Seed paths for index-first recall without a full vault walk: catalog hits,
+ * recent log paths, plus the index/log files themselves when present.
+ */
+export function indexSurveySeedPaths(survey: OkfIndexSurvey, limit: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | undefined): void => {
+    if (!raw) return;
+    const p = raw.replace(/\\/g, "/");
+    if (seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  if (survey.indexPath) push(survey.indexPath);
+  // log sits beside index under the same scan root
+  if (survey.indexPath) {
+    const root = survey.indexPath.replace(/\/[^/]+$/, "");
+    push(root ? `${root}/log.md` : "log.md");
+  }
+  for (const p of catalogCandidatePaths(survey, limit)) push(p);
+  return out;
+}
+
+/** Prefer skipping the full walk when noteCount is known and above threshold. */
+export function shouldSkipFullVaultScan(survey: OkfIndexSurvey | undefined): boolean {
+  if (!survey || !indexFirstRecallEnabled() || !indexFirstSkipFullScanEnabled()) return false;
+  if (!survey.indexFound) return false;
+  const noteCount = survey.noteCount;
+  if (noteCount == null || noteCount <= indexFirstBodyLoadThreshold()) return false;
+  return catalogCandidatePaths(survey, 1).length > 0;
+}
+
 const CATALOG_LINE_RE = /^\s*-\s*\[\[([^\]]+)\]\](?:\s*`\(([^)`]+)\)`)?(?:\s*[—-]\s*(.+))?/;
 
 /**
