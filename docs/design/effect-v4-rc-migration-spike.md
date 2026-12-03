@@ -35,7 +35,7 @@ Effect **v4.0.0** is stable GA (2026-10-01). This document recorded the producti
 
 ### Codemods (scripts/)
 
-- `effect-v4-codemod-tags.mjs` — `Context.Tag` / `GenericTag` → `Context.Service`
+- `effect-v4-codemod-tags.mjs` — `Context.Tag` / `GenericTag` → `Context.Service` (removed from tree after cutover; restore from git history if rebasing a pre-v4 branch)
 - `effect-v4-codemod-renames.mjs` — `catchAll*` → `catch*`
 - `effect-v4-codemod-either.mjs` — `either` / `Either` → `result` / `Result`
 - `effect-v4-codemod-schema.mjs` — Schema / ParseResult renames

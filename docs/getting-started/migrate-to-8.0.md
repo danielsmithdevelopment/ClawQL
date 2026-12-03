@@ -153,9 +153,6 @@ Some converters promote **table-of-contents leader-dot lines** and **numbered li
 **Scan / optional one-time vault cleanup:**
 
 ```bash
-# Report artifact ATX headings in your vault (same rules as the product filter)
-python3 docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py --vault "$CLAWQL_OBSIDIAN_VAULT_PATH"
-
 # Dry-run demote report
 node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN_VAULT_PATH"
 
@@ -163,7 +160,7 @@ node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN
 node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN_VAULT_PATH" --write
 ```
 
-Regression coverage: TOC + numbered-list + postal-junk cases in `packages/clawql-memory/src/recall/read-around.test.ts`. Scan notes: [`docs/benchmarks/archive/pageindex-ab/design/vault-artifact-scan-summary.md`](../benchmarks/archive/pageindex-ab/design/vault-artifact-scan-summary.md).
+Regression coverage: TOC + numbered-list + postal-junk cases in `packages/clawql-memory/src/recall/read-around.test.ts`. The old PageIndex A/B scan notes + `flag_artifact_gold_keys.py` live only in git history — see [`docs/benchmarks/archive/pageindex-ab/ARCHIVE.md`](../benchmarks/archive/pageindex-ab/ARCHIVE.md).
 
 ## Docs
 
