@@ -36,8 +36,8 @@ Rules live in the repo and apply to chats in this workspace (when Cursor loads p
 
 ### 3. Cursor skill (deep playbook)
 
-| File                                                                                                | Purpose                                                                                                                                                                               |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| File                                                                                                   | Purpose                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **[`skills/product/clawql-vault-memory/SKILL.md`](../../skills/product/clawql-vault-memory/SKILL.md)** | Product skill **`clawql-vault-memory`** (also published under `/.well-known/agent-skills/`): field-by-field tool usage, structured **`insights`** templates, wikilink strategy, **`sessionId`** / **`append`**, recall parameters, anti-patterns. |
 
 Published agent clients load the skill from the well-known index; in this monorepo you can also point a coding agent at **`skills/product/clawql-vault-memory/SKILL.md`**.
@@ -74,10 +74,10 @@ Published agent clients load the skill from the well-known index; in this monore
 
 ## Repo file reference
 
-| Path                                          | Type                                |
-| --------------------------------------------- | ----------------------------------- |
-| `.cursor/rules/clawql-vault-memory.mdc`           | Cursor rule (always apply)                 |
-| `skills/product/clawql-vault-memory/SKILL.md`     | Product skill (deep ingest + recall)       |
-| `apps/docs/public/.well-known/agent-skills/...`   | Published mirror of `skills/product/`      |
-| `packages/clawql-memory/src/ingest/`          | `memory_ingest` implementation      |
-| `packages/clawql-memory/src/recall/`          | `memory_recall` implementation      |
+| Path                                            | Type                                  |
+| ----------------------------------------------- | ------------------------------------- |
+| `.cursor/rules/clawql-vault-memory.mdc`         | Cursor rule (always apply)            |
+| `skills/product/clawql-vault-memory/SKILL.md`   | Product skill (deep ingest + recall)  |
+| `apps/docs/public/.well-known/agent-skills/...` | Published mirror of `skills/product/` |
+| `packages/clawql-memory/src/ingest/`            | `memory_ingest` implementation        |
+| `packages/clawql-memory/src/recall/`            | `memory_recall` implementation        |
