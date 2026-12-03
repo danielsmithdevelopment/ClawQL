@@ -8,6 +8,7 @@ Also see [`.cursor/rules/`](.cursor/rules/) for Cursor-specific always-on rules 
 
 - From a git checkout: `npm install`, then `npm run build` once (published `clawql-mcp` ships `dist/`).
 - Before submitting: `npm run lint`, `npm run format:check` (or `npm run format`), and `npm test` (Vitest).
+- Machine-checked agent rules: `npm run check:effect-every-package`, `npm run check:agent-claims`, `npm run check:skills-mirror`.
 - Package-scoped: `npm run test -w clawql-audit` (and similarly for other workspaces).
 - This environment may not allow fresh package installs; prefer existing `node_modules` and mark “confirm by running” when a fix needs a full matrix.
 
