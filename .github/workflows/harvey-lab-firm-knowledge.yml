@@ -401,7 +401,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "::notice::Arm=${LAB_ARMS} task=${LAB_TASK} judge=${LAB_JUDGE_MODEL} use_openrouter=${CLAWQL_LAB_USE_OPENROUTER}"
-          if echo "${LAB_ARMS}" | tr ',' '\n' | grep -qxE 'baseline|clawql'; then
+          arms_lines="$(printf '%s' "${LAB_ARMS}" | tr ',' '\n')"
+          if grep -qxE 'baseline|clawql' <<< "${arms_lines}"; then
             if [ "${CLAWQL_LAB_USE_OPENROUTER}" = "0" ] || [ "${CLAWQL_LAB_USE_OPENROUTER}" = "false" ]; then
               if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
                 echo "::error::Claude ledger arms require ANTHROPIC_API_KEY (direct Anthropic)."
@@ -412,7 +413,7 @@ jobs:
               exit 1
             fi
           fi
-          if echo "${LAB_ARMS}" | tr ',' '\n' | grep -qE '^nemotron'; then
+          if grep -qE '^nemotron' <<< "${arms_lines}"; then
             if [ -z "${OPENROUTER_API_KEY:-}" ]; then
               echo "::error::Nemotron arms require OPENROUTER_API_KEY."
               exit 1

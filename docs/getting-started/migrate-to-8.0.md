@@ -153,17 +153,21 @@ Some converters promote **table-of-contents leader-dot lines** and **numbered li
 **Scan / optional one-time vault cleanup:**
 
 ```bash
-# Report artifact ATX headings in your vault (same rules as the product filter)
-python3 docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py --vault "$CLAWQL_OBSIDIAN_VAULT_PATH"
-
 # Dry-run demote report
 node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN_VAULT_PATH"
 
 # Rewrite: demote matching ## lines to plain text
 node scripts/dev/vault-resection-artifact-headings.mjs --vault "$CLAWQL_OBSIDIAN_VAULT_PATH" --write
+
+# Optional: restore the archived vault artifact scanner (reports TOC/list ATX headings)
+git checkout 791093f995245ecba1ea96dfba10c2b12d664c32 -- \
+  docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py \
+  docs/benchmarks/archive/pageindex-ab/scripts/build_hard_candidate.py
+python3 docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py \
+  --vault "$CLAWQL_OBSIDIAN_VAULT_PATH"
 ```
 
-Regression coverage: TOC + numbered-list + postal-junk cases in `packages/clawql-memory/src/recall/read-around.test.ts`. Scan notes: [`docs/benchmarks/archive/pageindex-ab/design/vault-artifact-scan-summary.md`](../benchmarks/archive/pageindex-ab/design/vault-artifact-scan-summary.md).
+Regression coverage: TOC + numbered-list + postal-junk cases in `packages/clawql-memory/src/recall/read-around.test.ts`. Full PageIndex A/B tree: [`docs/benchmarks/archive/pageindex-ab/ARCHIVE.md`](../benchmarks/archive/pageindex-ab/ARCHIVE.md) (pinned restore commit in that file).
 
 ## Docs
 

@@ -555,7 +555,7 @@ jobs:
               models="$(curl -sf "http://127.0.0.1:${PORT}/v1/models" || true)"
               echo "$models" | head -c 400
               echo ""
-              if ! echo "$models" | grep -q '"id"'; then
+              if ! grep -q '"id"' <<< "$models"; then
                 echo "::error::/v1/models has no credentialed models — check OPENROUTER_API_KEY or BYOK secrets"
                 tail -n 120 "artifacts/openbench-ab/${OPENBENCH_TASK}/inference.log" || true
                 exit 1

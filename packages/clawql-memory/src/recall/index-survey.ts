@@ -75,6 +75,83 @@ export function indexFirstBodyLoadThreshold(): number {
   return Number.isFinite(n) && n >= 0 ? n : 48;
 }
 
+/**
+ * Opt-in: skip full vault `readdir` and only touch catalog/log/index seed paths.
+ * **Default off** — `index.md` is updated only after successful `memory_ingest`
+ * and can be disabled with `CLAWQL_MEMORY_INDEX_PAGE=0`; Obsidian edits, sync
+ * pulls, and imports would otherwise disappear from keyword recall.
+ *
+ * Enable: `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` (still requires catalog and
+ * `memory.db` to agree — see {@link shouldSkipFullVaultScan}). Equal counts are
+ * not a completeness proof: notes absent from both stay invisible until reindex.
+ * Force walk even when opt-in: `CLAWQL_MEMORY_RECALL_FULL_SCAN=1`.
+ */
+export function indexFirstSkipFullScanEnabled(): boolean {
+  const forceFull = process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN?.trim().toLowerCase();
+  if (forceFull === "1" || forceFull === "true" || forceFull === "yes" || forceFull === "on") {
+    return false;
+  }
+  const v = process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+/**
+ * Returns true when OKF `noteCount` matches `memory.db`'s `vault_document`
+ * count. Agreement is a cheap consistency gate, not proof the catalog lists
+ * every vault file — notes missing from both still won't be found. Mismatch
+ * (or missing DB count) → keep the full walk.
+ */
+export function catalogLooksComplete(
+  survey: OkfIndexSurvey,
+  dbDocumentCount: number | undefined
+): boolean {
+  const noteCount = survey.noteCount;
+  if (noteCount == null || noteCount <= 0) return false;
+  if (dbDocumentCount == null || !Number.isFinite(dbDocumentCount)) return false;
+  return noteCount === dbDocumentCount;
+}
+
+/**
+ * Seed paths for index-first recall without a full vault walk: catalog hits,
+ * recent log paths, plus the index/log files themselves when present.
+ */
+export function indexSurveySeedPaths(survey: OkfIndexSurvey, limit: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | undefined): void => {
+    if (!raw) return;
+    const p = raw.replace(/\\/g, "/");
+    if (seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  if (survey.indexPath) push(survey.indexPath);
+  // log sits beside index under the same scan root
+  if (survey.indexPath) {
+    const root = survey.indexPath.replace(/\/[^/]+$/, "");
+    push(root ? `${root}/log.md` : "log.md");
+  }
+  for (const p of catalogCandidatePaths(survey, limit)) push(p);
+  return out;
+}
+
+/**
+ * Prefer skipping the full walk only when opt-in is on, noteCount is large,
+ * catalog has path hits, **and** noteCount matches memory.db document count
+ * (agreement only — not a guarantee every on-disk note is indexed).
+ */
+export function shouldSkipFullVaultScan(
+  survey: OkfIndexSurvey | undefined,
+  dbDocumentCount?: number
+): boolean {
+  if (!survey || !indexFirstRecallEnabled() || !indexFirstSkipFullScanEnabled()) return false;
+  if (!survey.indexFound) return false;
+  const noteCount = survey.noteCount;
+  if (noteCount == null || noteCount <= indexFirstBodyLoadThreshold()) return false;
+  if (!catalogLooksComplete(survey, dbDocumentCount)) return false;
+  return catalogCandidatePaths(survey, 1).length > 0;
+}
+
 const CATALOG_LINE_RE = /^\s*-\s*\[\[([^\]]+)\]\](?:\s*`\(([^)`]+)\)`)?(?:\s*[—-]\s*(.+))?/;
 
 /**

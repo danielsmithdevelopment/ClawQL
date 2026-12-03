@@ -211,7 +211,7 @@ jobs:
       - name: Guard — stop if HEAD is already a Prettier autofix commit
         id: guard
         run: |
-          if git log -1 --format=%B | grep -qF '[prettier-autofix]'; then
+          if grep -qF '[prettier-autofix]' <<< "$(git log -1 --format=%B)"; then
             echo "stop=1" >> "$GITHUB_OUTPUT"
             echo "Skipping: HEAD already marked [prettier-autofix] (hard loop stop)."
           fi
@@ -596,7 +596,12 @@ jobs:
           # Wait for Next to listen
           ready=0
           for _ in $(seq 1 60); do
-            if curl -sf -o /dev/null "http://127.0.0.1:13040/" || curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:13040/" | grep -qE '^[2345]'; then
+            if curl -sf -o /dev/null "http://127.0.0.1:13040/"; then
+              ready=1
+              break
+            fi
+            code="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:13040/" || true)"
+            if grep -qE '^[2345]' <<< "${code}"; then
               ready=1
               break
             fi

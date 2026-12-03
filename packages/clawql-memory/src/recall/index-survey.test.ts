@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   catalogCandidatePaths,
+  catalogLooksComplete,
   indexFirstRecallEnabled,
+  indexSurveySeedPaths,
+  shouldSkipFullVaultScan,
   parseOkfIndexCatalog,
   parseOkfRecentLog,
   scoreCatalogEntries,
@@ -106,6 +109,76 @@ describe("indexFirstRecallEnabled", () => {
     } finally {
       if (saved === undefined) delete process.env.CLAWQL_MEMORY_RECALL_INDEX_FIRST;
       else process.env.CLAWQL_MEMORY_RECALL_INDEX_FIRST = saved;
+    }
+  });
+});
+
+describe("index-first full-scan skip", () => {
+  it("seeds index + log + catalog paths", () => {
+    const survey: OkfIndexSurvey = {
+      indexFound: true,
+      indexPath: "Memory/index.md",
+      noteCount: 200,
+      catalogHits: [{ title: "JWT", path: "Memory/auth-jwt-over-sessions.md", score: 5 }],
+      recentLog: [{ timestamp: "t", title: "CPU", path: "Memory/gomaxprocs.md" }],
+      surveyTokenEstimate: 100,
+    };
+    expect(indexSurveySeedPaths(survey, 10)).toEqual([
+      "Memory/index.md",
+      "Memory/log.md",
+      "Memory/auth-jwt-over-sessions.md",
+      "Memory/gomaxprocs.md",
+    ]);
+  });
+
+  it("defaults to full walk (skip opt-in off)", () => {
+    const savedSkip = process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+    const savedFull = process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN;
+    delete process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+    delete process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN;
+    try {
+      const survey: OkfIndexSurvey = {
+        indexFound: true,
+        indexPath: "Memory/index.md",
+        noteCount: 200,
+        catalogHits: [{ title: "JWT", path: "Memory/auth-jwt-over-sessions.md", score: 5 }],
+        recentLog: [],
+        surveyTokenEstimate: 10,
+      };
+      expect(shouldSkipFullVaultScan(survey, 200)).toBe(false);
+    } finally {
+      if (savedSkip === undefined) delete process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+      else process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN = savedSkip;
+      if (savedFull === undefined) delete process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN;
+      else process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN = savedFull;
+    }
+  });
+
+  it("skips only when opt-in + noteCount matches db document count", () => {
+    const savedSkip = process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+    const savedFull = process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN;
+    process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN = "1";
+    delete process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN;
+    try {
+      const survey: OkfIndexSurvey = {
+        indexFound: true,
+        indexPath: "Memory/index.md",
+        noteCount: 200,
+        catalogHits: [{ title: "JWT", path: "Memory/auth-jwt-over-sessions.md", score: 5 }],
+        recentLog: [],
+        surveyTokenEstimate: 10,
+      };
+      expect(catalogLooksComplete(survey, 200)).toBe(true);
+      expect(catalogLooksComplete(survey, 199)).toBe(false);
+      expect(shouldSkipFullVaultScan(survey, 200)).toBe(true);
+      expect(shouldSkipFullVaultScan(survey, 199)).toBe(false);
+      expect(shouldSkipFullVaultScan(survey, undefined)).toBe(false);
+      expect(shouldSkipFullVaultScan({ ...survey, noteCount: 10 }, 10)).toBe(false);
+    } finally {
+      if (savedSkip === undefined) delete process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN;
+      else process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN = savedSkip;
+      if (savedFull === undefined) delete process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN;
+      else process.env.CLAWQL_MEMORY_RECALL_FULL_SCAN = savedFull;
     }
   });
 });

@@ -61,16 +61,14 @@ directly (via `git diff` + `grep`/AST on changed files) rather than a persistent
   blast-radius / community-detection analysis).
 - The `code_change` vault-note flywheel built on `codegraph_impact` (#808).
 
-## What was kept (historical eval evidence — do not delete)
+## What was kept (historical eval evidence)
 
-- `docs/benchmarks/archive/pageindex-ab/` Track B design docs and decision artifacts
-  (`agent-loop-freeze.md`, `codegraph-beat-decision.json`, `codegraph-prove-keys.oracle.json`,
-  `codegraph-no-harm-keys.json`).
+- Track B design docs / decision artifacts formerly under
+  `docs/benchmarks/archive/pageindex-ab/` — **git history only** after the optimization
+  campaign prune; restore via [`ARCHIVE.md`](../benchmarks/archive/pageindex-ab/ARCHIVE.md).
 - `openbench` `codegraph-*` task definitions (`codegraph-feature-api-surface`,
   `codegraph-impact-edit`, `codegraph-guided-edit`) — these now exercise a no-op
   `CLAWQL_ENABLE_CODEGRAPH=1` (ignored post-purge) and are kept only as historical eval
   scaffolding, not as passing checks.
-- `docs/benchmarks/archive/pageindex-ab/scripts/agent_loop_tools.mjs` keeps the `codegraph_*` tool
-  definitions and arm wiring for Track B replay/archive; the live `ensureCodeGraph` /
-  `codegraph_*` runtime path now throws/returns a clear "purged" error instead of
-  importing the deleted package.
+- Live `ensureCodeGraph` / `codegraph_*` runtime path throws/returns a clear "purged"
+  error instead of importing the deleted package.

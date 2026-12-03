@@ -85,12 +85,12 @@ Do not put a new celld RSS or gateway p95 in release notes until those scripts p
 
 Still open against pre-v4 trees:
 
-| PR                                                                                               | Base   | Mergeable            | Action                                                                                                    |
-| ------------------------------------------------------------------------------------------------ | ------ | -------------------- | --------------------------------------------------------------------------------------------------------- |
-| [#1118](https://github.com/danielsmithdevelopment/ClawQL/pull/1118) Agent Substrate              | `main` | **CONFLICTING**      | Rebase onto post-v4 `main` and re-run Effect v4 codemods (`scripts/effect-v4-codemod-*.mjs`) before merge |
-| [#1146](https://github.com/danielsmithdevelopment/ClawQL/pull/1146) ontology-enriched classifier | `main` | stale / unknown      | Likely superseded by later Fast Decision merges; rebase or close                                          |
-| [#1147](https://github.com/danielsmithdevelopment/ClawQL/pull/1147) v0.4 productionTrusted       | `main` | stale                | Content largely on `main` via later PRs; close if duplicate                                               |
-| [#1148](https://github.com/danielsmithdevelopment/ClawQL/pull/1148) Decide v0.5 closeout         | #1147  | CLEAN vs that branch | Do not merge onto `main` until #1147 is resolved; then rebase onto v4                                     |
+| PR                                                                                               | Base   | Mergeable            | Action                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------ | ------ | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [#1118](https://github.com/danielsmithdevelopment/ClawQL/pull/1118) Agent Substrate              | `main` | **CONFLICTING**      | Rebase onto post-v4 `main` and re-run Effect v4 codemods (removed from tree; restore `scripts/effect-v4-codemod-*.mjs` from git history if needed) before merge |
+| [#1146](https://github.com/danielsmithdevelopment/ClawQL/pull/1146) ontology-enriched classifier | `main` | stale / unknown      | Likely superseded by later Fast Decision merges; rebase or close                                                                                                |
+| [#1147](https://github.com/danielsmithdevelopment/ClawQL/pull/1147) v0.4 productionTrusted       | `main` | stale                | Content largely on `main` via later PRs; close if duplicate                                                                                                     |
+| [#1148](https://github.com/danielsmithdevelopment/ClawQL/pull/1148) Decide v0.5 closeout         | #1147  | CLEAN vs that branch | Do not merge onto `main` until #1147 is resolved; then rebase onto v4                                                                                           |
 
 Dependabot PRs (#1151–#1171) are dependency bumps, not Effect v3 domain code. Merge independently.
 

@@ -11,7 +11,7 @@ supersedes: "0.1 (earn-its-place / specialist / demote framing)"
 # Memory stack default-route A/B (Eval Spec v0.2)
 
 Sep 29, 2026 · @Daniel  
-Harness: [`docs/benchmarks/archive/pageindex-ab/`](./archive/pageindex-ab/)  
+Harness: removed from tree — see [`archive/pageindex-ab/ARCHIVE.md`](./archive/pageindex-ab/ARCHIVE.md) (git history)
 Post correction (live overclaims): [`docs/gtm/pragmaticvectors/agent-memory-stack-corrections.md`](../gtm/pragmaticvectors/agent-memory-stack-corrections.md)
 
 ## The question and the decision

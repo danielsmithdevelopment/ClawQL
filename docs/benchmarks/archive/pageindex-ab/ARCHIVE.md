@@ -1,11 +1,17 @@
-# Archived: PageIndex A/B harness
+# pageindex-ab (removed from tree)
 
-**Status:** archived (audit later **11.06**).
+The PageIndex A/B harness was purged from the product in **8.0** and lived here as a
+quarantined archive (~28 MB / ~77k LOC). It was deleted from `main` in the
+optimization campaign to shrink the checkout; **git history still has the full tree**.
 
-This tree lived at `benchmarks/pageindex-ab/` during the 7.x → 8.0 memory-stack default-route experiments. **ClawQL `pageindex_*` tools and the heading-tree product surface were purged in 8.0** ([purge inventory](../../../releases/8.0.0-purge-inventory-spec-v0.1.md), [migrate to 8.0](../../../getting-started/migrate-to-8.0.md)).
+Restore a copy locally:
 
-Kept here for historical eval artifacts, corpora, and design notes — not as an active CI harness.
+```bash
+git checkout bdb0b5570a028112881be48d954f9acdb0c01c57 -- docs/benchmarks/archive/pageindex-ab
+```
 
-- **Workflow removed:** `.github/workflows/pageindex-ab.yml` (do not re-enable against product `pageindex_*`).
-- **Eval spec (still under docs):** [`../../pageindex-ab-eval-spec-v0.1.md`](../../pageindex-ab-eval-spec-v0.1.md)
-- **Post-8.0 redesign backlog (Vectify-style, not a port):** [`../../../backlog/post-8.0-vectify-pageindex.md`](../../../backlog/post-8.0-vectify-pageindex.md)
+Or browse that commit on GitHub. Do **not** cite archived scores as current ClawQL
+performance (see claim rules in `AGENTS.md`).
+
+Regression coverage that still matters (TOC / numbered-list / postal-junk) lives in
+`packages/clawql-memory/src/recall/read-around.test.ts`.
