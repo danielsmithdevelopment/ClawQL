@@ -48,8 +48,7 @@ describe("walk-skip agreement gate property", () => {
       const optIn = rnd() < 0.5;
       const forceFull = rnd() < 0.2;
       const noteCount = Math.floor(rnd() * 400);
-      const dbCount =
-        rnd() < 0.6 ? noteCount : noteCount + Math.floor(rnd() * 5) - 2;
+      const dbCount = rnd() < 0.6 ? noteCount : noteCount + Math.floor(rnd() * 5) - 2;
       const hasHit = rnd() < 0.8;
 
       if (optIn) process.env.CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN = "1";
@@ -62,9 +61,7 @@ describe("walk-skip agreement gate property", () => {
         indexFound: true,
         indexPath: "Memory/index.md",
         noteCount,
-        catalogHits: hasHit
-          ? [{ title: "T", path: "Memory/t.md", score: 1 }]
-          : [],
+        catalogHits: hasHit ? [{ title: "T", path: "Memory/t.md", score: 1 }] : [],
         recentLog: [],
         surveyTokenEstimate: 1,
       };

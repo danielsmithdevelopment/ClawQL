@@ -33,9 +33,9 @@ Default falls back to full prep scan when inverted returns fewer than `limit` hi
 
 ### Pass 2 (sync + memory.db)
 
-| Microbench | Setup | Result |
-| --- | --- | --- |
-| `scripts/benchmarks/sync-collect-micro.mts` | N=400 warm Memory notes | full hash ~30 ms → prior reuse ~7.5 ms (~4×); `ALWAYS_HASH` ~27.5 ms |
-| `scripts/benchmarks/memory-db-skip-micro.mts` | N=80, keyword-only | cold ~1.0 ms → warm unchanged ~0.02 ms (~66×; skips `db.export`) |
+| Microbench                                    | Setup                   | Result                                                               |
+| --------------------------------------------- | ----------------------- | -------------------------------------------------------------------- |
+| `scripts/benchmarks/sync-collect-micro.mts`   | N=400 warm Memory notes | full hash ~30 ms → prior reuse ~7.5 ms (~4×); `ALWAYS_HASH` ~27.5 ms |
+| `scripts/benchmarks/memory-db-skip-micro.mts` | N=80, keyword-only      | cold ~1.0 ms → warm unchanged ~0.02 ms (~66×; skips `db.export`)     |
 
 `memory.db` skips chunk rewrite / `db.export()` when every document's `body_sha256` already matches. Team sync fetches the remote manifest first and reuses sha256 when size+mtime agree.

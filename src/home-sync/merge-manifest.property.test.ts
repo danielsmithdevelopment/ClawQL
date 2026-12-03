@@ -23,14 +23,21 @@ function hex64(rnd: () => number): string {
 }
 
 function entry(rnd: () => number): SyncFileEntry {
-  return { sha256: hex64(rnd), size: Math.floor(rnd() * 10_000), mtimeMs: Math.floor(rnd() * 1e12) };
+  return {
+    sha256: hex64(rnd),
+    size: Math.floor(rnd() * 10_000),
+    mtimeMs: Math.floor(rnd() * 1e12),
+  };
 }
 
 describe("mergeManifestFiles property", () => {
   it("∀ random local ⊆ remote: remote-only keys survive unless tombstoned", () => {
     const rnd = mulberry32(0x1604_0002);
     for (let trial = 0; trial < 200; trial++) {
-      const remoteKeys = Array.from({ length: 5 + Math.floor(rnd() * 40) }, (_, i) => `Memory/r${i}.md`);
+      const remoteKeys = Array.from(
+        { length: 5 + Math.floor(rnd() * 40) },
+        (_, i) => `Memory/r${i}.md`
+      );
       const localCount = Math.floor(rnd() * (remoteKeys.length + 1));
       const localKeys = remoteKeys.slice(0, localCount);
       // Extra local-only paths
