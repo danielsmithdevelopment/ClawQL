@@ -51,7 +51,7 @@ Status labels used on this page:
 
 Response behaviour:
 
-- **Index-first survey.** By default the response includes a cheap catalog from `index.md` and recent `log.md`. On large vaults, only candidate bodies are loaded. (#1604 keeps the full directory walk by default; an opt-in walk skip requires `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` **and** OKF `noteCount === memory.db` document count — see §4.2.)
+- **Index-first survey.** By default the response includes a cheap catalog from `index.md` and recent `log.md`. On large vaults, only candidate bodies are loaded. (#1604 keeps the full directory walk by default; `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` skips only when the catalog and `memory.db` agree — notes neither has indexed won't be found; see §4.2.)
 - **Two result views.** `results` holds the vault hits (backward compatible). `hits` holds normalized hits across sources.
 - **Fusion.** When two or more source kinds contribute, `hits` is reordered with reciprocal rank fusion keyed on path (`k = 60`). The list is reordered, not truncated. Disable with `CLAWQL_MEMORY_RECALL_RRF=0`.
 - **Per-source reporting.** `sourcesUsed` lists what was queried and `sourceNotes` says why a source was skipped. `followUps` suggests specialist tools.
@@ -91,7 +91,7 @@ See [memory-obsidian.md § Erasure](./memory-obsidian.md#erasure-crypto-shreddin
 ### Optimization campaign (#1604)
 
 - **Search:** inverted token index with prefix expansion; falls back to a full prep scan when inverted hits are fewer than `limit`, so mid-token substrings are not dropped for agents discovering tools.
-- **Recall walk:** directory walk remains the default. Opt-in skip (`CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1`) only when the OKF catalog `noteCount` matches `memory.db`'s `vault_document` count.
+- **Recall walk:** directory walk remains the default. Opt-in skip (`CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1`) skips only when the catalog and `memory.db` agree; notes neither has indexed won't be found.
 - **Invariant ledger:** property tests are labeled **Tested in-process**, not Proved — see [optimization-campaign-invariants.md](../design/optimization-campaign-invariants.md).
 
 ## 3. Direction (proposed)
@@ -256,7 +256,7 @@ Nothing from §3 becomes a product claim until this runs.
 - **Burst policy:** the quality bar per source, and the per-section cap.
 - **Stale-note detection:** what counts as a contradicting event, and whether detection is deterministic or model-judged. A model-judged check would need the promotion-gate treatment.
 - **Taxonomy home:** whether the taxonomy lives in the vault (Git-versioned, like OKF schema definitions) or in ClawQL's ontology layer, and who may accept changes in a team vault.
-- **Catalog completeness:** skipping the directory walk is only safe if every note is listed. Notes written outside `memory_ingest` (Obsidian edits, sync pulls, imports, document ingest) may be missing from `index.md`, and may also be missing from `memory.db` until sync. #1604 therefore keeps the full walk by default; opt-in skip requires `noteCount === memory.db` document count and still cannot see notes absent from both.
+- **Catalog completeness:** equal catalog/`memory.db` counts are not a completeness proof. A note added outside ClawQL (e.g. Obsidian) can be missing from both until reindex, so the counts still match while the walk skip would miss it. #1604 keeps the full walk by default; `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN` skips only when the catalog and `memory.db` agree, and notes neither has indexed won't be found.
 - **Default RRF:** whether to keep it once sections ship. `hits` could stay fused for compatibility while new clients read `sections`.
 
 ## Related documents

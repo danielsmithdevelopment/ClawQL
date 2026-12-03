@@ -81,8 +81,9 @@ export function indexFirstBodyLoadThreshold(): number {
  * and can be disabled with `CLAWQL_MEMORY_INDEX_PAGE=0`; Obsidian edits, sync
  * pulls, and imports would otherwise disappear from keyword recall.
  *
- * Enable: `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` (still requires a completeness
- * check — see {@link shouldSkipFullVaultScan}).
+ * Enable: `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` (still requires catalog and
+ * `memory.db` to agree — see {@link shouldSkipFullVaultScan}). Equal counts are
+ * not a completeness proof: notes absent from both stay invisible until reindex.
  * Force walk even when opt-in: `CLAWQL_MEMORY_RECALL_FULL_SCAN=1`.
  */
 export function indexFirstSkipFullScanEnabled(): boolean {
@@ -95,8 +96,10 @@ export function indexFirstSkipFullScanEnabled(): boolean {
 }
 
 /**
- * Catalog is "complete" only when OKF `noteCount` matches `memory.db`'s
- * `vault_document` count. Mismatch (or missing DB count) → keep the full walk.
+ * Returns true when OKF `noteCount` matches `memory.db`'s `vault_document`
+ * count. Agreement is a cheap consistency gate, not proof the catalog lists
+ * every vault file — notes missing from both still won't be found. Mismatch
+ * (or missing DB count) → keep the full walk.
  */
 export function catalogLooksComplete(
   survey: OkfIndexSurvey,
@@ -134,7 +137,8 @@ export function indexSurveySeedPaths(survey: OkfIndexSurvey, limit: number): str
 
 /**
  * Prefer skipping the full walk only when opt-in is on, noteCount is large,
- * catalog has path hits, **and** noteCount matches memory.db document count.
+ * catalog has path hits, **and** noteCount matches memory.db document count
+ * (agreement only — not a guarantee every on-disk note is indexed).
  */
 export function shouldSkipFullVaultScan(
   survey: OkfIndexSurvey | undefined,

@@ -239,7 +239,8 @@ export function executeMemoryRecallCoreEffect(
         ? catalogCandidatePaths(indexSurvey, bodyCandidateLimit)
         : [];
 
-      // Completeness: OKF noteCount must match memory.db before any walk skip.
+      // Agreement gate: OKF noteCount must match memory.db before any walk skip
+      // (equal counts ≠ every on-disk note is indexed).
       const dbDocumentCount = yield* memoryFromPromise(() =>
         countVaultDocumentsInMemoryDb(vault)
       ).pipe(Effect.catch(() => Effect.succeed(undefined as number | undefined)));

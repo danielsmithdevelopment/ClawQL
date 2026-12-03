@@ -111,7 +111,7 @@ jobs:
           grep -q 'agent_auth' out/auth.md
           grep -q 'specVersion' out/.well-known/ard.json
           # Ensure install script is shell, not HTML
-          head -1 out/install | grep -q '^#!/usr/bin/env bash'
+          grep -q '^#!/usr/bin/env bash' <<< "$(head -1 out/install)"
           # Guard against reintroducing the hidden-file Pages artifact bug
           python3 - <<'PY'
           import tarfile, io, subprocess, os
@@ -260,7 +260,7 @@ jobs:
           sleep 15
           dig +short clawql.com A || true
           # Prefer Pages/CF; warn (do not fail build) if still on bare GitHub Pages IPs.
-          if dig +short clawql.com A | grep -q '^185\.199\.'; then
+          if grep -q '^185\.199\.' <<< "$(dig +short clawql.com A)"; then
             echo "::warning::clawql.com still resolves to GitHub Pages A records — Pages domain CNAME may need manual DNS."
           fi
           # Use GET (not HEAD): Pages /mcp returns 200 JSON on GET; HEAD is 405.
