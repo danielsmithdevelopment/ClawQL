@@ -51,6 +51,22 @@ describe("local hash cache integration", () => {
     const cache = await loadLocalHashCache(home);
     expect(cache.files["Memory/note.md"]?.sha256).toBe(shaB);
     expect(localHashCachePath(home)).toContain(".clawql/sync-local-hash-cache.v1.json");
+    // Real bigint mtimeNs (not mtimeMs*1e6): decimal string of nanoseconds.
+    const mtimeNs = cache.files["Memory/note.md"]!.mtimeNs;
+    expect(/^\d+$/.test(mtimeNs)).toBe(true);
+    const stBig = await stat(abs, { bigint: true });
+    expect(mtimeNs).toBe(stBig.mtimeNs.toString());
+  });
+
+  it("does not collect .clawql/ even when include is broad", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-hash-excl-"));
+    await mkdir(join(home, "Memory"), { recursive: true });
+    await mkdir(join(home, ".clawql"), { recursive: true });
+    await writeFile(join(home, "Memory", "ok.md"), "ok\n");
+    await writeFile(join(home, ".clawql", "sync-local-hash-cache.v1.json"), "{}\n");
+    await writeFile(join(home, ".clawql", "other.json"), "x\n");
+    const files = await collectLocalSyncFiles(home, ["Memory", ".clawql"]);
+    expect([...files.keys()]).toEqual(["Memory/ok.md"]);
   });
 
   it("ignores forged cache entries that do not match local inode/size/mtime/ctime", async () => {

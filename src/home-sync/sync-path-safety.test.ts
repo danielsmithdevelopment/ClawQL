@@ -34,6 +34,9 @@ describe("home-sync path safety (audit 2.07)", () => {
     expect(isExcludedRel("clawql.env")).toBe(true);
     expect(isExcludedRel("sources.json")).toBe(true);
     expect(isExcludedRel("sources/custom/foo.json")).toBe(true);
+    expect(isExcludedRel(".clawql")).toBe(true);
+    expect(isExcludedRel(".clawql/sync-local-hash-cache.v1.json")).toBe(true);
+    expect(isExcludedRel(".clawql/sync/manifest.v1.json")).toBe(true);
     expect(isExcludedRel("Memory/hello.md")).toBe(false);
   });
 });

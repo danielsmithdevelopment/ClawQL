@@ -48,21 +48,21 @@ export type StatFingerprint = {
   ctimeMs: number;
 };
 
-/** Build a fingerprint from Node `fs.Stats` (or a test double). */
+/**
+ * Build a fingerprint from Node `fs.Stats` obtained with `{ bigint: true }`
+ * so `mtimeNs` is a real nanosecond BigInt (not derived from ms).
+ */
 export function fingerprintFromStats(st: {
   ino: number | bigint;
-  size: number;
-  mtimeNs?: bigint;
-  mtimeMs: number;
-  ctimeMs: number;
+  size: number | bigint;
+  mtimeNs: bigint;
+  ctimeMs: number | bigint;
 }): StatFingerprint {
-  const mtimeNs =
-    typeof st.mtimeNs === "bigint" ? st.mtimeNs.toString() : String(Math.round(st.mtimeMs * 1e6));
   return {
     inode: Number(st.ino),
-    size: st.size,
-    mtimeNs,
-    ctimeMs: st.ctimeMs,
+    size: Number(st.size),
+    mtimeNs: st.mtimeNs.toString(),
+    ctimeMs: Number(st.ctimeMs),
   };
 }
 
@@ -175,15 +175,15 @@ async function walkFile(
 ): Promise<void> {
   const rel = toPosixRel(home, absPath);
   if (isExcludedRel(rel)) return;
-  const st = await stat(absPath);
+  const st = await stat(absPath, { bigint: true });
   if (!st.isFile()) return;
   const fp = fingerprintFromStats(st);
   const reused = reuseSha256FromLocalCache(fp, cacheFiles[rel], alwaysHash);
   const sha256 = reused ?? (await sha256File(absPath));
   out.set(rel, {
     sha256,
-    size: st.size,
-    mtimeMs: st.mtimeMs,
+    size: Number(st.size),
+    mtimeMs: Number(st.mtimeMs),
   });
   nextCache[rel] = { ...fp, sha256 };
 }
