@@ -16,7 +16,10 @@ const docsAppRoot = path.resolve(__dirname, '..')
 function findRepoRoot() {
   let dir = docsAppRoot
   for (let i = 0; i < 10; i++) {
-    if (fs.existsSync(path.join(dir, '.cursor', 'skills'))) {
+    if (
+      fs.existsSync(path.join(dir, 'skills', 'product')) ||
+      fs.existsSync(path.join(dir, '.cursor', 'skills'))
+    ) {
       return dir
     }
     const parent = path.dirname(dir)
@@ -27,7 +30,8 @@ function findRepoRoot() {
 }
 
 const repoRoot = findRepoRoot()
-const skillsRoot = path.join(repoRoot, '.cursor/skills')
+/** User-facing MCP skills — never `.cursor/skills` (dev-only / optional). */
+const skillsRoot = path.join(repoRoot, 'skills/product')
 const publicSkillsRoot = path.join(__dirname, '../public/.well-known/agent-skills')
 const outFile = path.join(__dirname, '../src/generated/agent-skills-index.json')
 
@@ -94,7 +98,7 @@ function main() {
     const empty = { $schema: SCHEMA, skills: [] }
     fs.mkdirSync(path.dirname(outFile), { recursive: true })
     fs.writeFileSync(outFile, `${JSON.stringify(empty, null, 2)}\n`, 'utf8')
-    console.warn('[agent-skills] No .cursor/skills — wrote empty index.')
+    console.warn('[agent-skills] No skills/product — wrote empty index.')
     return
   }
 

@@ -135,10 +135,10 @@ export default function Page() {
 
       <h2>Signing</h2>
       <p>
-        Production deployments sign tokens with RS256 and publish a JWKS endpoint, so a resource server can verify
-        tokens without holding the signing key. A development-only HS256 fallback exists for local testing and is not
-        intended for production use; ClawQL warns at startup if a production-shaped deployment is running on the
-        development signing path.
+        Managed Cloud and self-hosted installs sign tokens with RS256 and publish a JWKS endpoint, so a resource
+        server can verify tokens without holding the signing key. A development-only HS256 fallback exists for local
+        testing and is not intended for live use; ClawQL warns at startup if a production-shaped install is running on
+        the development signing path.
       </p>
       <p>
         Where ClawQL acts as both a Resource App Authorization Server and an Enterprise Identity Provider in the same

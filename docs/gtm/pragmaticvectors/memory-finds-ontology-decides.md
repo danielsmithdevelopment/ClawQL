@@ -176,7 +176,7 @@ Recall is the surface. Ontology is the decision layer.
 
 Three doors open once structured predicates are real:
 
-1. **Harvey LAB.** Same failure mode, real DMS, real rubric. OpenBench proved the mechanism; LAB is the scoreboard you publish to the firm.
+1. **Harvey LAB.** Same failure mode, real DMS, real rubric. OpenBench demonstrated the mechanism; LAB is the scoreboard you publish to the firm.
 2. **Training flywheel.** Traces that used `schema` + `filters` are the preferred chosen arm for DPO; Harvey rubric F1 is a verifiable GRPO reward. You can fine-tune models to _reach for_ structured recall instead of prose thrash.
 3. **Telemetry that doesn’t lie.** RTP / OpenBenchTrace can record `queryType: structured_predicate`. If a future adapter regresses to keyword search, you see it in the trace — not only in a mysterious score drop.
 

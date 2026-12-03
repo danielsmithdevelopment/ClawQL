@@ -54,7 +54,7 @@ The framework is organized into ten domains. Each domain contains controls that 
 
 **Detection and response.** Security monitoring and observability with Falco, Wazuh, SIEM integration, and the telemetry design that makes events joinable across the stack. Automated response and incident recovery following PICERL with WORM-anchored forensic preservation before any containment action.
 
-**Development security.** Workstation hardening, local development practices, and secure production deployment covering the full path from engineer laptop to production cluster.
+**Development security.** Workstation hardening, local development practices, and secure release-to-cluster deployment covering the full path from engineer laptop to live cluster.
 
 **Threat modeling.** STRIDE analysis, attack trees, and living threat models that update as the system changes. OWASP Agentic Top 10 mitigations with control mapping. Red-teaming methodology that proves controls work rather than asserting they do.
 

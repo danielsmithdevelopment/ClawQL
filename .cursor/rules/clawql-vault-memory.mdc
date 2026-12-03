@@ -1,8 +1,12 @@
 ---
-description: Vault optional
+description: ClawQL vault memory — host server id + when to use MCP tools
 alwaysApply: true
 ---
 
-# Vault
+# ClawQL vault memory
 
-Use ClawQL memory tools if available; server id is `user-clawql` or `workspace-clawql`.
+When ClawQL MCP is available: `memory_recall` before deep work; `memory_ingest` after durable outcomes. No secrets in the vault.
+
+**`call_mcp_tool` server id:** `user-clawql` if configured in `~/.cursor/mcp.json`, else `workspace-clawql` from `.cursor/mcp.json`. Bare `clawql` is rejected by the agent API (Cursor scopes the key).
+
+Product skill pack (published): `skills/product/clawql-vault-memory/`. If vault tools are missing/fail, continue without blocking.

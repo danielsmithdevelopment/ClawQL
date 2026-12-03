@@ -22,6 +22,9 @@ Extra text did not improve either task. Architecture/spec corpus was not in the 
 | git safety rules                              |        1 each | Keep (consent/CI judgment)         |
 | All other skills                              |             0 | **Delete**                         |
 
-## Decision applied to #1606
+## Decision applied to #1606 (amended after review)
 
-Adopt condition **C**: minimal `AGENTS.md`, empty `.cursor/skills`, short Effect/vault rules, retain git safety rules + `check:agent-claims` / `check:skills-mirror` / `check:effect-every-package`.
+- Keep CI checkers + slim Effect/vault/git rules; drop only **dev** skills (`gdp-ts`, `deep-thinking`).
+- **Restore** user-facing `clawql-*` skills under authoritative `skills/product/` (mirrored to `apps/docs/public/.well-known/agent-skills/`). Dev prune of `.cursor/skills` must never touch that tree.
+- Restore a short **rules no check can fully enforce** section in `AGENTS.md`; expand `check:agent-claims` (hashed ontology-product tokens, IdP∩IDP, production deployments, quantum-safe, proved outside `formal/`).
+- Ceiling-effect ablation (all 10s) does **not** justify deleting judgment rules; harder probes are future work.

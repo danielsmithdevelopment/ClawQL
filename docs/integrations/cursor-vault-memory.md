@@ -38,9 +38,9 @@ Rules live in the repo and apply to chats in this workspace (when Cursor loads p
 
 | File                                                                                                | Purpose                                                                                                                                                                               |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **[`.cursor/skills/clawql-vault-memory/SKILL.md`](../.cursor/skills/clawql-vault-memory/SKILL.md)** | Skill **`clawql-vault-memory`**: field-by-field tool usage, structured **`insights`** templates, wikilink strategy, **`sessionId`** / **`append`**, recall parameters, anti-patterns. |
+| **[`skills/product/clawql-vault-memory/SKILL.md`](../../skills/product/clawql-vault-memory/SKILL.md)** | Product skill **`clawql-vault-memory`** (also published under `/.well-known/agent-skills/`): field-by-field tool usage, structured **`insights`** templates, wikilink strategy, **`sessionId`** / **`append`**, recall parameters, anti-patterns. |
 
-Cursor uses the skill’s YAML **`description`** to decide when to attach it; you can also say explicitly: _“use the clawql-vault-memory skill for this ingest.”_
+Published agent clients load the skill from the well-known index; in this monorepo you can also point a coding agent at **`skills/product/clawql-vault-memory/SKILL.md`**.
 
 **Rule vs skill:** the **rule** establishes the _habit_ (recall + ingest). The **skill** holds the _procedure_ for thorough notes.
 
@@ -48,7 +48,7 @@ Cursor uses the skill’s YAML **`description`** to decide when to attach it; yo
 
 ## For humans using Cursor
 
-1. **Open this repo** in Cursor so **`.cursor/rules/`** and **`.cursor/skills/`** load.
+1. **Open this repo** in Cursor so **`.cursor/rules/`** load (and optionally attach the product skill from **`skills/product/`**).
 2. **Configure ClawQL MCP** and the vault path so tools succeed.
 3. **Chat as usual** — the rule nudges the agent toward recall/ingest.
 4. For a **rich vault note**, ask the model to follow the **clawql-vault-memory** skill (or paste a pointer to **`SKILL.md`**).
@@ -56,7 +56,7 @@ Cursor uses the skill’s YAML **`description`** to decide when to attach it; yo
 
 **Manual MCP invocation:** There is no separate ClawQL CLI for `memory_ingest`. Options: ask the agent in chat, use any MCP-capable client, or edit Markdown yourself. See discussion in repo issues / README as needed.
 
-**Personal vs repo scope:** To reuse the same skill in **other** projects, copy **`.cursor/skills/clawql-vault-memory/`** or install a copy under **`~/.cursor/skills/`** (Cursor personal skills).
+**Personal vs repo scope:** To reuse the same skill in **other** projects, copy **`skills/product/clawql-vault-memory/`** or install a copy under **`~/.cursor/skills/`** (Cursor personal skills).
 
 ---
 
@@ -76,7 +76,8 @@ Cursor uses the skill’s YAML **`description`** to decide when to attach it; yo
 
 | Path                                          | Type                                |
 | --------------------------------------------- | ----------------------------------- |
-| `.cursor/rules/clawql-vault-memory.mdc`       | Cursor rule (always apply)          |
-| `.cursor/skills/clawql-vault-memory/SKILL.md` | Cursor skill (deep ingest + recall) |
+| `.cursor/rules/clawql-vault-memory.mdc`           | Cursor rule (always apply)                 |
+| `skills/product/clawql-vault-memory/SKILL.md`     | Product skill (deep ingest + recall)       |
+| `apps/docs/public/.well-known/agent-skills/...`   | Published mirror of `skills/product/`      |
 | `packages/clawql-memory/src/ingest/`          | `memory_ingest` implementation      |
 | `packages/clawql-memory/src/recall/`          | `memory_recall` implementation      |
