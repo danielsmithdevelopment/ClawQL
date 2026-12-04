@@ -144,12 +144,14 @@ describe("memory-provider-index", () => {
     expect(idx).not.toContain("Memory/gone.md");
   });
 
-  it("S2(a): round-trips titles with ] and paths with ) via catalog JSON", async () => {
+  it("S2(a): round-trips titles with ] / --> and paths with ) via catalog JSON", async () => {
     await mkdir(join(dir, "Memory", "nested"), { recursive: true });
     const draftBody = ["# Q3 [draft] plan", "", "x", ""].join("\n");
+    const arrowBody = ["# A --> B", "", "arrow", ""].join("\n");
     const parenRel = "Memory/nested/notes (v2).md";
     const parenBody = ["# Notes v2", "", "y", ""].join("\n");
     await writeFile(join(dir, "Memory", "q3-draft.md"), draftBody, "utf8");
+    await writeFile(join(dir, "Memory", "arrow.md"), arrowBody, "utf8");
     await writeFile(join(dir, parenRel), parenBody, "utf8");
     await updateProviderIndexPage(dir);
 
@@ -164,8 +166,13 @@ describe("memory-provider-index", () => {
     expect(idx).toContain("Q3 [draft] plan");
     expect(idx).toContain("notes (v2).md");
     expect(idx).toContain("[[After Specials]]");
-    // Human wikilink display strips nested brackets; machine JSON keeps the real title.
+    // Machine JSON keeps the real title; HTML comment must not contain raw `-->`.
     expect(idx).toMatch(/clawql-catalog-json:.*"Q3 \[draft\] plan"/);
+    const catalogPayload = idx.match(/clawql-catalog-json:(\[[\s\S]*?\])\s*-->/)?.[1] ?? "";
+    expect(catalogPayload).toContain("A --\\u003e B");
+    expect(catalogPayload).not.toContain("-->");
+    // Incremental upsert still resolves the escaped title after parse.
+    expect(idx).toContain("[[A --> B]]");
   });
 
   it("S2(a): path list picks up notes added outside ClawQL", async () => {

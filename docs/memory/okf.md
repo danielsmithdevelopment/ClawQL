@@ -125,22 +125,21 @@ const issues = lintOkfMarkdown(next, { checkStale: true, requireWormRef: path.en
 
 ## Env knobs
 
-| Env                          | Default | Effect                                          |
-| ---------------------------- | ------- | ----------------------------------------------- |
-| `CLAWQL_MEMORY_INDEX_PAGE=0` | on      | Disables `_INDEX_*` **and** OKF `index.md`      |
-| `CLAWQL_MEMORY_OKF_INDEX=0`  | on      | Disables only OKF `index.md` (keeps `_INDEX_*`) |
-
-| `CLAWQL_MEMORY_OKF_LOG=0` | on | Disables `log.md` append |
-| `CLAWQL_MEMORY_RECALL_INDEX_FIRST=0` | on | Disables index-first survey (`index.md` + `log.md` before bodies) |
-| `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1` | off | Opt-in: skip the vault walk when the OKF catalog and `memory.db` agree. Not a completeness guarantee — notes neither has indexed won't be found. |
-| `CLAWQL_MEMORY_RECALL_INDEX_FIRST_THRESHOLD` | `48` | Above this file count, load bodies only for catalog/vector candidates |
-| `CLAWQL_MEMORY_RECALL_MIN_SCORE` | `0.05` | Minimum keyword/IDF score to seed recall (fractional under IDF) |
-| `CLAWQL_MEMORY_BACKEND=git` | fs | Git-native vault: commit after each successful `memory_ingest` |
-| `CLAWQL_MEMORY_GIT_COMMIT_ON` | ingest* | `off` disables commits; `*` default when backend=git |
-| `CLAWQL_MEMORY_GIT_PUSH_MODE` | async† | `async` \| `sync` \| `off` — †async when `GIT_REMOTE` set, else off |
-| `CLAWQL_MEMORY_GIT_REMOTE` | — | Remote URL (adds `origin` on first `git init`) |
-| `CLAWQL_MEMORY_RECALL_HYBRID` | — | **Removed in 8.0** — use explicit `sources` or `CLAWQL_MEMORY_RECALL_HYBRID_ONYX=1` |
-| `CLAWQL_MEMORY_RECALL_RRF=0` | on | Disable reciprocal-rank fusion across multi-source `hits` |
+| Env                                          | Default | Effect                                                                                                                                           |
+| -------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CLAWQL_MEMORY_INDEX_PAGE=0`                 | on      | Disables `_INDEX_*` **and** OKF `index.md`                                                                                                       |
+| `CLAWQL_MEMORY_OKF_INDEX=0`                  | on      | Disables only OKF `index.md` (keeps `_INDEX_*`)                                                                                                  |
+| `CLAWQL_MEMORY_OKF_LOG=0`                    | on      | Disables `log.md` append                                                                                                                         |
+| `CLAWQL_MEMORY_RECALL_INDEX_FIRST=0`         | on      | Disables index-first survey (`index.md` + `log.md` before bodies)                                                                                |
+| `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1`      | off     | Opt-in: skip the vault walk when the OKF catalog and `memory.db` agree. Not a completeness guarantee — notes neither has indexed won't be found. |
+| `CLAWQL_MEMORY_RECALL_INDEX_FIRST_THRESHOLD` | `48`    | Above this file count, load bodies only for catalog/vector candidates                                                                            |
+| `CLAWQL_MEMORY_RECALL_MIN_SCORE`             | `0.05`  | Minimum keyword/IDF score to seed recall (fractional under IDF)                                                                                  |
+| `CLAWQL_MEMORY_BACKEND=git`                  | fs      | Git-native vault: commit after each successful `memory_ingest`                                                                                   |
+| `CLAWQL_MEMORY_GIT_COMMIT_ON`                | ingest* | `off` disables commits; `*` default when backend=git                                                                                             |
+| `CLAWQL_MEMORY_GIT_PUSH_MODE`                | async†  | `async` \| `sync` \| `off` — †async when `GIT_REMOTE` set, else off                                                                              |
+| `CLAWQL_MEMORY_GIT_REMOTE`                   | —       | Remote URL (adds `origin` on first `git init`)                                                                                                   |
+| `CLAWQL_MEMORY_RECALL_HYBRID`                | —       | **Removed in 8.0** — use explicit `sources` or `CLAWQL_MEMORY_RECALL_HYBRID_ONYX=1`                                                              |
+| `CLAWQL_MEMORY_RECALL_RRF=0`                 | on      | Disable reciprocal-rank fusion across multi-source `hits`                                                                                        |
 
 ## Flywheel export filters (planned / next)
 
@@ -159,9 +158,10 @@ See [PorTAL + Intelligence Flywheel](../inference/portal-flywheel.md).
 
 Successful `memory_ingest` refreshes `index.md` / `_INDEX_*` incrementally:
 
-- Rows are stored in a `clawql-catalog-json` HTML comment (titles with `]` and paths with `)` round-trip).
+- Rows are stored in a `clawql-catalog-json` HTML comment (titles with `]` / `-->` and paths with `)` round-trip; `<`/`>` are `\u`-escaped so comments stay intact).
 - Each update **lists** Markdown paths under the recall subtree (no decrypt), merges known titles from the prior catalog + this write, and decrypts **only new paths** (e.g. notes added in Obsidian or via sync).
-- Call `updateProviderIndexPage(vaultRoot)` with **no** `lexicalUpserts` / `lexicalDeletes` for a full title re-scan (ops/repair). Partial `memory.db` sync similarly does not re-embed unchanged outside edits — use `syncMemoryDbForVaultScanRoot` for a full DB refresh.
+- **Title edits in Obsidian** for an already-indexed path keep the old catalog title until a full rebuild (known titles are reused on purpose).
+- **Full rebuild (internal):** product code can call `updateProviderIndexPage(vaultRoot)` with no `lexicalUpserts` / `lexicalDeletes` to re-read every note title. There is no operator CLI flag for that yet. Partial `memory.db` sync similarly does not re-embed unchanged outside edits — `syncMemoryDbForVaultScanRoot` is the matching full DB refresh API.
 
 ## Backward compatibility
 

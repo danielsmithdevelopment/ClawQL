@@ -47,9 +47,14 @@ function noteTitleFromMarkdown(rel: string, text: string): string {
 /** Machine-readable row list — survives titles with `]` and paths with `)`. */
 const CATALOG_JSON_RE = /<!--\s*clawql-catalog-json:(\[[\s\S]*?\])\s*-->/;
 
+/** Keep `-->` / tags from terminating the HTML comment early; JSON.parse restores them. */
+function catalogJsonForHtmlComment(payload: unknown): string {
+  return JSON.stringify(payload).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
+}
+
 function catalogMachineBlock(rows: Row[]): string {
   const payload = rows.map((r) => ({ rel: r.rel, title: r.title }));
-  return `<!-- clawql-catalog-json:${JSON.stringify(payload)} -->`;
+  return `<!-- clawql-catalog-json:${catalogJsonForHtmlComment(payload)} -->`;
 }
 
 function parseCatalogMachineBlock(markdown: string): Row[] | null {
