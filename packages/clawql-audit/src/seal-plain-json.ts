@@ -8,6 +8,7 @@
  *   Lone surrogates are rejected so they cannot collide with U+FFFD after UTF-8.
  * - Non-finite numbers (`NaN`, `±Infinity`) are rejected: they seal as floats but
  *   `JSON.stringify` turns them into `null`, so stored/re-verified bytes diverge.
+ * - `bigint` is rejected: CBOR can seal it, but `JSON.stringify` throws at storage.
  */
 
 export class WormSealValueError extends Error {
@@ -36,7 +37,13 @@ export function assertWormSealPlainJson(value: unknown, fieldPath = "$"): void {
   if (value === null || value === undefined) return;
 
   const t = typeof value;
-  if (t === "boolean" || t === "bigint") return;
+  if (t === "boolean") return;
+  if (t === "bigint") {
+    throw new WormSealValueError(
+      fieldPath,
+      "bigint rejected (JSON.stringify throws after seal; use a number or string)"
+    );
+  }
   if (t === "number") {
     if (!Number.isFinite(value as number)) {
       throw new WormSealValueError(

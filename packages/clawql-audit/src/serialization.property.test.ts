@@ -231,6 +231,16 @@ describe("C3 / C4 rejection at seal validation", () => {
     }
   });
 
+  it("bigint is rejected with field path", () => {
+    expect(() => assertWormSealPlainJson({ n: 1n })).toThrow(WormSealValueError);
+    try {
+      assertWormSealPlainJson({ n: 1n });
+    } catch (e) {
+      expect((e as WormSealValueError).fieldPath).toBe("$.n");
+      expect((e as WormSealValueError).message).toMatch(/bigint rejected/);
+    }
+  });
+
   it("without rejection, Infinity seals differently from its JSON null form", () => {
     // Documents the latent divergence the gate closes.
     const sealed = Buffer.from(encodeCanonicalCbor({ x: Number.POSITIVE_INFINITY }));
