@@ -143,4 +143,47 @@ describe("memory-provider-index", () => {
     expect(idx).not.toContain("[[Gone]]");
     expect(idx).not.toContain("Memory/gone.md");
   });
+
+  it("S2(a): round-trips titles with ] and paths with ) via catalog JSON", async () => {
+    await mkdir(join(dir, "Memory", "nested"), { recursive: true });
+    const draftBody = ["# Q3 [draft] plan", "", "x", ""].join("\n");
+    const parenRel = "Memory/nested/notes (v2).md";
+    const parenBody = ["# Notes v2", "", "y", ""].join("\n");
+    await writeFile(join(dir, "Memory", "q3-draft.md"), draftBody, "utf8");
+    await writeFile(join(dir, parenRel), parenBody, "utf8");
+    await updateProviderIndexPage(dir);
+
+    const newBody = ["# After Specials", "", "z", ""].join("\n");
+    await writeFile(join(dir, "Memory", "after.md"), newBody, "utf8");
+    await updateProviderIndexPage(dir, {
+      lexicalUpserts: [{ path: "Memory/after.md", text: newBody }],
+    });
+
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("clawql-catalog-json:");
+    expect(idx).toContain("Q3 [draft] plan");
+    expect(idx).toContain("notes (v2).md");
+    expect(idx).toContain("[[After Specials]]");
+    // Human wikilink display strips nested brackets; machine JSON keeps the real title.
+    expect(idx).toMatch(/clawql-catalog-json:.*"Q3 \[draft\] plan"/);
+  });
+
+  it("S2(a): path list picks up notes added outside ClawQL", async () => {
+    await writeFile(join(dir, "Memory", "known.md"), ["# Known", "", "x", ""].join("\n"), "utf8");
+    await updateProviderIndexPage(dir);
+
+    await writeFile(
+      join(dir, "Memory", "outside.md"),
+      ["# Outside Note", "", "from Obsidian", ""].join("\n"),
+      "utf8"
+    );
+    const knownBody = ["# Known", "", "x", ""].join("\n");
+    await updateProviderIndexPage(dir, {
+      lexicalUpserts: [{ path: "Memory/known.md", text: knownBody }],
+    });
+
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("[[Known]]");
+    expect(idx).toContain("[[Outside Note]]");
+  });
 });

@@ -44,9 +44,44 @@ function noteTitleFromMarkdown(rel: string, text: string): string {
   return basename(rel, ".md").replace(/-/g, " ");
 }
 
-/** By-folder bullets: `- [[Title]] \`(rel/path.md)\``. Requires clawql-index fingerprint. */
-function parseCatalogRowsFromIndexMarkdown(markdown: string): Row[] | null {
-  if (!fingerprintFromExisting(markdown)) return null;
+/** Machine-readable row list — survives titles with `]` and paths with `)`. */
+const CATALOG_JSON_RE = /<!--\s*clawql-catalog-json:(\[[\s\S]*?\])\s*-->/;
+
+function catalogMachineBlock(rows: Row[]): string {
+  const payload = rows.map((r) => ({ rel: r.rel, title: r.title }));
+  return `<!-- clawql-catalog-json:${JSON.stringify(payload)} -->`;
+}
+
+function parseCatalogMachineBlock(markdown: string): Row[] | null {
+  const m = markdown.match(CATALOG_JSON_RE);
+  if (!m) return null;
+  try {
+    const parsed = JSON.parse(m[1]!) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    const rows: Row[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rel = String((item as { rel?: unknown }).rel ?? "")
+        .trim()
+        .replace(/\\/g, "/");
+      const title = String((item as { title?: unknown }).title ?? "").trim();
+      if (!rel || isIndexPagePath(rel)) continue;
+      rows.push({
+        rel,
+        title: title || basename(rel, ".md").replace(/-/g, " "),
+      });
+    }
+    return rows;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Legacy by-folder bullets: `- [[Title]] \`(rel/path.md)\``.
+ * Incomplete for titles containing `]` or paths containing `)` — prefer machine block.
+ */
+function parseCatalogRowsFromLegacyBullets(markdown: string): Row[] {
   const rows: Row[] = [];
   const re = /^- \[\[([^\]]*)\]\] `\(([^)`]+)\)`\s*$/gm;
   let m: RegExpExecArray | null;
@@ -57,6 +92,14 @@ function parseCatalogRowsFromIndexMarkdown(markdown: string): Row[] | null {
     rows.push({ rel, title: title || basename(rel, ".md").replace(/-/g, " ") });
   }
   return rows;
+}
+
+/** Prefer JSON machine block; fall back to legacy bullets. Requires clawql-index fingerprint. */
+function parseCatalogRowsFromIndexMarkdown(markdown: string): Row[] | null {
+  if (!fingerprintFromExisting(markdown)) return null;
+  const fromMachine = parseCatalogMachineBlock(markdown);
+  if (fromMachine) return fromMachine;
+  return parseCatalogRowsFromLegacyBullets(markdown);
 }
 
 function rowsFromLexicalUpserts(
@@ -194,6 +237,7 @@ function buildIndexMarkdown(opts: {
     }
     lines.push("");
   }
+  lines.push(catalogMachineBlock(rows));
   lines.push(`<!-- clawql-index:${fp} -->`);
   lines.push("");
   return lines.join("\n");
@@ -269,8 +313,25 @@ async function updateProviderIndexPageImpl(
   const hasMutations =
     (opts.lexicalUpserts?.length ?? 0) > 0 || (opts.lexicalDeletes?.length ?? 0) > 0;
 
-  // S2(a): prefer incremental catalog from existing index.md + known write plaintext.
-  let rows: Row[] | null = null;
+  let paths: string[];
+  try {
+    // Listing is cheap (no decrypt) — always reconcile against disk so Obsidian /
+    // sync / git pulls that add or remove notes are reflected without a full title scan.
+    paths = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
+  } catch {
+    if (lexicalMod) lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
+    return;
+  }
+
+  const notePaths = paths
+    .filter((p) => !isIndexPagePath(p))
+    .filter((p) => p !== indexRel && p !== okfIndexRel);
+  const deleteSet = new Set(
+    (opts.lexicalDeletes ?? []).map((p) => p.replace(/\\/g, "/"))
+  );
+
+  // Seed titles from prior catalog + this write's plaintext when available.
+  const titleByPath = new Map<string, string>();
   if (hasMutations) {
     let parsed: Row[] | null = null;
     for (const candidate of [okfIndexRel, indexRel]) {
@@ -282,39 +343,29 @@ async function updateProviderIndexPageImpl(
       }
     }
     if (parsed) {
-      const byPath = new Map(parsed.map((r) => [r.rel, r]));
-      for (const del of opts.lexicalDeletes ?? []) {
-        byPath.delete(del.replace(/\\/g, "/"));
-      }
-      for (const r of rowsFromLexicalUpserts(opts.lexicalUpserts, indexRel, okfIndexRel)) {
-        byPath.set(r.rel, r);
-      }
-      rows = [...byPath.values()];
+      for (const r of parsed) titleByPath.set(r.rel, r.title);
+    }
+    for (const del of deleteSet) titleByPath.delete(del);
+    for (const r of rowsFromLexicalUpserts(opts.lexicalUpserts, indexRel, okfIndexRel)) {
+      titleByPath.set(r.rel, r.title);
     }
   }
 
-  if (!rows) {
-    // Cold / repair: list + decrypt every note (legacy O(vault) path).
-    let paths: string[];
-    try {
-      paths = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
-    } catch {
-      if (lexicalMod) lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
-      return;
+  const rows: Row[] = [];
+  for (const rel of notePaths) {
+    // Erase may refresh the catalog before the file unlink lands — honor deletes.
+    if (deleteSet.has(rel)) continue;
+    const known = titleByPath.get(rel);
+    if (known !== undefined) {
+      rows.push({ rel, title: known });
+      continue;
     }
-
-    const notePaths = paths
-      .filter((p) => !isIndexPagePath(p))
-      .filter((p) => p !== indexRel && p !== okfIndexRel);
-
-    rows = [];
-    for (const rel of notePaths) {
-      try {
-        const text = await readVaultTextFile(vaultRoot, rel);
-        rows.push({ rel, title: noteTitleFromMarkdown(rel, text) });
-      } catch {
-        /* skip */
-      }
+    // New path (outside ClawQL) or cold catalog: decrypt once for title.
+    try {
+      const text = await readVaultTextFile(vaultRoot, rel);
+      rows.push({ rel, title: noteTitleFromMarkdown(rel, text) });
+    } catch {
+      /* skip */
     }
   }
 
