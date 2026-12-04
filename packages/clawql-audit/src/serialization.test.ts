@@ -54,6 +54,19 @@ describe("WormSerialization", () => {
     }
   });
 
+  it("C5: -0 seals as integer 0 (differs from Node cbor.encodeCanonical)", () => {
+    // Number.isInteger(-0) is true, so our encoder emits unsigned 0 (0x00).
+    const ours = Buffer.from(encodeCanonicalCbor(-0));
+    expect([...ours]).toEqual([0x00]);
+    expect(Buffer.from(encodeCanonicalCbor(0)).equals(ours)).toBe(true);
+
+    const probe = Buffer.from(cbor.encodeCanonical({ a: 1 }));
+    if (probe.length < 3) return; // Bun host cbor broken — skip Node compare
+    const theirs = Buffer.from(cbor.encodeCanonical(-0));
+    // Node's canonical encoder typically emits a float encoding for -0.
+    expect(ours.equals(theirs), `Node -0 bytes=${Buffer.from(theirs).toString("hex")}`).toBe(false);
+  });
+
   it("round-trips CBOR payload with stable key order", async () => {
     const payload = {
       id: "00000000-0000-7000-8000-000000000001",
