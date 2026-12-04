@@ -5,11 +5,7 @@
 import { Effect } from "effect";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
-import {
-  readVaultTextFile,
-  withVaultWriteLock,
-  writeVaultTextFileAtomic,
-} from "../vault/utils.js";
+import { readVaultTextFile, withVaultWriteLock, writeVaultTextFileAtomic } from "../vault/utils.js";
 
 function defaultScanRoot(): string {
   const v = process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT;
