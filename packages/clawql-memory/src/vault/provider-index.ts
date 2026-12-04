@@ -30,6 +30,8 @@ function isIndexPagePath(rel: string): boolean {
   return b.startsWith("_INDEX_") && b.toLowerCase().endsWith(".md");
 }
 
+type Row = { rel: string; title: string };
+
 function noteTitleFromMarkdown(rel: string, text: string): string {
   const body = stripVaultFrontmatter(text);
   for (const line of body.split("\n")) {
@@ -40,6 +42,36 @@ function noteTitleFromMarkdown(rel: string, text: string): string {
     }
   }
   return basename(rel, ".md").replace(/-/g, " ");
+}
+
+/** By-folder bullets: `- [[Title]] \`(rel/path.md)\``. Requires clawql-index fingerprint. */
+function parseCatalogRowsFromIndexMarkdown(markdown: string): Row[] | null {
+  if (!fingerprintFromExisting(markdown)) return null;
+  const rows: Row[] = [];
+  const re = /^- \[\[([^\]]*)\]\] `\(([^)`]+)\)`\s*$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(markdown)) !== null) {
+    const title = m[1]!.trim();
+    const rel = m[2]!.trim().replace(/\\/g, "/");
+    if (!rel || isIndexPagePath(rel)) continue;
+    rows.push({ rel, title: title || basename(rel, ".md").replace(/-/g, " ") });
+  }
+  return rows;
+}
+
+function rowsFromLexicalUpserts(
+  upserts: readonly { path: string; text: string }[] | undefined,
+  indexRel: string,
+  okfIndexRel: string
+): Row[] {
+  if (!upserts?.length) return [];
+  const out: Row[] = [];
+  for (const u of upserts) {
+    const rel = u.path.replace(/\\/g, "/");
+    if (isIndexPagePath(rel) || rel === indexRel || rel === okfIndexRel) continue;
+    out.push({ rel, title: noteTitleFromMarkdown(rel, u.text) });
+  }
+  return out;
 }
 
 /** Parent path for grouping (POSIX, vault-relative). */
@@ -88,8 +120,6 @@ function okfIndexFileRel(scanRoot: string): string {
   const root = scanRoot.replace(/\\/g, "/").replace(/^\/+/, "");
   return root ? `${root}/index.md` : "index.md";
 }
-
-type Row = { rel: string; title: string };
 
 function buildIndexMarkdown(opts: {
   providerLabel: string;
@@ -234,27 +264,57 @@ async function updateProviderIndexPageImpl(
   const rawLabel = process.env.CLAWQL_MEMORY_INDEX_PROVIDER?.trim();
   const providerLabel = rawLabel && rawLabel.length > 0 ? rawLabel : "ClawQL";
 
-  let paths: string[];
-  try {
-    paths = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
-  } catch {
-    if (lexicalMod) lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
-    return;
-  }
-
   const indexRel = indexFileRel(scanRoot, providerLabel);
   const okfIndexRel = okfIndexFileRel(scanRoot);
-  const notePaths = paths
-    .filter((p) => !isIndexPagePath(p))
-    .filter((p) => p !== indexRel && p !== okfIndexRel);
+  const hasMutations =
+    (opts.lexicalUpserts?.length ?? 0) > 0 || (opts.lexicalDeletes?.length ?? 0) > 0;
 
-  const rows: Row[] = [];
-  for (const rel of notePaths) {
+  // S2(a): prefer incremental catalog from existing index.md + known write plaintext.
+  let rows: Row[] | null = null;
+  if (hasMutations) {
+    let parsed: Row[] | null = null;
+    for (const candidate of [okfIndexRel, indexRel]) {
+      try {
+        parsed = parseCatalogRowsFromIndexMarkdown(await readVaultTextFile(vaultRoot, candidate));
+        if (parsed) break;
+      } catch {
+        /* missing */
+      }
+    }
+    if (parsed) {
+      const byPath = new Map(parsed.map((r) => [r.rel, r]));
+      for (const del of opts.lexicalDeletes ?? []) {
+        byPath.delete(del.replace(/\\/g, "/"));
+      }
+      for (const r of rowsFromLexicalUpserts(opts.lexicalUpserts, indexRel, okfIndexRel)) {
+        byPath.set(r.rel, r);
+      }
+      rows = [...byPath.values()];
+    }
+  }
+
+  if (!rows) {
+    // Cold / repair: list + decrypt every note (legacy O(vault) path).
+    let paths: string[];
     try {
-      const text = await readVaultTextFile(vaultRoot, rel);
-      rows.push({ rel, title: noteTitleFromMarkdown(rel, text) });
+      paths = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
     } catch {
-      /* skip */
+      if (lexicalMod) lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
+      return;
+    }
+
+    const notePaths = paths
+      .filter((p) => !isIndexPagePath(p))
+      .filter((p) => p !== indexRel && p !== okfIndexRel);
+
+    rows = [];
+    for (const rel of notePaths) {
+      try {
+        const text = await readVaultTextFile(vaultRoot, rel);
+        rows.push({ rel, title: noteTitleFromMarkdown(rel, text) });
+      } catch {
+        /* skip */
+      }
     }
   }
 

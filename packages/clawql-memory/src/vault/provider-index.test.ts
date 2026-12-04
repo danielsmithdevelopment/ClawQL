@@ -99,4 +99,48 @@ describe("memory-provider-index", () => {
     const idx = await readFile(join(dir, "Memory", "_INDEX_Acme.md"), "utf8");
     expect(idx).toContain("# Index — Acme");
   });
+
+  it("S2(a): incremental upsert from lexicalUpserts without re-reading other notes", async () => {
+    await writeFile(join(dir, "Memory", "keep.md"), ["# Keep Me", "", "x", ""].join("\n"), "utf8");
+    await writeFile(
+      join(dir, "Memory", "poison.md"),
+      ["# Poison Title", "", "should not be read", ""].join("\n"),
+      "utf8"
+    );
+    await updateProviderIndexPage(dir);
+
+    // Corrupt poison.md so a full-scan rebuild would pick up the bad title.
+    await writeFile(
+      join(dir, "Memory", "poison.md"),
+      ["# Corrupted After Index", "", "y", ""].join("\n"),
+      "utf8"
+    );
+
+    const newBody = ["# Fresh Note", "", "body", ""].join("\n");
+    await writeFile(join(dir, "Memory", "fresh.md"), newBody, "utf8");
+    await updateProviderIndexPage(dir, {
+      lexicalUpserts: [{ path: "Memory/fresh.md", text: newBody }],
+    });
+
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("[[Keep Me]]");
+    expect(idx).toContain("[[Poison Title]]"); // still the pre-corruption catalog title
+    expect(idx).not.toContain("[[Corrupted After Index]]");
+    expect(idx).toContain("[[Fresh Note]]");
+    expect(idx).toContain("`(Memory/fresh.md)`");
+  });
+
+  it("S2(a): incremental delete drops path from catalog", async () => {
+    await writeFile(join(dir, "Memory", "stay.md"), ["# Stay", "", "x", ""].join("\n"), "utf8");
+    await writeFile(join(dir, "Memory", "gone.md"), ["# Gone", "", "y", ""].join("\n"), "utf8");
+    await updateProviderIndexPage(dir);
+    await updateProviderIndexPage(dir, {
+      forErase: true,
+      lexicalDeletes: ["Memory/gone.md"],
+    });
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("[[Stay]]");
+    expect(idx).not.toContain("[[Gone]]");
+    expect(idx).not.toContain("Memory/gone.md");
+  });
 });

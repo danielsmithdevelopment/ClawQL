@@ -4,7 +4,7 @@
 
 import { Effect, Exit } from "effect";
 import type { MerkleSnapshotPayload } from "../ingest/ingest.js";
-import { MemoryDbService } from "./memory-db-service.js";
+import { MemoryDbService, type MemoryDbDocument } from "./memory-db-service.js";
 import { memoryFromPromise } from "./memory-effect-utils.js";
 
 export type VaultPostSyncExtras = {
@@ -17,6 +17,13 @@ export type VaultPostSyncExtras = {
 export type VaultArtifactHints = {
   merkleSnapshot?: MerkleSnapshotPayload | null;
   cuckooMembershipReady?: boolean;
+};
+
+export type VaultWritePostSyncOpts = {
+  /** When set, sync only these docs (S2(b)); omit for full vault rescan. */
+  readonly documents?: readonly MemoryDbDocument[];
+  readonly lexicalUpserts?: readonly { path: string; text: string }[];
+  readonly lexicalDeletes?: readonly string[];
 };
 
 function envFlagEnabled(key: string): boolean {
@@ -51,12 +58,19 @@ export function vaultArtifactHintsEffect(
   });
 }
 
-/** Sync memory.db scan root only. */
-export function vaultDbScanSyncEffect(vault: string): Effect.Effect<void, never, MemoryDbService> {
+/** Sync memory.db — written docs when provided (S2(b)), else full scan root. */
+export function vaultDbScanSyncEffect(
+  vault: string,
+  documents?: readonly MemoryDbDocument[]
+): Effect.Effect<void, never, MemoryDbService> {
   return Effect.gen(function* () {
     const db = yield* MemoryDbService;
     if (!db.memoryDbSyncEnabled()) return;
-    yield* db.syncMemoryDbForVaultScanRoot(vault).pipe(
+    const sync =
+      documents && documents.length > 0
+        ? db.syncMemoryDbFromDocuments(vault, [...documents])
+        : db.syncMemoryDbForVaultScanRoot(vault);
+    yield* sync.pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
           console.error(`[clawql-mcp] memory.db sync failed: ${err.reason}`);
@@ -93,19 +107,27 @@ export function vaultProviderIndexEffect(
   );
 }
 
-/** Sync memory.db scan root + update provider index page after vault writes. */
+/** Sync memory.db + update provider index page after vault writes. */
 export function vaultWritePostSyncEffect(
-  vault: string
+  vault: string,
+  opts?: VaultWritePostSyncOpts
 ): Effect.Effect<void, never, MemoryDbService> {
   return Effect.gen(function* () {
-    yield* vaultDbScanSyncEffect(vault);
-    yield* vaultProviderIndexEffect(vault);
+    yield* vaultDbScanSyncEffect(vault, opts?.documents);
+    const lexicalUpserts =
+      opts?.lexicalUpserts ??
+      opts?.documents?.map((d) => ({ path: d.path, text: d.text }));
+    yield* vaultProviderIndexEffect(vault, {
+      lexicalUpserts: lexicalUpserts && lexicalUpserts.length > 0 ? lexicalUpserts : undefined,
+      lexicalDeletes: opts?.lexicalDeletes,
+    });
   });
 }
 
 /** Post-ingest memory.db sync with merkle before/after and cuckoo membership flag. */
 export function memoryIngestPostSyncExtrasEffect(
-  vault: string
+  vault: string,
+  documents?: readonly MemoryDbDocument[]
 ): Effect.Effect<VaultPostSyncExtras, never, MemoryDbService> {
   return Effect.gen(function* () {
     const db = yield* MemoryDbService;
@@ -130,7 +152,7 @@ export function memoryIngestPostSyncExtrasEffect(
       return extras;
     }
 
-    const syncExit = yield* Effect.exit(vaultDbScanSyncEffect(vault));
+    const syncExit = yield* Effect.exit(vaultDbScanSyncEffect(vault, documents));
     if (Exit.isFailure(syncExit)) {
       const reason = syncExit.cause;
       console.error(`[clawql-mcp] memory.db sync after ingest failed: ${String(reason)}`);

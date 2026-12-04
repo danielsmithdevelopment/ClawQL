@@ -120,6 +120,20 @@ describe("memory-db", () => {
     expect(edges.some((e) => e.fromPath === "a.md" && e.toPath === "b.md")).toBe(true);
   });
 
+  it("S2(b): partial sync resolves wikilinks using existing DB titles", async () => {
+    await writeFile(join(dir, "beta.md"), "# Beta\n\nBody.\n", "utf8");
+    const beta = await readFile(join(dir, "beta.md"), "utf8");
+    await syncMemoryDbFromDocuments(dir, [{ path: "beta.md", text: beta, mtimeMs: 1 }]);
+
+    // Only sync the new note — must still resolve [[Beta]] via vault_document titles.
+    const alphaText = "# Alpha\n\nSee [[Beta]].\n";
+    await writeFile(join(dir, "alpha.md"), alphaText, "utf8");
+    await syncMemoryDbFromDocuments(dir, [{ path: "alpha.md", text: alphaText, mtimeMs: 2 }]);
+
+    const edges = await loadWikilinkEdgesFromDatabase(dir, ["alpha.md"]);
+    expect(edges.some((e) => e.fromPath === "alpha.md" && e.toPath === "beta.md")).toBe(true);
+  });
+
   it("syncMemoryDbFromDocuments stores embeddings when vector backend + mock API", async () => {
     process.env.CLAWQL_VECTOR_BACKEND = "sqlite";
     // Audit 4.04: HTTP embeddings are opt-in; API key alone no longer selects http.

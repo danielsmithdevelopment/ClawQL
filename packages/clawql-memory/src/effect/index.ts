@@ -80,4 +80,5 @@ export {
   vaultWritePostSyncEffect,
   type VaultArtifactHints,
   type VaultPostSyncExtras,
+  type VaultWritePostSyncOpts,
 } from "./memory-vault-post-sync-effect.js";
