@@ -56,10 +56,20 @@ export type MemoryEraseStores = {
   cryptoKey: boolean;
   /** Readable path row removed from erasable path-map. */
   pathMap: boolean;
+  /** OKF `log.md` lines naming the note redacted. */
+  okfLog: boolean;
+  /** Provider / OKF `index.md` rebuilt without the note. */
+  indexPage: boolean;
 };
 
 export type MemoryEraseResult = {
   ok: boolean;
+  /**
+   * Primary stores erased, but OKF log scrub and/or index rebuild failed (DD5).
+   * Callers and WORM must treat catalog privacy as incomplete.
+   */
+  incomplete?: boolean;
+  incompleteReasons?: string[];
   /** Opaque id for WORM / Evidence — never the readable vault path. */
   pathId?: string;
   /** SHA-256 of prior plaintext body. */
@@ -97,6 +107,10 @@ type EraseLockState = {
   memoryDbErased: boolean;
   pgvectorErased: boolean;
   ontologyErased: boolean;
+  okfLogRedacted: boolean;
+  indexPageRebuilt: boolean;
+  okfLogError?: string;
+  indexPageError?: string;
 };
 
 /** Probe git history for any plaintext (non-envelope) revision of `rel` (audit U3). */
@@ -223,6 +237,25 @@ async function eraseUnderVaultLock(
   } catch {
     state.ontologyErased = false;
   }
+
+  // C6 / DD4: scrub + rebuild always when files exist (off flags gate new writes only).
+  try {
+    const { redactOkfMemoryLogForPath } = await import("../okf/log.js");
+    await redactOkfMemoryLogForPath(vault, rel, state.pathId);
+    // Scrub completed without throw — catalog log no longer names this path (or never did).
+    state.okfLogRedacted = true;
+  } catch (e: unknown) {
+    state.okfLogRedacted = false;
+    state.okfLogError = e instanceof Error ? e.message : String(e);
+  }
+  try {
+    const { updateProviderIndexPage } = await import("../vault/provider-index.js");
+    await updateProviderIndexPage(vault, { forErase: true });
+    state.indexPageRebuilt = true;
+  } catch (e: unknown) {
+    state.indexPageRebuilt = false;
+    state.indexPageError = e instanceof Error ? e.message : String(e);
+  }
 }
 
 /**
@@ -262,6 +295,8 @@ export function executeMemoryEraseCoreEffect(
       memoryDbErased: false,
       pgvectorErased: false,
       ontologyErased: false,
+      okfLogRedacted: false,
+      indexPageRebuilt: false,
     };
 
     const lockExit = yield* Effect.exit(
@@ -329,11 +364,21 @@ export function executeMemoryEraseCoreEffect(
             ontology: state.ontologyErased,
             cryptoKey: state.cryptoKeyDestroyed,
             pathMap: state.pathMapDeleted,
+            okfLog: state.okfLogRedacted,
+            indexPage: state.indexPageRebuilt,
           },
+          incompleteCatalog: Boolean(state.okfLogError || state.indexPageError),
+          okfLogError: state.okfLogError ?? null,
+          indexPageError: state.indexPageError ?? null,
           contentHash: state.contentHash ?? null,
           noteId: state.noteId ?? null,
           cryptoShred: state.cryptoKeyDestroyed,
           gitHistoryRetainsCiphertextOnly,
+          /**
+           * DD6: crypto-shred covers note bodies only. Prior git/bucket revisions of
+           * `log.md` / `index.md` may still hold plaintext titles until rewritten.
+           */
+          okfCatalogHistoryMayRetainTitles: true,
           gitBackend: memoryGitBackendEnabled(),
           cryptoShredConfigured: memoryCryptoShredEnabled(),
           teamSyncTombstone: true,
@@ -350,8 +395,15 @@ export function executeMemoryEraseCoreEffect(
       };
     }
 
+    const incompleteReasons: string[] = [];
+    if (state.okfLogError) incompleteReasons.push(`okfLog: ${state.okfLogError}`);
+    if (state.indexPageError) incompleteReasons.push(`indexPage: ${state.indexPageError}`);
+    else if (!state.indexPageRebuilt) incompleteReasons.push("indexPage: rebuild skipped");
+
     return {
       ok: true,
+      incomplete: incompleteReasons.length > 0 ? true : undefined,
+      incompleteReasons: incompleteReasons.length > 0 ? incompleteReasons : undefined,
       pathId: state.pathId,
       contentHash: state.contentHash,
       noteId: state.noteId,
@@ -362,10 +414,12 @@ export function executeMemoryEraseCoreEffect(
         ontology: state.ontologyErased,
         cryptoKey: state.cryptoKeyDestroyed,
         pathMap: state.pathMapDeleted,
+        okfLog: state.okfLogRedacted,
+        indexPage: state.indexPageRebuilt,
       },
       denyListUpdated: Boolean(state.contentHash && state.pathId),
       exportNote:
-        "Historical training export files on operator disk are out of band; content hash was added to .clawql/erasure-deny.json so new export jobs skip matching hashes. An erasure tombstone was written locally and the next home-sync push publishes it to the shared manifest and deletes the bucket object. Lineage records show which past exports and fine-tuned models included this content — regenerate those if an erasure request requires it.",
+        "Historical training export files on operator disk are out of band; content hash was added to .clawql/erasure-deny.json so new export jobs skip matching hashes. An erasure tombstone was written locally and the next home-sync push publishes it to the shared manifest and deletes the bucket object. Lineage records show which past exports and fine-tuned models included this content — regenerate those if an erasure request requires it. Note: prior git/bucket revisions of log.md and index.md may still hold titles (crypto-shred covers note bodies only).",
     };
   });
 }

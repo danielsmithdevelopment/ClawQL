@@ -42,6 +42,9 @@ ClawQL therefore **encrypts each Memory note with its own AES-256-GCM key** (sto
 | Erase          | `DELETE /memory/:slug` (inference) or `runMemoryErase` removes the file, purges `memory.db` / pgvector / `ontology.db`, destroys the per-note key, and deletes the readable path from `.clawql/path-map.json`.                                                |
 | WORM           | Emits `MEMORY_RETRACTED` with opaque **`pathId`** + content hash only — never the slug path (paths can be personal data) and never the body.                                                                                                                  |
 | Export gate    | Content hash is appended to `.clawql/erasure-deny.json`. Inference export skips matching hashes so erased content cannot re-enter a training set. Existing export files on disk stay operator-owned (**out of band**); use lineage to regenerate if required. |
+| OKF catalog    | Erase redacts matching `log.md` bullets to a `pathId` marker and rebuilds `index.md` under the vault write lock. `CLAWQL_MEMORY_OKF_LOG=0` / `CLAWQL_MEMORY_INDEX_PAGE=0` gate **new** writes only — erase still scrubs.                                      |
+
+**Limit (DD6):** crypto-shredding covers **note bodies**. Prior git and bucket revisions of `log.md` and `index.md` may still hold plaintext titles until those files are rewritten or history is rotated. WORM records `okfCatalogHistoryMayRetainTitles: true` on `MEMORY_RETRACTED`.
 
 Disable crypto-shred with `CLAWQL_MEMORY_CRYPTO_SHRED=0` (plaintext history then remains recoverable until rewritten). Spec: **[gateway ladder — Erasure](../specs/inference/gateway-ladder-v0.1.md#erasure)**.
 

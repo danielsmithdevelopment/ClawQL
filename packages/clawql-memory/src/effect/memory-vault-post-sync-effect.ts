@@ -66,11 +66,17 @@ export function vaultDbScanSyncEffect(vault: string): Effect.Effect<void, never,
   });
 }
 
-/** Update vault provider index page after writes. */
+/**
+ * Update vault provider index page after writes.
+ * Takes the vault write lock (DD7) so a concurrent erase cannot lose the update
+ * against a rebuild that still listed the erased note. Call only outside an
+ * existing vault lock — the lock is not reentrant (erase rebuilds under its own lock).
+ */
 export function vaultProviderIndexEffect(vault: string): Effect.Effect<void, never> {
   return memoryFromPromise(async () => {
     const { updateProviderIndexPage } = await import("../vault/provider-index.js");
-    await updateProviderIndexPage(vault);
+    const { withVaultWriteLock } = await import("../vault/utils.js");
+    await withVaultWriteLock(vault, () => updateProviderIndexPage(vault));
   }).pipe(
     Effect.catch((err) =>
       Effect.sync(() => {
