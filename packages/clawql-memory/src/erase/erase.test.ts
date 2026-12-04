@@ -115,7 +115,18 @@ describe("runMemoryErase", () => {
     expect(erased.pathId).toMatch(/^[a-f0-9]{32}$/);
     expect(erased.erased?.cryptoKey).toBe(true);
     expect(erased.erased?.pathMap).toBe(true);
+    expect(erased.erased?.okfLog).toBe(true);
+    expect(erased.erased?.indexPage).toBe(true);
     expect(erased.denyListUpdated).toBe(true);
+
+    // C6: titles/paths must not remain in plaintext OKF catalog files.
+    const logAfter = await readFile(join(dir, "Memory", "log.md"), "utf8");
+    expect(logAfter).not.toContain("Jane Doe Medical Leave");
+    expect(logAfter).not.toContain(path);
+    expect(logAfter).toMatch(/\(erased\)/);
+    const indexAfter = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(indexAfter).not.toContain("Jane Doe Medical Leave");
+    expect(indexAfter).not.toContain(path);
     expect(erased.exportNote).toMatch(/out of band/i);
     expect(erased.exportNote).toMatch(/erasure-deny/i);
 

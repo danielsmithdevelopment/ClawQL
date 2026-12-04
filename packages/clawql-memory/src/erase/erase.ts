@@ -56,6 +56,10 @@ export type MemoryEraseStores = {
   cryptoKey: boolean;
   /** Readable path row removed from erasable path-map. */
   pathMap: boolean;
+  /** OKF `log.md` lines naming the note redacted. */
+  okfLog: boolean;
+  /** Provider / OKF `index.md` rebuilt without the note. */
+  indexPage: boolean;
 };
 
 export type MemoryEraseResult = {
@@ -97,6 +101,8 @@ type EraseLockState = {
   memoryDbErased: boolean;
   pgvectorErased: boolean;
   ontologyErased: boolean;
+  okfLogRedacted: boolean;
+  indexPageRebuilt: boolean;
 };
 
 /** Probe git history for any plaintext (non-envelope) revision of `rel` (audit U3). */
@@ -223,6 +229,22 @@ async function eraseUnderVaultLock(
   } catch {
     state.ontologyErased = false;
   }
+
+  // C6: scrub plaintext titles/paths from OKF log + rebuild index in the same erase.
+  try {
+    const { redactOkfMemoryLogForPath } = await import("../okf/log.js");
+    const scrub = await redactOkfMemoryLogForPath(vault, rel, state.pathId);
+    state.okfLogRedacted = scrub.changed;
+  } catch {
+    state.okfLogRedacted = false;
+  }
+  try {
+    const { updateProviderIndexPage } = await import("../vault/provider-index.js");
+    await updateProviderIndexPage(vault);
+    state.indexPageRebuilt = true;
+  } catch {
+    state.indexPageRebuilt = false;
+  }
 }
 
 /**
@@ -262,6 +284,8 @@ export function executeMemoryEraseCoreEffect(
       memoryDbErased: false,
       pgvectorErased: false,
       ontologyErased: false,
+      okfLogRedacted: false,
+      indexPageRebuilt: false,
     };
 
     const lockExit = yield* Effect.exit(
@@ -329,6 +353,8 @@ export function executeMemoryEraseCoreEffect(
             ontology: state.ontologyErased,
             cryptoKey: state.cryptoKeyDestroyed,
             pathMap: state.pathMapDeleted,
+            okfLog: state.okfLogRedacted,
+            indexPage: state.indexPageRebuilt,
           },
           contentHash: state.contentHash ?? null,
           noteId: state.noteId ?? null,
@@ -362,6 +388,8 @@ export function executeMemoryEraseCoreEffect(
         ontology: state.ontologyErased,
         cryptoKey: state.cryptoKeyDestroyed,
         pathMap: state.pathMapDeleted,
+        okfLog: state.okfLogRedacted,
+        indexPage: state.indexPageRebuilt,
       },
       denyListUpdated: Boolean(state.contentHash && state.pathId),
       exportNote:

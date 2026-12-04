@@ -41,8 +41,8 @@ Full narrative, specs, and measurement plans: see the optimization review author
 
 ## Status
 
-- [x] C1 + C2 (this branch / PR)
-- [ ] C6
+- [x] C1 + C2 — `cursor/ifc-source-naming-9608` / #1607
+- [x] C6 — erase scrubs OKF `log.md` + rebuilds `index.md` (`cursor/memory-erase-scrub-9608`)
 - [ ] P2 / C3 / C4 + fast-check
 - [ ] S1 / S2 / C7
 - [ ] D1 …

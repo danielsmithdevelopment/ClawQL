@@ -96,7 +96,63 @@ export function appendOkfMemoryLogEffect(
   });
 }
 
+/**
+ * Remove or redact OKF log lines that name a vault-relative note path (C6).
+ * Keeps the append-only structure; replaces matching bullets with an opaque
+ * erasure marker that never repeats the title or readable path.
+ */
+export function redactOkfMemoryLogForPathEffect(
+  vaultRoot: string,
+  notePath: string,
+  pathId?: string
+): Effect.Effect<{ changed: boolean }, MemoryError> {
+  return memoryFromPromise(async () => {
+    if (process.env.CLAWQL_MEMORY_OKF_LOG?.trim() === "0") {
+      return { changed: false };
+    }
+    const rel = logFileRel(defaultScanRoot());
+    let existing: string;
+    try {
+      existing = await readVaultTextFile(vaultRoot, rel);
+    } catch {
+      return { changed: false };
+    }
+    if (!existing.trim()) return { changed: false };
+
+    const norm = notePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    const pathNeedle = `\`${norm}\``;
+    const marker = pathId?.trim()
+      ? `- _(erased)_ pathId=\`${pathId.trim().replace(/`/g, "'")}\``
+      : `- _(erased)_`;
+
+    const lines = existing.split(/\r?\n/);
+    let changed = false;
+    const nextLines = lines.map((line) => {
+      if (!line.includes(pathNeedle) && !line.includes(`(${norm})`)) return line;
+      // Bullet ingest lines only — leave prose that happens to mention a path alone.
+      if (!/^\s*-\s+/.test(line)) return line;
+      changed = true;
+      return marker;
+    });
+    if (!changed) return { changed: false };
+
+    const next = nextLines.join("\n");
+    if (next === existing) return { changed: false };
+    await writeVaultTextFileAtomic(vaultRoot, rel, next);
+    return { changed: true };
+  });
+}
+
 /** Promise façade. */
 export async function appendOkfMemoryLog(vaultRoot: string, entry: OkfLogEntry): Promise<void> {
   return Effect.runPromise(appendOkfMemoryLogEffect(vaultRoot, entry));
+}
+
+/** Promise façade for erase scrub. */
+export async function redactOkfMemoryLogForPath(
+  vaultRoot: string,
+  notePath: string,
+  pathId?: string
+): Promise<{ changed: boolean }> {
+  return Effect.runPromise(redactOkfMemoryLogForPathEffect(vaultRoot, notePath, pathId));
 }
