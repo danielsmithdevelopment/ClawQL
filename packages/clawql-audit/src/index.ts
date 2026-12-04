@@ -8,7 +8,7 @@ export type {
   WORMFilter,
 } from "./entry.js";
 export { WORM_GENESIS_PREV_HASH } from "./entry.js";
-export { AuditError } from "./errors.js";
+export { AuditError, ChainGap } from "./errors.js";
 export {
   canonicalJSON,
   generateUUIDv7,

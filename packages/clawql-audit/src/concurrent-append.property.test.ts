@@ -1,10 +1,17 @@
 /**
  * P1 — WORM concurrent append properties (fast-check).
  *
- * N concurrent appenders → contiguous indices, linked prevHash, unique ids,
- * verify passes. Repair marker / FIXED boot stay idempotent under races.
+ * N concurrent appenders across K trail instances on one SQLite file → contiguous
+ * indices, linked prevHash, unique ids, verify passes. Repair marker / FIXED boot
+ * stay idempotent under races (rejectIfExistsOfType / returnExistingOfType under
+ * BEGIN IMMEDIATE).
  *
- * Named regression seeds: Q2 (multi-process indices), U1 (FIXED boot).
+ * Merkle batching: these properties use merkleBatchSize: 0. Production defaults
+ * to 100; with multiple instances each tracking its own lastRootToIndex, overlapping
+ * root ranges are possible. Only one instance should seal Merkle batches for a
+ * shared SQLite file until that is designed.
+ *
+ * Named regression seeds: Q2 (multi-process trail append), U1 (FIXED boot).
  * Seed is logged by fast-check on failure; shrinking stays on (default).
  */
 import { spawn } from "node:child_process";

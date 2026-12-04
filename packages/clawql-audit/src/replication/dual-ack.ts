@@ -50,7 +50,10 @@ export class DualAckReplicator {
    */
   writeFromTip(
     seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
-    options?: { readonly returnExistingOfType?: string }
+    options?: {
+      readonly returnExistingOfType?: string;
+      readonly rejectIfExistsOfType?: string;
+    }
   ): Effect.Effect<{ entry: WORMEntry; acks: string[]; inserted: boolean }, AuditError> {
     const local = this.local;
     const finishRemote = this.finishRemote.bind(this);

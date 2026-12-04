@@ -9,7 +9,7 @@ import type {
   WORMEntry,
   WORMFilter,
 } from "./entry.js";
-import { AuditError } from "./errors.js";
+import { AuditError, ChainGap } from "./errors.js";
 import { startAuditHttpServer, type AuditHttpServerHandle } from "./http/server.js";
 import { MerkleBatchLayer, type MerkleInclusionProof, type MerkleRoot } from "./merkle.js";
 import {
@@ -271,10 +271,14 @@ const makeWORMAuditTrailLayerWithMeta = (
               // seal callback must stay synchronous while the write lock is held
               // (including TEE sign — TEESigner.sign must be Effect.sync-compatible).
               // U1: WORM_DIALECT_FIXED check-under-lock via returnExistingOfType.
+              // P1: WORM_HASH_DIALECT_REPAIRED check-under-lock via rejectIfExistsOfType
+              // (early check above is a fast path; this is the cross-instance gate).
               const tipOpts =
                 stampedInput.type === WORM_DIALECT_FIXED
                   ? { returnExistingOfType: WORM_DIALECT_FIXED }
-                  : undefined;
+                  : stampedInput.type === WORM_HASH_DIALECT_REPAIRED
+                    ? { rejectIfExistsOfType: WORM_HASH_DIALECT_REPAIRED }
+                    : undefined;
               const { entry: final, inserted } = yield* replicator.writeFromTip((prev) => {
                 const nextIndex = prev ? prev.chainIndex + 1 : 0;
                 const serializationVersion = formatAtIndex(meta, nextIndex);
@@ -306,11 +310,13 @@ const makeWORMAuditTrailLayerWithMeta = (
                 yield* chain.loadTip(config.local);
                 return final;
               }
+              // After a successful tip+insert under the DB lock, another instance may have
+              // advanced the durable tip so this process's in-memory tip lags (got > expected).
+              // Reload tip. got <= expected means the in-memory view is ahead of durable state —
+              // that is not a concurrency lag; fail loudly.
               yield* chain.update(final).pipe(
                 Effect.catchIf(
-                  (err): err is AuditError =>
-                    err instanceof AuditError &&
-                    /^Chain gap: expected \d+, got \d+$/.test(err.reason),
+                  (err): err is ChainGap => err instanceof ChainGap && err.got > err.expected,
                   () => chain.loadTip(config.local)
                 )
               );

@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from "effect";
 import { verifyHashChain } from "./chain-verify.js";
 import type { ChainVerifyOptions, ChainVerifyResult, WORMEntry } from "./entry.js";
-import { AuditError } from "./errors.js";
+import { AuditError, ChainGap } from "./errors.js";
 import { DEFAULT_CBOR_CHAIN_METADATA, type ChainMetadata } from "./serialization.js";
 import type { LocalStorageBackend } from "./storage/types.js";
 
@@ -11,7 +11,7 @@ export class HashChain extends Context.Service<
     readonly metadata: () => Effect.Effect<ChainMetadata>;
     readonly loadTip: (local: LocalStorageBackend) => Effect.Effect<void, AuditError>;
     readonly latest: () => Effect.Effect<WORMEntry | null>;
-    readonly update: (entry: WORMEntry) => Effect.Effect<void, AuditError>;
+    readonly update: (entry: WORMEntry) => Effect.Effect<void, ChainGap>;
     readonly verify: (
       entries: readonly WORMEntry[],
       options?: ChainVerifyOptions
@@ -36,8 +36,9 @@ export const makeHashChainLayer = (
         Effect.gen(function* () {
           if (latest_ && entry.chainIndex !== latest_.chainIndex + 1) {
             return yield* Effect.fail(
-              new AuditError({
-                reason: `Chain gap: expected ${latest_.chainIndex + 1}, got ${entry.chainIndex}`,
+              new ChainGap({
+                expected: latest_.chainIndex + 1,
+                got: entry.chainIndex,
               })
             );
           }

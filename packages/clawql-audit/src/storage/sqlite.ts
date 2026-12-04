@@ -12,7 +12,11 @@ import { Effect, Semaphore } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
 import type { MerkleRoot } from "../merkle.js";
-import type { AppendSealedFromTipResult, LocalStorageBackend } from "./types.js";
+import type {
+  AppendSealedFromTipOptions,
+  AppendSealedFromTipResult,
+  LocalStorageBackend,
+} from "./types.js";
 
 type DatabaseSyncInstance = {
   exec(sql: string): void;
@@ -39,6 +43,7 @@ function loadDatabaseSync(): DatabaseSyncCtor {
 }
 
 function auditSqliteError(op: string, cause: unknown): AuditError {
+  if (cause instanceof AuditError) return cause;
   const detail = cause instanceof Error ? cause.message : String(cause);
   return new AuditError({
     reason: `SQLite ${op} failed: ${detail}`,
@@ -221,12 +226,28 @@ export class SQLiteBackend implements LocalStorageBackend {
 
   appendSealedFromTip = (
     seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
-    options?: { readonly returnExistingOfType?: string }
+    options?: AppendSealedFromTipOptions
   ): Effect.Effect<AppendSealedFromTipResult, AuditError> =>
     this.withGate("appendSealedFromTip", () => {
       this.clearStuckTxn();
       this.db.exec("BEGIN IMMEDIATE");
       try {
+        const rejectType = options?.rejectIfExistsOfType?.trim();
+        if (rejectType) {
+          // P1: check-under-lock — at most one entry of this type across processes.
+          const rejectRow = this.db
+            .prepare(
+              `SELECT 1 AS ok FROM worm_entries
+               WHERE json_extract(entry_json, '$.type') = ?
+               LIMIT 1`
+            )
+            .get(rejectType) as { ok: number } | undefined;
+          if (rejectRow) {
+            throw new AuditError({
+              reason: `Chain already has a ${rejectType} marker (at most one)`,
+            });
+          }
+        }
         const existingType = options?.returnExistingOfType?.trim();
         if (existingType) {
           // U1: check-under-lock — earliest record of this type wins across processes.

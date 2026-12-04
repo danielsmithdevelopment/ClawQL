@@ -4,6 +4,9 @@
  *
  * usage:
  *   node sqlite-mp-trail-append-worker.mjs <dbPath> <count> <label> <startAtMs>
+ *
+ * Wait for startAtMs *after* creating the trail (import/create can drift), then
+ * append so both processes overlap on the write loop.
  */
 import { dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -16,10 +19,6 @@ const startAtMs = Number(process.argv[5] || "0");
 if (!dbPath) {
   console.error("usage: sqlite-mp-trail-append-worker.mjs <dbPath> <count> <label> <startAtMs>");
   process.exit(2);
-}
-
-if (Number.isFinite(startAtMs) && startAtMs > Date.now()) {
-  await new Promise((r) => setTimeout(r, startAtMs - Date.now()));
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,6 +38,9 @@ const trail = await WORMAuditTrail.create({
 });
 
 try {
+  if (Number.isFinite(startAtMs) && startAtMs > Date.now()) {
+    await new Promise((r) => setTimeout(r, startAtMs - Date.now()));
+  }
   for (let i = 0; i < n; i++) {
     await trail.append({
       type: "SESSION_START",
