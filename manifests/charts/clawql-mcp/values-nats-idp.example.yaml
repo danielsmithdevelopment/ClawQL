@@ -12,6 +12,10 @@
 #   CLAWQL_IDP_PIPELINE_RUN_TOKEN   (optional but recommended)
 #   CLAWQL_IDP_REDACT_LIST
 #   NEXTCLOUD_* / CONESHARE_* as needed
+#
+# Pass 7 / audit 7.01: documentPipeline keeps in-cluster Postgres on — provide
+# stores.postgres.auth.existingSecret (do not set plaintext password or
+# devAllowWeakSecrets here; labs use values-docker-desktop.yaml).
 
 enableDocuments: true
 enableIdpPipeline: true
@@ -41,6 +45,12 @@ nats:
 
 documentPipeline:
   enabled: true
+
+# Chart defaults enable stores.postgres with documentPipeline; Secret ref only.
+stores:
+  postgres:
+    auth:
+      existingSecret: clawql-postgres
 
 idpCollaboration:
   enabled: true
