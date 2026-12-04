@@ -244,8 +244,9 @@ export function getLexicalVaultGeneration(vaultRoot: string): number {
 }
 
 /**
- * Bump generation and drop any warm snapshot. Call from ClawQL vault write paths
- * (provider-index rebuild after ingest/erase, etc.).
+ * Bump generation and drop any warm snapshot. Prefer
+ * {@link applyLexicalVaultMutation} when the write's plaintext is known so the
+ * next recall can stay warm (O(written) instead of O(vault) decrypt).
  */
 export function bumpLexicalVaultGeneration(vaultRoot: string): void {
   vaultGeneration.set(vaultRoot, (vaultGeneration.get(vaultRoot) ?? 0) + 1);
@@ -255,6 +256,56 @@ export function bumpLexicalVaultGeneration(vaultRoot: string): void {
 /** @deprecated Prefer {@link bumpLexicalVaultGeneration}. */
 export function invalidateCachedLexicalIndex(vaultRoot: string): void {
   bumpLexicalVaultGeneration(vaultRoot);
+}
+
+export type LexicalVaultMutation = {
+  readonly upserts?: readonly LexicalIndexedDoc[];
+  readonly deletes?: readonly string[];
+};
+
+/**
+ * Apply a ClawQL vault write to the warm lexical snapshot when one exists.
+ * Bumps generation and refreshes the walk fingerprint so the next recall can
+ * warm-hit without re-reading the whole vault. Falls back to
+ * {@link bumpLexicalVaultGeneration} when there is no cache to salvage.
+ */
+export async function applyLexicalVaultMutation(
+  vaultRoot: string,
+  mutation: LexicalVaultMutation
+): Promise<"incremental" | "invalidated"> {
+  const entry = vaultLexicalCache.get(vaultRoot);
+  const upserts = mutation.upserts ?? [];
+  const deletes = mutation.deletes ?? [];
+  if (!entry || (upserts.length === 0 && deletes.length === 0)) {
+    bumpLexicalVaultGeneration(vaultRoot);
+    return "invalidated";
+  }
+
+  let snap: LexicalIndexSnapshot | null = entry.snapshot;
+  if (deletes.length > 0) {
+    snap = deleteLexicalDocs(snap, deletes);
+  }
+  if (upserts.length > 0) {
+    snap = upsertLexicalDocs(snap, upserts);
+  }
+  if (!snap) {
+    bumpLexicalVaultGeneration(vaultRoot);
+    return "invalidated";
+  }
+
+  const nextGen = (vaultGeneration.get(vaultRoot) ?? 0) + 1;
+  vaultGeneration.set(vaultRoot, nextGen);
+  const walkedSorted = sortVaultRelPaths(snap.docs.map((d) => d.path));
+  // Include mutation paths that may not yet be in snap.docs (should not happen
+  // after upsert) and drop deletes — walked list must match the next recall walk.
+  const walkFingerprint = await computeWalkFileFingerprint(vaultRoot, walkedSorted);
+  vaultLexicalCache.set(vaultRoot, {
+    snapshot: snap,
+    generation: nextGen,
+    walkedPaths: walkedSorted,
+    walkFingerprint,
+  });
+  return "incremental";
 }
 
 export function sortVaultRelPaths(paths: readonly string[]): string[] {

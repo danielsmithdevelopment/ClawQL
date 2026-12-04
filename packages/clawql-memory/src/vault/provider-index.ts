@@ -191,6 +191,13 @@ export type UpdateProviderIndexOptions = {
    * That flag gates new ingest-driven writes only (DD4).
    */
   readonly forErase?: boolean;
+  /**
+   * Known plaintext from this ClawQL write (ingest path+body, erase deletes).
+   * When set and a warm lexical snapshot exists, the cache is updated in place
+   * instead of wiped — next recall stays warm (O(written) vs O(vault)).
+   */
+  readonly lexicalUpserts?: readonly { path: string; text: string }[];
+  readonly lexicalDeletes?: readonly string[];
 };
 
 /**
@@ -203,14 +210,23 @@ async function updateProviderIndexPageImpl(
   vaultRoot: string,
   opts: UpdateProviderIndexOptions = {}
 ): Promise<void> {
-  // S1 option 1: ClawQL write path — bump vault generation so warm lexical cache cannot hit stale texts.
-  try {
-    const { bumpLexicalVaultGeneration } = await import("../recall/lexical-index.js");
-    bumpLexicalVaultGeneration(vaultRoot);
-  } catch {
-    /* ignore */
+  const lexicalMod = await import("../recall/lexical-index.js").catch(() => null);
+  const catalogDisabled = !opts.forErase && process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0";
+
+  if (catalogDisabled) {
+    // Still refresh lexical cache for the write; skip catalog rewrite.
+    if (lexicalMod) {
+      if ((opts.lexicalUpserts?.length ?? 0) > 0 || (opts.lexicalDeletes?.length ?? 0) > 0) {
+        await lexicalMod.applyLexicalVaultMutation(vaultRoot, {
+          upserts: opts.lexicalUpserts,
+          deletes: opts.lexicalDeletes,
+        });
+      } else {
+        lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
+      }
+    }
+    return;
   }
-  if (!opts.forErase && process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0") return;
 
   const scanRoot = defaultScanRoot();
   // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
@@ -222,6 +238,7 @@ async function updateProviderIndexPageImpl(
   try {
     paths = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
   } catch {
+    if (lexicalMod) lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
     return;
   }
 
@@ -276,8 +293,24 @@ async function updateProviderIndexPageImpl(
   });
 
   await writeIndexIfChanged(vaultRoot, indexRel, legacyBody);
-  if (process.env.CLAWQL_MEMORY_OKF_INDEX?.trim() !== "0") {
+  const okfIndexOn = process.env.CLAWQL_MEMORY_OKF_INDEX?.trim() !== "0";
+  if (okfIndexOn) {
     await writeIndexIfChanged(vaultRoot, okfIndexRel, okfBody);
+  }
+
+  // Lexical warm-cache refresh AFTER catalog writes so fingerprints match disk.
+  if (lexicalMod) {
+    const upserts = [...(opts.lexicalUpserts ?? [])];
+    upserts.push({ path: indexRel, text: legacyBody });
+    if (okfIndexOn) upserts.push({ path: okfIndexRel, text: okfBody });
+    if (upserts.length > 0 || (opts.lexicalDeletes?.length ?? 0) > 0) {
+      await lexicalMod.applyLexicalVaultMutation(vaultRoot, {
+        upserts,
+        deletes: opts.lexicalDeletes,
+      });
+    } else {
+      lexicalMod.bumpLexicalVaultGeneration(vaultRoot);
+    }
   }
 }
 

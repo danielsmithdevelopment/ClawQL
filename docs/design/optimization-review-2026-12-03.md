@@ -45,5 +45,6 @@ Full narrative, specs, and measurement plans: see the optimization review author
 - [x] C6 — erase scrubs OKF `log.md` + rebuilds `index.md` (`cursor/memory-erase-scrub-9608`)
 - [ ] P2 / C3 / C4 + fast-check
 - [x] S1 option 1 — warm lexical cache + walk fingerprint (`cursor/memory-recall-lexical-index-9608` / #1610)
-- [x] S1 option 2 / S2 / C7 — trigram candidates + uncapped sorted vault listing (`cursor/memory-recall-trigram-c7-9608`)
+- [x] S1 option 2 / S2 / C7 — trigram candidates + uncapped sorted vault listing (`cursor/memory-recall-trigram-c7-9608` / #1611)
+- [ ] S2 incremental ingest — warm lexical mutation O(written) (`cursor/memory-ingest-lexical-incremental-9608`)
 - [ ] D1 …
