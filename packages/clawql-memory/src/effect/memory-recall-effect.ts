@@ -264,11 +264,12 @@ export function executeMemoryRecallCoreEffect(
         truncated = mdFiles.length >= maxFiles;
       }
 
-      // S1 option 1: warm lexical cache (generation + external fingerprint) skips disk+IDF.
+      // S1 option 1: after the walk, validate warm cache via path list + per-file stats
+      // (in-place Obsidian edits / cross-process erase). Hit skips decrypt + IDF rebuild.
       const lexicalMod = yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
       const warmSnap =
-        wantVault && lexicalMod.lexicalIndexEnabled()
-          ? yield* memoryFromPromise(() => lexicalMod.getValidLexicalCache(vault)).pipe(
+        wantVault && lexicalMod.lexicalIndexEnabled() && !skipFullWalk
+          ? yield* memoryFromPromise(() => lexicalMod.getValidLexicalCache(vault, mdFiles)).pipe(
               Effect.catch(() => Effect.succeed(undefined))
             )
           : undefined;
@@ -342,9 +343,9 @@ export function executeMemoryRecallCoreEffect(
             );
             lexicalScores = lexicalMod.scoreLexicalIndex(query, snap);
             rankerStats = { mode: "idf", idf: snap.idf };
-            // Only persist when we loaded a full (non-restricted) corpus — a reader will reuse it.
+            // Only persist when we loaded a full (non-restricted) corpus — fingerprint the walk.
             if (!restrictBodies) {
-              yield* memoryFromPromise(() => lexicalMod.putLexicalCache(vault, snap)).pipe(
+              yield* memoryFromPromise(() => lexicalMod.putLexicalCache(vault, snap, mdFiles)).pipe(
                 Effect.catch(() => Effect.void)
               );
             }

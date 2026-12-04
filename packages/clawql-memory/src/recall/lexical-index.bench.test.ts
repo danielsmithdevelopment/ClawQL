@@ -1,7 +1,14 @@
 /**
- * Absolute-ms benchmark: cold (build IDF from texts) vs warm (score cached snapshot).
- * Run with: npm run test -w clawql-memory -- src/recall/lexical-index.bench.test.ts
+ * Absolute-ms benchmarks:
+ * - scoring-only cold rebuild vs warm score (2k / 10k)
+ * - end-to-end memory_recall including walk + per-file stats (500 / 2k)
+ *
+ * Run: npm run test -w clawql-memory -- src/recall/lexical-index.bench.test.ts
  */
+import { mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -10,7 +17,7 @@ import {
   scoreLexicalIndex,
   type LexicalIndexedDoc,
 } from "./lexical-index.js";
-import { buildCorpusIdf, keywordScore } from "./recall.js";
+import { buildCorpusIdf, keywordScore, runMemoryRecall } from "./recall.js";
 
 function makeDocs(n: number): LexicalIndexedDoc[] {
   const docs: LexicalIndexedDoc[] = [];
@@ -30,6 +37,12 @@ function ms(fn: () => void): number {
   return performance.now() - t0;
 }
 
+async function msAsync(fn: () => Promise<void>): Promise<number> {
+  const t0 = performance.now();
+  await fn();
+  return performance.now() - t0;
+}
+
 describe("S1 option-1 absolute ms (cold vs warm score)", () => {
   afterEach(() => {
     clearAllLexicalIndexCachesForTests();
@@ -46,7 +59,6 @@ describe("S1 option-1 absolute ms (cold vs warm score)", () => {
       });
 
       const snap = buildLexicalIndex(docs);
-      // Exclude build from warm path — warm assumes snapshot already resident.
       const warmMs = ms(() => {
         scoreLexicalIndex(query, snap);
       });
@@ -56,12 +68,70 @@ describe("S1 option-1 absolute ms (cold vs warm score)", () => {
       );
 
       expect(warmMs).toBeLessThan(coldMs);
-      // Parity gate: warm scores match cold oracle on same texts.
       const warmScores = scoreLexicalIndex(query, snap);
       const idf = buildCorpusIdf(docs.map((d) => d.text));
       for (const d of docs) {
         expect(warmScores.get(d.path)).toBe(keywordScore(query, d.text, idf));
       }
     }, 120_000);
+  }
+});
+
+describe("S1 option-1 e2e memory_recall ms (walk + stats + score)", () => {
+  const saved: Record<string, string | undefined> = {};
+
+  afterEach(() => {
+    clearAllLexicalIndexCachesForTests();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  function stash(key: string): void {
+    saved[key] = process.env[key];
+  }
+
+  for (const n of [500, 2000] as const) {
+    it(`N=${n}: e2e cold vs warm memory_recall`, async () => {
+      const vault = await mkdtemp(join(tmpdir(), `clawql-lex-e2e-${n}-`));
+      await mkdir(join(vault, "Memory"), { recursive: true });
+      for (let i = 0; i < n; i++) {
+        const rare = i % 97 === 0 ? " gomaxprocs cpu" : "";
+        await writeFile(
+          join(vault, "Memory", `note-${String(i).padStart(5, "0")}.md`),
+          `---\ntype: context\n---\n# Note ${i}\n\nchainlink network feed oracle docs${rare}.\n`
+        );
+      }
+
+      stash("CLAWQL_OBSIDIAN_VAULT_PATH");
+      stash("CLAWQL_VECTOR_BACKEND");
+      stash("CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY");
+      stash("CLAWQL_MEMORY_DB");
+      stash("CLAWQL_MEMORY_RECALL_MAX_FILES");
+      process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+      process.env.CLAWQL_VECTOR_BACKEND = "none";
+      process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+      process.env.CLAWQL_MEMORY_DB = "0";
+      process.env.CLAWQL_MEMORY_RECALL_MAX_FILES = String(n + 10);
+
+      const query = { query: "chainlink gomaxprocs cpu", sources: ["vault"] as const, limit: 5 };
+
+      const coldMs = await msAsync(async () => {
+        const r = await runMemoryRecall(query);
+        expect(r.ok).toBe(true);
+      });
+
+      const warmMs = await msAsync(async () => {
+        const r = await runMemoryRecall(query);
+        expect(r.ok).toBe(true);
+        expect(r.sourceNotes?.vault).toBe("lexical warm cache hit (S1 option 1)");
+      });
+
+      console.log(
+        `[S1-e2e] N=${n} cold_recall=${coldMs.toFixed(1)}ms warm_recall=${warmMs.toFixed(1)}ms ratio=${(coldMs / Math.max(warmMs, 0.001)).toFixed(1)}x`
+      );
+      expect(warmMs).toBeLessThan(coldMs);
+    }, 180_000);
   }
 });

@@ -6,10 +6,12 @@
  * token-only inverted list is not sufficient for exact parity — the snapshot
  * keeps document texts (and derived IDF) and scores with the same formula.
  *
- * Option 1 warm cache: skip disk re-read + IDF rebuild across recalls when the
- * vault generation (ClawQL writes) and external fingerprint still match.
- * Scoring remains a linear pass over cached texts. C7 (2k readdir cap) is
- * unchanged here — that needs option 2 (trigram candidates + uncapped enum).
+ * Option 1 warm cache: skip body decrypt + IDF rebuild when generation still
+ * matches **and** the current vault walk's path list + per-file
+ * `(path, size, mtimeNs, ctimeMs)` fingerprint match. The walk/stat pass is
+ * intentional — directory mtime alone cannot see in-place edits or subfolder
+ * changes. C7 (2k readdir cap) is unchanged — option 2 (trigrams + uncapped
+ * enum) removes the per-query walk.
  */
 
 import { createHash } from "node:crypto";
@@ -36,7 +38,10 @@ export type LexicalIndexSnapshot = {
 type LexicalCacheEntry = {
   readonly snapshot: LexicalIndexSnapshot;
   readonly generation: number;
-  readonly externalFingerprint: string;
+  /** Sorted vault-relative paths that produced the snapshot. */
+  readonly walkedPaths: readonly string[];
+  /** Hash of per-file (path, size, mtimeNs, ctimeMs) for walkedPaths. */
+  readonly walkFingerprint: string;
 };
 
 /** Build a snapshot over an arbitrary doc set (oracle / cache insert). */
@@ -126,37 +131,51 @@ export function invalidateCachedLexicalIndex(vaultRoot: string): void {
   bumpLexicalVaultGeneration(vaultRoot);
 }
 
-/**
- * Cheap external-change fingerprint: memory.db mtime+size when present, else
- * scan-root directory mtime. Obsidian edits that skip ClawQL still invalidate.
- */
-export async function computeLexicalExternalFingerprint(vaultRoot: string): Promise<string> {
-  const parts: string[] = [];
-  try {
-    const { resolveMemoryDatabasePath } = await import("../db/memory-db.js");
-    const absDb = resolveMemoryDatabasePath(vaultRoot);
-    const st = await stat(absDb);
-    parts.push(`db:${st.mtimeMs}:${st.size}`);
-  } catch {
-    parts.push("db:missing");
+export function sortVaultRelPaths(paths: readonly string[]): string[] {
+  return [...paths].map((p) => p.replace(/\\/g, "/")).sort((a, b) => a.localeCompare(b, "en"));
+}
+
+function pathsEqualSorted(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
   }
-  try {
-    const scan =
-      process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT?.trim().replace(/^\/+|\/+$/g, "") || "Memory";
-    const st = await stat(join(vaultRoot, scan));
-    parts.push(`scan:${st.mtimeMs}`);
-  } catch {
-    parts.push("scan:missing");
-  }
-  return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 32);
+  return true;
 }
 
 /**
- * Return a warm snapshot only when generation + external fingerprint still match.
- * Does not rebuild — miss means the caller must load from disk.
+ * Fingerprint a vault walk: each file's `(path, size, mtimeNs, ctimeMs)`.
+ * `stat` is cheap vs decrypt; `ctimeMs` catches in-place edits even when mtime
+ * is restored (same lesson as the sync hash cache).
+ */
+export async function computeWalkFileFingerprint(
+  vaultRoot: string,
+  relPaths: readonly string[]
+): Promise<string> {
+  const sorted = sortVaultRelPaths(relPaths);
+  const lines: string[] = [];
+  for (const rel of sorted) {
+    try {
+      const st = await stat(join(vaultRoot, rel));
+      const mtimeNs =
+        typeof st.mtimeNs === "bigint"
+          ? st.mtimeNs.toString()
+          : String(BigInt(Math.round(st.mtimeMs * 1e6)));
+      lines.push(`${rel}\0${st.size}\0${mtimeNs}\0${st.ctimeMs}`);
+    } catch {
+      lines.push(`${rel}\0missing`);
+    }
+  }
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+/**
+ * Return a warm snapshot when generation matches **and** the current walk's
+ * path list + per-file fingerprint match the cached entry.
  */
 export async function getValidLexicalCache(
-  vaultRoot: string
+  vaultRoot: string,
+  walkedPaths: readonly string[]
 ): Promise<LexicalIndexSnapshot | undefined> {
   const entry = vaultLexicalCache.get(vaultRoot);
   if (!entry) return undefined;
@@ -165,8 +184,13 @@ export async function getValidLexicalCache(
     vaultLexicalCache.delete(vaultRoot);
     return undefined;
   }
-  const fp = await computeLexicalExternalFingerprint(vaultRoot);
-  if (fp !== entry.externalFingerprint) {
+  const walkedSorted = sortVaultRelPaths(walkedPaths);
+  if (!pathsEqualSorted(walkedSorted, entry.walkedPaths)) {
+    vaultLexicalCache.delete(vaultRoot);
+    return undefined;
+  }
+  const fp = await computeWalkFileFingerprint(vaultRoot, walkedSorted);
+  if (fp !== entry.walkFingerprint) {
     vaultLexicalCache.delete(vaultRoot);
     return undefined;
   }
@@ -175,15 +199,22 @@ export async function getValidLexicalCache(
 
 /**
  * Store a snapshot for later {@link getValidLexicalCache} hits.
- * Only call after a successful full corpus load that a future recall will reuse.
+ * `walkedPaths` must be the vault walk used for this corpus (creates/deletes).
  */
 export async function putLexicalCache(
   vaultRoot: string,
-  snapshot: LexicalIndexSnapshot
+  snapshot: LexicalIndexSnapshot,
+  walkedPaths: readonly string[] = snapshot.docs.map((d) => d.path)
 ): Promise<void> {
   const generation = vaultGeneration.get(vaultRoot) ?? 0;
-  const externalFingerprint = await computeLexicalExternalFingerprint(vaultRoot);
-  vaultLexicalCache.set(vaultRoot, { snapshot, generation, externalFingerprint });
+  const walkedSorted = sortVaultRelPaths(walkedPaths);
+  const walkFingerprint = await computeWalkFileFingerprint(vaultRoot, walkedSorted);
+  vaultLexicalCache.set(vaultRoot, {
+    snapshot,
+    generation,
+    walkedPaths: walkedSorted,
+    walkFingerprint,
+  });
 }
 
 /** Test helper — clear caches and generations. */
@@ -202,8 +233,15 @@ export function lexicalIndexEnabled(): boolean {
 export class MemoryLexicalIndexService extends Context.Service<
   MemoryLexicalIndexService,
   {
-    readonly getValid: (vault: string) => Effect.Effect<LexicalIndexSnapshot | undefined>;
-    readonly put: (vault: string, index: LexicalIndexSnapshot) => Effect.Effect<void>;
+    readonly getValid: (
+      vault: string,
+      walkedPaths: readonly string[]
+    ) => Effect.Effect<LexicalIndexSnapshot | undefined>;
+    readonly put: (
+      vault: string,
+      index: LexicalIndexSnapshot,
+      walkedPaths?: readonly string[]
+    ) => Effect.Effect<void>;
     readonly bump: (vault: string) => Effect.Effect<void>;
     readonly build: (docs: readonly LexicalIndexedDoc[]) => Effect.Effect<LexicalIndexSnapshot>;
     readonly score: (
@@ -217,12 +255,12 @@ export function memoryLexicalIndexLiveLayer(): Layer.Layer<MemoryLexicalIndexSer
   return Layer.succeed(
     MemoryLexicalIndexService,
     MemoryLexicalIndexService.of({
-      getValid: (vault) =>
-        Effect.promise(() => getValidLexicalCache(vault)).pipe(
+      getValid: (vault, walkedPaths) =>
+        Effect.promise(() => getValidLexicalCache(vault, walkedPaths)).pipe(
           Effect.catch(() => Effect.succeed(undefined as LexicalIndexSnapshot | undefined))
         ),
-      put: (vault, index) =>
-        Effect.promise(() => putLexicalCache(vault, index)).pipe(Effect.ignore),
+      put: (vault, index, walkedPaths) =>
+        Effect.promise(() => putLexicalCache(vault, index, walkedPaths)).pipe(Effect.ignore),
       bump: (vault) => Effect.sync(() => bumpLexicalVaultGeneration(vault)),
       build: (docs) => Effect.sync(() => buildLexicalIndex(docs)),
       score: (query, index) => Effect.sync(() => scoreLexicalIndex(query, index)),
