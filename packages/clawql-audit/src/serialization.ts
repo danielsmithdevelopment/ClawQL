@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 import cbor from "cbor";
 import { Context, Effect, Layer } from "effect";
 import type { WORMEntry } from "./entry.js";
-import { assertWormSealPlainJson } from "./seal-plain-json.js";
 
 /** Sealed content that participates in the hash (excludes hash / acks / tee). */
 export type WORMEntryPayload = Omit<WORMEntry, "hash" | "backendAcks" | "teeSignature">;
@@ -298,8 +297,9 @@ export const serializeWormEntry = (
   version: WormSerializationVersion = "cbor"
 ): Effect.Effect<Uint8Array> =>
   Effect.sync(() => {
-    // C3/C4: refuse non-plain objects and ill-formed strings before hashing.
-    assertWormSealPlainJson(entry, "entry");
+    // No assertWormSealPlainJson here: chain verify / recomputeEntryHash must
+    // re-hash stored rows (including legacy lone-surrogate metadata) without
+    // throwing. Append-time rejection lives in trail.ts + sealHashChainRecord.
     const normalized = stripUndefinedDeep(entry) as WORMEntryPayload;
     if (version === "cbor") {
       return encodeCanonicalCbor(normalized);

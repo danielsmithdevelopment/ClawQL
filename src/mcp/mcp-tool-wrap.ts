@@ -74,6 +74,20 @@ function scrubDetail(detail: string | undefined): string | undefined {
   return scrubTextWithEnvSecretsSync(detail);
 }
 
+/**
+ * Truncate JSON for WORM / mandate error fields without splitting surrogate pairs.
+ * A raw `.slice(0, 500)` can leave a lone high surrogate that the seal gate rejects,
+ * which would silently drop the audit record via appendMcpToolResultEffect's catch.
+ */
+function scrubDetailJsonSlice(value: unknown, max = 500): string {
+  const raw = JSON.stringify(value).slice(0, max);
+  const well =
+    typeof (raw as string & { toWellFormed?: () => string }).toWellFormed === "function"
+      ? (raw as string & { toWellFormed: () => string }).toWellFormed()
+      : raw;
+  return scrubDetail(well)!;
+}
+
 async function auditWrappedTool(
   toolName: string,
   args: unknown,
@@ -236,7 +250,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       });
       if (decision.blocked) {
         const nativeBlock = scrubToolResult(decision.errorResult);
-        const detail = scrubDetail(JSON.stringify(nativeBlock).slice(0, 500))!;
+        const detail = scrubDetailJsonSlice(nativeBlock);
         await Effect.runPromise(appendMcpToolResultEffect(toolName, false, detail));
         await auditWrappedTool(toolName, args[0], "blocked", nativeBlock as TResult, detail);
         return nativeBlock as TResult;
@@ -255,7 +269,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       if (consumedExecutionId) {
         await markPendingCompleted(consumedExecutionId, {
           ok,
-          error: ok ? undefined : scrubDetail(JSON.stringify(result).slice(0, 500)),
+          error: ok ? undefined : scrubDetailJsonSlice(result),
         });
       }
       const mcpCtxAfter = getMcpRequestContext();
@@ -267,11 +281,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
         });
       }
       await Effect.runPromise(
-        appendMcpToolResultEffect(
-          toolName,
-          ok,
-          ok ? undefined : scrubDetail(JSON.stringify(result).slice(0, 500))
-        )
+        appendMcpToolResultEffect(toolName, ok, ok ? undefined : scrubDetailJsonSlice(result))
       );
       await auditWrappedTool(toolName, args[0], resultLooksError(result) ? "error" : "ok", result);
       return result;

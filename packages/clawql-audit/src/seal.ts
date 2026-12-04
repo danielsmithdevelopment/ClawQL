@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import { WORM_GENESIS_PREV_HASH, type WORMEntry } from "./entry.js";
+import { assertWormSealPlainJson } from "./seal-plain-json.js";
 import {
   serializeWormEntry,
   sha256HexBytes,
@@ -57,6 +58,8 @@ export const sealHashChainRecord = (input: {
       prevHash,
       chainIndex,
     };
+    // Append/seal only — never in recomputeEntryHash / chain verify.
+    assertWormSealPlainJson(content, "seal");
     const version = input.serializationVersion ?? "cbor";
     const serialized = yield* serializeWormEntry(content, version);
     const hash = yield* sha256HexBytes(serialized);

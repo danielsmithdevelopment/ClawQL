@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import cbor from "cbor";
@@ -194,6 +195,27 @@ describe("WormSerialization", () => {
     expect(await Effect.runPromise(recomputeEntryHash(rows[0]!, "json"))).toBe(rows[0]!.hash);
     expect(await Effect.runPromise(recomputeEntryHash(rows[2]!, "cbor"))).toBe(rows[2]!.hash);
     await migrated.stop();
+  });
+
+  it("recomputeEntryHash tolerates legacy lone-surrogate metadata (verify must not throw)", async () => {
+    // Pre-#1613 chains could store ill-formed Unicode; verify must re-hash them,
+    // not crash on assertWormSealPlainJson (gate is append/seal only).
+    const lone = "\uD800";
+    const content = {
+      id: "00000000-0000-7000-8000-000000000042",
+      writtenAt: "2026-01-01T00:00:00.000Z",
+      type: "MCP_TOOL_RESULT",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      sessionId: "legacy-surrogate",
+      agentName: "test",
+      prevHash: "0".repeat(64),
+      chainIndex: 0,
+      metadata: { detail: lone },
+    };
+    const bytes = await Effect.runPromise(serializeWormEntry(content, "cbor"));
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const row = { ...content, hash, backendAcks: [] as string[] };
+    await expect(Effect.runPromise(recomputeEntryHash(row, "cbor"))).resolves.toBe(hash);
   });
 
   it("CBOR hash matches after JSON persistence strips undefined fields", async () => {
