@@ -798,11 +798,11 @@ describeWire("regulated wire — full HTTP matrix (Object Lock S3)", () => {
       });
       const text = toolResultText(result.body);
       expect(text, `ssrf response for ${url}: ${text}`).not.toMatch(/HTTPS required/i);
-      // CC1: write natives park under risk enforce before tool-body SSRF runs.
-      // Either outcome is fail-closed for the agent; sink must stay untouched.
-      // clawql-core egress messages vary: "must not target private…", "host is not allowed"
+      // sources_propose is write without requireMandatePark so SSRF runs in-handler
+      // (ledger C7/C8). clawql-core egress messages vary: "must not target private…",
+      // "host is not allowed"
       expect(text, `ssrf response for ${url}: ${text}`).toMatch(
-        /private|loopback|link-local|must not target|host is not allowed|mandate_required|park_destructive_write/i
+        /private|loopback|link-local|must not target|host is not allowed/i
       );
     }
     if ("refresh" in apiSink) await apiSink.refresh();

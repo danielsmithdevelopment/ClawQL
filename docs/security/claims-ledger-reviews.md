@@ -100,11 +100,11 @@ With C15, C17, C18 and C19 on the wire, that series is done apart from C16 (TEE)
 
 **C18** may stay **Tested on the wire**.
 
-**C19** stays **Partly assessed** for CC3/CC4 and BB3–BB5. **CC1 is closed:** write natives park under risk enforce the same as destructive; the C18/C19 wire session asserts `cc1_writeNativeParked` / `cc1_writeNativeNotWritten`. The IFC fault preload also clears risk-enforce so the C18 fault still isolates taint.
+**C19** stays **Partly assessed** for CC3/CC4 and BB3–BB5. **CC1 is closed:** write natives with `requireMandatePark` (e.g. `clawql_settings_update`) park under risk enforce; ordinary writes like `memory_ingest` / `network_gateway_heartbeat` do not. The C18/C19 wire session asserts `cc1_writeNativeParked` / `cc1_writeNativeNotWritten`. The IFC fault preload also clears risk-enforce so the C18 fault still isolates taint.
 
 | #   | Severity | Finding                                                                                                                          | Fix                                    |
 | --- | -------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| CC1 | High     | ~~Native `kind: "write"` skips mandate park after IFC~~ **Closed** — write parks via `parkMandateExecute`; wire + unit coverage. | Done. Remaining C19: CC3/CC4, BB3–BB5. |
+| CC1 | High     | ~~Native `kind: "write"` skips mandate park after IFC~~ **Closed** — `requireMandatePark` write tools park via `parkMandateExecute`; wire + unit coverage. | Done. Remaining C19: CC3/CC4, BB3–BB5. |
 
 **Order:** CC1 landed; keep C19 partly assessed until CC3/CC4 and BB3–BB5 close.
 

@@ -85,7 +85,7 @@ See [memory-obsidian.md § Erasure](./memory-obsidian.md#erasure-crypto-shreddin
   - _Shared write gate:_ every vault write (`writeVaultTextFileAtomicEffect`) refuses notes under policy-feeding prefixes, with protected basenames, or with protected OKF `type` values. It reads `type` with the same parser as the note readers and refuses a repeated `type` key.
   - _Sync pull:_ skips protected notes.
   - _OKF migration:_ skips protected notes and reports them.
-  - _CC1 closed:_ native `kind: "write"` tools park under risk enforce (same path as destructive).
+  - _CC1 closed:_ write natives with `requireMandatePark` (e.g. `clawql_settings_update`) park under risk enforce; ordinary writes like `memory_ingest` do not.
   - _Still open:_ CC3 (denylist spelling normalization), CC4 (fallback path checks paths only) and BB3–BB5. C19 stays "Partly assessed" in the claims ledger.
 - **Open conflict with erasure:** see §4.1.
 

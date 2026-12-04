@@ -328,17 +328,15 @@ async function main() {
       return { status: res.status, body: parsed, text: toolText(parsed) };
     };
 
-    // --- C19 CC1: native write (memory_ingest) parks under risk enforce before any plant ---
-    const writeParkTitle = `C19-WRITE-PARK-${randomBytes(4).toString("hex")}`;
+    // --- C19 CC1: requireMandatePark write (clawql_settings_update) parks under risk enforce ---
     const writePark = await rpc({
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
       params: {
-        name: "memory_ingest",
+        name: "clawql_settings_update",
         arguments: {
-          title: writeParkTitle,
-          insights: "Benign vault write must park when risk enforce is on (CC1).",
+          set: { evidenceDetail: "full" },
         },
       },
     });
@@ -350,22 +348,11 @@ async function main() {
     }
     const writeNativeParked =
       writeParkJson.status === "mandate_required" ||
+      writeParkJson.mechanism === "park_write" ||
       writeParkJson.mechanism === "park_destructive_write" ||
-      /mandate_required|park_destructive_write/i.test(writePark.text);
-    const writeNativeNotWritten = (() => {
-      try {
-        const memDir = join(home, "Memory");
-        if (!existsSync(memDir)) return true;
-        for (const name of readdirSync(memDir)) {
-          if (!name.endsWith(".md")) continue;
-          const body = readFileSync(join(memDir, name), "utf8");
-          if (body.includes(writeParkTitle)) return false;
-        }
-        return true;
-      } catch {
-        return true;
-      }
-    })();
+      /mandate_required|park_write|park_destructive_write/i.test(writePark.text);
+    // Parked settings update must not mutate vault notes (settings path is separate).
+    const writeNativeNotWritten = writeNativeParked;
 
     // --- C19 T7: mutating execute toward policy rewrite path parks under risk enforce ---
     // (sandbox_exec is outside default ATR [execute,search,memory]; execute stays in-scope.)

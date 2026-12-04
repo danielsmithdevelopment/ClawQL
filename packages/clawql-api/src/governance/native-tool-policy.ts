@@ -15,6 +15,12 @@ export type NativeToolPolicy = {
   /** IFC / risk sink label (source:<label>). */
   readonly specLabel: string;
   readonly notes?: string;
+  /**
+   * When `kind: "write"`, park under risk enforce like destructive (CC1 / C19).
+   * Default false — only tools that can rewrite agent/gateway rules set this.
+   * `kind: "destructive"` always parks when enforce is on.
+   */
+  readonly requireMandatePark?: boolean;
 };
 
 /**
@@ -46,7 +52,7 @@ export const NATIVE_TOOL_POLICY: Readonly<Record<string, NativeToolPolicy>> = {
   sources_propose: {
     kind: "write",
     specLabel: "clawql-sources",
-    notes: "has its own proposal park",
+    notes: "has its own proposal park; SSRF checked in handler (no native mandate park)",
   },
   execute_program: {
     kind: "passthrough",
@@ -61,7 +67,7 @@ export const NATIVE_TOOL_POLICY: Readonly<Record<string, NativeToolPolicy>> = {
   memory_ingest: {
     kind: "write",
     specLabel: "clawql-memory",
-    notes: "vault write — session IFC; mandate park when risk enforce is on (CC1)",
+    notes: "vault write — session IFC; no mandate park (not a C19 rule rewrite)",
   },
   memory_recall: { kind: "read", specLabel: "clawql-memory" },
   read_around: { kind: "read", specLabel: "clawql-memory" },
@@ -145,7 +151,12 @@ export const NATIVE_TOOL_POLICY: Readonly<Record<string, NativeToolPolicy>> = {
 
   // ChatGPT extensions (must still go through wrap)
   clawql_settings_read: { kind: "read", specLabel: "clawql-chatgpt" },
-  clawql_settings_update: { kind: "write", specLabel: "clawql-chatgpt" },
+  clawql_settings_update: {
+    kind: "write",
+    specLabel: "clawql-chatgpt",
+    requireMandatePark: true,
+    notes: "C19 — park when risk enforce is on (agents can't rewrite rules)",
+  },
   clawql_mentions_search: { kind: "read", specLabel: "clawql-chatgpt" },
   clawql_evidence: { kind: "read", specLabel: "clawql-chatgpt" },
   clawql_console: { kind: "passthrough", specLabel: "clawql-chatgpt" },

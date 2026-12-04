@@ -45,6 +45,7 @@ export type NativeToolGateBlock = {
     | "untrusted_read_taint"
     | "data_flow"
     | "park_destructive_write"
+    | "park_write"
     | "resume_consume_failed"
     | "resume_operation_mismatch";
   readonly executionId?: string;
@@ -174,10 +175,13 @@ export async function gateNativeToolBeforeInvoke(opts: {
     });
   }
 
-  // Park destructive (and write) natives when risk enforce is on — same as execute mandate.
+  // Park destructive always; park write only when requireMandatePark (CC1 / C19).
   const enforce = await Effect.runPromise(operationRiskEnforceEnabledEffect(env));
   if (!enforce) return allow();
-  if (policy.kind !== "destructive" && policy.kind !== "write") return allow();
+  const shouldPark =
+    policy.kind === "destructive" ||
+    (policy.kind === "write" && policy.requireMandatePark === true);
+  if (!shouldPark) return allow();
 
   const rawArgs = readArgsRecord(opts.args);
   const approvedId =
@@ -223,27 +227,21 @@ export async function gateNativeToolBeforeInvoke(opts: {
     return allow(approvedId);
   }
 
-  // CC1: park write natives the same as destructive when risk enforce is on
-  // (risk already reports mandate/MEDIUM for both; previously write fell through).
-  if (policy.kind === "destructive" || policy.kind === "write") {
-    const risk = writeOp.risk!;
-    const parked = await parkMandateExecute({
-      operationId,
-      args: bindArgs,
-      risk,
-    });
-    return deny({
-      ok: false,
-      status: "mandate_required",
-      reason: parked.reason,
-      toolName,
-      mechanism: "park_destructive_write",
-      executionId: parked.executionId,
-      risk,
-    });
-  }
-
-  return allow();
+  const risk = writeOp.risk!;
+  const parked = await parkMandateExecute({
+    operationId,
+    args: bindArgs,
+    risk,
+  });
+  return deny({
+    ok: false,
+    status: "mandate_required",
+    reason: parked.reason,
+    toolName,
+    mechanism: policy.kind === "write" ? "park_write" : "park_destructive_write",
+    executionId: parked.executionId,
+    risk,
+  });
 }
 
 /**

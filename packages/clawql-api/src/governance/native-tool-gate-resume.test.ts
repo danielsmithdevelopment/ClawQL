@@ -21,7 +21,7 @@ import {
 import { gateNativeToolBeforeInvoke } from "./native-tool-gate.js";
 
 const TOOL = "brand_new_native_tool"; // fail-closed destructive
-const WRITE_TOOL = "memory_ingest";
+const WRITE_TOOL = "clawql_settings_update"; // requireMandatePark write
 
 async function parkAndApprove(
   home: string,
@@ -148,14 +148,14 @@ describe("native resume approvedExecutionId single-use", () => {
     expect(consumedEvents).toHaveLength(1);
   });
 
-  it("CC1 write native: approvedExecutionId consumes once for memory_ingest", async () => {
+  it("CC1 write native: approvedExecutionId consumes once for clawql_settings_update", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-native-resume-write-"));
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_PENDING_STORE = "sqlite";
     process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
     resetPendingSqliteCacheForTests();
 
-    const bindArgs = { title: "cc1", insights: "once" };
+    const bindArgs = { set: { evidenceDetail: "full" } };
     const parked = await parkAndApprove(home, {
       toolName: WRITE_TOOL,
       args: bindArgs,
