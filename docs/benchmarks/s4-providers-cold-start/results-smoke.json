@@ -1,0 +1,85 @@
+{
+  "board": "s4-providers-cold-start",
+  "generatedAt": "2026-12-04T07:59:35.612Z",
+  "rounds": 5,
+  "note": "Each timed sample is a fresh Node child. *-db arms prebuild catalog.sqlite once (untimed), then measure cold LOAD=db. Derived GraphQL is optional for OpenAPI loadSpec.",
+  "arms": [
+    {
+      "label": "empty",
+      "env": {
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [
+        65.27059599999995, 59.92805599999997, 63.42408499999999, 69.84177800000003,
+        63.07708400000001
+      ],
+      "ms": {
+        "min": 59.92805599999997,
+        "p50": 63.42408499999999,
+        "p95": 69.84177800000003,
+        "max": 69.84177800000003
+      }
+    },
+    {
+      "label": "github",
+      "env": {
+        "CLAWQL_PROVIDER": "github",
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [2358.122997, 2306.504786, 2316.1398480000003, 2228.379608, 2216.506039],
+      "ms": {
+        "min": 2216.506039,
+        "p50": 2306.504786,
+        "p95": 2358.122997,
+        "max": 2358.122997
+      }
+    },
+    {
+      "label": "default",
+      "env": {
+        "CLAWQL_PROVIDER": "default",
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [7564.71922, 7517.308694, 7334.747532, 7474.487737, 7420.952537],
+      "ms": {
+        "min": 7334.747532,
+        "p50": 7474.487737,
+        "p95": 7564.71922,
+        "max": 7564.71922
+      }
+    },
+    {
+      "label": "github-db",
+      "env": {
+        "CLAWQL_PROVIDER": "github",
+        "CLAWQL_CATALOG_SQLITE_LOAD": "db",
+        "note": "prebuilt catalog"
+      },
+      "samples": [
+        9.789341999999976, 10.31912699999998, 10.766598999999985, 9.628919000000053,
+        9.442665999999974
+      ],
+      "ms": {
+        "min": 9.442665999999974,
+        "p50": 9.789341999999976,
+        "p95": 10.766598999999985,
+        "max": 10.766598999999985
+      }
+    },
+    {
+      "label": "default-db",
+      "env": {
+        "CLAWQL_PROVIDER": "default",
+        "CLAWQL_CATALOG_SQLITE_LOAD": "db",
+        "note": "prebuilt catalog"
+      },
+      "samples": [41.90306999999996, 40.624144, 40.275712, 39.629151000000036, 42.05467700000003],
+      "ms": {
+        "min": 39.629151000000036,
+        "p50": 40.624144,
+        "p95": 42.05467700000003,
+        "max": 42.05467700000003
+      }
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "name": "clawql-providers",
+  "version": "0.1.0",
+  "description": "Digest-pinned ClawQL bundled provider specs (SHA-256 lock + Effect verify). Specs still live under repo-root providers/; this package owns the pin and verify surface (optimization D1).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json",
+    "./digests/providers.lock.json": "./digests/providers.lock.json"
+  },
+  "scripts": {
+    "clean": "rm -rf dist",
+    "build": "npm run clean && tsup",
+    "prepublishOnly": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "generate-lock": "node ../../scripts/providers/generate-providers-lock.mjs",
+    "verify-lock": "node ../../scripts/providers/verify-providers-lock.mjs"
+  },
+  "dependencies": {
+    "effect": "4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "tsup": "^8.3.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.0.0"
+  },
+  "files": [
+    "dist",
+    "digests",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/danielsmithdevelopment/ClawQL.git",
+    "directory": "packages/clawql-providers"
+  },
+  "homepage": "https://github.com/danielsmithdevelopment/ClawQL/tree/main/packages/clawql-providers",
+  "bugs": {
+    "url": "https://github.com/danielsmithdevelopment/ClawQL/issues"
+  },
+  "keywords": [
+    "clawql",
+    "providers",
+    "openapi",
+    "digest",
+    "sha256"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

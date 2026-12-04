@@ -40,7 +40,7 @@ jobs:
       arms: clawql_default,clawql_best_config,passthrough
       npm_ci_args: ""
       build_command: >-
-        npm run build -w clawql-merkle -w clawql-gdp -w clawql-core -w clawql-audit
+        npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit
         -w clawql-auth -w clawql-api
       command: |
         MAI_OUT=docs/benchmarks/security-suite/multi-attack-injection/results-smoke.json \

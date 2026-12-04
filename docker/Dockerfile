@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 # ClawQL MCP server — Streamable HTTP by default. Bundled OpenAPI/Discovery under /app/providers.
+# D1: derived Omnigraph GraphQL (introspection.json / schema.graphql) is not committed and is
+# not pregenerated in this image — first GraphQL execute may pay live introspection; REST search/execute
+# use OpenAPI only. Regenerate locally with `npm run pregenerate-graphql` if you need the cache files.
 #
 # Host runtime ladder (product):
 #   celld (preferred isolate deploy) → Bun (default host MCP, this image) → Node (legacy minority)
@@ -19,6 +22,8 @@ RUN apt-get update \
 
 COPY package.json package-lock.json ./
 COPY packages/clawql-merkle/package.json ./packages/clawql-merkle/
+COPY packages/clawql-providers/package.json ./packages/clawql-providers/
+COPY packages/clawql-gdp/package.json ./packages/clawql-gdp/
 COPY packages/clawql-audit/package.json ./packages/clawql-audit/
 COPY packages/clawql-agents/package.json ./packages/clawql-agents/
 COPY packages/clawql-core/package.json ./packages/clawql-core/
