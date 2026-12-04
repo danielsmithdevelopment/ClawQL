@@ -6,7 +6,7 @@
   (2) a write is allowed only if the combined label may flow to its destination
       (`writeAllowed` = `mayFlow`)
 
-  Mirrors (empty-config core):
+  Mirrors (empty-config core + first-party family):
     packages/clawql-api/src/ifc/labels.ts `mayFlow`
   Differential tests:
     packages/clawql-api/src/ifc/information-flow.differential.test.ts
@@ -15,6 +15,12 @@
 
   CI: `scripts/formal/check-lean-no-sorry.sh` fails on `sorry` / `admit`.
   Full `lake build` lands when the lakefile is added (same gating as ApprovalPolicy).
+
+  Note: production also derives first-party membership from the native-tool
+  registry (not only the `source:clawql-*` prefix). Custom sources cannot
+  register reserved ids (`assertSafeSourceId`). The Lean family rule models
+  the intended prefix family; the differential suite samples registry labels
+  plus third-party labels so production and Lean stay in lockstep.
 -/
 
 namespace ClawQL.InformationFlow
@@ -66,20 +72,29 @@ theorem labels_only_grow (acc news : List Label) (l : Label)
       simp [hmem]
       exact ih (acc ++ [n]) (mem_append_right l n acc h)
 
+/-- First-party ClawQL family (`source:clawql` or `source:clawql-*`). -/
+def isClawqlFirstParty (lbl : Label) : Bool :=
+  decide (lbl = "source:clawql") || lbl.startsWith "source:clawql-"
+
 /--
   Executable `mayFlow` for a single destination (empty allow-list config).
 
   Rules (fail closed, match TS `mayFlow` with `emptyIfcFlowConfig` + one dest):
   1. Empty `fromUnion` always flows.
   2. Public destination always accepts.
-  3. Else every label in `fromUnion` must be `public` or equal the destination.
+  3. Else every label in `fromUnion` must be `public`, equal the destination,
+     or (when dest is first-party ClawQL) another first-party family label.
 -/
 def mayFlow (fromUnion : List Label) (dest : Label) : Bool :=
   match fromUnion with
   | [] => true
   | _ :: _ =>
     if decide (dest = PUBLIC) then true
-    else fromUnion.all (fun lbl => decide (lbl = PUBLIC) || decide (lbl = dest))
+    else
+      let destFamily := isClawqlFirstParty dest
+      fromUnion.all (fun lbl =>
+        decide (lbl = PUBLIC) || decide (lbl = dest) ||
+          (destFamily && isClawqlFirstParty lbl))
 
 /-- Write allowed iff combined session labels may flow to destination. -/
 def writeAllowed (fromUnion : List Label) (dest : Label) : Bool :=
@@ -88,6 +103,16 @@ def writeAllowed (fromUnion : List Label) (dest : Label) : Bool :=
 /-- (2) Write allowed only when mayFlow holds (definitional). -/
 theorem write_allowed_iff_may_flow (fromUnion : List Label) (dest : Label) :
     writeAllowed fromUnion dest = mayFlow fromUnion dest := rfl
+
+/-- A non-family label never flows into a family destination (empty config). -/
+theorem non_family_blocked_into_family
+    (lbl dest : Label)
+    (hFrom : isClawqlFirstParty lbl = false)
+    (hDest : isClawqlFirstParty dest = true)
+    (hNotPublic : decide (lbl = PUBLIC) = false)
+    (hNotEq : decide (lbl = dest) = false) :
+    mayFlow [lbl] dest = false := by
+  simp [mayFlow, hDest, hFrom, hNotPublic, hNotEq, Bool.and_false]
 
 /-- Fixture lemmas used by the TS differential suite (same inputs). -/
 theorem fixture_empty_flows : mayFlow [] "source:slack" = true := rfl
@@ -102,6 +127,14 @@ theorem fixture_cross_source_blocked : mayFlow ["source:github"] "source:slack" 
   native_decide
 
 theorem fixture_public_label_ok : mayFlow [PUBLIC] "source:slack" = true := by
+  native_decide
+
+theorem fixture_family_into_memory :
+    mayFlow ["source:clawql-skills"] "source:clawql-memory" = true := by
+  native_decide
+
+theorem fixture_third_party_into_memory_blocked :
+    mayFlow ["source:github"] "source:clawql-memory" = false := by
   native_decide
 
 end ClawQL.InformationFlow

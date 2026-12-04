@@ -176,6 +176,31 @@ export const UNTRUSTED_SPEC_LABELS = new Set([
   "untrusted-webhook",
 ]);
 
+/**
+ * Spec labels that participate in the ClawQL first-party IFC family
+ * (`source:<label>` may flow among family sinks such as `clawql-memory`).
+ *
+ * Derived only from {@link NATIVE_TOOL_POLICY} — never from a string prefix —
+ * so a custom source named `clawql-*` cannot join the family.
+ */
+export const NATIVE_FIRST_PARTY_SPEC_LABELS: ReadonlySet<string> = (() => {
+  const out = new Set<string>();
+  for (const p of Object.values(NATIVE_TOOL_POLICY)) {
+    const id = p.specLabel.trim().toLowerCase();
+    if (!id || UNTRUSTED_SPEC_LABELS.has(id)) continue;
+    // First-party family is ClawQL-owned sinks/tools only (not third-party like onyx).
+    if (id === "clawql" || id.startsWith("clawql-")) out.add(id);
+  }
+  // Default for unclassified natives (resolveNativeToolPolicy).
+  out.add("clawql-unknown");
+  return out;
+})();
+
+/** True when `specLabel` (without `source:` prefix) is a native first-party id. */
+export function isNativeFirstPartySpecLabel(specLabel: string): boolean {
+  return NATIVE_FIRST_PARTY_SPEC_LABELS.has(specLabel.trim().toLowerCase());
+}
+
 export function resolveNativeToolPolicy(toolName: string): NativeToolPolicy {
   const known = NATIVE_TOOL_POLICY[toolName];
   if (known) return known;

@@ -81,6 +81,12 @@ describe("mayFlow (pure)", () => {
     expect(mayFlow(new Set(["source:github"]), new Set(["source:clawql-memory"]))).toBe(false);
   });
 
+  it("blocks clawql-* prefix squat that is not in the native-tool registry", () => {
+    expect(mayFlow(new Set(["source:clawql-web-scraper"]), new Set(["source:clawql-memory"]))).toBe(
+      false
+    );
+  });
+
   it("honors allowedSourcesByDest allow-list", () => {
     const config = emptyIfcFlowConfig();
     const allowed = new Map(config.allowedSourcesByDest);

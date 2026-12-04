@@ -23,7 +23,20 @@ export {
   isPrivateOrLoopbackIp,
 };
 
-/** Reject path traversal and unsafe characters in source directory names. */
+/**
+ * Source ids reserved for ClawQL IFC / native tools — agents and custom
+ * OpenAPI/GraphQL/gRPC sources must not register them (label squatting).
+ */
+export function isReservedSourceId(id: string): boolean {
+  const s = id.trim().toLowerCase();
+  if (!s) return false;
+  if (s === "public" || s === "clawql") return true;
+  if (s.startsWith("clawql-")) return true;
+  if (s === "source" || s.startsWith("source-") || s.startsWith("source:")) return true;
+  return false;
+}
+
+/** Reject path traversal, reserved IFC names, and unsafe characters in source ids. */
 export function assertSafeSourceId(id: string): string {
   const s = id.trim();
   if (!s || s.length > 64) {
@@ -39,6 +52,11 @@ export function assertSafeSourceId(id: string): string {
       continue;
     }
     throw new Error("Invalid source id: use lowercase letters, digits, and hyphens only.");
+  }
+  if (isReservedSourceId(s)) {
+    throw new Error(
+      `Invalid source id: "${s}" is reserved (ClawQL native / IFC). Choose another id.`
+    );
   }
   return s;
 }

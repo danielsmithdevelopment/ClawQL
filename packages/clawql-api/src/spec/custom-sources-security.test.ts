@@ -14,9 +14,17 @@ describe("custom-sources-security", () => {
     expect(assertSafeSourceId("my-api")).toBe("my-api");
   });
 
+  it("assertSafeSourceId rejects IFC-reserved ids (label squatting)", () => {
+    expect(() => assertSafeSourceId("public")).toThrow(/reserved/i);
+    expect(() => assertSafeSourceId("clawql")).toThrow(/reserved/i);
+    expect(() => assertSafeSourceId("clawql-notes")).toThrow(/reserved/i);
+    expect(() => assertSafeSourceId("clawql-web-scraper")).toThrow(/reserved/i);
+    expect(() => assertSafeSourceId("source-github")).toThrow(/reserved/i);
+  });
+
   it("slugifySourceId returns safe ids", () => {
     expect(slugifySourceId("My API v2")).toBe("my-api-v2");
-    expect(slugifySourceId("!!!")).toBe("source");
+    expect(slugifySourceId("!!!")).toBe("custom");
   });
 
   it("assertSafeSourceFetchUrl blocks private hosts", () => {
