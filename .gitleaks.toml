@@ -12,6 +12,8 @@ useDefault = true
 description = "Upstream provider specs are vendor artifacts; OpenBench task fixtures use deliberate fake markers; build outputs and dependencies are not committed."
 paths = [
   '''(^|/)providers/''',
+  # Content digests only (SHA-256 hex) — trips generic-api-key; not secrets.
+  '''(^|/)packages/clawql-providers/digests/''',
   '''(^|/)node_modules/''',
   '''\.open-next/''',
   '''(^|/)apps/docs/\.next/''',

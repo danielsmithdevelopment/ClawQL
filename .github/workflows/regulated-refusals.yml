@@ -99,7 +99,7 @@ jobs:
 
       - name: Build workspace deps
         # Match ci.yml / program-durability workspace build order for clawql-api imports.
-        run: npm run build -w clawql-merkle -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api
+        run: npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api
 
       - name: Regulated refusals e2e (process-level)
         run: npm run test:regulated-refusals
@@ -184,7 +184,7 @@ jobs:
         run: npm ci
 
       - name: Build workspace deps (clawql-api for park)
-        run: npm run build -w clawql-merkle -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api
+        run: npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api
 
       - name: Install dashboard deps
         run: npm install --prefix apps/dashboard

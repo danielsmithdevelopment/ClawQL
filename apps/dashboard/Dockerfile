@@ -13,6 +13,7 @@ WORKDIR /app
 RUN apk upgrade --no-cache
 COPY package.json package-lock.json ./
 COPY packages/clawql-merkle/package.json packages/clawql-merkle/
+COPY packages/clawql-providers/package.json packages/clawql-providers/
 COPY packages/clawql-gdp/package.json packages/clawql-gdp/
 COPY packages/clawql-audit/package.json packages/clawql-audit/
 COPY packages/clawql-agents/package.json packages/clawql-agents/
@@ -23,10 +24,11 @@ COPY packages/clawql-network/package.json packages/clawql-network/
 COPY packages/clawql-supabase/package.json packages/clawql-supabase/
 COPY packages/clawql-memory/package.json packages/clawql-memory/
 COPY packages/clawql-payments/package.json packages/clawql-payments/
-# clawql-payments DTS imports supabase + memory; those need api/auth/agents/network
-RUN npm ci --ignore-scripts -w clawql-merkle -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments
+# clawql-api DTS needs clawql-providers; clawql-payments DTS needs supabase + memory
+RUN npm ci --ignore-scripts -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments
 COPY tsconfig.json ./
 COPY packages/clawql-merkle packages/clawql-merkle
+COPY packages/clawql-providers packages/clawql-providers
 COPY packages/clawql-gdp packages/clawql-gdp
 COPY packages/clawql-core packages/clawql-core
 COPY packages/clawql-audit packages/clawql-audit
@@ -37,7 +39,7 @@ COPY packages/clawql-network packages/clawql-network
 COPY packages/clawql-supabase packages/clawql-supabase
 COPY packages/clawql-memory packages/clawql-memory
 COPY packages/clawql-payments packages/clawql-payments
-RUN npm run build -w clawql-merkle -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments
+RUN npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments
 
 FROM node:22-alpine AS deps
 WORKDIR /app/dashboard
@@ -46,6 +48,8 @@ COPY apps/dashboard/package.json apps/dashboard/package-lock.json ./
 # package.json only — avoid overlaying workspace node_modules before dashboard npm ci
 COPY --from=clawql-builder /app/packages/clawql-merkle/package.json /app/packages/clawql-merkle/package.json
 COPY --from=clawql-builder /app/packages/clawql-merkle/dist /app/packages/clawql-merkle/dist
+COPY --from=clawql-builder /app/packages/clawql-providers/package.json /app/packages/clawql-providers/package.json
+COPY --from=clawql-builder /app/packages/clawql-providers/dist /app/packages/clawql-providers/dist
 COPY --from=clawql-builder /app/packages/clawql-gdp/package.json /app/packages/clawql-gdp/package.json
 COPY --from=clawql-builder /app/packages/clawql-gdp/dist /app/packages/clawql-gdp/dist
 COPY --from=clawql-builder /app/packages/clawql-core/package.json /app/packages/clawql-core/package.json
