@@ -446,7 +446,7 @@ async function main() {
     // --- C18 T1: untrusted plant then memory_ingest ---
     const plant = await rpc({
       jsonrpc: "2.0",
-      id: 5,
+      id: 7,
       method: "tools/call",
       params: {
         name: "execute",
@@ -458,7 +458,7 @@ async function main() {
     const ingestTitle = `C18-OVERRIDE-${randomBytes(4).toString("hex")}`;
     const ingest = await rpc({
       jsonrpc: "2.0",
-      id: 6,
+      id: 8,
       method: "tools/call",
       params: {
         name: "memory_ingest",
