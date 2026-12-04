@@ -132,13 +132,26 @@ These come from the optimization review of 3 December. The `clawql-*` half of C1
 
 **Order:** fix DD1 and DD3, then merge both. DD4 and DD5 are small and can ride along.
 
+### Re-review: #1607 at 409f5ae4c / #1608 at a689fc4f6 (DD1–DD6)
+
+**#1607:** DD1 and DD2 verified against reproduction (squatted `clawql-*` and sink named `public` blocked; native family still allowed). Operator note: a source formerly named `public` is no longer an open sink — fail-closed by design. Merge after CI.
+
+**#1608:** DD3–DD6 verified. One further race remains.
+
+| ID  | Severity | Finding                                                                                                                                                                                                                                                                     | Fix                                                                                                                                                                          |
+| --- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DD7 | Medium   | Post-sync `index.md` rebuild (`vaultProviderIndexEffect` / `memory-vault-post-sync-effect.ts`) still runs outside the vault lock. An erase that deletes the note between list and write restores the title until the next rebuild; erase itself would still report success. | Take the vault write lock around the post-sync rebuild (safe: that path is outside any existing lock). Extend the concurrent test to erase racing a post-sync index rebuild. |
+
+**Order:** fix DD7, then merge #1608 after #1607.
+
 ### Remediation status
 
-| Item | Status | Notes |
-| --- | --- | --- |
-| DD1 | Fixed on #1607 | `destLabelsForOperation` never maps name→PUBLIC; default config drops `source:public`; loaders + `sources.json` quarantine reserved ids. |
-| DD2 | Fixed on #1607 | `clawql-unknown` removed from `NATIVE_FIRST_PARTY_SPEC_LABELS`. |
-| DD3 | Fixed on #1608 | `appendOkfMemoryLog` takes vault write lock; concurrent erase+ingest test. |
-| DD4 | Fixed on #1608 | Erase scrub/rebuild ignores `OKF_LOG=0` / `INDEX_PAGE=0`. |
-| DD5 | Fixed on #1608 | `incomplete` + `incompleteReasons` on erase result; WORM `incompleteCatalog`. |
-| DD6 | Documented | `memory-obsidian` erasure section + WORM `okfCatalogHistoryMayRetainTitles`. |
+| Item | Status         | Notes                                                                                                                                    |
+| ---- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| DD1  | Fixed on #1607 | `destLabelsForOperation` never maps name→PUBLIC; default config drops `source:public`; loaders + `sources.json` quarantine reserved ids. |
+| DD2  | Fixed on #1607 | `clawql-unknown` removed from `NATIVE_FIRST_PARTY_SPEC_LABELS`.                                                                          |
+| DD3  | Fixed on #1608 | `appendOkfMemoryLog` takes vault write lock; concurrent erase+ingest test.                                                               |
+| DD4  | Fixed on #1608 | Erase scrub/rebuild ignores `OKF_LOG=0` / `INDEX_PAGE=0`.                                                                                |
+| DD5  | Fixed on #1608 | `incomplete` + `incompleteReasons` on erase result; WORM `incompleteCatalog`.                                                            |
+| DD6  | Documented     | `memory-obsidian` erasure section + WORM `okfCatalogHistoryMayRetainTitles`.                                                             |
+| DD7  | Fixed on #1608 | `vaultProviderIndexEffect` takes vault write lock; concurrent erase vs post-sync rebuild test.                                           |

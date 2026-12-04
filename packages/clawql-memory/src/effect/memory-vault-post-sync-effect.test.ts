@@ -1,3 +1,6 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { MemoryDbService, memoryDbLiveLayer } from "./memory-db-service.js";
@@ -23,8 +26,10 @@ describe("memory vault post-sync effects", () => {
   });
 
   it("vaultWritePostSyncEffect completes when sync disabled", async () => {
+    // Real vault root required: index rebuild takes the vault write lock (DD7).
+    const vault = await mkdtemp(join(tmpdir(), "clawql-post-sync-"));
     await Effect.runPromise(
-      vaultWritePostSyncEffect("/tmp/vault").pipe(Effect.provide(memoryDbLiveLayer()))
+      vaultWritePostSyncEffect(vault).pipe(Effect.provide(memoryDbLiveLayer()))
     );
     const db = await Effect.runPromise(
       Effect.gen(function* () {

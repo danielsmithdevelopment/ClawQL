@@ -258,6 +258,45 @@ describe("runMemoryErase", () => {
     expect(logAfter).toMatch(/\(erased\)/);
   });
 
+  it("concurrent erase vs post-sync index rebuild does not restore title (DD7)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-dd7-"));
+    stash("CLAWQL_OBSIDIAN_VAULT_PATH");
+    stash("CLAWQL_VECTOR_BACKEND");
+    stash("CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY");
+    stash("CLAWQL_MEMORY_CRYPTO_SHRED");
+    stash("CLAWQL_MEMORY_INDEX_PAGE");
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    process.env.CLAWQL_VECTOR_BACKEND = "none";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_MEMORY_CRYPTO_SHRED = "0";
+    delete process.env.CLAWQL_MEMORY_INDEX_PAGE;
+
+    const target = await runMemoryIngest({
+      title: "DD7 Index Race Title",
+      folder: "eng",
+      insights: "index race body",
+      type: "context",
+    });
+    expect(target.ok).toBe(true);
+    const path = target.path!;
+    const indexBefore = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(indexBefore).toContain("DD7 Index Race Title");
+
+    const { Effect } = await import("effect");
+    const { vaultProviderIndexEffect } = await import("../effect/memory-vault-post-sync-effect.js");
+
+    const races: Promise<unknown>[] = [];
+    for (let i = 0; i < 12; i++) {
+      races.push(Effect.runPromise(vaultProviderIndexEffect(dir)));
+      if (i === 4) races.push(runMemoryErase({ path }));
+    }
+    await Promise.all(races);
+
+    const indexAfter = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(indexAfter).not.toContain("DD7 Index Race Title");
+    expect(indexAfter).not.toContain(path);
+  });
+
   it("removes content from vault, memory.db, and ontology without git when crypto-shred off", async () => {
     const dir = await mkdtemp(join(tmpdir(), "clawql-erase-plain-"));
     stash("CLAWQL_OBSIDIAN_VAULT_PATH");
