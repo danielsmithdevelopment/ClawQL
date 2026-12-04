@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { emptyIfcFlowConfig, mayFlow, PUBLIC_LABEL, type Label } from "./labels.js";
+import { NATIVE_FIRST_PARTY_SPEC_LABELS } from "../governance/native-tool-policy.js";
+import {
+  emptyIfcFlowConfig,
+  isClawqlFirstPartyLabel,
+  mayFlow,
+  PUBLIC_LABEL,
+  type Label,
+} from "./labels.js";
 import {
   LEAN_IFC_FIXTURES,
   leanOracleAccumulateLabels,
+  leanOracleIsClawqlFirstParty,
   leanOracleMayFlow,
   leanOracleMem,
   leanOracleWriteAllowed,
@@ -23,6 +31,19 @@ function mulberry32(seed: number): () => number {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** Labels where Lean prefix-family and production registry-family agree. */
+function differentialLabelPool(): Label[] {
+  const family = [...NATIVE_FIRST_PARTY_SPEC_LABELS].map((s) => `source:${s}` as Label);
+  return [
+    PUBLIC_LABEL,
+    "source:github",
+    "source:slack",
+    "source:jira",
+    "source:unknown",
+    ...family,
+  ];
 }
 
 describe("information-flow ↔ Lean oracle differential (ADR 0015)", () => {
@@ -50,6 +71,8 @@ describe("information-flow ↔ Lean oracle differential (ADR 0015)", () => {
       [["source:x"], "source:y"],
       [[PUBLIC_LABEL], "source:y"],
       [["source:x"], PUBLIC_LABEL],
+      [["source:clawql-skills"], "source:clawql-memory"],
+      [["source:github"], "source:clawql-memory"],
     ];
     for (const [from, dest] of cases) {
       expect(leanOracleWriteAllowed(from, dest)).toBe(leanOracleMayFlow(from, dest));
@@ -58,7 +81,7 @@ describe("information-flow ↔ Lean oracle differential (ADR 0015)", () => {
 
   it("agrees with production mayFlow on 2000 random single-dest cases (empty config)", () => {
     const rnd = mulberry32(0x1fc0);
-    const labels = [PUBLIC_LABEL, "source:github", "source:slack", "source:jira", "source:unknown"];
+    const labels = differentialLabelPool();
     let disagreements = 0;
 
     for (let i = 0; i < 2000; i++) {
@@ -80,5 +103,12 @@ describe("information-flow ↔ Lean oracle differential (ADR 0015)", () => {
       }
     }
     expect(disagreements).toBe(0);
+  });
+
+  it("registry rejects prefix-only squat labels that Lean still treats as family", () => {
+    const squat = "source:clawql-web-scraper";
+    expect(leanOracleIsClawqlFirstParty(squat)).toBe(true);
+    expect(isClawqlFirstPartyLabel(squat)).toBe(false);
+    expect(productionMayFlowSingle([squat], "source:clawql-memory")).toBe(false);
   });
 });

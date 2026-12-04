@@ -5,8 +5,10 @@ import { mayFlow, PUBLIC_LABEL, labelForSpec, emptyIfcFlowConfig } from "./label
 import {
   accumulateSessionIfcReadSync,
   checkSessionIfcWriteSync,
+  destLabelsForOperation,
   isReadOperation,
 } from "./session-ifc-enforce.js";
+import { isNativeFirstPartySpecLabel } from "../governance/native-tool-policy.js";
 import {
   SessionLabelStore,
   clearAllSessionLabelsSync,
@@ -79,6 +81,26 @@ describe("mayFlow (pure)", () => {
       false
     );
     expect(mayFlow(new Set(["source:github"]), new Set(["source:clawql-memory"]))).toBe(false);
+  });
+
+  it("blocks clawql-* prefix squat that is not in the native-tool registry", () => {
+    expect(mayFlow(new Set(["source:clawql-web-scraper"]), new Set(["source:clawql-memory"]))).toBe(
+      false
+    );
+  });
+
+  it("does not treat a sink named public as fail-open (DD1)", () => {
+    const dest = destLabelsForOperation(writeOp("public"));
+    expect([...dest]).toEqual(["source:public"]);
+    expect(mayFlow(new Set(["source:github"]), dest)).toBe(false);
+    expect(mayFlow(new Set(["source:github"]), new Set(["source:public"]))).toBe(false);
+  });
+
+  it("keeps clawql-unknown outside the first-party family (DD2)", () => {
+    expect(isNativeFirstPartySpecLabel("clawql-unknown")).toBe(false);
+    expect(mayFlow(new Set(["source:clawql-unknown"]), new Set(["source:clawql-memory"]))).toBe(
+      false
+    );
   });
 
   it("honors allowedSourcesByDest allow-list", () => {

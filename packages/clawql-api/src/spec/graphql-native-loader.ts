@@ -14,6 +14,7 @@ import { normalizeOperationId } from "./spec-kind.js";
 import type { GraphQLSourceConfig } from "./native-protocol-env.js";
 import { parseGraphQLSourcesEnv } from "./native-protocol-env.js";
 import { registerGraphQLSource } from "./native-protocol-registry.js";
+import { tryLoadableSourceId } from "./custom-sources-security.js";
 
 function graphQLArgsToParameters(args: readonly GraphQLArgument[]): Record<string, ParameterInfo> {
   const out: Record<string, ParameterInfo> = {};
@@ -136,7 +137,10 @@ function operationsFromSchema(label: string, schema: GraphQLSchema): Operation[]
 }
 
 async function loadOne(cfg: GraphQLSourceConfig): Promise<Operation[]> {
-  const label = cfg.name;
+  const label = tryLoadableSourceId(cfg.name);
+  if (!label) {
+    throw new Error(`GraphQL source "${cfg.name}" quarantined: reserved or invalid IFC source id`);
+  }
 
   if (cfg.introspectionPath && (cfg.schemaPath || cfg.schemaContent)) {
     console.error(

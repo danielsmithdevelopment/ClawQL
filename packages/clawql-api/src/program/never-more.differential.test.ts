@@ -53,6 +53,8 @@ const IFC_ALLOWED_CONFIGS: readonly string[] = [
   JSON.stringify({ allowedSourcesByDest: { "source:slack": ["source:github", "source:jira"] } }),
   JSON.stringify({ allowedSourcesByDest: { "source:github": ["*"] } }),
   JSON.stringify({ publicDestinations: ["source:jira"] }),
+  // DD1: a sink named `public` is `source:public` — open only via explicit operator list.
+  JSON.stringify({ publicDestinations: ["source:public"] }),
 ];
 
 const WRITE_CALL_ID = "proposed_write";
@@ -463,6 +465,8 @@ const FIXTURES: readonly Fixture[] = [
     name: "public destination accepts any label",
     reads: ["github-internal.contracts.get"],
     write: { operationId: "status.incidents.create", policy: "allow" },
+    // DD1: fail-open only when operator lists the dest — not because the id is `public`.
+    ifcAllowed: IFC_ALLOWED_CONFIGS[3],
     expected: [
       { step: "allowed", program: "allowed" },
       { step: "allowed", program: "allowed" },

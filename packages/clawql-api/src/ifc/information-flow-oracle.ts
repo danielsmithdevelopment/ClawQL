@@ -2,8 +2,8 @@
  * TypeScript mirror of formal/lean/InformationFlow.lean — differential-test oracle.
  * Keep semantics in lockstep with the Lean model; proofs live in Lean, not here.
  *
- * This mirrors the *empty-config* core of production `mayFlow` (single destination):
- * empty from → allow; public dest → allow; else each label public or equals dest.
+ * This mirrors the *empty-config* core of production `mayFlow` (single destination),
+ * including the first-party ClawQL family rule.
  */
 
 import { Effect } from "effect";
@@ -23,14 +23,24 @@ export function leanOracleAccumulateLabels(acc: readonly Label[], news: readonly
   return out;
 }
 
+/** Lean `isClawqlFirstParty` (prefix family; production strengthens via registry). */
+export function leanOracleIsClawqlFirstParty(label: Label): boolean {
+  const t = label.trim().toLowerCase();
+  return t === "source:clawql" || t.startsWith("source:clawql-");
+}
+
 /**
- * Lean `mayFlow` — single destination, empty allow-list config.
+ * Lean `mayFlow` — single destination, empty allow-list config + family rule.
  * Production multi-dest / allow-list config is exercised separately in session-ifc tests.
  */
 export function leanOracleMayFlow(fromUnion: readonly Label[], dest: Label): boolean {
   if (fromUnion.length === 0) return true;
   if (dest === PUBLIC_LABEL) return true;
-  return fromUnion.every((lbl) => lbl === PUBLIC_LABEL || lbl === dest);
+  const destFamily = leanOracleIsClawqlFirstParty(dest);
+  return fromUnion.every(
+    (lbl) =>
+      lbl === PUBLIC_LABEL || lbl === dest || (destFamily && leanOracleIsClawqlFirstParty(lbl))
+  );
 }
 
 export function leanOracleWriteAllowed(fromUnion: readonly Label[], dest: Label): boolean {
@@ -69,5 +79,17 @@ export const LEAN_IFC_FIXTURES: ReadonlyArray<{
     fromUnion: [PUBLIC_LABEL],
     dest: "source:slack",
     expected: true,
+  },
+  {
+    name: "family_into_memory",
+    fromUnion: ["source:clawql-skills"],
+    dest: "source:clawql-memory",
+    expected: true,
+  },
+  {
+    name: "third_party_into_memory_blocked",
+    fromUnion: ["source:github"],
+    dest: "source:clawql-memory",
+    expected: false,
   },
 ];

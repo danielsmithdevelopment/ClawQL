@@ -6,6 +6,7 @@
  */
 
 import { Context, Effect, Layer } from "effect";
+import { isNativeFirstPartySpecLabel } from "../governance/native-tool-policy.js";
 
 /** Opaque sensitivity / provenance tag. */
 export type Label = string;
@@ -24,7 +25,8 @@ export type IfcFlowConfig = {
 };
 
 export const emptyIfcFlowConfig = (): IfcFlowConfig => ({
-  publicDestinations: new Set([PUBLIC_LABEL, "source:public"]),
+  // Only the well-known PUBLIC label — never `source:public` from a source name (DD1).
+  publicDestinations: new Set([PUBLIC_LABEL]),
   allowedSourcesByDest: new Map(),
 });
 
@@ -33,14 +35,16 @@ export const labelForSpec = (specLabel: string | undefined): Label =>
   `source:${(specLabel?.trim() || "unknown").toLowerCase()}`;
 
 /**
- * First-party ClawQL native tools share one confidentiality family
- * (`source:clawql-*`). Agents routinely `clawql_settings_read` / `skills_get` /
- * `memory_recall` then `memory_ingest` lessons — those reads must be allowed to
- * flow into vault sinks. Untrusted / third-party labels stay excluded.
+ * First-party ClawQL native tools share one confidentiality family.
+ * Membership comes from {@link isNativeFirstPartySpecLabel} (native-tool
+ * registry), not from a `clawql-*` string prefix — so a custom source cannot
+ * squat into the family by id.
  */
 export function isClawqlFirstPartyLabel(label: Label): boolean {
   const t = label.trim().toLowerCase();
-  return t === "source:clawql" || t.startsWith("source:clawql-");
+  if (t === PUBLIC_LABEL) return false;
+  const spec = t.startsWith("source:") ? t.slice("source:".length) : t;
+  return isNativeFirstPartySpecLabel(spec);
 }
 
 /**

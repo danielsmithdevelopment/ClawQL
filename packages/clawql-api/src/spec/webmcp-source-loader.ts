@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import type { Operation } from "./operation-types.js";
 import { normalizeOperationId } from "./spec-kind.js";
 import type { CustomSourceEntry } from "./custom-sources-types.js";
+import { tryLoadableSourceId } from "./custom-sources-security.js";
 import {
   discoverWebmcpToolsEffect,
   openWebmcpPageSessionEffect,
@@ -57,6 +58,12 @@ function loadWebmcpSourceOperationsEffect(
     const ops: Operation[] = [];
 
     for (const entry of webmcpEntries) {
+      if (!tryLoadableSourceId(entry.id)) {
+        console.error(
+          `[spec-loader] Quarantined WebMCP source "${entry.id}" (reserved or invalid IFC id)`
+        );
+        continue;
+      }
       const pageUrl = entry.url?.trim() || entry.webmcpPageUrl?.trim();
       if (!pageUrl) {
         console.error(`[spec-loader] WebMCP source "${entry.id}" skipped: missing page URL`);

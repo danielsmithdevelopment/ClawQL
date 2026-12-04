@@ -71,6 +71,6 @@ export function slugifySourceId(input: string): string {
   while (start < end && s[start] === "-") start += 1;
   while (end > start && s[end - 1] === "-") end -= 1;
   const trimmedDashes = s.slice(start, end);
-  const out = trimmedDashes.length > 0 ? trimmedDashes.slice(0, 64) : "source";
+  const out = trimmedDashes.length > 0 ? trimmedDashes.slice(0, 64) : "custom";
   return assertSafeSourceId(out);
 }

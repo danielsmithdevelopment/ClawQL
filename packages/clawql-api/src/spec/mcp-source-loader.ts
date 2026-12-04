@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Operation } from "./operation-types.js";
 import { normalizeOperationId } from "./spec-kind.js";
 import type { CustomSourceEntry } from "./custom-sources-types.js";
+import { tryLoadableSourceId } from "./custom-sources-security.js";
 import { registerMcpToolBinding } from "./mcp-source-registry.js";
 import { Effect } from "effect";
 
@@ -77,6 +78,12 @@ async function loadMcpSourceOperationsImpl(entries: CustomSourceEntry[]): Promis
 
   for (const entry of mcpEntries) {
     try {
+      if (!tryLoadableSourceId(entry.id)) {
+        console.error(
+          `[spec-loader] Quarantined MCP source "${entry.id}" (reserved or invalid IFC id)`
+        );
+        continue;
+      }
       const client = await connectMcpClient(entry);
       const { tools } = await client.listTools();
       for (const tool of tools) {

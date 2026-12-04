@@ -11,7 +11,7 @@ import {
   type CustomSourceEntry,
   type CustomSourcesFile,
 } from "./custom-sources-types.js";
-import { assertSafeSourceId } from "./custom-sources-security.js";
+import { assertSafeSourceId, isReservedSourceId } from "./custom-sources-security.js";
 import { Effect } from "effect";
 
 const FILE_MODE = 0o600;
@@ -46,9 +46,30 @@ async function readCustomSourcesFileImpl(home = resolveClawqlHome()): Promise<Cu
     }
     const o = parsed as Partial<CustomSourcesFile>;
     const sources = Array.isArray(o.sources) ? o.sources : [];
+    const kept: CustomSourceEntry[] = [];
+    for (const raw of sources) {
+      if (!isCustomSourceEntry(raw)) continue;
+      // DD1: quarantine reserved IFC ids already present in sources.json.
+      if (isReservedSourceId(raw.id)) {
+        console.error(
+          `[custom-sources] Quarantined reserved source id "${raw.id}" from sources.json (IFC). Remove or rename it.`
+        );
+        continue;
+      }
+      try {
+        assertSafeSourceId(raw.id);
+      } catch (e: unknown) {
+        console.error(
+          `[custom-sources] Quarantined invalid source id "${raw.id}":`,
+          e instanceof Error ? e.message : e
+        );
+        continue;
+      }
+      kept.push(raw);
+    }
     return {
       version: 1,
-      sources: sources.filter(isCustomSourceEntry),
+      sources: kept,
     };
   } catch (e: unknown) {
     const code = (e as NodeJS.ErrnoException)?.code;
