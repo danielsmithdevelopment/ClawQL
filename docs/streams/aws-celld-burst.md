@@ -2,7 +2,7 @@
 title: "Bursty Streams on AWS — celld, Karpenter, Istio Ambient Mesh, and the clawql-k8s-operator"
 status: "September 2026"
 version: "0.1"
-package: "infra/aws-celld-burst/ + packages/clawql-k8s-operator/"
+package: "infra/aws-celld-burst/ (clawql-k8s-operator draft removed — D4)"
 ---
 
 # Bursty Streams on AWS

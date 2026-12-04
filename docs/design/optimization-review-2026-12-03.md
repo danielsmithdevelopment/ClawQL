@@ -43,8 +43,11 @@ Full narrative, specs, and measurement plans: see the optimization review author
 
 - [x] C1 + C2 — `cursor/ifc-source-naming-9608` / #1607
 - [x] C6 — erase scrubs OKF `log.md` + rebuilds `index.md` (`cursor/memory-erase-scrub-9608`)
+- [x] P2 / C3 / C4 / C5 / C8 + fast-check — #1613
+- [x] CC1 — native write park — #1614
 - [x] S1 option 1 — warm lexical cache + walk fingerprint (`cursor/memory-recall-lexical-index-9608` / #1610)
-- [x] S1 option 2 / S2 / C7 — trigram candidates + uncapped sorted vault listing (`cursor/memory-recall-trigram-c7-9608` / #1611)
-- [x] S2 incremental ingest — warm lexical mutation O(written) (`cursor/memory-ingest-lexical-incremental-9608` / #1612)
-- [ ] P2 / C3 / C4 / C5 + fast-check (`cursor/worm-seal-property-p2-9608`)
+- [x] S1 option 2 / C7 — trigram candidates + uncapped sorted vault listing (`cursor/memory-recall-trigram-c7-9608` / #1611)
+- [x] S2 lexical + catalog/`memory.db` incremental ingest — #1612 / #1615
+- [x] D4 — delete unused training method stubs + `clawql-k8s-operator` draft
 - [ ] D1 …
+- [ ] P1, P3–P13 property suites
