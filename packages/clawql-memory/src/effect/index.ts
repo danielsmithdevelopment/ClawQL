@@ -45,6 +45,17 @@ export {
   scoreWithVaultRankerEffect,
 } from "../recall/vault-ranker.js";
 export {
+  MemoryLexicalIndexService,
+  memoryLexicalIndexLiveLayer,
+  buildLexicalIndex,
+  scoreLexicalIndex,
+  bumpLexicalVaultGeneration,
+  getValidLexicalCache,
+  putLexicalCache,
+  invalidateCachedLexicalIndex,
+  LEXICAL_TOKENIZER_ID,
+} from "../recall/lexical-index.js";
+export {
   ReadAroundService,
   readAroundLiveLayer,
   executeReadAroundEffect,

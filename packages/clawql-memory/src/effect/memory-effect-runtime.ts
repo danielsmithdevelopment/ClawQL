@@ -6,8 +6,10 @@ import { MemoryDbService, memoryDbLiveLayer } from "./memory-db-service.js";
 import { MemoryIngestService, memoryIngestLiveLayer } from "./memory-ingest-service.js";
 import { MemoryRecallService, memoryRecallLiveLayer } from "./memory-recall-service.js";
 import { VaultConfigService, vaultConfigLiveLayer } from "./vault-config-service.js";
+import { MemoryLexicalIndexService, memoryLexicalIndexLiveLayer } from "../recall/lexical-index.js";
 
-export type MemoryInfrastructureServices = VaultConfigService | MemoryDbService | EmbeddingService;
+export type MemoryInfrastructureServices =
+  VaultConfigService | MemoryDbService | EmbeddingService | MemoryLexicalIndexService;
 
 export type MemoryServices =
   MemoryInfrastructureServices | MemoryIngestService | MemoryRecallService;
@@ -18,6 +20,7 @@ export function memoryServicesLiveLayer(): Layer.Layer<MemoryServices> {
     vaultConfigLiveLayer(),
     memoryDbLiveLayer(),
     embeddingLiveLayer(),
+    memoryLexicalIndexLiveLayer(),
     memoryIngestLiveLayer(),
     memoryRecallLiveLayer()
   );
