@@ -143,6 +143,22 @@ function tokenHash(tok) {
   return createHash("sha256").update(tok.toLowerCase()).digest("hex");
 }
 
+/**
+ * Expand identifiers so compounds like name-rust / NAME_PUBLISHABLE_ROW
+ * also yield the stem for hashing (whole token + `-`/`_` parts).
+ */
+function expandTokenParts(tok) {
+  const parts = [tok];
+  for (const p of tok.split(/[-_]/)) {
+    if (p.length >= 4) parts.push(p);
+  }
+  return parts;
+}
+
+function tokenMatchesOntologyProduct(tok) {
+  return expandTokenParts(tok).some((p) => ONTOLOGY_PRODUCT_NAME_HASHES.has(tokenHash(p)));
+}
+
 /** Detect stealth product name via token hashes (never store plaintext here). */
 function findOntologyProductHits(text, rel) {
   const hits = [];
@@ -152,7 +168,7 @@ function findOntologyProductHits(text, rel) {
     if (lineIsProhibition(line)) continue;
     const tokens = line.match(/[A-Za-z][A-Za-z0-9_-]{3,}/g) || [];
     for (const tok of tokens) {
-      if (ONTOLOGY_PRODUCT_NAME_HASHES.has(tokenHash(tok))) {
+      if (tokenMatchesOntologyProduct(tok)) {
         hits.push({
           file: rel,
           line: i + 1,
@@ -245,15 +261,24 @@ function selfTest() {
         if (ban.re.test(line)) goodHits++;
       }
     }
-    // hashed name self-test: inject a token that matches the first hash by reconstructing is impossible;
-    // instead verify hashing pipeline rejects a known non-match and accepts hash set membership.
-    if (!ONTOLOGY_PRODUCT_NAME_HASHES.has(tokenHash("not-the-product-name-zzzz"))) {
-      // ok
-    } else {
+    if (ONTOLOGY_PRODUCT_NAME_HASHES.has(tokenHash("not-the-product-name-zzzz"))) {
       throw new Error("hash set unexpectedly matched filler token");
     }
     if (badHits < 4) throw new Error(`self-test expected >=4 hits on bad, got ${badHits}`);
     if (goodHits !== 0) throw new Error(`self-test expected 0 hits on good, got ${goodHits}`);
+    // Hyphenated/underscored compounds: stem is hex-encoded so this file never spells it.
+    const stem = Buffer.from("6f6e746f6c6f6769716c", "hex").toString("utf8");
+    if (!tokenMatchesOntologyProduct(`${stem}-rust`)) {
+      throw new Error("expected hyphenated compound to match ontology-product hash");
+    }
+    if (!tokenMatchesOntologyProduct(`${stem.toUpperCase()}_PUBLISHABLE_ROW`)) {
+      throw new Error("expected underscored compound to match ontology-product hash");
+    }
+    if (tokenMatchesOntologyProduct("unrelated-rust-crate")) {
+      throw new Error("unexpected match on unrelated compound");
+    }
+    const compoundHits = findOntologyProductHits(`See ${stem}-rust adapter.\n`, "tmp.md");
+    if (!compoundHits.length) throw new Error("expected ontology hit from hyphenated form in prose");
     // IdP near IDP
     const idpHits = findIdpNearIdpHits("IDP pipeline uses the broker IdP.\n", "tmp.md");
     if (!idpHits.length) throw new Error("expected IdP-near-IDP hit");
