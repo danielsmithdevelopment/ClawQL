@@ -51,7 +51,6 @@ describe("S1 option-1 absolute ms (cold vs warm score)", () => {
         scoreLexicalIndex(query, snap);
       });
 
-      // eslint-disable-next-line no-console
       console.log(
         `[S1-bench] N=${n} cold_rebuild+score=${coldMs.toFixed(1)}ms warm_score=${warmMs.toFixed(1)}ms ratio=${(coldMs / Math.max(warmMs, 0.001)).toFixed(1)}x`
       );
