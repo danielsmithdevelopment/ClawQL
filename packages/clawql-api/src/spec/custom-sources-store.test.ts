@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -44,6 +44,41 @@ describe("custom-sources-store", () => {
     expect(file.sources).toHaveLength(1);
     const raw = await readFile(join(home, "sources.json"), "utf8");
     expect(raw).toContain('"demo"');
+  });
+
+  it("quarantines reserved IFC ids already present in sources.json (DD1)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-sources-"));
+    homes.push(home);
+    await writeFile(
+      join(home, "sources.json"),
+      JSON.stringify({
+        version: 1,
+        sources: [
+          {
+            id: "public",
+            name: "Public Sink",
+            kind: "openapi",
+            addedAt: "2026-01-01T00:00:00.000Z",
+          },
+          {
+            id: "clawql-notes",
+            name: "Notes",
+            kind: "mcp",
+            addedAt: "2026-01-01T00:00:00.000Z",
+            mcpUrl: "https://example.com/mcp",
+          },
+          {
+            id: "ok-api",
+            name: "OK",
+            kind: "openapi",
+            addedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      }),
+      "utf8"
+    );
+    const file = await readCustomSourcesFile(home);
+    expect(file.sources.map((s) => s.id)).toEqual(["ok-api"]);
   });
 
   it("upserts by id", async () => {

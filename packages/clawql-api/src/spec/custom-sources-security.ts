@@ -36,6 +36,18 @@ export function isReservedSourceId(id: string): boolean {
   return false;
 }
 
+/**
+ * Validate a source id for loaders (MCP / GraphQL / gRPC / WebMCP).
+ * Returns the normalized id, or `null` when reserved/invalid (caller quarantines).
+ */
+export function tryLoadableSourceId(id: string): string | null {
+  try {
+    return assertSafeSourceId(id);
+  } catch {
+    return null;
+  }
+}
+
 /** Reject path traversal, reserved IFC names, and unsafe characters in source ids. */
 export function assertSafeSourceId(id: string): string {
   const s = id.trim();

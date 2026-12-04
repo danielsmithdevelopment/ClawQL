@@ -10,6 +10,7 @@ import { normalizeOperationId } from "./spec-kind.js";
 import type { GrpcSourceConfig } from "./native-protocol-env.js";
 import { parseGrpcSourcesEnv } from "./native-protocol-env.js";
 import { registerGrpcClient } from "./native-protocol-registry.js";
+import { tryLoadableSourceId } from "./custom-sources-security.js";
 import { Effect } from "effect";
 
 type ServiceCtor = grpc.ServiceClientConstructor;
@@ -40,6 +41,10 @@ function walkServices(
 }
 
 async function loadOne(cfg: GrpcSourceConfig): Promise<Operation[]> {
+  const name = tryLoadableSourceId(cfg.name);
+  if (!name) {
+    throw new Error(`gRPC source "${cfg.name}" quarantined: reserved or invalid IFC source id`);
+  }
   const absProto = resolvePath(process.cwd(), cfg.protoPath);
   const packageDefinition = await protoLoader.load(absProto, {
     keepCase: true,
@@ -59,7 +64,7 @@ async function loadOne(cfg: GrpcSourceConfig): Promise<Operation[]> {
   const ops: Operation[] = [];
 
   for (const { fqName, ctor } of services) {
-    const clientKey = `${cfg.name}::${fqName}`;
+    const clientKey = `${name}::${fqName}`;
     const client = new ctor(cfg.endpoint, creds);
     registerGrpcClient(clientKey, client);
 
@@ -74,19 +79,19 @@ async function loadOne(cfg: GrpcSourceConfig): Promise<Operation[]> {
       const noSideEffects =
         idempotency === "NO_SIDE_EFFECTS" || idempotency === 1; /* proto enum sometimes numeric */
       ops.push({
-        id: normalizeOperationId("grpc", cfg.name, segment),
+        id: normalizeOperationId("grpc", name, segment),
         method: "GRPC",
-        path: `grpc/${cfg.name}/${fqName}/${methodName}`,
-        flatPath: `grpc/${cfg.name}/${fqName}/${methodName}`,
+        path: `grpc/${name}/${fqName}/${methodName}`,
+        flatPath: `grpc/${name}/${fqName}/${methodName}`,
         description: `gRPC ${fqName}.${methodName}`,
         resource: methodName,
         parameters: {},
         scopes: [],
         protocolKind: "grpc",
-        specLabel: cfg.name,
+        specLabel: name,
         ...(noSideEffects ? { riskHints: { grpcNoSideEffects: true as const } } : {}),
         nativeGrpc: {
-          sourceLabel: cfg.name,
+          sourceLabel: name,
           clientKey,
           rpcName,
         },

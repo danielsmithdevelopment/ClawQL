@@ -25,7 +25,8 @@ export type IfcFlowConfig = {
 };
 
 export const emptyIfcFlowConfig = (): IfcFlowConfig => ({
-  publicDestinations: new Set([PUBLIC_LABEL, "source:public"]),
+  // Only the well-known PUBLIC label — never `source:public` from a source name (DD1).
+  publicDestinations: new Set([PUBLIC_LABEL]),
   allowedSourcesByDest: new Map(),
 });
 

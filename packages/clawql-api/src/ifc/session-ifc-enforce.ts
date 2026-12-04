@@ -7,13 +7,7 @@
 
 import { Effect } from "effect";
 import type { Operation } from "../spec/operation-types.js";
-import {
-  labelForSpec,
-  mayFlow,
-  parseIfcFlowConfigJson,
-  PUBLIC_LABEL,
-  type Label,
-} from "./labels.js";
+import { labelForSpec, mayFlow, parseIfcFlowConfigJson, type Label } from "./labels.js";
 import {
   accumulateSessionLabelsSync,
   getSessionLabelsSync,
@@ -63,14 +57,9 @@ export function dataLabelsForOperation(op: Pick<Operation, "specLabel">): Label[
 
 export function destLabelsForOperation(op: Pick<Operation, "specLabel">): ReadonlySet<Label> {
   const label = labelForSpec(op.specLabel);
-  // Unknown / missing sinks are not public — fail closed when tainted.
-  if (!op.specLabel?.trim()) {
-    return new Set([label]);
-  }
-  const lower = op.specLabel.trim().toLowerCase();
-  if (lower === "public" || lower === "source:public") {
-    return new Set([PUBLIC_LABEL]);
-  }
+  // Never treat a sink as public because of its own name (DD1). Public
+  // destinations come only from IfcFlowConfig.publicDestinations (operator /
+  // native). A source id `public` yields `source:public` like any other label.
   return new Set([label]);
 }
 

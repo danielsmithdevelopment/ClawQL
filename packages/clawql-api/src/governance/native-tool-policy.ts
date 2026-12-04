@@ -191,8 +191,8 @@ export const NATIVE_FIRST_PARTY_SPEC_LABELS: ReadonlySet<string> = (() => {
     // First-party family is ClawQL-owned sinks/tools only (not third-party like onyx).
     if (id === "clawql" || id.startsWith("clawql-")) out.add(id);
   }
-  // Default for unclassified natives (resolveNativeToolPolicy).
-  out.add("clawql-unknown");
+  // Do not add clawql-unknown (DD2): unclassified natives stay outside the family;
+  // the native-tool enumeration check already flags them.
   return out;
 })();
 
