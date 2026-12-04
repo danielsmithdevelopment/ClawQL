@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import cbor from "cbor";
 import { Context, Effect, Layer } from "effect";
 import type { WORMEntry } from "./entry.js";
+import { assertWormSealPlainJson } from "./seal-plain-json.js";
 
 /** Sealed content that participates in the hash (excludes hash / acks / tee). */
 export type WORMEntryPayload = Omit<WORMEntry, "hash" | "backendAcks" | "teeSignature">;
@@ -76,7 +77,11 @@ export const canonicalJSONSync = (value: unknown): string =>
  * (emits only the map header, e.g. `a7`) which collapses every seal hash —
  * kind wire 7/7b hit UNIQUE worm_entries.hash despite distinct ids.
  *
- * Byte-compatible with Node's `cbor.encodeCanonical` for WORM payloads.
+ * Not byte-identical to Node's `cbor.encodeCanonical` for every IEEE value:
+ * this encoder treats `-0` as integer `0` (`Number.isInteger(-0)`), while Node
+ * `cbor` typically emits a float encoding for `-0`. See C5 golden in
+ * `serialization.test.ts`. For ordinary WORM payloads (no `-0` floats) the
+ * encodings match when the host `cbor` package is healthy.
  */
 const pushUint = (out: number[], major: number, n: number): void => {
   if (!Number.isInteger(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) {
@@ -293,6 +298,8 @@ export const serializeWormEntry = (
   version: WormSerializationVersion = "cbor"
 ): Effect.Effect<Uint8Array> =>
   Effect.sync(() => {
+    // C3/C4: refuse non-plain objects and ill-formed strings before hashing.
+    assertWormSealPlainJson(entry, "entry");
     const normalized = stripUndefinedDeep(entry) as WORMEntryPayload;
     if (version === "cbor") {
       return encodeCanonicalCbor(normalized);

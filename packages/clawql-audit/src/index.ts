@@ -52,6 +52,7 @@ export {
   type WORMEntryPayload,
   type WormSerializationVersion,
 } from "./serialization.js";
+export { assertWormSealPlainJson, WormSealValueError } from "./seal-plain-json.js";
 export { MerkleBatchLayer, type MerkleInclusionProof, type MerkleRoot } from "./merkle.js";
 export { DualAckReplicator } from "./replication/dual-ack.js";
 export { defaultRetryConfig, withRetry, type RetryConfig } from "./replication/retry.js";

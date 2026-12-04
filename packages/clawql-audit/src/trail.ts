@@ -22,6 +22,7 @@ import { DualAckReplicator } from "./replication/dual-ack.js";
 import { startOutboxReconciler, type ReconcilerHandle } from "./replication/reconciler.js";
 import { defaultRetryConfig, type RetryConfig } from "./replication/retry.js";
 import { generateUUIDv7, sealHashChainRecord } from "./seal.js";
+import { assertWormSealPlainJson } from "./seal-plain-json.js";
 import {
   formatAtIndex,
   makeWormSerializationLayer,
@@ -258,6 +259,13 @@ const makeWORMAuditTrailLayerWithMeta = (
                   appendedVia: options?.appendedVia ?? "process",
                 },
               };
+              // C3/C4: reject non-plain objects and ill-formed Unicode before seal.
+              try {
+                assertWormSealPlainJson(stampedInput, "append");
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                return yield* Effect.fail(new AuditError({ reason: msg }));
+              }
               // Tip read + seal + local insert share one BEGIN IMMEDIATE (SQLite) so
               // MCP / CLI / inference processes cannot mint the same chain_index.
               // seal callback must stay synchronous while the write lock is held
