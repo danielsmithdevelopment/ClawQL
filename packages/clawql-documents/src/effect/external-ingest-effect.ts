@@ -119,7 +119,9 @@ export function executeExternalIngestCoreEffect(
         const { readVaultTextFile } = await import("clawql-memory/vault/utils");
         const text = await readVaultTextFile(prelude.vault, prelude.targetRel);
         return [{ path: prelude.targetRel, text, mtimeMs: Date.now() }];
-      }).pipe(Effect.catch(() => Effect.succeed([] as { path: string; text: string; mtimeMs: number }[])));
+      }).pipe(
+        Effect.catch(() => Effect.succeed([] as { path: string; text: string; mtimeMs: number }[]))
+      );
       yield* vaultWritePostSyncEffect(prelude.vault, {
         documents: urlDoc.length > 0 ? urlDoc : undefined,
       });

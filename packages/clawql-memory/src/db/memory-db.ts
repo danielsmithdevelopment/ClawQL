@@ -703,11 +703,7 @@ export function syncMemoryDbFromDocumentsEffect(
 
       // Slug map: batch docs first, then existing DB titles (partial sync / S2(b)).
       const slugMap = buildSlugToVaultPath(documents);
-      mergeSlugMapWithExistingTitles(
-        slugMap,
-        loadExistingTitlesByPath(db),
-        new Set(normPaths)
-      );
+      mergeSlugMapWithExistingTitles(slugMap, loadExistingTitlesByPath(db), new Set(normPaths));
       const indexedAt = isoNow();
 
       const delDoc = db.prepare("DELETE FROM vault_document WHERE path = ?");

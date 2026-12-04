@@ -115,8 +115,7 @@ export function vaultWritePostSyncEffect(
   return Effect.gen(function* () {
     yield* vaultDbScanSyncEffect(vault, opts?.documents);
     const lexicalUpserts =
-      opts?.lexicalUpserts ??
-      opts?.documents?.map((d) => ({ path: d.path, text: d.text }));
+      opts?.lexicalUpserts ?? opts?.documents?.map((d) => ({ path: d.path, text: d.text }));
     yield* vaultProviderIndexEffect(vault, {
       lexicalUpserts: lexicalUpserts && lexicalUpserts.length > 0 ? lexicalUpserts : undefined,
       lexicalDeletes: opts?.lexicalDeletes,
