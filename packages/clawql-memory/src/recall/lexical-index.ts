@@ -157,9 +157,11 @@ export async function computeWalkFileFingerprint(
   for (const rel of sorted) {
     try {
       const st = await stat(join(vaultRoot, rel));
+      // Node exposes bigint ns fields at runtime; @types/node Stats only types *Ms.
+      const ns = st as typeof st & { mtimeNs?: bigint };
       const mtimeNs =
-        typeof st.mtimeNs === "bigint"
-          ? st.mtimeNs.toString()
+        typeof ns.mtimeNs === "bigint"
+          ? ns.mtimeNs.toString()
           : String(BigInt(Math.round(st.mtimeMs * 1e6)));
       lines.push(`${rel}\0${st.size}\0${mtimeNs}\0${st.ctimeMs}`);
     } catch {
