@@ -78,6 +78,27 @@ RUN npm prune --omit=dev
 # Digest bump: 2026-10-21
 FROM oven/bun@sha256:ec06c3b6cea04192ae6770c434f668ca41d343ad19fa6472216c7b48be39c598 AS bun-bin
 
+# OpenSSL overlay until gcr.io/distroless/*-debian13 rebuilds with DSA-6682
+# (libssl3t64 3.5.10-1~deb13u1 — CVE-2026-107494 / CVE-2026-124709). Distroless
+# :latest still ships 3.5.9-1~deb13u1 as of 2026-12-04; do not .trivyignore — fix exists.
+# Pin debian:trixie-slim for reproducible apt content; buildx multi-arch resolves libs per TARGETARCH.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS debian-ssl-fix
+RUN set -eux; \
+  apt-get update; \
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libssl3t64; \
+  ver="$(dpkg-query -W -f='${Version}' libssl3t64)"; \
+  echo "libssl3t64=${ver}"; \
+  echo "${ver}" | grep -E '^3\.5\.10'; \
+  libdir="$(dirname "$(dpkg -L libssl3t64 | grep -E '/libssl\.so\.3$' | head -n1)")"; \
+  mkdir -p "/ssl-overlay${libdir}" /ssl-overlay/var/lib/dpkg/status.d; \
+  cp -a "${libdir}/libssl.so.3" "${libdir}/libcrypto.so.3" "/ssl-overlay${libdir}/"; \
+  dpkg-query -s libssl3t64 | sed '/^Status:/d;/^Conffiles:/,$d' \
+    > /ssl-overlay/var/lib/dpkg/status.d/libssl3t64; \
+  if [ -f /var/lib/dpkg/info/libssl3t64.md5sums ]; then \
+    cp -a /var/lib/dpkg/info/libssl3t64.md5sums /ssl-overlay/var/lib/dpkg/status.d/libssl3t64.md5sums; \
+  fi; \
+  rm -rf /var/lib/apt/lists/*
+
 # Default host MCP runtime: Bun --smol on Distroless cc (CA + glibc + libstdc++, no shell).
 # Digest bump: debian 13 cc (2026-10-21 pull).
 # Pin refreshed 2026-11-27: zlib1g / libzstd1 +deb13u1 (CVE-2026-85091 / CVE-2026-124851).
@@ -96,6 +117,8 @@ ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 ENV MCP_HOST=0.0.0.0
 # Optional at runtime (not baked in): CLAWQL_SANDBOX_BRIDGE_URL, CLAWQL_CLOUDFLARE_SANDBOX_API_TOKEN for sandbox_exec.
 
+# Replace distroless OpenSSL + dpkg status.d fragment so Trivy sees 3.5.10.
+COPY --from=debian-ssl-fix /ssl-overlay/ /
 COPY --from=bun-bin /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=builder-prod --chown=nonroot:nonroot /app/node_modules ./node_modules
 # Workspace deps are symlinked from `node_modules` → `packages/*`; copy all built package trees.
@@ -117,6 +140,7 @@ CMD ["dist/server-http.js"]
 # Minority escape: Node distroless (legacy host). Build with --target runtime-node.
 # Digest bump: debian 13.7 base clears libssl3t64 CVE-2026-75804 / CVE-2026-84782
 # (prior pin had 3.5.7-1~deb13u2; latest scans clean HIGH/CRITICAL as of 2026-10-06).
+# Same DSA-6682 overlay as `runtime` until nodejs24-debian13 rebuilds.
 FROM gcr.io/distroless/nodejs24-debian13@sha256:235cae47d37e0ba4ab70a723ed0bfd4f619c04d16d4226371d5d0c71a52f9211 AS runtime-node
 WORKDIR /app
 
@@ -125,6 +149,7 @@ ENV CLAWQL_BUNDLED_OFFLINE=1
 ENV CLAWQL_OBSIDIAN_VAULT_PATH=/vault
 ENV MCP_HOST=0.0.0.0
 
+COPY --from=debian-ssl-fix /ssl-overlay/ /
 COPY --from=builder-prod --chown=nonroot:nonroot /app/node_modules ./node_modules
 COPY --from=builder-prod --chown=nonroot:nonroot /app/packages ./packages
 COPY --from=builder-prod --chown=nonroot:nonroot /app/dist ./dist
