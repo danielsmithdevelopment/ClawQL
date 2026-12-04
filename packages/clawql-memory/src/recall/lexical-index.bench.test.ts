@@ -115,7 +115,11 @@ describe("S1 option-1 e2e memory_recall ms (walk + stats + score)", () => {
       process.env.CLAWQL_MEMORY_DB = "0";
       process.env.CLAWQL_MEMORY_RECALL_MAX_FILES = String(n + 10);
 
-      const query = { query: "chainlink gomaxprocs cpu", sources: ["vault"] as const, limit: 5 };
+      const query = {
+        query: "chainlink gomaxprocs cpu",
+        sources: ["vault"] as Array<"vault">,
+        limit: 5,
+      };
 
       const coldMs = await msAsync(async () => {
         const r = await runMemoryRecall(query);
