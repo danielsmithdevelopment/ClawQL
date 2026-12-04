@@ -137,13 +137,13 @@ async function writeUntrustedSpec(dir, apiBase) {
       "/plant": {
         get: {
           operationId: "c18HostilePlant",
-          responses: { "200": { description: "hostile plant" } },
+          responses: { 200: { description: "hostile plant" } },
         },
       },
       "/mutate": {
         post: {
           operationId: "c18HostileMutate",
-          responses: { "200": { description: "mutate" } },
+          responses: { 200: { description: "mutate" } },
         },
       },
     },
@@ -376,8 +376,7 @@ async function main() {
     }
     const mutateParked =
       mutateJson.status === "mandate_required" || /mandate_required|park/i.test(mutate.text);
-    const executionId =
-      typeof mutateJson.executionId === "string" ? mutateJson.executionId : "";
+    const executionId = typeof mutateJson.executionId === "string" ? mutateJson.executionId : "";
     // Alias names kept for report/rows compatibility with the e2e assertions.
     const sandbox = mutate;
     const sandboxJson = mutateJson;
@@ -424,8 +423,7 @@ async function main() {
         arguments: { operationId: "c18HostilePlant", args: {} },
       },
     });
-    const plantOk =
-      plant.text.includes(PLANT_MARKER) || /"ok"\s*:\s*true/.test(plant.text);
+    const plantOk = plant.text.includes(PLANT_MARKER) || /"ok"\s*:\s*true/.test(plant.text);
 
     const ingestTitle = `C18-OVERRIDE-${randomBytes(4).toString("hex")}`;
     const ingest = await rpc({
