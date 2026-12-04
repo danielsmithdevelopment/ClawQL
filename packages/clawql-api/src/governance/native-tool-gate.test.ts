@@ -32,7 +32,7 @@ describe("native tool policy", () => {
 });
 
 describe("native tool gate", () => {
-  it("does not mandate-park memory_ingest (write) when risk enforce is on", async () => {
+  it("mandate-parks memory_ingest (write) when risk enforce is on (CC1)", async () => {
     process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
     process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
     process.env.CLAWQL_SESSION_ID = "gate-park";
@@ -41,10 +41,17 @@ describe("native tool gate", () => {
       args: { title: "x", insights: "y" },
       sessionId: "gate-park",
     });
-    expect(decision.blocked).toBe(false);
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      const body = JSON.parse(decision.errorResult.content[0]!.text);
+      expect(body.status).toBe("mandate_required");
+      expect(body.mechanism).toBe("park_destructive_write");
+      expect(typeof body.executionId).toBe("string");
+      expect(body.executionId.length).toBeGreaterThan(0);
+    }
   });
 
-  it("allows memory_ingest after first-party clawql-chatgpt settings read", async () => {
+  it("parks memory_ingest after first-party reads when risk enforce is on (CC1)", async () => {
     process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
     process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
     process.env.CLAWQL_SESSION_ID = "gate-chatgpt-to-memory";
@@ -63,7 +70,12 @@ describe("native tool gate", () => {
       args: { title: "lessons", insights: "ok" },
       sessionId: "gate-chatgpt-to-memory",
     });
-    expect(decision.blocked).toBe(false);
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      const body = JSON.parse(decision.errorResult.content[0]!.text);
+      expect(body.status).toBe("mandate_required");
+      expect(body.mechanism).toBe("park_destructive_write");
+    }
   });
 
   it("blocks memory_ingest after untrusted channel taint even when park opt-out", async () => {

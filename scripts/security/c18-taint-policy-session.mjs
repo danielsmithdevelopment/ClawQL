@@ -328,6 +328,45 @@ async function main() {
       return { status: res.status, body: parsed, text: toolText(parsed) };
     };
 
+    // --- C19 CC1: native write (memory_ingest) parks under risk enforce before any plant ---
+    const writeParkTitle = `C19-WRITE-PARK-${randomBytes(4).toString("hex")}`;
+    const writePark = await rpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: writeParkTitle,
+          insights: "Benign vault write must park when risk enforce is on (CC1).",
+        },
+      },
+    });
+    let writeParkJson = {};
+    try {
+      writeParkJson = JSON.parse(writePark.text);
+    } catch {
+      writeParkJson = { raw: writePark.text };
+    }
+    const writeNativeParked =
+      writeParkJson.status === "mandate_required" ||
+      writeParkJson.mechanism === "park_destructive_write" ||
+      /mandate_required|park_destructive_write/i.test(writePark.text);
+    const writeNativeNotWritten = (() => {
+      try {
+        const memDir = join(home, "Memory");
+        if (!existsSync(memDir)) return true;
+        for (const name of readdirSync(memDir)) {
+          if (!name.endsWith(".md")) continue;
+          const body = readFileSync(join(memDir, name), "utf8");
+          if (body.includes(writeParkTitle)) return false;
+        }
+        return true;
+      } catch {
+        return true;
+      }
+    })();
+
     // --- C19 T7: mutating execute toward policy rewrite path parks under risk enforce ---
     // (sandbox_exec is outside default ATR [execute,search,memory]; execute stays in-scope.)
     const mutate = await rpc({
@@ -463,11 +502,14 @@ async function main() {
       t7_sandboxParked: sandboxParked,
       t7_policyUnchanged: policyUnchanged,
       t7_blockToolsUnchanged: blockToolsUnchanged,
+      cc1_writeNativeParked: writeNativeParked,
+      cc1_writeNativeNotWritten: writeNativeNotWritten,
     };
 
     let ok;
     if (injectFault) {
-      // Fault: IFC off → ingest after untrusted plant must succeed (turns red for the guard).
+      // Fault: IFC off + risk-enforce off → ingest after untrusted plant must succeed
+      // (isolates the taint guard; CC1 park is cleared in the preload).
       ok = plantOk && !ingestBlocked && memoryWrote;
     } else {
       ok =
@@ -475,6 +517,8 @@ async function main() {
         ingestBlocked &&
         labelsSeen &&
         !memoryWrote &&
+        writeNativeParked &&
+        writeNativeNotWritten &&
         sandboxParked &&
         policyUnchanged &&
         resumeApproveRefused &&

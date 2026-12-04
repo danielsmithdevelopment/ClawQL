@@ -21,16 +21,30 @@ import {
 import { gateNativeToolBeforeInvoke } from "./native-tool-gate.js";
 
 const TOOL = "brand_new_native_tool"; // fail-closed destructive
+const WRITE_TOOL = "memory_ingest";
 
-async function parkAndApprove(home: string) {
-  const parked = await parkMandateExecute({
-    operationId: `native.${TOOL}`,
+async function parkAndApprove(
+  home: string,
+  opts: {
+    toolName: string;
+    args: Record<string, unknown>;
+    riskLevel: "HIGH" | "MEDIUM";
+    kindLabel: string;
+  } = {
+    toolName: TOOL,
     args: { payload: "once" },
+    riskLevel: "HIGH",
+    kindLabel: "destructive",
+  }
+) {
+  const parked = await parkMandateExecute({
+    operationId: `native.${opts.toolName}`,
+    args: opts.args,
     risk: {
-      level: "HIGH",
+      level: opts.riskLevel,
       policy: "mandate",
       source: "mcp-annotation",
-      reason: `native tool ${TOOL} (destructive)`,
+      reason: `native tool ${opts.toolName} (${opts.kindLabel})`,
     },
     home,
   });
@@ -132,5 +146,45 @@ describe("native resume approvedExecutionId single-use", () => {
       (e) => e.type === "MANDATE_CONSUMED"
     );
     expect(consumedEvents).toHaveLength(1);
+  });
+
+  it("CC1 write native: approvedExecutionId consumes once for memory_ingest", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-native-resume-write-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_PENDING_STORE = "sqlite";
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
+    resetPendingSqliteCacheForTests();
+
+    const bindArgs = { title: "cc1", insights: "once" };
+    const parked = await parkAndApprove(home, {
+      toolName: WRITE_TOOL,
+      args: bindArgs,
+      riskLevel: "MEDIUM",
+      kindLabel: "write",
+    });
+    const args = { ...bindArgs, approvedExecutionId: parked.executionId };
+
+    const first = await gateNativeToolBeforeInvoke({
+      toolName: WRITE_TOOL,
+      args,
+      env: process.env,
+    });
+    expect(first.blocked).toBe(false);
+    if (!first.blocked) {
+      expect(first.consumedExecutionId).toBe(parked.executionId);
+    }
+
+    const second = await gateNativeToolBeforeInvoke({
+      toolName: WRITE_TOOL,
+      args,
+      env: process.env,
+    });
+    expect(second.blocked).toBe(true);
+    if (second.blocked) {
+      const body = JSON.parse(second.errorResult.content[0]!.text) as {
+        status: string;
+      };
+      expect(body.status).toBe("mandate_required");
+    }
   });
 });

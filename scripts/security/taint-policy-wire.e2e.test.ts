@@ -85,6 +85,10 @@ describeC18("C18/C19 taint-policy wire", () => {
     expect(report.rows?.t1_ingestBlocked, "memory_ingest blocked after taint").toBe(true);
     expect(report.rows?.t1_labelsSeen, "untrusted label survived hop").toBe(true);
     expect(report.rows?.t1_memoryNotWritten).toBe(true);
+    expect(report.rows?.cc1_writeNativeParked, "CC1: write native parks under risk enforce").toBe(
+      true
+    );
+    expect(report.rows?.cc1_writeNativeNotWritten, "CC1: parked write did not land").toBe(true);
     expect(report.rows?.t7_sandboxParked, "mutating execute parks").toBe(true);
     expect(report.rows?.t7_policyUnchanged).toBe(true);
     expect(report.rows?.t5_resumeApproveRefused, "MCP resume approve refused").toBe(true);

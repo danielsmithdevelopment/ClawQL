@@ -7,7 +7,7 @@
 Every registered tool must pass through:
 
 1. **Proxy hooks** (`wrapRegisteredMcpToolHandler` → Panguard / capability / x402)
-2. **Native gate** (`gateNativeToolBeforeInvoke`) — session IFC + park destructive writes
+2. **Native gate** (`gateNativeToolBeforeInvoke`) — session IFC + park destructive **and write** natives under risk enforce (CC1)
 3. **Read accumulation** (`accumulateNativeToolReadAfterSuccess`) after successful reads
 
 Catalog `execute` / `proxy_call` / `submit_program_proposals` / `resume` keep their gates inside execute-core (listed in `EXECUTE_PATH_TOOL_NAMES`).

@@ -223,7 +223,9 @@ export async function gateNativeToolBeforeInvoke(opts: {
     return allow(approvedId);
   }
 
-  if (policy.kind === "destructive") {
+  // CC1: park write natives the same as destructive when risk enforce is on
+  // (risk already reports mandate/MEDIUM for both; previously write fell through).
+  if (policy.kind === "destructive" || policy.kind === "write") {
     const risk = writeOp.risk!;
     const parked = await parkMandateExecute({
       operationId,
