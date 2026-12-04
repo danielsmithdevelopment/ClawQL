@@ -129,6 +129,7 @@ const issues = lintOkfMarkdown(next, { checkStale: true, requireWormRef: path.en
 | -------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `CLAWQL_MEMORY_INDEX_PAGE=0`                 | on      | Disables `_INDEX_*` **and** OKF `index.md`                                                                                                       |
 | `CLAWQL_MEMORY_OKF_INDEX=0`                  | on      | Disables only OKF `index.md` (keeps `_INDEX_*`)                                                                                                  |
+
 | `CLAWQL_MEMORY_OKF_LOG=0`                    | on      | Disables `log.md` append                                                                                                                         |
 | `CLAWQL_MEMORY_RECALL_INDEX_FIRST=0`         | on      | Disables index-first survey (`index.md` + `log.md` before bodies)                                                                                |
 | `CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN=1`      | off     | Opt-in: skip the vault walk when the OKF catalog and `memory.db` agree. Not a completeness guarantee — notes neither has indexed won't be found. |
@@ -153,6 +154,14 @@ clawql inference export \
 ```
 
 See [PorTAL + Intelligence Flywheel](../inference/portal-flywheel.md).
+
+## Catalog updates after ingest (S2)
+
+Successful `memory_ingest` refreshes `index.md` / `_INDEX_*` incrementally:
+
+- Rows are stored in a `clawql-catalog-json` HTML comment (titles with `]` and paths with `)` round-trip).
+- Each update **lists** Markdown paths under the recall subtree (no decrypt), merges known titles from the prior catalog + this write, and decrypts **only new paths** (e.g. notes added in Obsidian or via sync).
+- Call `updateProviderIndexPage(vaultRoot)` with **no** `lexicalUpserts` / `lexicalDeletes` for a full title re-scan (ops/repair). Partial `memory.db` sync similarly does not re-embed unchanged outside edits — use `syncMemoryDbForVaultScanRoot` for a full DB refresh.
 
 ## Backward compatibility
 
