@@ -44,5 +44,6 @@ Full narrative, specs, and measurement plans: see the optimization review author
 - [x] C1 + C2 — `cursor/ifc-source-naming-9608` / #1607
 - [x] C6 — erase scrubs OKF `log.md` + rebuilds `index.md` (`cursor/memory-erase-scrub-9608`)
 - [ ] P2 / C3 / C4 + fast-check
-- [ ] S1 / S2 / C7
+- [x] S1 option 1 — warm lexical cache + walk fingerprint (`cursor/memory-recall-lexical-index-9608` / #1610)
+- [x] S1 option 2 / S2 / C7 — trigram candidates + uncapped sorted vault listing (`cursor/memory-recall-trigram-c7-9608`)
 - [ ] D1 …

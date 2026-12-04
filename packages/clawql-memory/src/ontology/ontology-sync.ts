@@ -120,12 +120,11 @@ export function syncOntologyLegalEntitiesFromVaultEffect(
 
     const ownsHandle = !existing;
     try {
-      const maxFiles = Number.parseInt(process.env.CLAWQL_MEMORY_RECALL_MAX_FILES ?? "2000", 10);
-      const paths = await listVaultMarkdownRelPaths(
-        vault,
-        defaultScanRoot(),
-        Number.isFinite(maxFiles) ? maxFiles : 2000
-      );
+      // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
+      const raw = process.env.CLAWQL_MEMORY_RECALL_MAX_FILES?.trim();
+      const parsed = raw ? Number.parseInt(raw, 10) : 0;
+      const maxFiles = Number.isFinite(parsed) ? parsed : 0;
+      const paths = await listVaultMarkdownRelPaths(vault, defaultScanRoot(), maxFiles);
       let upserted = 0;
       for (const rel of paths) {
         let text = "";

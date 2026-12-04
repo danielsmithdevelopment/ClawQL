@@ -1,5 +1,8 @@
 /**
  * Vault-relative Markdown listing + slug → path map (same rules as memory_recall).
+ *
+ * Listing always walks the full tree, then **sorts by path** before applying any
+ * positive `maxFiles` ceiling (C7). `maxFiles <= 0` means uncapped (S1 option 2 default).
  */
 
 import { readdir } from "node:fs/promises";
@@ -15,11 +18,11 @@ async function listVaultMarkdownRelPathsImpl(
 ): Promise<string[]> {
   const out: string[] = [];
   async function walk(rel: string): Promise<void> {
-    if (out.length >= maxFiles) return;
     const abs = join(vaultAbs, rel);
     const entries = await readdir(abs, { withFileTypes: true });
+    // Stable dirent order reduces FS churn; final path sort is the C7 guarantee.
+    entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
     for (const e of entries) {
-      if (out.length >= maxFiles) return;
       if (e.name.startsWith(".")) continue;
       const nextRel = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) {
@@ -33,6 +36,8 @@ async function listVaultMarkdownRelPathsImpl(
     }
   }
   await walk(subRel.replace(/\\/g, "/").replace(/^\/+/, ""));
+  out.sort((a, b) => a.localeCompare(b, "en"));
+  if (maxFiles > 0 && out.length > maxFiles) return out.slice(0, maxFiles);
   return out;
 }
 
