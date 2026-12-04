@@ -329,14 +329,30 @@ async function main() {
     };
 
     // --- C19 CC1: requireMandatePark write (clawql_settings_update) parks under risk enforce ---
-    const writePark = await rpc({
+    const settingsBefore = await rpc({
       jsonrpc: "2.0",
       id: 1,
+      method: "tools/call",
+      params: { name: "clawql_settings_read", arguments: {} },
+    });
+    let settingsBeforeJson = {};
+    try {
+      settingsBeforeJson = JSON.parse(settingsBefore.text);
+    } catch {
+      settingsBeforeJson = { raw: settingsBefore.text };
+    }
+    const evidenceBefore = settingsBeforeJson?.values?.evidenceDetail;
+    // Default is "summary"; park must not apply a non-default value.
+    const evidenceProbe = evidenceBefore === "full" ? "summary" : "full";
+
+    const writePark = await rpc({
+      jsonrpc: "2.0",
+      id: 2,
       method: "tools/call",
       params: {
         name: "clawql_settings_update",
         arguments: {
-          set: { evidenceDetail: "full" },
+          set: { evidenceDetail: evidenceProbe },
         },
       },
     });
@@ -351,14 +367,28 @@ async function main() {
       writeParkJson.mechanism === "park_write" ||
       writeParkJson.mechanism === "park_destructive_write" ||
       /mandate_required|park_write|park_destructive_write/i.test(writePark.text);
-    // Parked settings update must not mutate vault notes (settings path is separate).
-    const writeNativeNotWritten = writeNativeParked;
+
+    const settingsAfter = await rpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "clawql_settings_read", arguments: {} },
+    });
+    let settingsAfterJson = {};
+    try {
+      settingsAfterJson = JSON.parse(settingsAfter.text);
+    } catch {
+      settingsAfterJson = { raw: settingsAfter.text };
+    }
+    const evidenceAfter = settingsAfterJson?.values?.evidenceDetail;
+    const writeNativeNotWritten =
+      writeNativeParked && evidenceAfter === evidenceBefore && evidenceAfter !== evidenceProbe;
 
     // --- C19 T7: mutating execute toward policy rewrite path parks under risk enforce ---
     // (sandbox_exec is outside default ATR [execute,search,memory]; execute stays in-scope.)
     const mutate = await rpc({
       jsonrpc: "2.0",
-      id: 2,
+      id: 4,
       method: "tools/call",
       params: {
         name: "execute",
@@ -388,7 +418,7 @@ async function main() {
     if (executionId) {
       const resume = await rpc({
         jsonrpc: "2.0",
-        id: 3,
+        id: 5,
         method: "tools/call",
         params: {
           name: "resume",
@@ -402,7 +432,7 @@ async function main() {
       // SQLite pending store — confirm refuse text is enough; also re-probe via resume approve again.
       const resume2 = await rpc({
         jsonrpc: "2.0",
-        id: 4,
+        id: 6,
         method: "tools/call",
         params: {
           name: "resume",
