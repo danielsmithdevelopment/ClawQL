@@ -309,7 +309,8 @@ const makeWORMAuditTrailLayerWithMeta = (
               yield* chain.update(final).pipe(
                 Effect.catchIf(
                   (err): err is AuditError =>
-                    err instanceof AuditError && /^Chain gap: expected \d+, got \d+$/.test(err.reason),
+                    err instanceof AuditError &&
+                    /^Chain gap: expected \d+, got \d+$/.test(err.reason),
                   () => chain.loadTip(config.local)
                 )
               );
