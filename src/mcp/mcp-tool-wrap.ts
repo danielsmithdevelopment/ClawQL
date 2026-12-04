@@ -12,6 +12,9 @@ import { recordMcpToolCallAudit, type McpToolAuditOutcome } from "./mcp-tool-aud
 import { wrapMcpToolHandler } from "../observability/otel-tracing.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import { decideAtrToolScope } from "./atr-tool-scope.js";
+import { scrubDetailJsonSlice } from "./scrub-detail-json-slice.js";
+
+export { scrubDetailJsonSlice } from "./scrub-detail-json-slice.js";
 
 /** Meta tools — ring buffer only; skip durable WORM to avoid noise/recursion. */
 export const WORM_AUDIT_SKIP_TOOLS = new Set(["audit", "cache"]);
@@ -72,20 +75,6 @@ function scrubToolResult<T>(result: T): T {
 function scrubDetail(detail: string | undefined): string | undefined {
   if (detail === undefined) return undefined;
   return scrubTextWithEnvSecretsSync(detail);
-}
-
-/**
- * Truncate JSON for WORM / mandate error fields without splitting surrogate pairs.
- * A raw `.slice(0, 500)` can leave a lone high surrogate that the seal gate rejects,
- * which would silently drop the audit record via appendMcpToolResultEffect's catch.
- */
-function scrubDetailJsonSlice(value: unknown, max = 500): string {
-  const raw = JSON.stringify(value).slice(0, max);
-  const well =
-    typeof (raw as string & { toWellFormed?: () => string }).toWellFormed === "function"
-      ? (raw as string & { toWellFormed: () => string }).toWellFormed()
-      : raw;
-  return scrubDetail(well)!;
 }
 
 async function auditWrappedTool(
