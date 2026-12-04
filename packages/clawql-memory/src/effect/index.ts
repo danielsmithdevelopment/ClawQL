@@ -49,6 +49,9 @@ export {
   memoryLexicalIndexLiveLayer,
   buildLexicalIndex,
   scoreLexicalIndex,
+  bumpLexicalVaultGeneration,
+  getValidLexicalCache,
+  putLexicalCache,
   invalidateCachedLexicalIndex,
   LEXICAL_TOKENIZER_ID,
 } from "../recall/lexical-index.js";

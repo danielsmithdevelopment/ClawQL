@@ -264,59 +264,97 @@ export function executeMemoryRecallCoreEffect(
         truncated = mdFiles.length >= maxFiles;
       }
 
-      // Prefer catalog + recent-log paths for body load when vault is large.
-      const restrictBodies =
-        useIndexFirst &&
-        (skipFullWalk || mdFiles.length > indexFirstBodyLoadThreshold()) &&
-        catalogPaths.length > 0;
-      indexFirstBodyLoad = restrictBodies;
-
-      // Always include index/log so catalog stays in the graph; plus catalog candidates.
-      const preferLoad = new Set<string>(catalogPaths);
-      for (const rel of mdFiles) {
-        const base = rel.replace(/\\/g, "/").split("/").pop() ?? "";
-        if (base === "index.md" || base === "log.md" || base.startsWith("_INDEX_")) {
-          preferLoad.add(rel);
-        }
-      }
+      // S1 option 1: warm lexical cache (generation + external fingerprint) skips disk+IDF.
+      const lexicalMod = yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
+      const warmSnap =
+        wantVault && lexicalMod.lexicalIndexEnabled()
+          ? yield* memoryFromPromise(() => lexicalMod.getValidLexicalCache(vault)).pipe(
+              Effect.catch(() => Effect.succeed(undefined))
+            )
+          : undefined;
 
       type FileInfo = { rel: string; text: string; score: number };
       const files: FileInfo[] = [];
       const corpusTexts: string[] = [];
-      for (const rel of mdFiles) {
-        if (restrictBodies && !preferLoad.has(rel)) {
-          // Skip full body — vector pass still sees path via mdFiles / memory.db.
-          continue;
-        }
-        const text = yield* memoryFromPromise(() => readVaultTextFile(vault, rel)).pipe(
-          Effect.catch(() => Effect.succeed(undefined))
-        );
-        if (text === undefined) continue;
-        // OKF v0.2 — never surface retracted knowledge; down-weight stale/superseded.
-        const fm = parseVaultFrontmatter(text);
-        if (isOkfRetracted(fm)) continue;
-        corpusTexts.push(text);
-        files.push({ rel, text, score: 0 });
-      }
-      bodiesLoaded = files.length;
-      scannedFiles = restrictBodies ? mdFiles.length : files.length;
-
-      // Lexical ranker: corpus IDF + log-TF (only mode — bm25 removed in 8.0.0).
-      // S1: score via lexical snapshot (same formula) so warm-cache / parity tests share one path.
       let rankerStats: VaultRankerStats | undefined;
       let lexicalScores: Map<string, number> | undefined;
-      if (wantVault) {
-        vaultRankerMode = yield* resolveVaultRankerModeEffect();
-        const { lexicalIndexEnabled, buildLexicalIndex, scoreLexicalIndex, setCachedLexicalIndex } =
-          yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
-        if (lexicalIndexEnabled()) {
-          const snap = buildLexicalIndex(files.map((f) => ({ path: f.rel, text: f.text })));
-          setCachedLexicalIndex(vault, snap);
-          lexicalScores = scoreLexicalIndex(query, snap);
-          rankerStats = { mode: "idf", idf: snap.idf };
-        } else {
-          rankerStats = yield* buildVaultRankerStatsEffect(corpusTexts);
+      let usedWarmLexicalCache = false;
+      let restrictBodies = false;
+
+      if (warmSnap && warmSnap.docCount > 0) {
+        usedWarmLexicalCache = true;
+        for (const d of warmSnap.docs) {
+          const fm = parseVaultFrontmatter(d.text);
+          if (isOkfRetracted(fm)) continue;
+          files.push({ rel: d.path, text: d.text, score: 0 });
+          corpusTexts.push(d.text);
         }
+        mdFiles = files.map((f) => f.rel);
+        bodiesLoaded = files.length;
+        scannedFiles = files.length;
+        indexFirstBodyLoad = false;
+        if (wantVault) {
+          vaultRankerMode = yield* resolveVaultRankerModeEffect();
+          lexicalScores = lexicalMod.scoreLexicalIndex(query, warmSnap);
+          rankerStats = { mode: "idf", idf: warmSnap.idf };
+        }
+      } else {
+        // Prefer catalog + recent-log paths for body load when vault is large.
+        restrictBodies =
+          useIndexFirst &&
+          (skipFullWalk || mdFiles.length > indexFirstBodyLoadThreshold()) &&
+          catalogPaths.length > 0;
+        indexFirstBodyLoad = restrictBodies;
+
+        // Always include index/log so catalog stays in the graph; plus catalog candidates.
+        const preferLoad = new Set<string>(catalogPaths);
+        for (const rel of mdFiles) {
+          const base = rel.replace(/\\/g, "/").split("/").pop() ?? "";
+          if (base === "index.md" || base === "log.md" || base.startsWith("_INDEX_")) {
+            preferLoad.add(rel);
+          }
+        }
+
+        for (const rel of mdFiles) {
+          if (restrictBodies && !preferLoad.has(rel)) {
+            // Skip full body — vector pass still sees path via mdFiles / memory.db.
+            continue;
+          }
+          const text = yield* memoryFromPromise(() => readVaultTextFile(vault, rel)).pipe(
+            Effect.catch(() => Effect.succeed(undefined))
+          );
+          if (text === undefined) continue;
+          // OKF v0.2 — never surface retracted knowledge; down-weight stale/superseded.
+          const fm = parseVaultFrontmatter(text);
+          if (isOkfRetracted(fm)) continue;
+          corpusTexts.push(text);
+          files.push({ rel, text, score: 0 });
+        }
+        bodiesLoaded = files.length;
+        scannedFiles = restrictBodies ? mdFiles.length : files.length;
+
+        // Lexical ranker: corpus IDF + log-TF (only mode — bm25 removed in 8.0.0).
+        if (wantVault) {
+          vaultRankerMode = yield* resolveVaultRankerModeEffect();
+          if (lexicalMod.lexicalIndexEnabled()) {
+            const snap = lexicalMod.buildLexicalIndex(
+              files.map((f) => ({ path: f.rel, text: f.text }))
+            );
+            lexicalScores = lexicalMod.scoreLexicalIndex(query, snap);
+            rankerStats = { mode: "idf", idf: snap.idf };
+            // Only persist when we loaded a full (non-restricted) corpus — a reader will reuse it.
+            if (!restrictBodies) {
+              yield* memoryFromPromise(() => lexicalMod.putLexicalCache(vault, snap)).pipe(
+                Effect.catch(() => Effect.void)
+              );
+            }
+          } else {
+            rankerStats = yield* buildVaultRankerStatsEffect(corpusTexts);
+          }
+        }
+      }
+      if (usedWarmLexicalCache) {
+        sourceNotes.vault = "lexical warm cache hit (S1 option 1)";
       }
       const catalogScoreByPath = new Map<string, number>();
       if (indexSurvey) {
@@ -426,20 +464,15 @@ export function executeMemoryRecallCoreEffect(
           corpusTexts.push(text);
           textByRel.set(p, text);
         }
-        // Recompute lexical scores over the expanded body set.
+        // Recompute lexical scores over the expanded body set (do not warm-cache a partial corpus).
         if (wantVault) {
-          const {
-            lexicalIndexEnabled,
-            buildLexicalIndex,
-            scoreLexicalIndex,
-            setCachedLexicalIndex,
-          } = yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
           let scores2: Map<string, number> | undefined;
           let stats2: VaultRankerStats | undefined;
-          if (lexicalIndexEnabled()) {
-            const snap2 = buildLexicalIndex(files.map((f) => ({ path: f.rel, text: f.text })));
-            setCachedLexicalIndex(vault, snap2);
-            scores2 = scoreLexicalIndex(query, snap2);
+          if (lexicalMod.lexicalIndexEnabled()) {
+            const snap2 = lexicalMod.buildLexicalIndex(
+              files.map((f) => ({ path: f.rel, text: f.text }))
+            );
+            scores2 = lexicalMod.scoreLexicalIndex(query, snap2);
           } else {
             stats2 = yield* buildVaultRankerStatsEffect(corpusTexts);
           }
