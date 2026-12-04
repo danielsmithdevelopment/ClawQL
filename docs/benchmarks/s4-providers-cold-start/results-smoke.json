@@ -1,0 +1,45 @@
+{
+  "board": "s4-providers-cold-start",
+  "generatedAt": "2026-12-04T07:48:27.147Z",
+  "rounds": 2,
+  "note": "Wall time for loadSpec() with CLAWQL_BUNDLED_OFFLINE=1 and CLAWQL_CATALOG_SQLITE=0. Fresh CLAWQL_HOME per sample. Derived GraphQL is optional (not required for OpenAPI load).",
+  "arms": [
+    {
+      "label": "empty",
+      "env": {},
+      "samples": [65.18153000000001, 0.8790989999999965],
+      "ms": {
+        "min": 0.8790989999999965,
+        "p50": 0.8790989999999965,
+        "p95": 65.18153000000001,
+        "max": 65.18153000000001
+      }
+    },
+    {
+      "label": "github",
+      "env": {
+        "CLAWQL_PROVIDER": "github"
+      },
+      "samples": [2229.1470729999996, 2290.784058],
+      "ms": {
+        "min": 2229.1470729999996,
+        "p50": 2229.1470729999996,
+        "p95": 2290.784058,
+        "max": 2290.784058
+      }
+    },
+    {
+      "label": "default",
+      "env": {
+        "CLAWQL_PROVIDER": "default"
+      },
+      "samples": [7597.7972660000005, 7451.006367],
+      "ms": {
+        "min": 7451.006367,
+        "p50": 7451.006367,
+        "p95": 7597.7972660000005,
+        "max": 7597.7972660000005
+      }
+    }
+  ]
+}
