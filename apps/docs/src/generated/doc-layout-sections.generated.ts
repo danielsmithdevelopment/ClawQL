@@ -2856,11 +2856,6 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
   '/streams/aws-celld-burst': [
     {
       title:
-        "title: 'Bursty Streams on AWS — celld, Karpenter, Istio Ambient Mesh, and the clawql-k8s-operator'\nstatus: 'September 2026'\nversion: '0.1'\npackage: 'infra/aws-celld-burst/ (clawql-k8s-operator draft removed — D4)'",
-      id: 'title-bursty-streams-on-aws-celld-karpenter-istio-ambient-mesh-and-the-clawql-k8s-operator-status-september-2026-version-0-1-package-infra-aws-celld-burst-clawql-k8s-operator-draft-removed-d4',
-    },
-    {
-      title:
         'celld, Karpenter, Istio Ambient Mesh, and the clawql-k8s-operator — Specification v0.1',
       id: 'celld-karpenter-istio-ambient-mesh-and-the-clawql-k8s-operator-specification-v0-1',
     },
