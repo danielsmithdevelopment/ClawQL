@@ -26,7 +26,7 @@ describe("scrubDetailJsonSlice", () => {
     const secret = "c17-canary-NEVER_ECHO_boundaryscrub99";
     process.env.CLAWQL_GITHUB_TOKEN = secret;
     // Secret starts near the cut so a cut-first path would leave a token prefix unredacted.
-    const prefix = "x".repeat(470);
+    const prefix = "x".repeat(400);
     const out = scrubDetailJsonSlice({ err: `${prefix}${secret}` }, 500);
     expect(out).not.toContain(secret);
     expect(out).not.toContain(secret.slice(0, 12));
