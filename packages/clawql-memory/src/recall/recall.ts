@@ -138,7 +138,8 @@ export function tokenizeQuery(text: string): string[] {
   return tokenize(text);
 }
 
-function countOccurrences(hay: string, needle: string): number {
+/** Exported for lexical index parity (substring TF matches {@link keywordScore}). */
+export function countOccurrences(hay: string, needle: string): number {
   if (needle.length < 2) return 0;
   let c = 0;
   let i = 0;

@@ -203,6 +203,13 @@ async function updateProviderIndexPageImpl(
   vaultRoot: string,
   opts: UpdateProviderIndexOptions = {}
 ): Promise<void> {
+  // S1 option 1: ClawQL write path — bump vault generation so warm lexical cache cannot hit stale texts.
+  try {
+    const { bumpLexicalVaultGeneration } = await import("../recall/lexical-index.js");
+    bumpLexicalVaultGeneration(vaultRoot);
+  } catch {
+    /* ignore */
+  }
   if (!opts.forErase && process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0") return;
 
   const scanRoot = defaultScanRoot();

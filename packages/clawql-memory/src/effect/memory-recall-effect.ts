@@ -302,10 +302,21 @@ export function executeMemoryRecallCoreEffect(
       scannedFiles = restrictBodies ? mdFiles.length : files.length;
 
       // Lexical ranker: corpus IDF + log-TF (only mode — bm25 removed in 8.0.0).
+      // S1: score via lexical snapshot (same formula) so warm-cache / parity tests share one path.
       let rankerStats: VaultRankerStats | undefined;
+      let lexicalScores: Map<string, number> | undefined;
       if (wantVault) {
         vaultRankerMode = yield* resolveVaultRankerModeEffect();
-        rankerStats = yield* buildVaultRankerStatsEffect(corpusTexts);
+        const { lexicalIndexEnabled, buildLexicalIndex, scoreLexicalIndex, setCachedLexicalIndex } =
+          yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
+        if (lexicalIndexEnabled()) {
+          const snap = buildLexicalIndex(files.map((f) => ({ path: f.rel, text: f.text })));
+          setCachedLexicalIndex(vault, snap);
+          lexicalScores = scoreLexicalIndex(query, snap);
+          rankerStats = { mode: "idf", idf: snap.idf };
+        } else {
+          rankerStats = yield* buildVaultRankerStatsEffect(corpusTexts);
+        }
       }
       const catalogScoreByPath = new Map<string, number>();
       if (indexSurvey) {
@@ -316,8 +327,13 @@ export function executeMemoryRecallCoreEffect(
       }
       for (const f of files) {
         const fm = parseVaultFrontmatter(f.text);
-        let score = wantVault && rankerStats ? scoreWithVaultRanker(query, f.text, rankerStats) : 0;
+        let score = 0;
         if (wantVault) {
+          score = lexicalScores
+            ? (lexicalScores.get(f.rel) ?? 0)
+            : rankerStats
+              ? scoreWithVaultRanker(query, f.text, rankerStats)
+              : 0;
           const relNorm = f.rel.replace(/\\/g, "/");
           // Prefer OKF catalogs and ontology schema notes (essay Layer 6 / index-first recall).
           if (/(^|\/)index\.md$/i.test(relNorm)) score += 8;
@@ -412,10 +428,28 @@ export function executeMemoryRecallCoreEffect(
         }
         // Recompute lexical scores over the expanded body set.
         if (wantVault) {
-          const stats2 = yield* buildVaultRankerStatsEffect(corpusTexts);
+          const {
+            lexicalIndexEnabled,
+            buildLexicalIndex,
+            scoreLexicalIndex,
+            setCachedLexicalIndex,
+          } = yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
+          let scores2: Map<string, number> | undefined;
+          let stats2: VaultRankerStats | undefined;
+          if (lexicalIndexEnabled()) {
+            const snap2 = buildLexicalIndex(files.map((f) => ({ path: f.rel, text: f.text })));
+            setCachedLexicalIndex(vault, snap2);
+            scores2 = scoreLexicalIndex(query, snap2);
+          } else {
+            stats2 = yield* buildVaultRankerStatsEffect(corpusTexts);
+          }
           for (const f of files) {
             const fm = parseVaultFrontmatter(f.text);
-            let score = scoreWithVaultRanker(query, f.text, stats2);
+            let score = scores2
+              ? (scores2.get(f.rel) ?? 0)
+              : stats2
+                ? scoreWithVaultRanker(query, f.text, stats2)
+                : 0;
             const relNorm = f.rel.replace(/\\/g, "/");
             if (/(^|\/)index\.md$/i.test(relNorm)) score += 8;
             if (/ontology/i.test(relNorm) || /type:\s*["']?ontology_/i.test(f.text)) score += 5;
