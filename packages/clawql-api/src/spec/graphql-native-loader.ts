@@ -139,9 +139,7 @@ function operationsFromSchema(label: string, schema: GraphQLSchema): Operation[]
 async function loadOne(cfg: GraphQLSourceConfig): Promise<Operation[]> {
   const label = tryLoadableSourceId(cfg.name);
   if (!label) {
-    throw new Error(
-      `GraphQL source "${cfg.name}" quarantined: reserved or invalid IFC source id`
-    );
+    throw new Error(`GraphQL source "${cfg.name}" quarantined: reserved or invalid IFC source id`);
   }
 
   if (cfg.introspectionPath && (cfg.schemaPath || cfg.schemaContent)) {
