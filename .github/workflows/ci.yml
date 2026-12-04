@@ -160,6 +160,12 @@ jobs:
       - name: Effect every package
         run: npm run check:effect-every-package
 
+      - name: Agent claims (banned product phrases)
+        run: npm run check:agent-claims
+
+      - name: Skills mirror (.cursor/skills ↔ apps/docs)
+        run: npm run check:skills-mirror
+
   # Same-repo PRs only: applies Prettier and pushes one commit when the lint job failed.
   # Loop prevention: (1) runs only when `lint` failed; after a successful fix the next run passes lint.
   # (2) Skips if the PR head is already an autofix commit (`[prettier-autofix]`).
