@@ -422,6 +422,18 @@ jobs:
           node scripts/benchmarks/check-www-evidence-paths.mjs --self-test
           node scripts/benchmarks/check-www-evidence-paths.mjs
 
+  # D1 — digest lock must match committed OpenAPI/Discovery/Linear SDL under providers/.
+  providers-lock-verify:
+    name: Providers digest lock
+    needs: [lint, workflow-scripts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Verify providers.lock.json
+        run: npm run providers:verify-lock
+
   supply-chain:
     name: Supply chain (OSV + Trivy + SBOM)
     needs: [lint, workflow-scripts]

@@ -10,13 +10,15 @@ Digest-pinned view of ClawQL’s bundled OpenAPI / Discovery / Linear SDL tree
 - **Effect `ProvidersDigestService`** — resolve root, build/verify the lock.
 - **CLI scripts** (from the monorepo root):
   - `npm run providers:generate-lock`
-  - `npm run providers:verify-lock`
-  - `npm run providers:pack-artifact` — tarball of source providers + printed
-    tree digest (for release / offline install pins).
+  - `npm run providers:verify-lock` (also **CI**: Providers digest lock)
+  - `npm run providers:pack-artifact` — verifies the lock first, then packs;
+    pin releases on **`treeSha256`** (content digest). `artifactSha256` is
+    deterministic on GNU tar+`gzip -n`; otherwise host-dependent.
 
 Derived Omnigraph artifacts (`**/introspection.json`, `**/schema.graphql`
-except `providers/linear/schema.graphql`) are **not** locked and are **not**
-committed (regenerate with `npm run pregenerate-graphql`).
+except paths in `VENDORED_SCHEMA_SDL_PATHS`, currently Linear) are **not**
+locked and are **not** committed (regenerate with `npm run pregenerate-graphql`).
+npm/Docker publish intentionally omit pregenerate — see `providers/README.md`.
 
 ## Layout today
 

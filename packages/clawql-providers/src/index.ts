@@ -5,6 +5,7 @@ export {
   providersDirByteSize,
   sha256Buffer,
   verifyProvidersLock,
+  VENDORED_SCHEMA_SDL_PATHS,
   type ProvidersLockFile,
   type ProvidersVerifyIssue,
   type ProvidersVerifyResult,

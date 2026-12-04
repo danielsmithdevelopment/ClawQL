@@ -59,11 +59,20 @@ GraphQL proxy still builds executable resolvers from the same OpenAPI on startup
 **D1 — derived GraphQL is not committed:** `**/introspection.json` and
 `**/schema.graphql` (except Linear’s vendored `providers/linear/schema.graphql`)
 are gitignored. Regenerate locally with `npm run pregenerate-graphql` (and
-`npm run pregenerate-google-top50-graphql` for the Google top-50 bundle). Source
-OpenAPI/Discovery files are digest-pinned via **`clawql-providers`**
-(`npm run providers:generate-lock` / `npm run providers:verify-lock`; optional
-`npm run providers:pack-artifact`). Override the tree with
-**`CLAWQL_PROVIDERS_ROOT`**. Cold-start board: **`npm run benchmark:s4-providers-cold-start`**.
+`npm run pregenerate-google-top50-graphql` for the Google top-50 bundle).
+
+**Deliberate publish/Docker choice:** `npm pack`, `prepack-clawql-mcp.mjs`, and
+`docker/Dockerfile` do **not** run `pregenerate-graphql`. Shipped images and
+tarballs contain OpenAPI/Discovery (+ Linear SDL) only. Runtime builds the
+GraphQL proxy schema from OpenAPI; missing introspection only skips a startup
+cache preload (first GraphQL `execute` may introspect live). Accept that cost
+until S4 / first-execute measurements justify baking Omnigraph into the image.
+
+Source OpenAPI/Discovery files are digest-pinned via **`clawql-providers`**
+(`npm run providers:generate-lock` / `npm run providers:verify-lock` — also a CI
+job; optional `npm run providers:pack-artifact` verifies then packs; pin releases
+on **`treeSha256`**). Override the tree with **`CLAWQL_PROVIDERS_ROOT`**.
+Cold-start board: **`npm run benchmark:s4-providers-cold-start`**.
 
 ## Refresh bundled files
 

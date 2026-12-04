@@ -14,9 +14,15 @@ export type ProvidersLockFile = {
   files: Record<string, string>;
 };
 
+/**
+ * Vendored GraphQL SDL that is a source of truth (not Omnigraph output).
+ * Keep this list explicit — `.gitignore` uses the same exception for Linear.
+ */
+export const VENDORED_SCHEMA_SDL_PATHS: readonly string[] = ["linear/schema.graphql"];
+
 /** Derived Omnigraph outputs — not part of the digest-pinned source lock. */
 export function isDerivedGraphqlArtifact(relPosix: string): boolean {
-  if (relPosix === "linear/schema.graphql") return false; // vendored source SDL
+  if (VENDORED_SCHEMA_SDL_PATHS.includes(relPosix)) return false;
   if (relPosix.endsWith("/introspection.json") || relPosix === "introspection.json") {
     return true;
   }

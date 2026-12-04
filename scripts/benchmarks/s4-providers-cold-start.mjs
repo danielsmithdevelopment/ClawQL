@@ -2,33 +2,35 @@
 /**
  * S4 — providers cold-start board (optimization-campaign D1 companion).
  *
- * Measures wall time to `loadSpec()` for packs:
- *   empty (no CLAWQL_PROVIDER), github, default
- * Each arm uses a fresh CLAWQL_HOME so catalog.sqlite cannot leak across packs.
+ * Each timed sample is a **fresh Node child process** (true cold start).
  *
- *   npm run build -w clawql-api   # (or full npm run build)
+ * Arms:
+ *   empty / github / default / all-providers — CLAWQL_CATALOG_SQLITE=0 (parse)
+ *   github-db / default-db — prebuild catalog.sqlite once, then cold LOAD=db samples
+ *
+ *   npm run build -w clawql-api
  *   npm run benchmark:s4-providers-cold-start
+ *   S4_SKIP_ALL=1 …   # skip all-providers arm
  *
  * Writes docs/benchmarks/s4-providers-cold-start/results-local.json
  */
 import { mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const outDir = join(root, "docs/benchmarks/s4-providers-cold-start");
 const outPath = process.env.S4_OUT?.trim() || join(outDir, "results-local.json");
+const worker = join(root, "scripts/benchmarks/s4-providers-cold-start-worker.mjs");
 
 const apiDist = join(root, "packages/clawql-api/dist/index.js");
 if (!existsSync(apiDist)) {
   console.error("Missing clawql-api dist — run npm run build first");
   process.exit(1);
 }
-
-const { loadSpec, resetSpecCache } = await import(pathToFileURL(apiDist).href);
 
 function pct(samples, p) {
   const s = [...samples].sort((a, b) => a - b);
@@ -45,42 +47,81 @@ const CLEAR_KEYS = [
   "CLAWQL_DISCOVERY_URL",
   "CLAWQL_CATALOG_SQLITE",
   "CLAWQL_CATALOG_SQLITE_LOAD",
+  "CLAWQL_HOME",
+  "CLAWQL_OBSIDIAN_VAULT_PATH",
 ];
 
-async function measurePack(label, env, rounds = 5) {
-  const samples = [];
-  for (let i = 0; i < rounds; i++) {
-    for (const k of CLEAR_KEYS) delete process.env[k];
-    for (const [k, v] of Object.entries(env)) {
-      if (v === undefined || v === null) delete process.env[k];
-      else process.env[k] = String(v);
-    }
-    process.env.CLAWQL_BUNDLED_OFFLINE = "1";
-    // Fresh home every sample so catalog.sqlite cannot short-circuit later packs.
-    const home = mkdtempSync(join(tmpdir(), `clawql-s4-${label}-`));
-    process.env.CLAWQL_HOME = home;
-    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = home;
-    // Force OpenAPI parse path (do not reuse a prior catalog).
-    process.env.CLAWQL_CATALOG_SQLITE = "0";
-    resetSpecCache?.();
-    const t0 = performance.now();
-    try {
-      await loadSpec();
-      samples.push(performance.now() - t0);
-    } catch (e) {
-      rmSync(home, { recursive: true, force: true });
-      return {
-        label,
-        env,
-        error: e instanceof Error ? e.message : String(e),
-        samples: [],
-      };
-    }
-    rmSync(home, { recursive: true, force: true });
+function runWorker(env) {
+  const childEnv = { ...process.env };
+  for (const k of CLEAR_KEYS) delete childEnv[k];
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined || v === null) delete childEnv[k];
+    else childEnv[k] = String(v);
   }
+  childEnv.CLAWQL_BUNDLED_OFFLINE = "1";
+
+  const r = spawnSync(process.execPath, [worker], {
+    encoding: "utf8",
+    env: childEnv,
+    cwd: root,
+    timeout: Number(process.env.S4_SAMPLE_TIMEOUT_MS || 600_000),
+  });
+  const line = (r.stdout || "").trim().split("\n").filter(Boolean).at(-1);
+  let parsed;
+  try {
+    parsed = JSON.parse(line || "{}");
+  } catch {
+    return {
+      error: `bad worker output: ${r.stdout || r.stderr || r.status}`,
+    };
+  }
+  if (parsed.error || r.status !== 0) {
+    return { error: parsed.error || `exit ${r.status}` };
+  }
+  return { ms: Number(parsed.ms) };
+}
+
+function measurePack(label, env, rounds, options = {}) {
+  const samples = [];
+  let catalogHome;
+
+  if (options.prebuildCatalog) {
+    catalogHome = mkdtempSync(join(tmpdir(), `clawql-s4-cat-${label}-`));
+    // Build catalog via one parse load into this home (untimed setup).
+    const setup = runWorker({
+      ...env,
+      CLAWQL_HOME: catalogHome,
+      CLAWQL_OBSIDIAN_VAULT_PATH: catalogHome,
+      CLAWQL_CATALOG_SQLITE: "1",
+      CLAWQL_CATALOG_SQLITE_LOAD: "parse",
+    });
+    if (setup.error) {
+      rmSync(catalogHome, { recursive: true, force: true });
+      return { label, env, error: `catalog prebuild: ${setup.error}`, samples: [] };
+    }
+  }
+
+  for (let i = 0; i < rounds; i++) {
+    const sampleEnv = { ...env };
+    if (catalogHome) {
+      sampleEnv.CLAWQL_HOME = catalogHome;
+      sampleEnv.CLAWQL_OBSIDIAN_VAULT_PATH = catalogHome;
+      sampleEnv.CLAWQL_CATALOG_SQLITE = "1";
+      sampleEnv.CLAWQL_CATALOG_SQLITE_LOAD = "db";
+    }
+    const got = runWorker(sampleEnv);
+    if (got.error) {
+      if (catalogHome) rmSync(catalogHome, { recursive: true, force: true });
+      return { label, env, error: got.error, samples: [] };
+    }
+    samples.push(got.ms);
+  }
+
+  if (catalogHome) rmSync(catalogHome, { recursive: true, force: true });
+
   return {
     label,
-    env,
+    env: catalogHome ? { ...env, CLAWQL_CATALOG_SQLITE_LOAD: "db", note: "prebuilt catalog" } : env,
     samples,
     ms: {
       min: Math.min(...samples),
@@ -91,18 +132,36 @@ async function measurePack(label, env, rounds = 5) {
   };
 }
 
-const rounds = Number(process.env.S4_ROUNDS || 3);
+const rounds = Number(process.env.S4_ROUNDS || 5);
+const skipAll = process.env.S4_SKIP_ALL === "1";
 const arms = [];
 
-arms.push(await measurePack("empty", {}, rounds));
-arms.push(await measurePack("github", { CLAWQL_PROVIDER: "github" }, rounds));
-arms.push(await measurePack("default", { CLAWQL_PROVIDER: "default" }, rounds));
+arms.push(measurePack("empty", { CLAWQL_CATALOG_SQLITE: "0" }, rounds));
+arms.push(measurePack("github", { CLAWQL_PROVIDER: "github", CLAWQL_CATALOG_SQLITE: "0" }, rounds));
+arms.push(
+  measurePack("default", { CLAWQL_PROVIDER: "default", CLAWQL_CATALOG_SQLITE: "0" }, rounds)
+);
+arms.push(
+  measurePack("github-db", { CLAWQL_PROVIDER: "github" }, rounds, { prebuildCatalog: true })
+);
+arms.push(
+  measurePack("default-db", { CLAWQL_PROVIDER: "default" }, rounds, { prebuildCatalog: true })
+);
+if (!skipAll) {
+  arms.push(
+    measurePack(
+      "all-providers",
+      { CLAWQL_PROVIDER: "all-providers", CLAWQL_CATALOG_SQLITE: "0" },
+      rounds
+    )
+  );
+}
 
 const result = {
   board: "s4-providers-cold-start",
   generatedAt: new Date().toISOString(),
   rounds,
-  note: "Wall time for loadSpec() with CLAWQL_BUNDLED_OFFLINE=1 and CLAWQL_CATALOG_SQLITE=0. Fresh CLAWQL_HOME per sample. Derived GraphQL is optional (not required for OpenAPI load).",
+  note: "Each timed sample is a fresh Node child. *-db arms prebuild catalog.sqlite once (untimed), then measure cold LOAD=db. Derived GraphQL is optional for OpenAPI loadSpec.",
   arms,
 };
 

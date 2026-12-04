@@ -2,10 +2,16 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildProvidersLock, isDerivedGraphqlArtifact, verifyProvidersLock } from "./digest.js";
+import {
+  buildProvidersLock,
+  isDerivedGraphqlArtifact,
+  verifyProvidersLock,
+  VENDORED_SCHEMA_SDL_PATHS,
+} from "./digest.js";
 
 describe("isDerivedGraphqlArtifact", () => {
-  it("keeps Linear SDL as source", () => {
+  it("keeps vendored SDL paths as source", () => {
+    expect(VENDORED_SCHEMA_SDL_PATHS).toContain("linear/schema.graphql");
     expect(isDerivedGraphqlArtifact("linear/schema.graphql")).toBe(false);
   });
 
