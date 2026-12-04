@@ -16,6 +16,7 @@ import remarkMdx from 'remark-mdx'
 import { visit } from 'unist-util-visit'
 
 import { GENERATED_BODY_ROUTES } from './lib/generated-doc-routes.mjs'
+import { stripLeadingYamlFrontmatter } from './lib/rewrite-doc-links.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const websiteRoot = path.join(__dirname, '..')
@@ -122,12 +123,15 @@ function pagePathToRoute(file) {
 }
 
 function formatMarkdown(route, rawMdx, label = 'ClawQL documentation') {
-  const stripped = stripImportsAndExports(rawMdx)
+  const stripped = stripLeadingYamlFrontmatter(stripImportsAndExports(rawMdx))
   let md
   try {
     md = mdxToMarkdown(stripped)
   } catch (e) {
-    console.warn(`remark failed for ${route}, using stripped source:`, e.message)
+    console.warn(
+      `remark failed for ${route}, using stripped source:`,
+      e.message,
+    )
     md = stripped
   }
   md = md.trim()

@@ -491,8 +491,8 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
     { title: 'Feature tiers', id: 'feature-tiers' },
     { title: 'Design principles', id: 'design-principles' },
     {
-      title: 'Ouroboros (library + always-on MCP tools)',
-      id: 'ouroboros-library-always-on-mcp-tools',
+      title: 'Ouroboros (library + opt-in MCP tools)',
+      id: 'ouroboros-library-opt-in-mcp-tools',
     },
     {
       title: 'How the two phases save tokens',
@@ -1154,8 +1154,8 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
       id: 'why-use-evolution-and-lineage',
     },
     {
-      title: 'Always on via clawql-harness',
-      id: 'always-on-via-clawql-harness',
+      title: 'Enable via clawql-harness (opt-in)',
+      id: 'enable-via-clawql-harness-opt-in',
     },
     {
       title: 'Route hints with search and execute',
@@ -1371,6 +1371,10 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
       title: '5. Implementation notes (draft)',
       id: '5-implementation-notes-draft',
     },
+    {
+      title: '5b. Context-accumulation flamegraph',
+      id: '5b-context-accumulation-flamegraph',
+    },
     { title: '6. Non-goals (v1)', id: '6-non-goals-v1' },
     { title: '7. Acceptance (draft)', id: '7-acceptance-draft' },
     {
@@ -1577,6 +1581,7 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
   ],
   '/plugins/memory': [
     { title: 'Memory 2.0 components', id: 'memory-2-0-components' },
+    { title: 'Erasure', id: 'erasure' },
     { title: 'MCP tools', id: 'mcp-tools' },
     { title: 'memory_recall sources', id: 'memory-recall-sources' },
     { title: 'Vault lexical ranker', id: 'vault-lexical-ranker' },
@@ -1660,6 +1665,10 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
     { title: 'Pairing with notify', id: 'pairing-with-notify' },
   ],
   '/security': [
+    {
+      title: 'Formal methods (mandates & approval policy)',
+      id: 'formal-methods-mandates-and-approval-policy',
+    },
     {
       title: 'Agentic AI security curriculum (32 modules)',
       id: 'agentic-ai-security-curriculum-32-modules',
@@ -2847,11 +2856,6 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
   '/streams/aws-celld-burst': [
     {
       title:
-        "title: 'Bursty Streams on AWS — celld, Karpenter, Istio Ambient Mesh, and the clawql-k8s-operator'\nstatus: 'September 2026'\nversion: '0.1'\npackage: 'infra/aws-celld-burst/ + packages/clawql-k8s-operator/'",
-      id: 'title-bursty-streams-on-aws-celld-karpenter-istio-ambient-mesh-and-the-clawql-k8s-operator-status-september-2026-version-0-1-package-infra-aws-celld-burst-packages-clawql-k8s-operator',
-    },
-    {
-      title:
         'celld, Karpenter, Istio Ambient Mesh, and the clawql-k8s-operator — Specification v0.1',
       id: 'celld-karpenter-istio-ambient-mesh-and-the-clawql-k8s-operator-specification-v0-1',
     },
@@ -2882,7 +2886,10 @@ export const DOC_LAYOUT_SECTIONS_BY_PATH: Record<string, Array<Section>> = {
       title: '7. clawql-network (Headscale/tailcat) Interaction',
       id: '7-clawql-network-headscale-tailcat-interaction',
     },
-    { title: '8. The clawql-k8s-operator', id: '8-the-clawql-k8s-operator' },
+    {
+      title: '8. The clawql-k8s-operator (spec — package removed)',
+      id: '8-the-clawql-k8s-operator-spec-package-removed',
+    },
     {
       title: '9. WORM Audit Trail — Complete Entry Type Summary for This Spec',
       id: '9-worm-audit-trail-complete-entry-type-summary-for-this-spec',

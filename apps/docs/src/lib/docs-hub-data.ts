@@ -245,7 +245,7 @@ export const architectureHubCards: Array<ReferenceCard> = [
     href: '/streams/aws-celld-burst',
     name: 'Bursty Streams on AWS (draft)',
     description:
-      'celld + Karpenter + Istio ambient under hard-zero bursts; Mechanism B; clawql-k8s-operator — unverified until §12.',
+      'celld + Karpenter + Istio ambient under hard-zero bursts; Mechanism B — unverified until §12.',
     icon: BoltIcon,
   }),
   card({

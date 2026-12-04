@@ -81,6 +81,16 @@ function rehypeDocsPre() {
   }
 }
 
+/** Drop leading YAML so agent-markdown frontmatter is not rendered as prose. */
+export function stripLeadingYamlFrontmatter(source: string): string {
+  if (!source.startsWith('---')) return source
+  const end = source.indexOf('\n---', 3)
+  if (end === -1) return source
+  let i = end + 4
+  if (source[i] === '\n') i++
+  return source.slice(i)
+}
+
 export async function markdownToHtml(markdown: string): Promise<string> {
   const file = await remark()
     .use(remarkGfm)
@@ -88,6 +98,6 @@ export async function markdownToHtml(markdown: string): Promise<string> {
     .use(rehypeDocsTable)
     .use(rehypeDocsPre)
     .use(rehypeStringify, { allowDangerousHtml: true })
-    .process(markdown)
+    .process(stripLeadingYamlFrontmatter(markdown))
   return String(file)
 }

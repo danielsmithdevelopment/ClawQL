@@ -10,10 +10,8 @@ export const GH_MAIN =
 /** Repo-relative doc paths that have first-class site routes. */
 export const DOC_SITE_ROUTES = {
   'docs/clawql-ecosystem.md': '/vision/roadmap',
-  'docs/getting-started/phase-1-platform-guide.md':
-    '/getting-started',
-  'docs/getting-started/clawql-7-setup-guide.md':
-    '/getting-started',
+  'docs/getting-started/phase-1-platform-guide.md': '/getting-started',
+  'docs/getting-started/clawql-7-setup-guide.md': '/getting-started',
   'docs/getting-started/clawql-release-mvp.md':
     '/getting-started/immutable-releases',
   'docs/getting-started/immutable-releases.md':
@@ -83,8 +81,7 @@ export const DOC_SITE_ROUTES = {
   'docs/streams/aws-celld-burst.md': '/streams/aws-celld-burst',
   'docs/streams/clawql-cellrt.md': '/streams/clawql-cellrt',
   'docs/streams/clawql-tee.md': '/streams/clawql-tee',
-  'docs/streams/clawql-tee-airgap-audit.md':
-    '/streams/clawql-tee-airgap-audit',
+  'docs/streams/clawql-tee-airgap-audit.md': '/streams/clawql-tee-airgap-audit',
   'docs/streams/clawql-qr-stream-transport.md':
     '/streams/clawql-qr-stream-transport',
   'docs/government/clawql-government.md': '/government/clawql-government',
@@ -212,8 +209,21 @@ export function appendPassthroughWrapper(body) {
   return `${body}${MDX_BODY_WRAPPER_EXPORT}`
 }
 
+/** Drop leading YAML frontmatter — page shells own metadata; keep it out of prose. */
+export function stripLeadingYamlFrontmatter(source) {
+  if (!source.startsWith('---')) return source
+  const end = source.indexOf('\n---', 3)
+  if (end === -1) return source
+  let i = end + 4
+  if (source[i] === '\n') i++
+  return source.slice(i)
+}
+
 /** @param {string} body */
 export function prepareMdxBody(body, sourceDocPathFromRepoRoot) {
-  const rewritten = rewriteDocLinks(body, sourceDocPathFromRepoRoot)
+  const rewritten = rewriteDocLinks(
+    stripLeadingYamlFrontmatter(body),
+    sourceDocPathFromRepoRoot,
+  )
   return appendPassthroughWrapper(rewritten)
 }

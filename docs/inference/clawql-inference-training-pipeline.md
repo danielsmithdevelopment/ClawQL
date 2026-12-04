@@ -151,15 +151,8 @@ def harvey_lab_reward(rollout: str, task: HarveyTask) -> float:
 packages/clawql-inference/
   src/
     gateway/            — existing (model escalation, virtual keys, tracing)
-    training/           — new (scaffold landed with this spec)
+    training/           — scaffold (method stubs removed in D4; types + data/adapters remain)
       pipeline.ts       — orchestrates training runs end to end
-      methods/
-        sft.ts          — SFT via Unsloth/TRL
-        dpo.ts          — DPO + IPO + KTO + ORPO variants
-        grpo.ts         — GRPO with vLLM rollout server
-        rlhf.ts         — reward model training + PPO
-        constitutional.ts — critique-revision pipeline
-        spin.ts         — self-play iterative DPO
       adapters/
         qlora.ts        — QLoRA config (default)
         lora.ts         — LoRA config (multi-GPU)
@@ -168,7 +161,6 @@ packages/clawql-inference/
         collector.ts    — pull traces from R2/S3 bucket by method requirements
         formatter.ts    — format OBT traces into method-specific datasets
         filter.ts       — quality filtering (completeness, tool evidence, pair balance)
-        augmentor.ts    — Constitutional AI critique generation
       rewards/
         harvey.ts       — Harvey LAB rubric reward function
         matters_found.ts — B-7 completeness reward
@@ -177,6 +169,8 @@ packages/clawql-inference/
       scheduler.ts      — Argo Workflows job scheduling
       evaluator.ts      — run OpenBench eval after training, gate promotion
 ```
+
+Per-method runners (`methods/*.ts`) and `data/augmentor.ts` were unused stubs and were deleted (D4). Method choice remains expressed via `TrainingConfig` / types until real runners land.
 
 Existing provider fine-tune jobs (`src/finetune/`) remain for OpenAI/Anthropic API fine-tunes. This pipeline covers **local / Argo GPU** methods and domain-adapter promotion into `tier-map.json`.
 

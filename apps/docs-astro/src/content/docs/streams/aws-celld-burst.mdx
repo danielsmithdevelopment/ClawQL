@@ -9,11 +9,11 @@ description: "This document specifies how ClawQL's Streams architecture (celld-h
 
 **September 2026** · **Status:** Draft / unverified until §12 checklist has measured results
 
-**Hands-on today:** [Streams getting started](/learn/streams-getting-started) · Lab 5b [`docs/examples/streams-celld`](../../docs/examples/streams-celld/) · evidence [`streams-celld-evidence.md`](/streams/streams-celld-evidence)
+**Hands-on today:** [Streams getting started](https://docs.clawql.com/learn/streams-getting-started) · Lab 5b [`docs/examples/streams-celld`](../../docs/examples/streams-celld/) · evidence [`streams-celld-evidence.md`](./streams-celld-evidence.md)
 
-**Related:** [`clawql-celld.md`](/streams/clawql-celld) · [`clawql-streams.md`](/streams/clawql-streams) · [`clawql-cellrt.md`](/streams/clawql-cellrt) · [`clawql-network-v0.1.md`](/specs/network/clawql-network) · [`clawql-operator` (Instance CRD)](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/clawql-operator-helm.md) · [defense-in-depth](/security/defense-in-depth)
+**Related:** [`clawql-celld.md`](./clawql-celld.md) · [`clawql-streams.md`](./clawql-streams.md) · [`clawql-cellrt.md`](./clawql-cellrt.md) · [`clawql-network-v0.1.md`](../specs/network/clawql-network-v0.1.md) · [`clawql-operator` (Instance CRD)](../deployment/clawql-operator-helm.md) · [defense-in-depth](../security/clawql-security-defense-in-depth.md)
 
-**Repo homes:** `infra/aws-celld-burst/` (manifests) · `packages/clawql-k8s-operator/` (planned controller — **not** the same package as `clawql-operator` / ClawQLInstance)
+**Repo homes:** `infra/aws-celld-burst/` (manifests). The draft `packages/clawql-k8s-operator/` scaffold was **removed (D4)** — §8 below remains a **specification** for a future controller (not the same package as `clawql-operator` / ClawQLInstance).
 
 ---
 
@@ -23,7 +23,7 @@ This document specifies how ClawQL's Streams architecture (celld-hosted Durable 
 
 Every cost figure, latency figure, and platform behavior cited here was checked against a real, current source at the time of writing (August–September 2026) — none of it is copied vendor marketing arithmetic. Where a figure is a projection rather than a measured result from ClawQL's own infrastructure, it is marked as such, and the required verification step is stated explicitly. **This spec should not be treated as complete until every item in Section 12 (Verification Checklist) has a real, measured result attached.**
 
-**Honesty carry-over from Lab 5b:** do **not** cite vendor $/cell-month hibernation economics as ClawQL-measured (see [`streams-celld-evidence.md`](/streams/streams-celld-evidence)). Lead with the structural argument (Mechanism B below) until ClawQL measures idle ratio on a real subscription mix. Compliance WORM for cell-hosted agents is host [`clawql-audit`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/audit/clawql-audit-spec-v0.1.md), not cell LTX alone.
+**Honesty carry-over from Lab 5b:** do **not** cite vendor $/cell-month hibernation economics as ClawQL-measured (see [`streams-celld-evidence.md`](./streams-celld-evidence.md)). Lead with the structural argument (Mechanism B below) until ClawQL measures idle ratio on a real subscription mix. Compliance WORM for cell-hosted agents is host [`clawql-audit`](../audit/clawql-audit-spec-v0.1.md), not cell LTX alone.
 
 ---
 
@@ -202,7 +202,7 @@ celld \
 
 Multiple nodes pointed at the same bucket form a fleet automatically — no consensus service, no explicit join step; nodes discover each other and negotiate cell ownership through conditional writes and lease records in the bucket. Run 2+ nodes for the write-latency benefit: a write finishes as soon as a second node holds the data on its own disk, which is faster than a full S3 round trip for every write.
 
-See also [`clawql-celld.md`](/streams/clawql-celld) § fleet / bucket layout.
+See also [`clawql-celld.md`](./clawql-celld.md) § fleet / bucket layout.
 
 ### 4.1 The correct scaling unit: cells within nodes, not pods per request
 
@@ -210,7 +210,7 @@ See also [`clawql-celld.md`](/streams/clawql-celld) § fleet / bucket layout.
 
 Do **not** quote celld v0.2's ~471 KB/resident-cell figure as current. That number is a v0.2 shared-isolate density claim. Upstream is past 0.5.x (GitHub latest **v0.6.1** as of 2026-10-01). celld.dev still publishes **0.47 MB RAM per resident cell / ~2,500 cells per 8 GB node** as a project-authored density table; celld's own `docs/README.md` currently plans **1,000 resident cells per 8 GB node**. Those are not the same measurement, and **ClawQL has not re-measured process RSS per resident cell on the current celld release** — size nodes from a live `/state` RSS + `resident_cells` sample, not from this paragraph.
 
-The **~350 KB** figure in [`clawql-tee-airgap-audit.md`](/streams/clawql-tee-airgap-audit) is a **compressed TEE audit payload** estimate (5,000 WORM entries), not celld resident memory. Do not mix the two.
+The **~350 KB** figure in [`clawql-tee-airgap-audit.md`](./clawql-tee-airgap-audit.md) is a **compressed TEE audit payload** estimate (5,000 WORM entries), not celld resident memory. Do not mix the two.
 
 A burst of 1M events spins up (up to) 1M short-lived cells across your existing few nodes — an in-memory, sub-millisecond operation _inside already-running processes_ — not 1M new processes, pods, or EC2 instances. Most complete their work in milliseconds and are immediately eligible for hibernation/eviction, freeing memory for the next wave.
 
@@ -319,21 +319,19 @@ celld's own peer-to-peer protocol (node discovery and write-replication through 
 
 ## 7. clawql-network (Headscale/tailcat) Interaction
 
-Istio's ambient mesh and Karpenter's node provisioning both operate _within_ the AWS Kubernetes cluster. clawql-network's Headscale-managed mesh and tailcat's ephemeral-connection path operate one layer up, for connections that cross _outside_ the cluster entirely — to the homelab, to a different cloud region, to a genuinely one-off external peer. Nothing about running on AWS with Istio changes the existing selector logic or its safe-under-ambiguity default (see [`clawql-network-v0.1.md`](/specs/network/clawql-network)):
+Istio's ambient mesh and Karpenter's node provisioning both operate _within_ the AWS Kubernetes cluster. clawql-network's Headscale-managed mesh and tailcat's ephemeral-connection path operate one layer up, for connections that cross _outside_ the cluster entirely — to the homelab, to a different cloud region, to a genuinely one-off external peer. Nothing about running on AWS with Istio changes the existing selector logic or its safe-under-ambiguity default (see [`clawql-network-v0.1.md`](../specs/network/clawql-network-v0.1.md)):
 
 ```typescript
 // unchanged from the clawql-network specification
-export function selectTransport(
-  req: ConnectionRequest,
-): 'headscale-mesh' | 'tailcat' {
-  if (req.targetType === 'known-fleet-node') return 'headscale-mesh'
+export function selectTransport(req: ConnectionRequest): "headscale-mesh" | "tailcat" {
+  if (req.targetType === "known-fleet-node") return "headscale-mesh";
   if (
-    req.targetType === 'ephemeral-peer' ||
+    req.targetType === "ephemeral-peer" ||
     (req.expectedDurationMs !== undefined && req.expectedDurationMs < 60_000)
   ) {
-    return 'tailcat'
+    return "tailcat";
   }
-  return 'headscale-mesh' // default under ambiguity - never the
+  return "headscale-mesh"; // default under ambiguity - never the
   // ungoverned option
 }
 ```
@@ -342,13 +340,13 @@ export function selectTransport(
 
 ---
 
-## 8. The clawql-k8s-operator
+## 8. The clawql-k8s-operator (spec — package removed)
 
 ### 8.1 Purpose
 
 A Kubernetes operator whose job is making "fail closed throughout, WORM-audit everything" a real, enforced property of the cluster rather than an aspiration maintained by hand across several independently-configured systems (Istio policy, Karpenter node lifecycle, celld fleet health).
 
-**Distinct from [`clawql-operator`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/clawql-operator-helm.md):** that package scaffolds `ClawQLInstance` CRDs / tier ConfigMaps. **`clawql-k8s-operator`** owns burst/mesh/fleet watch functions described here. Do not merge the two packages.
+**Distinct from [`clawql-operator`](../deployment/clawql-operator-helm.md):** that package scaffolds `ClawQLInstance` CRDs / tier ConfigMaps. This section describes a **separate** burst/mesh/fleet watch controller. The draft TypeScript package was removed in D4; treat §8 as design-only until a replacement lands. Do not merge these responsibilities into `clawql-operator`.
 
 ### 8.2 Responsibilities
 
@@ -358,8 +356,8 @@ A Kubernetes operator whose job is making "fail closed throughout, WORM-audit ev
 
 ```typescript
 export type MeshWORMEntryType =
-  | 'MESH_POLICY_DENIED' // ztunnel or waypoint blocked a request
-  | 'MESH_POLICY_DRIFT_DETECTED' // hand-authored mesh policy and ATR
+  | "MESH_POLICY_DENIED" // ztunnel or waypoint blocked a request
+  | "MESH_POLICY_DRIFT_DETECTED"; // hand-authored mesh policy and ATR
 // scope have diverged
 ```
 
@@ -367,9 +365,7 @@ export type MeshWORMEntryType =
 
 ```typescript
 export type OperatorLifecycleWORMEntryType =
-  | 'FILLER_WORKLOAD_EVICTED'
-  | 'CELLD_CAPACITY_HEADROOM_REQUESTED'
-  | 'KARPENTER_NODE_REQUESTED'
+  "FILLER_WORKLOAD_EVICTED" | "CELLD_CAPACITY_HEADROOM_REQUESTED" | "KARPENTER_NODE_REQUESTED";
 ```
 
 **celld fleet health.** Verifies celld nodes remain correctly part of the shared S3-backed fleet (bucket lease records current, peer discovery functioning) and alerts/remediates if a node silently drops out without anyone noticing — this is an availability concern, not primarily a security one, but it belongs in the same operator since it's the same class of "is the infrastructure actually behaving as specified" watch function.
@@ -382,13 +378,13 @@ export type OperatorLifecycleWORMEntryType =
 
 ```typescript
 export type SessionRoutingWORMEntryType =
-  | 'THICC_SESSION_SPLIT' // a subscription's cell-spawn rate
+  | "THICC_SESSION_SPLIT" // a subscription's cell-spawn rate
   // exceeded the concurrency threshold
   // and was routed to an additional node
-  | 'CELL_PLACEMENT_LOAD_AWARE' // a placement decision was made using
+  | "CELL_PLACEMENT_LOAD_AWARE" // a placement decision was made using
   // real load signals, logged with the
   // signals used, for later tuning
-  | 'NEW_CAPACITY_PREFERRED_ROUTING' // new sessions were preferentially
+  | "NEW_CAPACITY_PREFERRED_ROUTING"; // new sessions were preferentially
 // routed to newly-provisioned
 // capacity during a scale-up event
 ```
@@ -407,21 +403,21 @@ Every operator action that changes cluster state — evicting a filler pod, flag
 
 ```typescript
 export type BurstArchitectureWORMEntryType =
-  | 'MESH_POLICY_DENIED'
-  | 'MESH_POLICY_DRIFT_DETECTED'
-  | 'FILLER_WORKLOAD_EVICTED'
-  | 'CELLD_CAPACITY_HEADROOM_REQUESTED'
-  | 'KARPENTER_NODE_REQUESTED'
-  | 'CELLD_FLEET_NODE_DROPPED' // fleet health remediation event
-  | 'THICC_SESSION_SPLIT' // Section 8.2, sourced from Modal's
+  | "MESH_POLICY_DENIED"
+  | "MESH_POLICY_DRIFT_DETECTED"
+  | "FILLER_WORKLOAD_EVICTED"
+  | "CELLD_CAPACITY_HEADROOM_REQUESTED"
+  | "KARPENTER_NODE_REQUESTED"
+  | "CELLD_FLEET_NODE_DROPPED" // fleet health remediation event
+  | "THICC_SESSION_SPLIT" // Section 8.2, sourced from Modal's
   // published production routing fixes
-  | 'CELL_PLACEMENT_LOAD_AWARE'
-  | 'NEW_CAPACITY_PREFERRED_ROUTING'
+  | "CELL_PLACEMENT_LOAD_AWARE"
+  | "NEW_CAPACITY_PREFERRED_ROUTING";
 ```
 
 All of these append to the same clawql-audit `WORMAuditTrail` already used by every other subsystem in this project (hooks, plugin lifecycle, spend governance, execute batching, payments). There is no separate audit mechanism for cluster/mesh-level events — the entire point of this section is that the WORM trail remains the single, complete, correlatable record regardless of which layer (application hook, mesh policy, or cluster operator) produced the event.
 
-Types live in `packages/clawql-k8s-operator` (draft).
+Types for this controller were drafted under `packages/clawql-k8s-operator` and **removed in D4**; reintroduce them with a future package, not by inventing paths that no longer exist.
 
 ---
 
@@ -430,7 +426,7 @@ Types live in `packages/clawql-k8s-operator` (draft).
 - No dollar figure in Section 3 should be read as ClawQL's own measured production cost — every figure there is derived from current, real, publicly documented rate cards, applied to a hypothetical load model. Real costs depend on your actual subscription distribution, actual cell memory footprint, and actual burst frequency. **§13 is the designed fix:** Cost Explorer numbers from the three-arm run replace projections.
 - celld's cold-start latency inherits from V8 isolate architecture in principle; it has not yet been measured on ClawQL's own AWS deployment specifically (see Section 12 / §13).
 - Istio ambient mesh's own ztunnel startup time on a freshly-provisioned node has not yet been measured as part of an end-to-end burst test (see Section 12 / §13).
-- The `clawql-k8s-operator` as described here is a specification plus Effect type/service scaffold, not yet a shipped controller. **Local advance (§8 denial bridge):** `appendMeshDenialToHostWorm` / `worm-append.ts` shape + POST host `clawql-audit` `/entries` (unit-tested; deferred when `CLAWQL_AUDIT_WORM_URL` unset). Live Istio access-log → tip-continuous Arm A correlation remains a §12/§13 cluster item.
+- The `clawql-k8s-operator` as described here is a **specification only** (draft package removed in D4). Mesh denial → host WORM bridging remains a §12/§13 cluster item (no live Istio in-tree today).
 - Session-aware cell placement (Section 8.2 Modal-sourced behaviors) is specified and typed in WORM entry unions, not yet a live placement controller — variance vs Modal's "strongly sub-Poisson" result is a §12 checklist item, not a measured claim.
 - The three-arm load test (§13) is a **demo design**, not a completed experiment — no arm's latency/cost numbers exist yet.
 
@@ -645,9 +641,5 @@ This test measures exactly one traffic shape — a single 1M/gap/2M cycle. It do
 ---
 
 _Bursty Streams on AWS — celld, Karpenter, Istio Ambient Mesh, and the clawql-k8s-operator — Specification v0.1 — September 2026_  
-_Location: `infra/aws-celld-burst/`, `packages/clawql-k8s-operator/`, `docs/streams/aws-celld-burst.md`_  
+_Location: `infra/aws-celld-burst/`, `docs/streams/aws-celld-burst.md` (operator package removed — D4)_  
 _Contact: daniel@clawql.com_
-
-export function wrapper({ children }) {
-  return children
-}

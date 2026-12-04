@@ -64,7 +64,6 @@ export default defineConfig({
       "packages/clawql-web/src/**/*.test.ts",
       "packages/clawql-tee/src/**/*.test.ts",
       "packages/mcp-api-adapter/src/**/*.test.ts",
-      "packages/clawql-k8s-operator/src/**/*.test.ts",
       "scripts/kubernetes/**/*.test.ts",
     ],
     exclude: [
