@@ -56,6 +56,15 @@ present (`CLAWQL_INTROSPECTION_PATH` or the bundled path for your provider). The
 GraphQL proxy still builds executable resolvers from the same OpenAPI on startup
 (there is no separate “skip build” path today).
 
+**D1 — derived GraphQL is not committed:** `**/introspection.json` and
+`**/schema.graphql` (except Linear’s vendored `providers/linear/schema.graphql`)
+are gitignored. Regenerate locally with `npm run pregenerate-graphql` (and
+`npm run pregenerate-google-top50-graphql` for the Google top-50 bundle). Source
+OpenAPI/Discovery files are digest-pinned via **`clawql-providers`**
+(`npm run providers:generate-lock` / `npm run providers:verify-lock`; optional
+`npm run providers:pack-artifact`). Override the tree with
+**`CLAWQL_PROVIDERS_ROOT`**. Cold-start board: **`npm run benchmark:s4-providers-cold-start`**.
+
 ## Refresh bundled files
 
 From the repo root (needs network):
@@ -91,13 +100,15 @@ npm run fetch-provider-specs
 npm run pregenerate-graphql
 ```
 
-Writes `introspection.json` and `schema.graphql` next to each bundled spec. This repo commits those outputs when the script succeeds for **`jira`**, **`github`**, **`n8n`**, **`sentry`**, **`tika`**, **`gotenberg`**, **`paperless`**, and **`stirling`** ([#125](https://github.com/danielsmithdevelopment/ClawQL/issues/125)).
-Large or imperfect specs (e.g. **Jira**) may fail **`@omnigraph/openapi`**; **Google GKE**
-usually succeeds. The **full Cloudflare** OpenAPI from
-[api-schemas](https://github.com/cloudflare/api-schemas) is very large and may
-still hit **Omnigraph / json-machete** edge cases during pregenerate even after spec
-normalization — that’s OK: `search` uses the full OpenAPI, and `execute` can use
-**REST fallback** when GraphQL isn’t available. Upstream: [GraphQL Mesh](https://the-guild.dev/graphql/mesh/docs/handlers/openapi) / [`ardatan/graphql-mesh`](https://github.com/ardatan/graphql-mesh).
+Writes `introspection.json` and `schema.graphql` next to each bundled spec (**local
+only** — not committed; see D1 note above). Large or imperfect specs (e.g. **Jira**)
+may fail **`@omnigraph/openapi`**; **Google GKE** usually succeeds. The **full
+Cloudflare** OpenAPI from [api-schemas](https://github.com/cloudflare/api-schemas)
+is very large and may still hit **Omnigraph / json-machete** edge cases during
+pregenerate even after spec normalization — that’s OK: `search` uses the full
+OpenAPI, and `execute` can use **REST fallback** when GraphQL isn’t available.
+Upstream: [GraphQL Mesh](https://the-guild.dev/graphql/mesh/docs/handlers/openapi)
+/ [`ardatan/graphql-mesh`](https://github.com/ardatan/graphql-mesh).
 
 Override path explicitly:
 

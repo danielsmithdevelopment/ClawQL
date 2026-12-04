@@ -55,6 +55,17 @@ apps/dashboard/e2e-cloud/results/
 # Optional bulk download of every Google Discovery doc (can be huge)
 providers/google/discovery-cache/
 
+# Derived Omnigraph GraphQL (D1) — regenerate: npm run pregenerate-graphql
+# Keep Linear's vendored source SDL committed.
+providers/**/introspection.json
+providers/**/schema.graphql
+!providers/linear/schema.graphql
+
+# Local providers pack output (npm run providers:pack-artifact)
+artifacts/clawql-providers-sources.tgz
+artifacts/clawql-providers-sources.tgz.sha256.json
+artifacts/.providers-pack-*/
+
 # Kustomize local overlay: generated when CLAWQL_LOCAL_K8S_INSTALLER=kustomize
 manifests/kustomize/overlays/local/patch-mcp-vault-hostpath.json
 
