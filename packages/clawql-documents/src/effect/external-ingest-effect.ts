@@ -53,7 +53,7 @@ export function executeExternalIngestCoreEffect(
           "Markdown: pass documents[] with vault-relative .md paths (dryRun defaults true).",
           'URL: set source to "url", pass url (https), scope as optional target path, and CLAWQL_EXTERNAL_INGEST_FETCH=1.',
           "Secrets: per-provider env vars for future Notion/Confluence/GitHub plugins; never logged.",
-          "Orchestration: writes use the vault lock; syncMemoryDbForVaultScanRoot + _INDEX_ page after import.",
+          "Orchestration: writes use the vault lock; incremental memory.db + _INDEX_ page sync after import (S2).",
         ],
         relatedIssues: [40, 24, 25, 27],
         ...hints,
@@ -115,7 +115,16 @@ export function executeExternalIngestCoreEffect(
             })
         )
       );
-      yield* vaultWritePostSyncEffect(prelude.vault);
+      const urlDoc = yield* documentsFromPromise(async () => {
+        const { readVaultTextFile } = await import("clawql-memory/vault/utils");
+        const text = await readVaultTextFile(prelude.vault, prelude.targetRel);
+        return [{ path: prelude.targetRel, text, mtimeMs: Date.now() }];
+      }).pipe(
+        Effect.catch(() => Effect.succeed([] as { path: string; text: string; mtimeMs: number }[]))
+      );
+      yield* vaultWritePostSyncEffect(prelude.vault, {
+        documents: urlDoc.length > 0 ? urlDoc : undefined,
+      });
       const hints = yield* vaultArtifactHintsEffect(prelude.vault);
       return {
         ok: true,
@@ -160,7 +169,14 @@ export function executeExternalIngestCoreEffect(
     yield* documentsFromPromise(() =>
       writePlannedMarkdownDocuments(prelude.vault, prepared.planned)
     );
-    yield* vaultWritePostSyncEffect(prelude.vault);
+    const mdDocs = prepared.planned.map((p) => ({
+      path: p.rel,
+      text: p.markdown,
+      mtimeMs: Date.now(),
+    }));
+    yield* vaultWritePostSyncEffect(prelude.vault, {
+      documents: mdDocs,
+    });
     const hints = yield* vaultArtifactHintsEffect(prelude.vault);
     return {
       ok: true,

@@ -516,6 +516,41 @@ export function loadExistingBodyShaByPath(
   return out;
 }
 
+/** Existing vault_document titles for wikilink slug resolution on partial sync (S2(b)). */
+function loadExistingTitlesByPath(db: Database): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const res = db.exec("SELECT path, title FROM vault_document");
+    const table = res[0];
+    if (!table) return out;
+    for (const row of table.values) {
+      const path = String(row[0] ?? "");
+      const title = String(row[1] ?? "");
+      if (path) out.set(path, title);
+    }
+  } catch {
+    /* empty / missing table */
+  }
+  return out;
+}
+
+function mergeSlugMapWithExistingTitles(
+  slugMap: Map<string, string>,
+  existingTitles: Map<string, string>,
+  batchPaths: ReadonlySet<string>
+): void {
+  for (const [path, title] of existingTitles) {
+    if (batchPaths.has(path)) continue;
+    const baseSlug = slugifyTitle(basename(path).replace(/\.(md|cqk)$/i, ""));
+    if (!slugMap.has(baseSlug)) slugMap.set(baseSlug, path);
+    const t = title.trim();
+    if (t) {
+      const titleSlug = slugifyTitle(t);
+      if (!slugMap.has(titleSlug)) slugMap.set(titleSlug, path);
+    }
+  }
+}
+
 export function syncMemoryDbFromDocumentsEffect(
   vaultRoot: string,
   documents: { path: string; text: string; mtimeMs: number }[]
@@ -666,8 +701,9 @@ export function syncMemoryDbFromDocumentsEffect(
         }
       }
 
-      // Slug map from the full batch so unchanged notes can resolve new titles.
+      // Slug map: batch docs first, then existing DB titles (partial sync / S2(b)).
       const slugMap = buildSlugToVaultPath(documents);
+      mergeSlugMapWithExistingTitles(slugMap, loadExistingTitlesByPath(db), new Set(normPaths));
       const indexedAt = isoNow();
 
       const delDoc = db.prepare("DELETE FROM vault_document WHERE path = ?");

@@ -71,18 +71,8 @@ export function executeMemoryIngestCoreEffect(
     const rebuild: NonNullable<MemoryIngestResult["rebuild"]> = {};
     let extras: Partial<MemoryIngestResult> = {};
 
-    if (wantEmbeddingsRebuild(effective)) {
-      extras = yield* memoryIngestPostSyncExtrasEffect(vault);
-      rebuild.embeddings = embeddingRebuildReport();
-    } else if (effective.rebuild?.embeddings === false) {
-      rebuild.embeddings = {
-        synced: false,
-        skipped: "rebuild.embeddings=false; memory.db / embedding sync skipped",
-      };
-    }
-
-    // Incremental lexical warm-cache update: pass written plaintext so we do not
-    // wipe the snapshot (avoids O(vault) cold decrypt on the next recall).
+    // Written plaintext once — drives S2(a) catalog upserts, S2(b) memory.db sync,
+    // and lexical warm-cache mutation (avoids O(vault) decrypt on each).
     const lexicalUpserts = yield* memoryFromPromise(async () => {
       const upserts: { path: string; text: string }[] = [];
       const rel = result.path;
@@ -101,6 +91,25 @@ export function executeMemoryIngestCoreEffect(
       }
       return upserts;
     }).pipe(Effect.catch(() => Effect.succeed([] as { path: string; text: string }[])));
+
+    const writtenDocs = lexicalUpserts.map((u) => ({
+      path: u.path,
+      text: u.text,
+      mtimeMs: Date.now(),
+    }));
+
+    if (wantEmbeddingsRebuild(effective)) {
+      extras = yield* memoryIngestPostSyncExtrasEffect(
+        vault,
+        writtenDocs.length > 0 ? writtenDocs : undefined
+      );
+      rebuild.embeddings = embeddingRebuildReport();
+    } else if (effective.rebuild?.embeddings === false) {
+      rebuild.embeddings = {
+        synced: false,
+        skipped: "rebuild.embeddings=false; memory.db / embedding sync skipped",
+      };
+    }
 
     yield* vaultProviderIndexEffect(vault, {
       lexicalUpserts: lexicalUpserts.length > 0 ? lexicalUpserts : undefined,

@@ -47,5 +47,6 @@ export {
   vaultWritePostSyncEffect,
   type VaultArtifactHints,
   type VaultPostSyncExtras,
+  type VaultWritePostSyncOpts,
 } from "../effect/index.js";
 export { MemoryVaultSeedLive, pluginVaultSeedTag } from "../vault/vault-seed-port.js";

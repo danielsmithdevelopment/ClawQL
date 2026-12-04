@@ -154,6 +154,15 @@ clawql inference export \
 
 See [PorTAL + Intelligence Flywheel](../inference/portal-flywheel.md).
 
+## Catalog updates after ingest (S2)
+
+Successful `memory_ingest` refreshes `index.md` / `_INDEX_*` incrementally:
+
+- Rows are stored in a `clawql-catalog-json` HTML comment (titles with `]` / `-->` and paths with `)` round-trip; `<`/`>` are `\u`-escaped so comments stay intact).
+- Each update **lists** Markdown paths under the recall subtree (no decrypt), merges known titles from the prior catalog + this write, and decrypts **only new paths** (e.g. notes added in Obsidian or via sync).
+- **Title edits in Obsidian** for an already-indexed path keep the old catalog title until a full rebuild (known titles are reused on purpose).
+- **Full rebuild (internal):** product code can call `updateProviderIndexPage(vaultRoot)` with no `lexicalUpserts` / `lexicalDeletes` to re-read every note title. There is no operator CLI flag for that yet. Partial `memory.db` sync similarly does not re-embed unchanged outside edits — `syncMemoryDbForVaultScanRoot` is the matching full DB refresh API.
+
 ## Backward compatibility
 
 - Notes without `type` still recall normally (frontmatter stripped for search).

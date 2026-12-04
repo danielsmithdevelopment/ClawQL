@@ -99,4 +99,98 @@ describe("memory-provider-index", () => {
     const idx = await readFile(join(dir, "Memory", "_INDEX_Acme.md"), "utf8");
     expect(idx).toContain("# Index — Acme");
   });
+
+  it("S2(a): incremental upsert from lexicalUpserts without re-reading other notes", async () => {
+    await writeFile(join(dir, "Memory", "keep.md"), ["# Keep Me", "", "x", ""].join("\n"), "utf8");
+    await writeFile(
+      join(dir, "Memory", "poison.md"),
+      ["# Poison Title", "", "should not be read", ""].join("\n"),
+      "utf8"
+    );
+    await updateProviderIndexPage(dir);
+
+    // Corrupt poison.md so a full-scan rebuild would pick up the bad title.
+    await writeFile(
+      join(dir, "Memory", "poison.md"),
+      ["# Corrupted After Index", "", "y", ""].join("\n"),
+      "utf8"
+    );
+
+    const newBody = ["# Fresh Note", "", "body", ""].join("\n");
+    await writeFile(join(dir, "Memory", "fresh.md"), newBody, "utf8");
+    await updateProviderIndexPage(dir, {
+      lexicalUpserts: [{ path: "Memory/fresh.md", text: newBody }],
+    });
+
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("[[Keep Me]]");
+    expect(idx).toContain("[[Poison Title]]"); // still the pre-corruption catalog title
+    expect(idx).not.toContain("[[Corrupted After Index]]");
+    expect(idx).toContain("[[Fresh Note]]");
+    expect(idx).toContain("`(Memory/fresh.md)`");
+  });
+
+  it("S2(a): incremental delete drops path from catalog", async () => {
+    await writeFile(join(dir, "Memory", "stay.md"), ["# Stay", "", "x", ""].join("\n"), "utf8");
+    await writeFile(join(dir, "Memory", "gone.md"), ["# Gone", "", "y", ""].join("\n"), "utf8");
+    await updateProviderIndexPage(dir);
+    await updateProviderIndexPage(dir, {
+      forErase: true,
+      lexicalDeletes: ["Memory/gone.md"],
+    });
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("[[Stay]]");
+    expect(idx).not.toContain("[[Gone]]");
+    expect(idx).not.toContain("Memory/gone.md");
+  });
+
+  it("S2(a): round-trips titles with ] / --> and paths with ) via catalog JSON", async () => {
+    await mkdir(join(dir, "Memory", "nested"), { recursive: true });
+    const draftBody = ["# Q3 [draft] plan", "", "x", ""].join("\n");
+    const arrowBody = ["# A --> B", "", "arrow", ""].join("\n");
+    const parenRel = "Memory/nested/notes (v2).md";
+    const parenBody = ["# Notes v2", "", "y", ""].join("\n");
+    await writeFile(join(dir, "Memory", "q3-draft.md"), draftBody, "utf8");
+    await writeFile(join(dir, "Memory", "arrow.md"), arrowBody, "utf8");
+    await writeFile(join(dir, parenRel), parenBody, "utf8");
+    await updateProviderIndexPage(dir);
+
+    const newBody = ["# After Specials", "", "z", ""].join("\n");
+    await writeFile(join(dir, "Memory", "after.md"), newBody, "utf8");
+    await updateProviderIndexPage(dir, {
+      lexicalUpserts: [{ path: "Memory/after.md", text: newBody }],
+    });
+
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("clawql-catalog-json:");
+    expect(idx).toContain("Q3 [draft] plan");
+    expect(idx).toContain("notes (v2).md");
+    expect(idx).toContain("[[After Specials]]");
+    // Machine JSON keeps the real title; HTML comment must not contain raw `-->`.
+    expect(idx).toMatch(/clawql-catalog-json:.*"Q3 \[draft\] plan"/);
+    const catalogPayload = idx.match(/clawql-catalog-json:(\[[\s\S]*?\])\s*-->/)?.[1] ?? "";
+    expect(catalogPayload).toContain("A --\\u003e B");
+    expect(catalogPayload).not.toContain("-->");
+    // Incremental upsert still resolves the escaped title after parse.
+    expect(idx).toContain("[[A --> B]]");
+  });
+
+  it("S2(a): path list picks up notes added outside ClawQL", async () => {
+    await writeFile(join(dir, "Memory", "known.md"), ["# Known", "", "x", ""].join("\n"), "utf8");
+    await updateProviderIndexPage(dir);
+
+    await writeFile(
+      join(dir, "Memory", "outside.md"),
+      ["# Outside Note", "", "from Obsidian", ""].join("\n"),
+      "utf8"
+    );
+    const knownBody = ["# Known", "", "x", ""].join("\n");
+    await updateProviderIndexPage(dir, {
+      lexicalUpserts: [{ path: "Memory/known.md", text: knownBody }],
+    });
+
+    const idx = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(idx).toContain("[[Known]]");
+    expect(idx).toContain("[[Outside Note]]");
+  });
 });
