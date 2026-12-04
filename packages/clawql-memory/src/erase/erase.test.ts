@@ -176,6 +176,86 @@ describe("runMemoryErase", () => {
     expect(JSON.stringify(denyFile)).not.toContain(path);
 
     await expect(readFile(join(dir, path), "utf8")).rejects.toThrow();
+    expect(erased.incomplete).toBeUndefined();
+  });
+
+  it("scrubs log.md even when CLAWQL_MEMORY_OKF_LOG=0 at erase time (DD4)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-dd4-"));
+    stash("CLAWQL_OBSIDIAN_VAULT_PATH");
+    stash("CLAWQL_VECTOR_BACKEND");
+    stash("CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY");
+    stash("CLAWQL_MEMORY_CRYPTO_SHRED");
+    stash("CLAWQL_MEMORY_OKF_LOG");
+    stash("CLAWQL_MEMORY_INDEX_PAGE");
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    process.env.CLAWQL_VECTOR_BACKEND = "none";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_MEMORY_CRYPTO_SHRED = "0";
+    delete process.env.CLAWQL_MEMORY_OKF_LOG;
+    delete process.env.CLAWQL_MEMORY_INDEX_PAGE;
+
+    const ingest = await runMemoryIngest({
+      title: "DD4 Secret Title",
+      folder: "eng",
+      insights: "body",
+      type: "context",
+    });
+    expect(ingest.ok).toBe(true);
+    const path = ingest.path!;
+    const logBefore = await readFile(join(dir, "Memory", "log.md"), "utf8");
+    expect(logBefore).toContain("DD4 Secret Title");
+
+    process.env.CLAWQL_MEMORY_OKF_LOG = "0";
+    process.env.CLAWQL_MEMORY_INDEX_PAGE = "0";
+    const erased = await runMemoryErase({ path });
+    expect(erased.ok).toBe(true);
+    expect(erased.erased?.okfLog).toBe(true);
+    expect(erased.erased?.indexPage).toBe(true);
+    const logAfter = await readFile(join(dir, "Memory", "log.md"), "utf8");
+    expect(logAfter).not.toContain("DD4 Secret Title");
+    expect(logAfter).not.toContain(path);
+    const indexAfter = await readFile(join(dir, "Memory", "index.md"), "utf8");
+    expect(indexAfter).not.toContain("DD4 Secret Title");
+  });
+
+  it("concurrent erase vs ingest does not restore redacted log title (DD3)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-dd3-"));
+    stash("CLAWQL_OBSIDIAN_VAULT_PATH");
+    stash("CLAWQL_VECTOR_BACKEND");
+    stash("CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY");
+    stash("CLAWQL_MEMORY_CRYPTO_SHRED");
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    process.env.CLAWQL_VECTOR_BACKEND = "none";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_MEMORY_CRYPTO_SHRED = "0";
+
+    const target = await runMemoryIngest({
+      title: "Race Erase Target",
+      folder: "eng",
+      insights: "target body",
+      type: "context",
+    });
+    expect(target.ok).toBe(true);
+    const path = target.path!;
+
+    const races: Promise<unknown>[] = [];
+    for (let i = 0; i < 8; i++) {
+      races.push(
+        runMemoryIngest({
+          title: `Race Other ${i}`,
+          folder: "eng",
+          insights: `other ${i}`,
+          type: "context",
+        })
+      );
+      if (i === 3) races.push(runMemoryErase({ path }));
+    }
+    await Promise.all(races);
+
+    const logAfter = await readFile(join(dir, "Memory", "log.md"), "utf8");
+    expect(logAfter).not.toContain("Race Erase Target");
+    expect(logAfter).not.toContain(`\`${path}\``);
+    expect(logAfter).toMatch(/\(erased\)/);
   });
 
   it("removes content from vault, memory.db, and ontology without git when crypto-shred off", async () => {

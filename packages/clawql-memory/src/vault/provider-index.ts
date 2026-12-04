@@ -185,13 +185,25 @@ async function writeIndexIfChanged(vaultRoot: string, rel: string, body: string)
   }
 }
 
+export type UpdateProviderIndexOptions = {
+  /**
+   * When true (erase path), rebuild even if `CLAWQL_MEMORY_INDEX_PAGE=0`.
+   * That flag gates new ingest-driven writes only (DD4).
+   */
+  readonly forErase?: boolean;
+};
+
 /**
  * After a successful ingest + DB sync, rewrite the provider index page if needed.
  * Also writes OKF **`index.md`** alongside **`_INDEX_{Provider}.md`**.
- * Skips when **`CLAWQL_MEMORY_INDEX_PAGE=0`**. Idempotent: no write when content unchanged.
+ * Skips when **`CLAWQL_MEMORY_INDEX_PAGE=0`** unless `forErase` (DD4).
+ * Idempotent: no write when content unchanged.
  */
-async function updateProviderIndexPageImpl(vaultRoot: string): Promise<void> {
-  if (process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0") return;
+async function updateProviderIndexPageImpl(
+  vaultRoot: string,
+  opts: UpdateProviderIndexOptions = {}
+): Promise<void> {
+  if (!opts.forErase && process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0") return;
 
   const scanRoot = defaultScanRoot();
   const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 2000);
@@ -261,14 +273,20 @@ async function updateProviderIndexPageImpl(vaultRoot: string): Promise<void> {
   }
 }
 
-export function updateProviderIndexPageEffect(vaultRoot: string): Effect.Effect<void, Error> {
+export function updateProviderIndexPageEffect(
+  vaultRoot: string,
+  opts: UpdateProviderIndexOptions = {}
+): Effect.Effect<void, Error> {
   return Effect.tryPromise({
-    try: () => updateProviderIndexPageImpl(vaultRoot),
+    try: () => updateProviderIndexPageImpl(vaultRoot, opts),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 }
 
 /** Promise façade — prefer {@link updateProviderIndexPageEffect} for Effect callers. */
-export async function updateProviderIndexPage(vaultRoot: string): Promise<void> {
-  return Effect.runPromise(updateProviderIndexPageEffect(vaultRoot));
+export async function updateProviderIndexPage(
+  vaultRoot: string,
+  opts: UpdateProviderIndexOptions = {}
+): Promise<void> {
+  return Effect.runPromise(updateProviderIndexPageEffect(vaultRoot, opts));
 }

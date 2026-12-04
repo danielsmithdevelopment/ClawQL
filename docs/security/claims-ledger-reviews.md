@@ -132,11 +132,13 @@ These come from the optimization review of 3 December. The `clawql-*` half of C1
 
 **Order:** fix DD1 and DD3, then merge both. DD4 and DD5 are small and can ride along.
 
-### Remediation status (in progress)
+### Remediation status
 
-| Item    | Status           | Notes                                                                                                                                    |
-| ------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| DD1     | Fixed (this tip) | `destLabelsForOperation` never maps name→PUBLIC; default config drops `source:public`; loaders + `sources.json` quarantine reserved ids. |
-| DD2     | Fixed (this tip) | `clawql-unknown` removed from `NATIVE_FIRST_PARTY_SPEC_LABELS`.                                                                          |
-| DD3–DD5 | Pending on #1608 | Log append under vault lock; erase scrub ignores off flags; incomplete erase status.                                                     |
-| DD6     | Pending          | Erasure docs + ledger note.                                                                                                              |
+| Item | Status | Notes |
+| --- | --- | --- |
+| DD1 | Fixed on #1607 | `destLabelsForOperation` never maps name→PUBLIC; default config drops `source:public`; loaders + `sources.json` quarantine reserved ids. |
+| DD2 | Fixed on #1607 | `clawql-unknown` removed from `NATIVE_FIRST_PARTY_SPEC_LABELS`. |
+| DD3 | Fixed on #1608 | `appendOkfMemoryLog` takes vault write lock; concurrent erase+ingest test. |
+| DD4 | Fixed on #1608 | Erase scrub/rebuild ignores `OKF_LOG=0` / `INDEX_PAGE=0`. |
+| DD5 | Fixed on #1608 | `incomplete` + `incompleteReasons` on erase result; WORM `incompleteCatalog`. |
+| DD6 | Documented | `memory-obsidian` erasure section + WORM `okfCatalogHistoryMayRetainTitles`. |
