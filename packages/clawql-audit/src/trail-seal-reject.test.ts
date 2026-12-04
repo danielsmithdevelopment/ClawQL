@@ -48,4 +48,22 @@ describe("WORM append C3/C4 rejection", () => {
       reason: expect.stringMatching(/ill-formed Unicode.*append\.metadata\.note/),
     });
   });
+
+  it("rejects Infinity in metadata", async () => {
+    const trail = await WORMAuditTrail.create({
+      ...trailDefaults,
+      local: new MemoryBackend(),
+      remote: new MemoryBackend(),
+    });
+    await expect(
+      trail.append({
+        type: "SESSION_START",
+        timestamp: new Date().toISOString(),
+        sessionId: "s-inf",
+        metadata: { score: Number.POSITIVE_INFINITY },
+      })
+    ).rejects.toMatchObject({
+      reason: expect.stringMatching(/non-finite number.*append\.metadata\.score/),
+    });
+  });
 });

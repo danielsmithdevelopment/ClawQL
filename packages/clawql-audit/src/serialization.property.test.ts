@@ -19,7 +19,8 @@ const arbJsonPrimitive = fc.oneof(
   fc.constant(null),
   fc.boolean(),
   fc.integer({ min: -1_000_000, max: 1_000_000 }),
-  fc.double({ noNaN: true, noDefaultInfinity: false }),
+  // Finite only — NaN/±Infinity are rejected by the gate (JSON null divergence).
+  fc.double({ noNaN: true, noDefaultInfinity: true }),
   arbWellFormedString
 );
 
@@ -57,9 +58,12 @@ describe("P2 encodeCanonicalCbor properties (fast-check)", () => {
   it("seal(x) equals seal(JSON.parse(JSON.stringify(x))) for accepted values", () => {
     fc.assert(
       fc.property(arbAccepted, (value) => {
-        assertWormSealPlainJson(value);
-        // Skip values JSON cannot round-trip (undefined keys already stripped upstream;
-        // bigint is not accepted in arb; Infinity/-Infinity stringify to null).
+        // Gate first: rejected values never reach a real append (pass).
+        try {
+          assertWormSealPlainJson(value);
+        } catch (e) {
+          return e instanceof WormSealValueError;
+        }
         let json: string;
         try {
           json = JSON.stringify(value);
@@ -212,6 +216,27 @@ describe("C3 / C4 rejection at seal validation", () => {
     const a = Buffer.from(encodeCanonicalCbor(lone));
     const b = Buffer.from(encodeCanonicalCbor(fffd));
     expect(a.equals(b)).toBe(true);
+  });
+
+  it("non-finite numbers are rejected with field path", () => {
+    for (const n of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => assertWormSealPlainJson({ x: n })).toThrow(WormSealValueError);
+      try {
+        assertWormSealPlainJson({ x: n });
+      } catch (e) {
+        expect(e).toBeInstanceOf(WormSealValueError);
+        expect((e as WormSealValueError).fieldPath).toBe("$.x");
+        expect((e as WormSealValueError).message).toMatch(/non-finite number/);
+      }
+    }
+  });
+
+  it("without rejection, Infinity seals differently from its JSON null form", () => {
+    // Documents the latent divergence the gate closes.
+    const sealed = Buffer.from(encodeCanonicalCbor({ x: Number.POSITIVE_INFINITY }));
+    const viaJson = Buffer.from(encodeCanonicalCbor(JSON.parse(JSON.stringify({ x: Infinity }))));
+    expect(JSON.stringify({ x: Infinity })).toBe('{"x":null}');
+    expect(sealed.equals(viaJson)).toBe(false);
   });
 
   it("null-prototype plain objects are accepted", () => {

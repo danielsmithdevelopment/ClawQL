@@ -6,6 +6,8 @@
  *   (otherwise `Object.keys` yields `{}` and every instance seals identically).
  * - C4: strings must be well-formed Unicode (`String.prototype.isWellFormed`).
  *   Lone surrogates are rejected so they cannot collide with U+FFFD after UTF-8.
+ * - Non-finite numbers (`NaN`, `±Infinity`) are rejected: they seal as floats but
+ *   `JSON.stringify` turns them into `null`, so stored/re-verified bytes diverge.
  */
 
 export class WormSealValueError extends Error {
@@ -34,7 +36,16 @@ export function assertWormSealPlainJson(value: unknown, fieldPath = "$"): void {
   if (value === null || value === undefined) return;
 
   const t = typeof value;
-  if (t === "boolean" || t === "number" || t === "bigint") return;
+  if (t === "boolean" || t === "bigint") return;
+  if (t === "number") {
+    if (!Number.isFinite(value as number)) {
+      throw new WormSealValueError(
+        fieldPath,
+        "non-finite number rejected (NaN/Infinity do not round-trip through JSON)"
+      );
+    }
+    return;
+  }
 
   if (t === "string") {
     const s = value as string;
