@@ -306,7 +306,13 @@ const makeWORMAuditTrailLayerWithMeta = (
                 yield* chain.loadTip(config.local);
                 return final;
               }
-              yield* chain.update(final);
+              yield* chain.update(final).pipe(
+                Effect.catchIf(
+                  (err): err is AuditError =>
+                    err instanceof AuditError && /^Chain gap: expected \d+, got \d+$/.test(err.reason),
+                  () => chain.loadTip(config.local)
+                )
+              );
               sinceLastRoot += 1;
               if (batchSize > 0 && sinceLastRoot >= batchSize) {
                 const from = lastRootToIndex + 1;
