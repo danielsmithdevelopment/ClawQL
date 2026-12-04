@@ -299,10 +299,26 @@ async function updateProviderIndexPageImpl(
   }
 
   // Lexical warm-cache refresh AFTER catalog writes so fingerprints match disk.
+  // EE1: read index pages back through readVaultTextFile (same as the note path)
+  // — never trust in-memory legacyBody/okfBody, in case write was skipped or
+  // the builder later gains non-row-derived content.
   if (lexicalMod) {
     const upserts = [...(opts.lexicalUpserts ?? [])];
-    upserts.push({ path: indexRel, text: legacyBody });
-    if (okfIndexOn) upserts.push({ path: okfIndexRel, text: okfBody });
+    try {
+      upserts.push({ path: indexRel, text: await readVaultTextFile(vaultRoot, indexRel) });
+    } catch {
+      /* index missing */
+    }
+    if (okfIndexOn) {
+      try {
+        upserts.push({
+          path: okfIndexRel,
+          text: await readVaultTextFile(vaultRoot, okfIndexRel),
+        });
+      } catch {
+        /* okf index missing */
+      }
+    }
     if (upserts.length > 0 || (opts.lexicalDeletes?.length ?? 0) > 0) {
       await lexicalMod.applyLexicalVaultMutation(vaultRoot, {
         upserts,

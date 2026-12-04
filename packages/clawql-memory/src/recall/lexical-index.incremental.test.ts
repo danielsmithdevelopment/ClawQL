@@ -46,7 +46,7 @@ describe("S2 incremental lexical warm cache on ingest/erase", () => {
     process.env.CLAWQL_MEMORY_OKF_LOG = "1";
   }
 
-  it("ingest after warm recall stays warm and finds the new note", async () => {
+  it("ingest after warm recall stays warm, returns the new note, and surfaces index.md", async () => {
     const vault = await mkdtemp(join(tmpdir(), "clawql-lex-incr-"));
     envForVault(vault);
     await mkdir(join(vault, "Memory"), { recursive: true });
@@ -69,6 +69,7 @@ describe("S2 incremental lexical warm cache on ingest/erase", () => {
       type: "context",
     });
     expect(ingest.ok).toBe(true);
+    expect(ingest.path).toBeTruthy();
     expect(getLexicalVaultGeneration(vault)).toBeGreaterThan(genAfterCold);
 
     const after = await runMemoryRecall({
@@ -77,8 +78,26 @@ describe("S2 incremental lexical warm cache on ingest/erase", () => {
       limit: 5,
     });
     expect(after.ok).toBe(true);
+    // New note body must be returned, not merely "cache stayed warm".
+    expect(after.results?.some((r) => r.path === ingest.path)).toBe(true);
     expect(after.results?.some((r) => r.snippet.includes("BETA_INCR"))).toBe(true);
     expect(after.sourceNotes?.vault).toBe("lexical warm cache hit (S1 option 1)");
+
+    // EE1 / catalog: index.md was read back from disk into the warm snapshot.
+    const indexWarm = await runMemoryRecall({
+      query: "Incremental Note",
+      sources: ["vault"],
+      limit: 10,
+    });
+    expect(indexWarm.ok).toBe(true);
+    expect(indexWarm.sourceNotes?.vault).toBe("lexical warm cache hit (S1 option 1)");
+    expect(
+      indexWarm.results?.some(
+        (r) =>
+          (r.path === "Memory/index.md" || r.path.endsWith("/index.md")) &&
+          r.snippet.includes("Incremental Note")
+      )
+    ).toBe(true);
   }, 60_000);
 
   it("erase after warm recall stays warm and drops the note", async () => {
