@@ -15,15 +15,15 @@
 
 ## Counterexamples (priority)
 
-| Id | Severity | Issue |
-| --- | --- | --- |
-| C1 | high | IFC label squatting via source names (`clawql-*`, `public`) |
-| C6 | high (erase claim) | Erase leaves titles/paths in `log.md` / `index.md` |
-| C2 | high (claims ledger) | Lean IFC model lacked first-party family rule |
-| C7 | medium | Recall >2k notes depends on filesystem readdir order |
-| C3 | medium latent | WORM seals collapse `Date`/`Error`/`Map` to `{}` |
-| C4 | low | Lone surrogates collide with U+FFFD in seals |
-| C5 | info | `-0` sealed as integer 0; comment vs Node CBOR |
+| Id  | Severity             | Issue                                                       |
+| --- | -------------------- | ----------------------------------------------------------- |
+| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`) |
+| C6  | high (erase claim)   | Erase leaves titles/paths in `log.md` / `index.md`          |
+| C2  | high (claims ledger) | Lean IFC model lacked first-party family rule               |
+| C7  | medium               | Recall >2k notes depends on filesystem readdir order        |
+| C3  | medium latent        | WORM seals collapse `Date`/`Error`/`Map` to `{}`            |
+| C4  | low                  | Lone surrogates collide with U+FFFD in seals                |
+| C5  | info                 | `-0` sealed as integer 0; comment vs Node CBOR              |
 
 ## Speed headline
 

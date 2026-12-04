@@ -39,9 +39,7 @@ export function leanOracleMayFlow(fromUnion: readonly Label[], dest: Label): boo
   const destFamily = leanOracleIsClawqlFirstParty(dest);
   return fromUnion.every(
     (lbl) =>
-      lbl === PUBLIC_LABEL ||
-      lbl === dest ||
-      (destFamily && leanOracleIsClawqlFirstParty(lbl))
+      lbl === PUBLIC_LABEL || lbl === dest || (destFamily && leanOracleIsClawqlFirstParty(lbl))
   );
 }
 

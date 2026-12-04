@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { NATIVE_FIRST_PARTY_SPEC_LABELS } from "../governance/native-tool-policy.js";
-import { emptyIfcFlowConfig, isClawqlFirstPartyLabel, mayFlow, PUBLIC_LABEL, type Label } from "./labels.js";
+import {
+  emptyIfcFlowConfig,
+  isClawqlFirstPartyLabel,
+  mayFlow,
+  PUBLIC_LABEL,
+  type Label,
+} from "./labels.js";
 import {
   LEAN_IFC_FIXTURES,
   leanOracleAccumulateLabels,
@@ -30,7 +36,14 @@ function mulberry32(seed: number): () => number {
 /** Labels where Lean prefix-family and production registry-family agree. */
 function differentialLabelPool(): Label[] {
   const family = [...NATIVE_FIRST_PARTY_SPEC_LABELS].map((s) => `source:${s}` as Label);
-  return [PUBLIC_LABEL, "source:github", "source:slack", "source:jira", "source:unknown", ...family];
+  return [
+    PUBLIC_LABEL,
+    "source:github",
+    "source:slack",
+    "source:jira",
+    "source:unknown",
+    ...family,
+  ];
 }
 
 describe("information-flow ↔ Lean oracle differential (ADR 0015)", () => {
