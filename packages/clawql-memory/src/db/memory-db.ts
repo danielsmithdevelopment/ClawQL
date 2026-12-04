@@ -797,7 +797,8 @@ export function syncMemoryDbForVaultScanRootEffect(
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
     if (!memoryDbSyncEnabled()) return;
-    const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 2000);
+    // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
+    const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
     const scanRoot = defaultScanRoot();
     let rels: string[];
     try {

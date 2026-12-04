@@ -213,7 +213,8 @@ async function updateProviderIndexPageImpl(
   if (!opts.forErase && process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0") return;
 
   const scanRoot = defaultScanRoot();
-  const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 2000);
+  // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
+  const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
   const rawLabel = process.env.CLAWQL_MEMORY_INDEX_PROVIDER?.trim();
   const providerLabel = rawLabel && rawLabel.length > 0 ? rawLabel : "ClawQL";
 

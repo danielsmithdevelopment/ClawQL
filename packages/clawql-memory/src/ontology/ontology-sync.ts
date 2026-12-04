@@ -120,12 +120,20 @@ export function syncOntologyLegalEntitiesFromVaultEffect(
 
     const ownsHandle = !existing;
     try {
-      const maxFiles = Number.parseInt(process.env.CLAWQL_MEMORY_RECALL_MAX_FILES ?? "2000", 10);
-      const paths = await listVaultMarkdownRelPaths(
-        vault,
-        defaultScanRoot(),
-        Number.isFinite(maxFiles) ? maxFiles : 2000
-      );
+      // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
+      const raw = process.env.CLAWQL_MEMORY_RECALL_MAX_FILES?.trim();
+      const parsed = raw ? Number.parseInt(raw, 10) : 0;
+      const maxFiles = Number.isFinite(parsed) ? parsed : 0;
+      const paths = await listVaultMarkdownRelPaths(vault, defaultScanRoot(), maxFiles);
+      // Last-wins upserts: process shallow paths first so hierarchical OpenBench
+      // layouts (Memory/clients/…/client.md) overwrite flat Memory/CLT-*.md stubs.
+      // Listing itself stays locale-sorted for C7; this reorder is ontology-only.
+      paths.sort((a, b) => {
+        const da = a.split("/").length;
+        const db = b.split("/").length;
+        if (da !== db) return da - db;
+        return a.localeCompare(b, "en");
+      });
       let upserted = 0;
       for (const rel of paths) {
         let text = "";

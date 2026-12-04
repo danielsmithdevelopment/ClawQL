@@ -1,7 +1,7 @@
 /**
  * Absolute-ms benchmarks:
- * - scoring-only cold rebuild vs warm score (2k / 10k)
- * - end-to-end memory_recall including walk + per-file stats (500 / 2k)
+ * - scoring-only cold rebuild vs warm trigram score (2k / 10k)
+ * - end-to-end memory_recall including walk + per-file stats (500 / 2k / 10k)
  *
  * Run: npm run test -w clawql-memory -- src/recall/lexical-index.bench.test.ts
  */
@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildLexicalIndex,
   clearAllLexicalIndexCachesForTests,
+  scoreFullScanOracle,
   scoreLexicalIndex,
   type LexicalIndexedDoc,
 } from "./lexical-index.js";
@@ -43,13 +44,13 @@ async function msAsync(fn: () => Promise<void>): Promise<number> {
   return performance.now() - t0;
 }
 
-describe("S1 option-1 absolute ms (cold vs warm score)", () => {
+describe("S1 option-2 absolute ms (cold vs warm trigram score)", () => {
   afterEach(() => {
     clearAllLexicalIndexCachesForTests();
   });
 
   for (const n of [2000, 10_000] as const) {
-    it(`N=${n}: warm score beats cold rebuild; logs absolute ms`, () => {
+    it(`N=${n}: warm trigram score beats cold rebuild; logs absolute ms`, () => {
       const docs = makeDocs(n);
       const query = "chainlink gomaxprocs cpu";
 
@@ -64,20 +65,20 @@ describe("S1 option-1 absolute ms (cold vs warm score)", () => {
       });
 
       console.log(
-        `[S1-bench] N=${n} cold_rebuild+score=${coldMs.toFixed(1)}ms warm_score=${warmMs.toFixed(1)}ms ratio=${(coldMs / Math.max(warmMs, 0.001)).toFixed(1)}x`
+        `[S2-bench] N=${n} cold_rebuild+score=${coldMs.toFixed(1)}ms warm_trigram_score=${warmMs.toFixed(1)}ms ratio=${(coldMs / Math.max(warmMs, 0.001)).toFixed(1)}x`
       );
 
       expect(warmMs).toBeLessThan(coldMs);
       const warmScores = scoreLexicalIndex(query, snap);
-      const idf = buildCorpusIdf(docs.map((d) => d.text));
+      const oracle = scoreFullScanOracle(query, docs);
       for (const d of docs) {
-        expect(warmScores.get(d.path)).toBe(keywordScore(query, d.text, idf));
+        expect(warmScores.get(d.path)).toBe(oracle.get(d.path));
       }
     }, 120_000);
   }
 });
 
-describe("S1 option-1 e2e memory_recall ms (walk + stats + score)", () => {
+describe("S1 option-2 e2e memory_recall ms (walk + stats + trigram score)", () => {
   const saved: Record<string, string | undefined> = {};
 
   afterEach(() => {
@@ -92,7 +93,7 @@ describe("S1 option-1 e2e memory_recall ms (walk + stats + score)", () => {
     saved[key] = process.env[key];
   }
 
-  for (const n of [500, 2000] as const) {
+  for (const n of [500, 2000, 10_000] as const) {
     it(`N=${n}: e2e cold vs warm memory_recall`, async () => {
       const vault = await mkdtemp(join(tmpdir(), `clawql-lex-e2e-${n}-`));
       await mkdir(join(vault, "Memory"), { recursive: true });
@@ -113,7 +114,8 @@ describe("S1 option-1 e2e memory_recall ms (walk + stats + score)", () => {
       process.env.CLAWQL_VECTOR_BACKEND = "none";
       process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
       process.env.CLAWQL_MEMORY_DB = "0";
-      process.env.CLAWQL_MEMORY_RECALL_MAX_FILES = String(n + 10);
+      // Uncapped default; explicit 0 documents option-2/C7 behavior.
+      process.env.CLAWQL_MEMORY_RECALL_MAX_FILES = "0";
 
       const query = {
         query: "chainlink gomaxprocs cpu",
@@ -133,9 +135,9 @@ describe("S1 option-1 e2e memory_recall ms (walk + stats + score)", () => {
       });
 
       console.log(
-        `[S1-e2e] N=${n} cold_recall=${coldMs.toFixed(1)}ms warm_recall=${warmMs.toFixed(1)}ms ratio=${(coldMs / Math.max(warmMs, 0.001)).toFixed(1)}x`
+        `[S2-e2e] N=${n} cold_recall=${coldMs.toFixed(1)}ms warm_recall=${warmMs.toFixed(1)}ms ratio=${(coldMs / Math.max(warmMs, 0.001)).toFixed(1)}x`
       );
       expect(warmMs).toBeLessThan(coldMs);
-    }, 180_000);
+    }, 300_000);
   }
 });

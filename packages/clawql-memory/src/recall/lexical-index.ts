@@ -1,5 +1,5 @@
 /**
- * S1 lexical index for memory_recall (parity groundwork + option-1 warm cache).
+ * S1/S2 lexical index for memory_recall (parity groundwork + warm cache + trigrams).
  *
  * Scoring must stay bit-identical to {@link buildCorpusIdf} + {@link keywordScore}.
  * TF is substring-based (`countOccurrences` on the lowercased body), so a
@@ -10,15 +10,25 @@
  * matches **and** the current vault walk's path list + per-file
  * `(path, size, mtimeNs, ctimeNs)` fingerprint match (`stat` with
  * `{ bigint: true }`). The walk/stat pass is intentional — directory mtime
- * alone cannot see in-place edits or subfolder changes. C7 (2k readdir cap)
- * is unchanged — option 2 (trigrams + uncapped enum) removes the per-query walk.
+ * alone cannot see in-place edits or subfolder changes.
+ *
+ * Option 2: character trigram postings select candidate docs; exact
+ * `keywordScore` runs only on those candidates. Short query terms (< 3 chars)
+ * fall back to a linear scan. Paired with uncapped sorted vault listing
+ * (`CLAWQL_MEMORY_RECALL_MAX_FILES` default 0) this closes C7.
  */
 
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
-import { buildCorpusIdf, keywordScore, type TermIdf, tokenizeQuery } from "./recall.js";
+import {
+  buildCorpusIdf,
+  countOccurrences,
+  keywordScore,
+  type TermIdf,
+  tokenizeQuery,
+} from "./recall.js";
 
 export const LEXICAL_TOKENIZER_ID = "recall_v1" as const;
 
@@ -31,6 +41,14 @@ export type LexicalIndexSnapshot = {
   readonly tokenizerId: typeof LEXICAL_TOKENIZER_ID;
   /** Sorted by path (stable corpus order for a given doc set). */
   readonly docs: readonly LexicalIndexedDoc[];
+  /** Parallel to docs — lowercased bodies for trigram verify + TF. */
+  readonly lowers: readonly string[];
+  /**
+   * Character trigram → sorted doc indices (docs whose lowercased body
+   * contains that trigram at least once). Used only for candidate selection;
+   * scores still come from {@link keywordScore}.
+   */
+  readonly trigramPostings: ReadonlyMap<string, readonly number[]>;
   readonly idf: TermIdf;
   readonly docCount: number;
 };
@@ -44,22 +62,124 @@ type LexicalCacheEntry = {
   readonly walkFingerprint: string;
 };
 
+function trigramsOf(lower: string): string[] {
+  if (lower.length < 3) return [];
+  const out: string[] = [];
+  for (let i = 0; i <= lower.length - 3; i++) {
+    out.push(lower.slice(i, i + 3));
+  }
+  return out;
+}
+
+function uniqueTrigrams(lower: string): string[] {
+  if (lower.length < 3) {
+    // Index whole short strings so very short notes remain findable via postings
+    // when a query term equals the whole body; len<3 query terms still scan.
+    return lower.length >= 2 ? [lower] : [];
+  }
+  return [...new Set(trigramsOf(lower))];
+}
+
+function buildTrigramPostings(lowers: readonly string[]): Map<string, number[]> {
+  const map = new Map<string, number[]>();
+  for (let di = 0; di < lowers.length; di++) {
+    for (const g of uniqueTrigrams(lowers[di]!)) {
+      const arr = map.get(g);
+      if (arr) arr.push(di);
+      else map.set(g, [di]);
+    }
+  }
+  return map;
+}
+
+/** Two-pointer intersect of ascending posting lists. */
+function intersectPostings(a: readonly number[], b: readonly number[]): number[] {
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const av = a[i]!;
+    const bv = b[j]!;
+    if (av < bv) i++;
+    else if (av > bv) j++;
+    else {
+      out.push(av);
+      i++;
+      j++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Doc indices that may score > 0 for `term` (substring TF).
+ * Terms shorter than 3 characters scan all lowers; longer terms use trigram
+ * intersection then exact `countOccurrences` verification.
+ */
+export function candidateIndicesForTerm(
+  term: string,
+  lowers: readonly string[],
+  trigramPostings: ReadonlyMap<string, readonly number[]>
+): number[] {
+  if (term.length < 2) return [];
+  if (term.length < 3) {
+    const out: number[] = [];
+    for (let i = 0; i < lowers.length; i++) {
+      if (countOccurrences(lowers[i]!, term) > 0) out.push(i);
+    }
+    return out;
+  }
+  const grams = trigramsOf(term);
+  let cur: readonly number[] | undefined;
+  for (const g of grams) {
+    const posting = trigramPostings.get(g);
+    if (!posting) return [];
+    cur = cur === undefined ? posting : intersectPostings(cur, posting);
+    if (cur.length === 0) return [];
+  }
+  if (!cur) return [];
+  return cur.filter((i) => countOccurrences(lowers[i]!, term) > 0);
+}
+
+/** Union of per-term candidates for a full query. */
+export function candidateIndicesForQuery(query: string, index: LexicalIndexSnapshot): Set<number> {
+  const terms = tokenizeQuery(query);
+  const out = new Set<number>();
+  for (const t of terms) {
+    for (const i of candidateIndicesForTerm(t, index.lowers, index.trigramPostings)) {
+      out.add(i);
+    }
+  }
+  return out;
+}
+
 /** Build a snapshot over an arbitrary doc set (oracle / cache insert). */
 export function buildLexicalIndex(docs: readonly LexicalIndexedDoc[]): LexicalIndexSnapshot {
   const sorted = [...docs].sort((a, b) => a.path.localeCompare(b.path, "en"));
+  const lowers = sorted.map((d) => d.text.toLowerCase());
   const idf = buildCorpusIdf(sorted.map((d) => d.text));
   return {
     tokenizerId: LEXICAL_TOKENIZER_ID,
     docs: sorted,
+    lowers,
+    trigramPostings: buildTrigramPostings(lowers),
     idf,
     docCount: sorted.length,
   };
 }
 
-/** Path → lexical score (no catalog/ontology/stale boosts). */
+/**
+ * Path → lexical score (no catalog/ontology/stale boosts).
+ * Option 2: only candidate docs run {@link keywordScore}; others stay 0.
+ */
 export function scoreLexicalIndex(query: string, index: LexicalIndexSnapshot): Map<string, number> {
   const out = new Map<string, number>();
   for (const d of index.docs) {
+    out.set(d.path, 0);
+  }
+  const candidates = candidateIndicesForQuery(query, index);
+  for (const i of candidates) {
+    const d = index.docs[i]!;
     out.set(d.path, keywordScore(query, d.text, index.idf));
   }
   return out;
@@ -70,7 +190,13 @@ export function scoreFullScanOracle(
   query: string,
   docs: readonly LexicalIndexedDoc[]
 ): Map<string, number> {
-  return scoreLexicalIndex(query, buildLexicalIndex(docs));
+  const sorted = [...docs].sort((a, b) => a.path.localeCompare(b.path, "en"));
+  const idf = buildCorpusIdf(sorted.map((d) => d.text));
+  const out = new Map<string, number>();
+  for (const d of sorted) {
+    out.set(d.path, keywordScore(query, d.text, idf));
+  }
+  return out;
 }
 
 export function lexicalScoresEqual(
@@ -224,7 +350,7 @@ export function clearAllLexicalIndexCachesForTests(): void {
 export function lexicalIndexEnabled(): boolean {
   const v = process.env.CLAWQL_MEMORY_LEXICAL_INDEX?.trim();
   if (v === "0") return false;
-  // Default on: option-1 warm path + parity scoring. Set 0 for legacy rebuild-only.
+  // Default on: option-1 warm path + option-2 trigram candidates. Set 0 for legacy rebuild-only.
   return true;
 }
 

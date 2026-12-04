@@ -201,7 +201,8 @@ export function executeMemoryRecallCoreEffect(
       input.minScore !== undefined
         ? input.minScore
         : envFloat("CLAWQL_MEMORY_RECALL_MIN_SCORE", 0.05);
-    const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 2000);
+    // 0 = uncapped (S1 option 2 / C7). Positive values keep an operator ceiling.
+    const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
     const snippetChars = envInt("CLAWQL_MEMORY_RECALL_SNIPPET_CHARS", 520);
     const topChunks = envInt("CLAWQL_MEMORY_VECTOR_TOP_CHUNKS", 80);
     const maxDocs = envInt("CLAWQL_MEMORY_VECTOR_MAX_DOCS", 12);
@@ -261,7 +262,7 @@ export function executeMemoryRecallCoreEffect(
           return { ok: false, error: `Cannot scan vault: ${msg}`, sourcesUsed, indexSurvey };
         }
         mdFiles = scanExit.value;
-        truncated = mdFiles.length >= maxFiles;
+        truncated = maxFiles > 0 && mdFiles.length >= maxFiles;
       }
 
       // S1 option 1: after the walk, validate warm cache via path list + per-file stats

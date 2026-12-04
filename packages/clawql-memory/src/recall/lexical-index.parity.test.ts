@@ -2,6 +2,7 @@ import { describe, expect, it, afterEach } from "vitest";
 import { buildCorpusIdf, keywordScore } from "./recall.js";
 import {
   buildLexicalIndex,
+  candidateIndicesForQuery,
   clearAllLexicalIndexCachesForTests,
   deleteLexicalDocs,
   lexicalScoresEqual,
@@ -10,7 +11,7 @@ import {
   upsertLexicalDocs,
 } from "./lexical-index.js";
 
-describe("S1 lexical index score parity", () => {
+describe("S1/S2 lexical index score parity", () => {
   afterEach(() => {
     clearAllLexicalIndexCachesForTests();
   });
@@ -43,6 +44,41 @@ describe("S1 lexical index score parity", () => {
     expect(indexed.get("Memory/x.md")).toBe(oracle.get("Memory/x.md"));
   });
 
+  it("trigram candidates stay bit-identical to full-scan oracle on large corpus", () => {
+    const docs = Array.from({ length: 400 }, (_, i) => ({
+      path: `Memory/note-${String(i).padStart(4, "0")}.md`,
+      text:
+        i % 53 === 0
+          ? `# Note ${i}\n\nrare gomaxprocs cpu needle here\n`
+          : `# Note ${i}\n\nchainlink network feed oracle docs filler ${i}\n`,
+    }));
+    const query = "gomaxprocs chainlink";
+    const snap = buildLexicalIndex(docs);
+    const indexed = scoreLexicalIndex(query, snap);
+    const oracle = scoreFullScanOracle(query, docs);
+    expect(lexicalScoresEqual(indexed, oracle)).toBe(true);
+    const candidates = candidateIndicesForQuery(query, snap);
+    // Candidates must cover every positive-scoring path.
+    for (const [path, score] of oracle) {
+      if (score > 0) {
+        const idx = snap.docs.findIndex((d) => d.path === path);
+        expect(candidates.has(idx)).toBe(true);
+      }
+    }
+  });
+
+  it("short query terms (len 2) still match substring TF via scan fallback", () => {
+    const docs = [
+      { path: "Memory/a.md", text: "The cpu quota is tight." },
+      { path: "Memory/b.md", text: "No match here." },
+    ];
+    const query = "cp";
+    const indexed = scoreLexicalIndex(query, buildLexicalIndex(docs));
+    const oracle = scoreFullScanOracle(query, docs);
+    expect(lexicalScoresEqual(indexed, oracle)).toBe(true);
+    expect(indexed.get("Memory/a.md")).toBeGreaterThan(0);
+  });
+
   it("upsert and delete keep parity with full rescan", () => {
     let index = buildLexicalIndex([
       { path: "Memory/keep.md", text: "alpha beta" },
@@ -66,5 +102,7 @@ describe("S1 lexical index score parity", () => {
     expect(index.docCount).toBe(2);
     expect(index.docs.map((d) => d.path)).toEqual(["Memory/a.md", "Memory/z.md"]);
     expect(index.docs[0]?.text).toBe("a replaced");
+    expect(index.trigramPostings.size).toBeGreaterThan(0);
+    expect(index.lowers).toHaveLength(2);
   });
 });
