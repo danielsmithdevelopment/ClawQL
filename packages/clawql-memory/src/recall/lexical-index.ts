@@ -8,10 +8,10 @@
  *
  * Option 1 warm cache: skip body decrypt + IDF rebuild when generation still
  * matches **and** the current vault walk's path list + per-file
- * `(path, size, mtimeNs, ctimeMs)` fingerprint match. The walk/stat pass is
- * intentional — directory mtime alone cannot see in-place edits or subfolder
- * changes. C7 (2k readdir cap) is unchanged — option 2 (trigrams + uncapped
- * enum) removes the per-query walk.
+ * `(path, size, mtimeNs, ctimeNs)` fingerprint match (`stat` with
+ * `{ bigint: true }`). The walk/stat pass is intentional — directory mtime
+ * alone cannot see in-place edits or subfolder changes. C7 (2k readdir cap)
+ * is unchanged — option 2 (trigrams + uncapped enum) removes the per-query walk.
  */
 
 import { createHash } from "node:crypto";
@@ -40,7 +40,7 @@ type LexicalCacheEntry = {
   readonly generation: number;
   /** Sorted vault-relative paths that produced the snapshot. */
   readonly walkedPaths: readonly string[];
-  /** Hash of per-file (path, size, mtimeNs, ctimeMs) for walkedPaths. */
+  /** Hash of per-file (path, size, mtimeNs, ctimeNs) for walkedPaths. */
   readonly walkFingerprint: string;
 };
 
@@ -144,9 +144,9 @@ function pathsEqualSorted(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Fingerprint a vault walk: each file's `(path, size, mtimeNs, ctimeMs)`.
- * `stat` is cheap vs decrypt; `ctimeMs` catches in-place edits even when mtime
- * is restored (same lesson as the sync hash cache).
+ * Fingerprint a vault walk: each file's `(path, size, mtimeNs, ctimeNs)`.
+ * Uses `stat(..., { bigint: true })` so ns fields are real, not derived from
+ * `mtimeMs`. `ctimeNs` catches in-place edits even when mtime is restored.
  */
 export async function computeWalkFileFingerprint(
   vaultRoot: string,
@@ -156,14 +156,10 @@ export async function computeWalkFileFingerprint(
   const lines: string[] = [];
   for (const rel of sorted) {
     try {
-      const st = await stat(join(vaultRoot, rel));
-      // Node exposes bigint ns fields at runtime; @types/node Stats only types *Ms.
-      const ns = st as typeof st & { mtimeNs?: bigint };
-      const mtimeNs =
-        typeof ns.mtimeNs === "bigint"
-          ? ns.mtimeNs.toString()
-          : String(BigInt(Math.round(st.mtimeMs * 1e6)));
-      lines.push(`${rel}\0${st.size}\0${mtimeNs}\0${st.ctimeMs}`);
+      const st = await stat(join(vaultRoot, rel), { bigint: true });
+      lines.push(
+        `${rel}\0${st.size.toString()}\0${st.mtimeNs.toString()}\0${st.ctimeNs.toString()}`
+      );
     } catch {
       lines.push(`${rel}\0missing`);
     }
