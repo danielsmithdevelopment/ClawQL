@@ -326,9 +326,7 @@ async function updateProviderIndexPageImpl(
   const notePaths = paths
     .filter((p) => !isIndexPagePath(p))
     .filter((p) => p !== indexRel && p !== okfIndexRel);
-  const deleteSet = new Set(
-    (opts.lexicalDeletes ?? []).map((p) => p.replace(/\\/g, "/"))
-  );
+  const deleteSet = new Set((opts.lexicalDeletes ?? []).map((p) => p.replace(/\\/g, "/")));
 
   // Seed titles from prior catalog + this write's plaintext when available.
   const titleByPath = new Map<string, string>();
