@@ -72,11 +72,18 @@ export function vaultDbScanSyncEffect(vault: string): Effect.Effect<void, never,
  * against a rebuild that still listed the erased note. Call only outside an
  * existing vault lock — the lock is not reentrant (erase rebuilds under its own lock).
  */
-export function vaultProviderIndexEffect(vault: string): Effect.Effect<void, never> {
+export function vaultProviderIndexEffect(
+  vault: string,
+  opts?: {
+    lexicalUpserts?: readonly { path: string; text: string }[];
+    lexicalDeletes?: readonly string[];
+    forErase?: boolean;
+  }
+): Effect.Effect<void, never> {
   return memoryFromPromise(async () => {
     const { updateProviderIndexPage } = await import("../vault/provider-index.js");
     const { withVaultWriteLock } = await import("../vault/utils.js");
-    await withVaultWriteLock(vault, () => updateProviderIndexPage(vault));
+    await withVaultWriteLock(vault, () => updateProviderIndexPage(vault, opts));
   }).pipe(
     Effect.catch((err) =>
       Effect.sync(() => {

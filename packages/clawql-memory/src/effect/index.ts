@@ -50,6 +50,7 @@ export {
   buildLexicalIndex,
   scoreLexicalIndex,
   bumpLexicalVaultGeneration,
+  applyLexicalVaultMutation,
   getValidLexicalCache,
   putLexicalCache,
   invalidateCachedLexicalIndex,

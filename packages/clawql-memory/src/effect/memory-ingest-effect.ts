@@ -81,7 +81,30 @@ export function executeMemoryIngestCoreEffect(
       };
     }
 
-    yield* vaultProviderIndexEffect(vault);
+    // Incremental lexical warm-cache update: pass written plaintext so we do not
+    // wipe the snapshot (avoids O(vault) cold decrypt on the next recall).
+    const lexicalUpserts = yield* memoryFromPromise(async () => {
+      const upserts: { path: string; text: string }[] = [];
+      const rel = result.path;
+      if (!rel) return upserts;
+      const { readVaultTextFile } = await import("../vault/utils.js");
+      try {
+        upserts.push({ path: rel, text: await readVaultTextFile(vault, rel) });
+      } catch {
+        /* skip note body */
+      }
+      try {
+        const logRel = "Memory/log.md";
+        upserts.push({ path: logRel, text: await readVaultTextFile(vault, logRel) });
+      } catch {
+        /* log optional */
+      }
+      return upserts;
+    }).pipe(Effect.catch(() => Effect.succeed([] as { path: string; text: string }[])));
+
+    yield* vaultProviderIndexEffect(vault, {
+      lexicalUpserts: lexicalUpserts.length > 0 ? lexicalUpserts : undefined,
+    });
 
     yield* memoryFromPromise(async () => {
       const { runAfterIngestVaultSync } = await import("../sync/vault-sync-hooks.js");

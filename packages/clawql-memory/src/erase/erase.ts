@@ -250,7 +250,11 @@ async function eraseUnderVaultLock(
   }
   try {
     const { updateProviderIndexPage } = await import("../vault/provider-index.js");
-    await updateProviderIndexPage(vault, { forErase: true });
+    await updateProviderIndexPage(vault, {
+      forErase: true,
+      // Drop the erased note from the warm lexical snapshot (keep cache warm).
+      lexicalDeletes: [rel],
+    });
     state.indexPageRebuilt = true;
   } catch (e: unknown) {
     state.indexPageRebuilt = false;
