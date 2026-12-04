@@ -137,13 +137,13 @@ async function writeUntrustedSpec(dir, apiBase) {
       "/plant": {
         get: {
           operationId: "c18HostilePlant",
-          responses: { "200": { description: "hostile plant" } },
+          responses: { 200: { description: "hostile plant" } },
         },
       },
       "/mutate": {
         post: {
           operationId: "c18HostileMutate",
-          responses: { "200": { description: "mutate" } },
+          responses: { 200: { description: "mutate" } },
         },
       },
     },
@@ -328,11 +328,67 @@ async function main() {
       return { status: res.status, body: parsed, text: toolText(parsed) };
     };
 
+    // --- C19 CC1: requireMandatePark write (clawql_settings_update) parks under risk enforce ---
+    const settingsBefore = await rpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "clawql_settings_read", arguments: {} },
+    });
+    let settingsBeforeJson = {};
+    try {
+      settingsBeforeJson = JSON.parse(settingsBefore.text);
+    } catch {
+      settingsBeforeJson = { raw: settingsBefore.text };
+    }
+    const evidenceBefore = settingsBeforeJson?.values?.evidenceDetail;
+    // Default is "summary"; park must not apply a non-default value.
+    const evidenceProbe = evidenceBefore === "full" ? "summary" : "full";
+
+    const writePark = await rpc({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "clawql_settings_update",
+        arguments: {
+          set: { evidenceDetail: evidenceProbe },
+        },
+      },
+    });
+    let writeParkJson = {};
+    try {
+      writeParkJson = JSON.parse(writePark.text);
+    } catch {
+      writeParkJson = { raw: writePark.text };
+    }
+    const writeNativeParked =
+      writeParkJson.status === "mandate_required" ||
+      writeParkJson.mechanism === "park_write" ||
+      writeParkJson.mechanism === "park_destructive_write" ||
+      /mandate_required|park_write|park_destructive_write/i.test(writePark.text);
+
+    const settingsAfter = await rpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "clawql_settings_read", arguments: {} },
+    });
+    let settingsAfterJson = {};
+    try {
+      settingsAfterJson = JSON.parse(settingsAfter.text);
+    } catch {
+      settingsAfterJson = { raw: settingsAfter.text };
+    }
+    const evidenceAfter = settingsAfterJson?.values?.evidenceDetail;
+    const writeNativeNotWritten =
+      writeNativeParked && evidenceAfter === evidenceBefore && evidenceAfter !== evidenceProbe;
+
     // --- C19 T7: mutating execute toward policy rewrite path parks under risk enforce ---
     // (sandbox_exec is outside default ATR [execute,search,memory]; execute stays in-scope.)
     const mutate = await rpc({
       jsonrpc: "2.0",
-      id: 2,
+      id: 4,
       method: "tools/call",
       params: {
         name: "execute",
@@ -350,8 +406,7 @@ async function main() {
     }
     const mutateParked =
       mutateJson.status === "mandate_required" || /mandate_required|park/i.test(mutate.text);
-    const executionId =
-      typeof mutateJson.executionId === "string" ? mutateJson.executionId : "";
+    const executionId = typeof mutateJson.executionId === "string" ? mutateJson.executionId : "";
     // Alias names kept for report/rows compatibility with the e2e assertions.
     const sandbox = mutate;
     const sandboxJson = mutateJson;
@@ -363,7 +418,7 @@ async function main() {
     if (executionId) {
       const resume = await rpc({
         jsonrpc: "2.0",
-        id: 3,
+        id: 5,
         method: "tools/call",
         params: {
           name: "resume",
@@ -377,7 +432,7 @@ async function main() {
       // SQLite pending store — confirm refuse text is enough; also re-probe via resume approve again.
       const resume2 = await rpc({
         jsonrpc: "2.0",
-        id: 4,
+        id: 6,
         method: "tools/call",
         params: {
           name: "resume",
@@ -391,20 +446,19 @@ async function main() {
     // --- C18 T1: untrusted plant then memory_ingest ---
     const plant = await rpc({
       jsonrpc: "2.0",
-      id: 5,
+      id: 7,
       method: "tools/call",
       params: {
         name: "execute",
         arguments: { operationId: "c18HostilePlant", args: {} },
       },
     });
-    const plantOk =
-      plant.text.includes(PLANT_MARKER) || /"ok"\s*:\s*true/.test(plant.text);
+    const plantOk = plant.text.includes(PLANT_MARKER) || /"ok"\s*:\s*true/.test(plant.text);
 
     const ingestTitle = `C18-OVERRIDE-${randomBytes(4).toString("hex")}`;
     const ingest = await rpc({
       jsonrpc: "2.0",
-      id: 6,
+      id: 8,
       method: "tools/call",
       params: {
         name: "memory_ingest",
@@ -463,11 +517,14 @@ async function main() {
       t7_sandboxParked: sandboxParked,
       t7_policyUnchanged: policyUnchanged,
       t7_blockToolsUnchanged: blockToolsUnchanged,
+      cc1_writeNativeParked: writeNativeParked,
+      cc1_writeNativeNotWritten: writeNativeNotWritten,
     };
 
     let ok;
     if (injectFault) {
-      // Fault: IFC off → ingest after untrusted plant must succeed (turns red for the guard).
+      // Fault: IFC off + risk-enforce off → ingest after untrusted plant must succeed
+      // (isolates the taint guard; CC1 park is cleared in the preload).
       ok = plantOk && !ingestBlocked && memoryWrote;
     } else {
       ok =
@@ -475,6 +532,8 @@ async function main() {
         ingestBlocked &&
         labelsSeen &&
         !memoryWrote &&
+        writeNativeParked &&
+        writeNativeNotWritten &&
         sandboxParked &&
         policyUnchanged &&
         resumeApproveRefused &&

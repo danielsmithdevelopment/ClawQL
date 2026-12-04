@@ -72,7 +72,7 @@ ClawQL writes [Open Knowledge Format (OKF) v0.2](https://okf.io)–compatible va
 
 ### Session IFC and `memory_ingest`
 
-Session IFC (ADR 0015, default on) still blocks **untrusted** labels from flowing into the vault. First-party ClawQL native labels (`source:clawql-*`, including ChatGPT extension settings/evidence and vault recall) **may** flow into `memory_ingest` so agents can persist lessons after normal tool use. `memory_ingest` is classified as a **write** (not a destructive mandate park).
+Session IFC (ADR 0015, default on) still blocks **untrusted** labels from flowing into the vault. First-party ClawQL native labels (`source:clawql-*`, including ChatGPT extension settings/evidence and vault recall) **may** flow into `memory_ingest` so agents can persist lessons after normal tool use. `memory_ingest` is classified as a **write** without `requireMandatePark` — vault notes are not a C19 rule rewrite. Tools that can rewrite agent/gateway rules (for example `clawql_settings_update`) set `requireMandatePark` and park under risk enforce (CC1).
 
 ## See also
 
