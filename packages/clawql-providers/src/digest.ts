@@ -1,0 +1,145 @@
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+
+export type ProvidersLockFile = {
+  version: 1;
+  /** ISO timestamp when the lock was generated. */
+  generatedAt: string;
+  /** SHA-256 of the sorted `path=sha256` lines (tree digest). */
+  treeSha256: string;
+  /** Byte size sum of hashed files. */
+  totalBytes: number;
+  /** Relative POSIX paths under providers/ → content sha256 hex. */
+  files: Record<string, string>;
+};
+
+/** Derived Omnigraph outputs — not part of the digest-pinned source lock. */
+export function isDerivedGraphqlArtifact(relPosix: string): boolean {
+  if (relPosix === "linear/schema.graphql") return false; // vendored source SDL
+  if (relPosix.endsWith("/introspection.json") || relPosix === "introspection.json") {
+    return true;
+  }
+  if (relPosix.endsWith("/schema.graphql") || relPosix === "schema.graphql") {
+    return true;
+  }
+  return false;
+}
+
+function toPosix(p: string): string {
+  return p.split(sep).join("/");
+}
+
+export function sha256Buffer(buf: Buffer): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+export function listProviderSourceFiles(providersDir: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir, { withFileTypes: true })) {
+      if (name.name === "discovery-cache" || name.name === "node_modules") continue;
+      const abs = join(dir, name.name);
+      if (name.isDirectory()) {
+        walk(abs);
+        continue;
+      }
+      if (!name.isFile()) continue;
+      const rel = toPosix(relative(providersDir, abs));
+      if (isDerivedGraphqlArtifact(rel)) continue;
+      out.push(rel);
+    }
+  };
+  walk(providersDir);
+  out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return out;
+}
+
+export function buildProvidersLock(providersDir: string): ProvidersLockFile {
+  const files: Record<string, string> = {};
+  let totalBytes = 0;
+  for (const rel of listProviderSourceFiles(providersDir)) {
+    const abs = join(providersDir, rel);
+    const buf = readFileSync(abs);
+    totalBytes += buf.byteLength;
+    files[rel] = sha256Buffer(buf);
+  }
+  const lines = Object.keys(files)
+    .sort()
+    .map((p) => `${p}=${files[p]}`);
+  const treeSha256 = sha256Buffer(Buffer.from(`${lines.join("\n")}\n`, "utf8"));
+  return {
+    version: 1,
+    generatedAt: new Date().toISOString(),
+    treeSha256,
+    totalBytes,
+    files,
+  };
+}
+
+export type ProvidersVerifyIssue =
+  | { kind: "missing"; path: string; expectedSha256: string }
+  | { kind: "extra"; path: string; actualSha256: string }
+  | { kind: "mismatch"; path: string; expectedSha256: string; actualSha256: string }
+  | { kind: "tree"; expected: string; actual: string };
+
+export type ProvidersVerifyResult = {
+  ok: boolean;
+  treeSha256: string;
+  issues: ProvidersVerifyIssue[];
+  checkedFiles: number;
+};
+
+export function verifyProvidersLock(
+  providersDir: string,
+  lock: ProvidersLockFile
+): ProvidersVerifyResult {
+  const issues: ProvidersVerifyIssue[] = [];
+  const actual = buildProvidersLock(providersDir);
+  const expectedPaths = new Set(Object.keys(lock.files));
+  const actualPaths = new Set(Object.keys(actual.files));
+
+  for (const p of expectedPaths) {
+    if (!actualPaths.has(p)) {
+      issues.push({ kind: "missing", path: p, expectedSha256: lock.files[p]! });
+      continue;
+    }
+    const want = lock.files[p]!;
+    const got = actual.files[p]!;
+    if (want !== got) {
+      issues.push({
+        kind: "mismatch",
+        path: p,
+        expectedSha256: want,
+        actualSha256: got,
+      });
+    }
+  }
+  for (const p of actualPaths) {
+    if (!expectedPaths.has(p)) {
+      issues.push({ kind: "extra", path: p, actualSha256: actual.files[p]! });
+    }
+  }
+  if (actual.treeSha256 !== lock.treeSha256) {
+    issues.push({
+      kind: "tree",
+      expected: lock.treeSha256,
+      actual: actual.treeSha256,
+    });
+  }
+
+  return {
+    ok: issues.length === 0,
+    treeSha256: actual.treeSha256,
+    issues,
+    checkedFiles: expectedPaths.size,
+  };
+}
+
+export function providersDirByteSize(providersDir: string): number {
+  let total = 0;
+  for (const rel of listProviderSourceFiles(providersDir)) {
+    total += statSync(join(providersDir, rel)).size;
+  }
+  return total;
+}

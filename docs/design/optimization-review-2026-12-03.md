@@ -49,5 +49,5 @@ Full narrative, specs, and measurement plans: see the optimization review author
 - [x] S1 option 2 / C7 — trigram candidates + uncapped sorted vault listing (`cursor/memory-recall-trigram-c7-9608` / #1611)
 - [x] S2 lexical + catalog/`memory.db` incremental ingest — #1612 / #1615
 - [x] D4 — delete unused training method stubs + `clawql-k8s-operator` draft
-- [ ] D1 …
+- [x] D1 (partial) — derived GraphQL/`introspection.json` out of git; `clawql-providers` digest lock + verify; S4 cold-start board (`cursor/d1-graphql-digest-pin-9608`). Full `providers/` extract-from-git still open.
 - [ ] P1, P3–P13 property suites

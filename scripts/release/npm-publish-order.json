@@ -2,6 +2,7 @@
   "description": "Topological publish order for clawql-* workspace packages. Publish each row before the next; clawql-mcp is last.",
   "packages": [
     "clawql-merkle",
+    "clawql-providers",
     "clawql-gdp",
     "clawql-audit",
     "clawql-core",
