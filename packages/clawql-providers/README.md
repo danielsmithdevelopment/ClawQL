@@ -12,7 +12,9 @@ Digest-pinned view of ClawQL’s bundled OpenAPI / Discovery / Linear SDL tree
   - `npm run providers:generate-lock`
   - `npm run providers:verify-lock` (also **CI**: Providers digest lock)
   - `npm run providers:pack-artifact` — verifies the lock first, then packs;
-    pin releases on **`treeSha256`** (content digest). `artifactSha256` is
+    CI uploads `clawql-providers-sources` (D1 step 2a). Extract with
+    `npm run providers:extract-verify-pack` (honors `CLAWQL_PROVIDERS_ROOT`).
+    Pin releases on **`treeSha256`** (content digest). `artifactSha256` is
     deterministic on GNU tar+`gzip -n`; otherwise host-dependent.
 
 Derived Omnigraph artifacts (`**/introspection.json`, `**/schema.graphql`

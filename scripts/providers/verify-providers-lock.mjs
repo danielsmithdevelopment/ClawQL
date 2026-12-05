@@ -1,19 +1,37 @@
 #!/usr/bin/env node
 /**
- * Verify repo-root providers/ against packages/clawql-providers/digests/providers.lock.json.
+ * Verify providers/ against packages/clawql-providers/digests/providers.lock.json.
  * Prefers clawql-providers/dist when built; otherwise uses an inline copy of the same rules.
+ *
+ * D1 step 2a: `CLAWQL_PROVIDERS_ROOT` may be a root with a `providers/` child,
+ * or a directory named exactly `providers` (same rules as clawql-providers paths).
+ * Default: repo-root `providers/`.
  */
 import { readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const providersDir = join(root, "providers");
+
+function resolveProvidersDir() {
+  const raw = process.env.CLAWQL_PROVIDERS_ROOT?.trim();
+  if (!raw) return join(root, "providers");
+  const abs = resolve(raw);
+  if (basename(abs) === "providers") return abs;
+  return join(abs, "providers");
+}
+
+const providersDir = resolveProvidersDir();
 const lockPath = join(
   root,
   "packages/clawql-providers/digests/providers.lock.json",
 );
 const distEntry = join(root, "packages/clawql-providers/dist/index.js");
+
+if (!existsSync(providersDir)) {
+  console.error(`providers dir missing: ${providersDir}`);
+  process.exit(1);
+}
 
 const lock = JSON.parse(readFileSync(lockPath, "utf8"));
 
