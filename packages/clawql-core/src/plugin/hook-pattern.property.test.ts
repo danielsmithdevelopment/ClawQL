@@ -61,6 +61,40 @@ describe("P12 toolPattern full-string anchoring", () => {
     expect(unanchoredLegacy("demo_ping", "demo_ping_extra")).toBe(true);
   });
 
+  it("alternation stays full-string under ^(?:…)$ (a|b and x|.*_y)", () => {
+    // Classic anchoring breakers: without non-capturing group wrap, `^a|b$`
+    // would match any name starting with a OR ending with b.
+    expect(toolMatchesPattern("a", "a|b")).toBe(true);
+    expect(toolMatchesPattern("b", "a|b")).toBe(true);
+    expect(toolMatchesPattern("ab", "a|b")).toBe(false);
+    expect(toolMatchesPattern("xa", "a|b")).toBe(false);
+    expect(toolMatchesPattern("by", "a|b")).toBe(false);
+
+    expect(toolMatchesPattern("x", "x|.*_y")).toBe(true);
+    expect(toolMatchesPattern("foo_y", "x|.*_y")).toBe(true);
+    expect(toolMatchesPattern("x_extra", "x|.*_y")).toBe(false);
+    expect(toolMatchesPattern("pre_x", "x|.*_y")).toBe(false);
+
+    // Property: for random left/right literals, alternation never matches a
+    // concatenation or a proper extension of either arm.
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[a-z]{1,6}$/),
+        fc.stringMatching(/^[a-z]{1,6}$/),
+        (left, right) => {
+          fc.pre(left !== right);
+          const pattern = `${escapeRegExp(left)}|${escapeRegExp(right)}`;
+          expect(toolMatchesPattern(left, pattern)).toBe(true);
+          expect(toolMatchesPattern(right, pattern)).toBe(true);
+          expect(toolMatchesPattern(`${left}${right}`, pattern)).toBe(false);
+          expect(toolMatchesPattern(`${left}_x`, pattern)).toBe(false);
+          expect(toolMatchesPattern(`x_${right}`, pattern)).toBe(false);
+        }
+      ),
+      { numRuns: 80 }
+    );
+  });
+
   it("match iff full-string oracle (compile + string path)", () => {
     fc.assert(
       fc.property(safePatternBodyArb, toolNameArb, (pattern, name) => {
