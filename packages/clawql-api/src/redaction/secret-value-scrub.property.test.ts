@@ -50,9 +50,7 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
   it("generated secrets (incl. JSON/URL forms) are scrubbed from surrounding text", () => {
     fc.assert(
       fc.property(
-        secretArb.chain((secret) =>
-          textAroundSecretArb(secret).map((text) => ({ secret, text }))
-        ),
+        secretArb.chain((secret) => textAroundSecretArb(secret).map((text) => ({ secret, text }))),
         ({ secret, text }) => {
           expect(secret.length).toBeGreaterThanOrEqual(MIN_SECRET_LEN);
           const out = scrubWith(text, [secret]);
@@ -75,9 +73,7 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
   it("idempotent: scrub(scrub(x)) === scrub(x)", () => {
     fc.assert(
       fc.property(
-        secretArb.chain((secret) =>
-          textAroundSecretArb(secret).map((text) => ({ secret, text }))
-        ),
+        secretArb.chain((secret) => textAroundSecretArb(secret).map((text) => ({ secret, text }))),
         ({ secret, text }) => {
           const once = scrubWith(text, [secret]);
           const twice = scrubWith(once, [secret]);
@@ -92,16 +88,14 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
     fc.assert(
       fc.property(
         secretArb.chain((secret) =>
-          fc
-            .tuple(fc.string({ maxLength: 20 }), fc.string({ maxLength: 20 }))
-            .map(([a, b]) => ({
-              secret,
-              value: {
-                msg: `${a}${secret}${b}`,
-                nested: { token: secret, ok: true },
-                list: [secret, a],
-              },
-            }))
+          fc.tuple(fc.string({ maxLength: 20 }), fc.string({ maxLength: 20 })).map(([a, b]) => ({
+            secret,
+            value: {
+              msg: `${a}${secret}${b}`,
+              nested: { token: secret, ok: true },
+              list: [secret, a],
+            },
+          }))
         ),
         ({ secret, value }) => {
           const env = { CLAWQL_GITHUB_TOKEN: secret };
