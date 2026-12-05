@@ -139,6 +139,49 @@ describe("P5 dashboard AA2 — proof corruption never turns deny into allow", ()
   });
 });
 
+describe("P5 regression seeds", () => {
+  it("d8bbde57a: user_metadata Org admin without app_metadata never canApprove", () => {
+    const claims = claimsFromSupabaseUserBody({
+      id: "user-aa1",
+      email: "a@example.com",
+      app_metadata: {},
+      user_metadata: { role: "Org admin", org_id: "org_forged" },
+    });
+    expect(claims?.role).toBe("Member");
+    expect(claims?.orgId).toBeUndefined();
+    expect(
+      sessionCanApprove({
+        mode: "supabase",
+        userId: claims!.userId,
+        email: claims!.email,
+        displayName: claims!.displayName,
+        role: claims!.role,
+        initials: "AA",
+        orgId: claims!.orgId ?? "",
+        orgName: claims!.orgName,
+        planLabel: claims!.planLabel,
+      })
+    ).toBe(false);
+  });
+
+  it("1287a462c: k8s sync denies when CLAWQL_DASHBOARD_SYNC_TOKEN unset", () => {
+    delete process.env.CLAWQL_DASHBOARD_SYNC_TOKEN;
+    const req = new Request("http://127.0.0.1/api/k8s/sync", {
+      headers: { authorization: "Bearer anything" },
+    });
+    expect(k8sSyncAuthOk(req)).toBe(false);
+  });
+
+  it("f3abb3ca1: prod managed + CLAWQL_E2E_HARNESS lists the flag", () => {
+    const listed = listProdManagedHarnessFlags({
+      NODE_ENV: "production",
+      CLAWQL_CONSOLE_SURFACE: "managed",
+      CLAWQL_E2E_HARNESS: "1",
+    });
+    expect(listed).toContain("CLAWQL_E2E_HARNESS");
+  });
+});
+
 describe("P5 dashboard V1 / k8s sync fail closed (1287a462c / f3abb3ca1)", () => {
   it("production managed console lists set harness flags (never empty when flags on)", () => {
     fc.assert(

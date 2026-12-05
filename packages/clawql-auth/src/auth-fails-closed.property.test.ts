@@ -62,6 +62,15 @@ describe("P5 gateway credential fails closed", () => {
   });
 });
 
+describe("P5 regression seeds", () => {
+  it("c7f033118-adjacent: missing API key stays deny (credential remove)", () => {
+    const denied = resolveAtrClaimsFromHeaders({}, apiKeyConfig);
+    expect(denied.ok).toBe(false);
+    const still = resolveAtrClaimsFromHeaders({ authorization: "Bearer " }, apiKeyConfig);
+    expect(still.ok).toBe(false);
+  });
+});
+
 describe("P5 audience fails closed", () => {
   it("corrupting a mismatched resource never turns mismatch into allow", () => {
     fc.assert(

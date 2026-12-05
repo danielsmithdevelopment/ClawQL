@@ -7,6 +7,7 @@
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { grpcAuthContextFromAuthorizeResult } from "../../packages/mcp-grpc-transport/src/server.js";
 import { atrScopeFamilyForTool, decideAtrToolScope } from "./atr-tool-scope.js";
 
 const TOOLS = [
@@ -88,6 +89,30 @@ describe("P5 ATR scope fails closed (c7f033118)", () => {
         expect(decideAtrToolScope(tool, [family]).allow).toBe(true);
       }),
       { numRuns: 50 }
+    );
+  });
+
+  it("c7f033118: gRPC authenticated empty/missing scope maps to ATR deny", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...TOOLS),
+        fc.oneof(
+          fc.constant({ ok: true as const, sub: "u", scope: [] as string[] }),
+          fc.constant({ ok: true as const, sub: "u" }),
+          fc.constant({ ok: true as const, tenantId: "t1" })
+        ),
+        (tool, auth) => {
+          const ctx = grpcAuthContextFromAuthorizeResult(auth);
+          expect(ctx.atrScopeTokens).toEqual([]);
+          const family = atrScopeFamilyForTool(tool);
+          if (family === "core") {
+            expect(decideAtrToolScope(tool, ctx.atrScopeTokens).allow).toBe(false);
+            return;
+          }
+          expect(decideAtrToolScope(tool, ctx.atrScopeTokens).allow).toBe(false);
+        }
+      ),
+      { numRuns: 40 }
     );
   });
 });
