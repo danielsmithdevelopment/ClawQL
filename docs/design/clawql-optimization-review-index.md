@@ -2,15 +2,15 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-05 (P10 #1629 on main; P11 this PR):**
+**Status as of 2026-12-05 (P11 #1630 on main; P12 this PR):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1–P10** property suites (#1621–#1629).
-- **Next:** property suites **P12–P14**. This PR is **P11 label growth / IFC family**.
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1–P11** property suites (#1621–#1630), plus P10 hash flake follow-up (#1631).
+- **Next:** property suites **P13–P14**. This PR is **P12 pattern anchoring**.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **P12–P14:** property suites by bug class (see below). P12 comes next after P11 lands.
+1. **P13–P14:** property suites by bug class (see below). P13 comes next after P12 lands.
 2. **D2 and D3:** finish the Astro cutover, then delete the Next docs app (about 134k lines) and the committed doc mirrors (about 67k lines).
 3. **D1 step 2: move the OpenAPI specs out of git.** That's about 93 MB of vendored specs, now covered by the lock.
    - Publish the `providers:pack-artifact` tarball, pinned on `treeSha256`.
@@ -89,8 +89,8 @@ Evidence:
 | P8        | Redaction                       | **Done (#1627) — C17 secret scrub** (not e2e harness card/bank/phone in `world.ts`; those stay with Presidio / Privacy Filter / harness). Scrub incl. JSON/URL encodings; idempotence; `scrubDetailJsonSlice` = scrub-unknown → stringify → scrub-text → cut; seeds `a6e9e8629` / `55a4f8eb8` / `7006995e1`. Original seeds `7bea9694d` / `b84526326` / `aa899f9a4` are harness-only. |
 | P9        | Sync merge, no loss             | **Done (#1628).** Conditional byte + manifest puts; GCS single-writer escape; leftover adopt; seed `8ece734d4`.                                                                                                                                                                                                                                                                       |
 | P10       | Tenant isolation                | **Done (#1629).** Two orgs, random ops through real managed stores; lists never leak foreign ids; actor writes leave the other org's durable tree unchanged; cross-org by-id is not-found (not forbidden). Seeds `ac6ad7178` / `4ed253e7d` / `50d798f0d`.                                                                                                                             |
-| P11       | Label growth and IFC family     | **Done (this PR).** Labels only grow; `mayFlow` monotone under from-set growth; generators cover `public`, registry `source:clawql-*`, squat prefix, reserved ids; Lean oracle on the agreement pool; production never allows more than Lean on squats. Seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.                                                                  |
-| P12       | Pattern anchoring               | A `toolPattern` matches if and only if it matches the full string.                                                                                                                                                                                                                                                                                                                    |
+| P11       | Label growth and IFC family     | **Done (#1630).** Labels only grow; `mayFlow` monotone under from-set growth; generators cover `public`, registry `source:clawql-*`, squat prefix, reserved ids; Lean oracle on the agreement pool; production never allows more than Lean on squats. Seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.                                                                    |
+| P12       | Pattern anchoring               | **Done (this PR).** `toolPattern` matches iff full tool name; rejects unanchored substring hits; fail-closed invalid regex. Seeds `89a1719db` / `e43fd09eb`.                                                                                                                                                                                                                          |
 | P13       | Resource caps and atomic writes | Memory bounded by the cap; crash injection leaves the old or new config, never a partial one.                                                                                                                                                                                                                                                                                         |
 | P14 (new) | Catalog round-trip              | For random titles and paths (including `]`, `)`, `-->`, `<`, `>` and Unicode), the `clawql-catalog-json` block round-trips exactly, and the HTML comment stays closed.                                                                                                                                                                                                                |
 
@@ -193,8 +193,10 @@ Evidence:
 - [x] P8 redaction (#1627): C17 scrub + `scrubDetailJsonSlice` scrub-before-cut.
 - [x] P9 sync merge (#1628).
 - [x] P10 tenant isolation (#1629): two-org random ops; seeds `ac6ad7178` / `4ed253e7d` / `50d798f0d`.
-- [x] P11 label growth / IFC family (this PR): monotone `mayFlow` + Lean oracle; seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.
-- [ ] P12–P13, and P14 (catalog round-trip).
+- [x] P11 label growth / IFC family (#1630): monotone `mayFlow` + Lean oracle; seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.
+- [x] P10 hashOrgTree sqlite skip (#1631): ignore WAL checkpoint byte churn in tenant isolation suite.
+- [x] P12 pattern anchoring (this PR): full-string `toolPattern`; seeds `89a1719db` / `e43fd09eb`.
+- [ ] P13, and P14 (catalog round-trip).
 - [ ] D1 step 2: move the OpenAPI specs out of git into the pinned artifact.
 - [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
 - [ ] S4: spawn-to-exit timing, plus one committed `all-providers` run.
