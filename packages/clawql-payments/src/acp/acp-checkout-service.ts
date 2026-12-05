@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
 import { Data } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { buildAcpCheckoutCompletedEntry, buildAcpCheckoutCreatedEntry } from "../audit/events.js";
@@ -34,7 +34,7 @@ function money(amount: number, currency: string): AcpMoney {
   return { amount: Math.round(amount), currency: currency.toUpperCase() };
 }
 
-function sessionsPath(env: NodeJS.ProcessEnv): string {
+export function acpCheckoutSessionsPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(resolvePaymentsDir(env), "acp-checkout-sessions.json");
 }
 
@@ -46,20 +46,12 @@ function isAcpDryRun(env: NodeJS.ProcessEnv): boolean {
 type SessionStore = Record<string, AcpCheckoutSession>;
 
 async function loadStore(env: NodeJS.ProcessEnv): Promise<SessionStore> {
-  const path = sessionsPath(env);
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as SessionStore;
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+  const parsed = await readJsonObjectFile(acpCheckoutSessionsPath(env));
+  return (parsed as SessionStore | null) ?? {};
 }
 
 async function saveStore(env: NodeJS.ProcessEnv, store: SessionStore): Promise<void> {
-  const path = sessionsPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+  await writeJsonObjectFileAtomic(acpCheckoutSessionsPath(env), store);
 }
 
 /** Load→mutate→save under exclusive lock so sibling sessions survive shared-home races. */
@@ -67,7 +59,7 @@ async function mutateSessionStore(
   env: NodeJS.ProcessEnv,
   fn: (store: SessionStore) => void | Promise<void>
 ): Promise<void> {
-  const path = sessionsPath(env);
+  const path = acpCheckoutSessionsPath(env);
   await withPaymentsJsonFileLock(path, async () => {
     const store = await loadStore(env);
     await fn(store);

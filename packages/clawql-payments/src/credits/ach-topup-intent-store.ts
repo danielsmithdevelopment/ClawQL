@@ -2,10 +2,11 @@
  * Write-ahead store for ACH top-up Stripe idempotency keys.
  * Persist key before paymentIntents.create; attach PI id after.
  * Load→merge→save runs under an exclusive file lock for shared-home races.
+ * Saves are atomic (tmp+fsync+rename); corrupt files fail closed (never `{}`).
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
 
@@ -22,24 +23,17 @@ export type AchTopupIntent = {
 
 type IntentStore = Record<string, AchTopupIntent>;
 
-function intentsPath(env: NodeJS.ProcessEnv): string {
+export function achTopupIntentsPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(resolvePaymentsDir(env), "ach-topup-intents.json");
 }
 
 async function loadStoreUnlocked(env: NodeJS.ProcessEnv): Promise<IntentStore> {
-  try {
-    const raw = await readFile(intentsPath(env), "utf8");
-    const parsed = JSON.parse(raw) as IntentStore;
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+  const parsed = await readJsonObjectFile(achTopupIntentsPath(env));
+  return (parsed as IntentStore | null) ?? {};
 }
 
 async function saveStoreUnlocked(env: NodeJS.ProcessEnv, store: IntentStore): Promise<void> {
-  const path = intentsPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+  await writeJsonObjectFileAtomic(achTopupIntentsPath(env), store);
 }
 
 export async function loadAchTopupIntent(
@@ -54,7 +48,7 @@ export async function ensureAchTopupIntent(
   intent: AchTopupIntent,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AchTopupIntent> {
-  const path = intentsPath(env);
+  const path = achTopupIntentsPath(env);
   return withPaymentsJsonFileLock(path, async () => {
     const store = await loadStoreUnlocked(env);
     const existing = store[intent.durableId];
@@ -70,7 +64,7 @@ export async function attachAchTopupPaymentIntentId(
   paymentIntentId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AchTopupIntent> {
-  const path = intentsPath(env);
+  const path = achTopupIntentsPath(env);
   return withPaymentsJsonFileLock(path, async () => {
     const store = await loadStoreUnlocked(env);
     const existing = store[durableId.trim()];

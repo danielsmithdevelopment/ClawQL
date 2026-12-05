@@ -5,7 +5,7 @@
 **Status as of 2026-12-04 (main `bfbae44af`, merged #1621 P1; after #1619 D1):**
 
 - **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1 WORM concurrent append** (#1621).
-- **Next:** property suites **P5–P14**. P4 (payment idempotency) lands in `packages/clawql-payments/src/stripe/payment-idempotency.property.test.ts`.
+- **Next:** property suites **P5–P14**. P4 (payment idempotency) lands in `packages/clawql-payments/src/stripe/payment-idempotency.property.test.ts` (#1623).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
@@ -82,7 +82,7 @@ Evidence:
 | --------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P1        | WORM concurrent append          | **Done (#1621).** N concurrent appenders across K trails; repair marker under lock; Q2 multi-process trail worker.                                                                            |
 | P3        | Atomic consume, at most once    | **Done (#1622).** Consume + native resume + outcome-unknown redrive (sqlite/file properties; Postgres integration race).                                                                      |
-| P4        | Payment idempotency             | **Done.** Same key → at most one charge; post-TTL `search_unavailable` fail-closed; multiprocess ACH/MPP intent-store races; JSON file locks on ACH/MPP/ACP. Seeds `003b61bdf` / `0c0fe0b0b`. |
+| P4        | Payment idempotency             | **Done (#1623).** Atomic JSON write + fail-closed corrupt reads; stale `wx` lock recovery (shared with pending); multiprocess ACH/ACP via real services + fake Stripe; seeds `003b61bdf` / `0c0fe0b0b`. |
 | P5        | Auth fails closed               | Metamorphic: removing or corrupting a credential, scope or audience never turns deny into allow. Add the `requireMandatePark` gate.                                                           |
 | P6        | Path containment                | `..`, absolute paths, symlinks, NUL, Unicode, mixed separators.                                                                                                                               |
 | P7        | SSRF classification             | Every encoding of private and loopback addresses; differential against a reference classifier.                                                                                                |
@@ -186,7 +186,7 @@ Evidence:
 
 - [x] P1 WORM concurrent append (#1621).
 - [x] P3 atomic consume + redrive (#1622).
-- [x] P4 payment idempotency (ACH/MPP/ACP write-ahead + multiprocess properties).
+- [x] P4 payment idempotency (#1623): atomic JSON + stale-lock + multiprocess real-service properties.
 - [ ] P5–P13, and P14 (catalog round-trip).
 - [ ] D1 step 2: move the OpenAPI specs out of git into the pinned artifact.
 - [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
