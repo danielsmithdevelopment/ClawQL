@@ -15,6 +15,7 @@ import {
   deletePendingPostgresEffect,
   listPendingPostgresIdsEffect,
   readPendingPostgresEffect,
+  tryClaimOutcomeUnknownRedrivePostgresEffect,
   tryConsumeApprovedPostgresEffect,
   updatePendingPostgresStatusEffect,
   writePendingPostgresEffect,
@@ -23,12 +24,17 @@ import {
   deletePendingSqliteEffect,
   listPendingSqliteIdsEffect,
   readPendingSqliteEffect,
+  tryClaimOutcomeUnknownRedriveSqliteEffect,
   tryConsumeApprovedSqliteEffect,
   updatePendingSqliteStatusEffect,
   writePendingSqliteEffect,
   type TryConsumeApprovedInput as SqliteConsumeInput,
 } from "./pending-execution-sqlite.js";
-import type { PendingExecutionRecord, PendingExecutionStatus } from "./pending-execution-types.js";
+import {
+  claimOutcomeUnknownRedrive,
+  type PendingExecutionRecord,
+  type PendingExecutionStatus,
+} from "./pending-execution-types.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -352,6 +358,7 @@ export { pendingStoreBackend, requiresSharedPendingPostgres } from "./pending-st
 /**
  * Compare-and-set claim for keyed outcome_unknown redrive (audit 2.18).
  * Returns the claimed record, or null if another redrive already claimed it.
+ * SQLite/Postgres claim under a write lock; file uses the lockfile CAS.
  */
 export const tryClaimOutcomeUnknownRedriveEffect = (
   executionId: string,
@@ -359,55 +366,36 @@ export const tryClaimOutcomeUnknownRedriveEffect = (
   home = resolveClawqlHome()
 ): Effect.Effect<PendingExecutionRecord | null, Error> => {
   const backend = pendingStoreBackend();
-  const claim = (existing: PendingExecutionRecord): PendingExecutionRecord | null => {
-    if (existing.status !== "outcome_unknown" || !existing.idempotencyCapable) return null;
-    if (existing.redriveClaimedAt) return null;
-    const now = new Date().toISOString();
-    return {
-      ...existing,
-      redriveClaimedAt: now,
-      redriveClaimedBy: claimedBy,
-    };
-  };
 
-  if (backend === "file") {
-    return Effect.tryPromise({
-      try: async () => {
-        const path = recordPath(executionId, home);
-        return withPendingFileLock(path, async () => {
-          let raw: unknown;
-          try {
-            raw = JSON.parse(await readFile(path, "utf8")) as unknown;
-          } catch (e: unknown) {
-            if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-            throw e;
-          }
-          if (!isRecord(raw)) return null;
-          const next = claim(normalizeRecord(raw));
-          if (!next) return null;
-          await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, {
-            encoding: "utf8",
-            mode: FILE_MODE,
-          });
-          await chmod(path, FILE_MODE);
-          return next;
-        });
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+  if (backend === "postgres") {
+    return tryClaimOutcomeUnknownRedrivePostgresEffect(executionId, claimedBy);
+  }
+  if (backend === "sqlite") {
+    return tryClaimOutcomeUnknownRedriveSqliteEffect(executionId, claimedBy, home);
   }
 
-  // sqlite / postgres: read-modify-write on payload (single-row update).
-  return Effect.gen(function* () {
-    const existing = yield* readPendingExecutionEffect(executionId, home);
-    if (!existing) return null;
-    const next = claim(existing);
-    if (!next) return null;
-    // Re-check under write: updatePendingStatus does not CAS redrive fields;
-    // write full record then re-read.
-    yield* writePendingExecutionEffect(next, home);
-    const after = yield* readPendingExecutionEffect(executionId, home);
-    if (!after || after.redriveClaimedBy !== claimedBy) return null;
-    return after;
+  return Effect.tryPromise({
+    try: async () => {
+      const path = recordPath(executionId, home);
+      return withPendingFileLock(path, async () => {
+        let raw: unknown;
+        try {
+          raw = JSON.parse(await readFile(path, "utf8")) as unknown;
+        } catch (e: unknown) {
+          if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+          throw e;
+        }
+        if (!isRecord(raw)) return null;
+        const next = claimOutcomeUnknownRedrive(normalizeRecord(raw), claimedBy);
+        if (!next) return null;
+        await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, {
+          encoding: "utf8",
+          mode: FILE_MODE,
+        });
+        await chmod(path, FILE_MODE);
+        return next;
+      });
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 };

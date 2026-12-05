@@ -2,15 +2,15 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-04 (main `d711e95d`, merged 2026-12-04 21:01 UTC; 5,260 commits):**
+**Status as of 2026-12-04 (main `bfbae44af`, merged #1621 P1; after #1619 D1):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, and D1 step 1 with the digest lock and S4 bench (#1619). Everything through #1619 was checked against the merged code.
-- **Next:** the property suites (P1, P3–P14). P1 lands in `packages/clawql-audit/src/concurrent-append.property.test.ts`.
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1 WORM concurrent append** (#1621).
+- **Next:** property suites **P4–P14**. P3 (atomic consume + redrive) lands in `packages/clawql-api/src/pending/atomic-consume.property.test.ts` (#1622).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **P1, P3–P14:** property suites by bug class (see below). P1 (WORM concurrent append) comes first.
+1. **P4–P14:** property suites by bug class (see below). P4 (payment idempotency) comes next.
 2. **D2 and D3:** finish the Astro cutover, then delete the Next docs app (about 134k lines) and the committed doc mirrors (about 67k lines).
 3. **D1 step 2: move the OpenAPI specs out of git.** That's about 93 MB of vendored specs, now covered by the lock.
    - Publish the `providers:pack-artifact` tarball, pinned on `treeSha256`.
@@ -78,21 +78,21 @@ Evidence:
 
 **Next suites**, in order. Each takes its historical fix commits as named regression seeds; all 37 seeds in the original table resolve on `main`.
 
-| #         | Class                           | Note                                                                                                                                                                                               |
-| --------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P1        | WORM concurrent append          | N concurrent appenders: contiguous chain indices, linked `prevHash`, unique ids, verify passes; the repair marker is idempotent under races.                                                       |
-| P3        | Atomic consume, at most once    | Use the `multiprocess-consume-worker*.mjs` workers. **Include the native-tool resume path** (`gateNativeToolBeforeInvoke` → `tryConsumeApprovedMandate`), which `clawql_settings_update` now uses. |
-| P4        | Payment idempotency             | Same key gives at most one charge; a lookup past the TTL fails closed.                                                                                                                             |
-| P5        | Auth fails closed               | Metamorphic: removing or corrupting a credential, scope or audience never turns deny into allow. Add the `requireMandatePark` gate.                                                                |
-| P6        | Path containment                | `..`, absolute paths, symlinks, NUL, Unicode, mixed separators.                                                                                                                                    |
-| P7        | SSRF classification             | Every encoding of private and loopback addresses; differential against a reference classifier.                                                                                                     |
-| P8        | Redaction                       | Generated secrets are redacted; `redact(redact(x)) == redact(x)`. Add: `scrubDetailJsonSlice` output is always well formed and never holds a secret fragment that crosses the cut.                 |
-| P9        | Sync merge, no loss             | Extend with the ctime cache and concurrent pushers.                                                                                                                                                |
-| P10       | Tenant isolation                | With two orgs and random operations, no read or write crosses a partition.                                                                                                                         |
-| P11       | Label growth and IFC family     | Labels only grow and `mayFlow` is monotone. Generators include `source:clawql-*`, `public` and reserved ids.                                                                                       |
-| P12       | Pattern anchoring               | A `toolPattern` matches if and only if it matches the full string.                                                                                                                                 |
-| P13       | Resource caps and atomic writes | Memory bounded by the cap; crash injection leaves the old or new config, never a partial one.                                                                                                      |
-| P14 (new) | Catalog round-trip              | For random titles and paths (including `]`, `)`, `-->`, `<`, `>` and Unicode), the `clawql-catalog-json` block round-trips exactly, and the HTML comment stays closed.                             |
+| #         | Class                           | Note                                                                                                                                                                               |
+| --------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P1        | WORM concurrent append          | **Done (#1621).** N concurrent appenders across K trails; repair marker under lock; Q2 multi-process trail worker.                                                                 |
+| P3        | Atomic consume, at most once    | **Done (#1622).** Consume + native resume + outcome-unknown redrive (sqlite/file properties; Postgres integration race).                                                           |
+| P4        | Payment idempotency             | Same key gives at most one charge; a lookup past the TTL fails closed.                                                                                                             |
+| P5        | Auth fails closed               | Metamorphic: removing or corrupting a credential, scope or audience never turns deny into allow. Add the `requireMandatePark` gate.                                                |
+| P6        | Path containment                | `..`, absolute paths, symlinks, NUL, Unicode, mixed separators.                                                                                                                    |
+| P7        | SSRF classification             | Every encoding of private and loopback addresses; differential against a reference classifier.                                                                                     |
+| P8        | Redaction                       | Generated secrets are redacted; `redact(redact(x)) == redact(x)`. Add: `scrubDetailJsonSlice` output is always well formed and never holds a secret fragment that crosses the cut. |
+| P9        | Sync merge, no loss             | Extend with the ctime cache and concurrent pushers.                                                                                                                                |
+| P10       | Tenant isolation                | With two orgs and random operations, no read or write crosses a partition.                                                                                                         |
+| P11       | Label growth and IFC family     | Labels only grow and `mayFlow` is monotone. Generators include `source:clawql-*`, `public` and reserved ids.                                                                       |
+| P12       | Pattern anchoring               | A `toolPattern` matches if and only if it matches the full string.                                                                                                                 |
+| P13       | Resource caps and atomic writes | Memory bounded by the cap; crash injection leaves the old or new config, never a partial one.                                                                                      |
+| P14 (new) | Catalog round-trip              | For random titles and paths (including `]`, `)`, `-->`, `<`, `>` and Unicode), the `clawql-catalog-json` block round-trips exactly, and the HTML comment stays closed.             |
 
 ## Speed (landed)
 
@@ -184,7 +184,9 @@ Evidence:
 
 ## To do
 
-- [ ] P1, P3–P13, and P14 (catalog round-trip).
+- [x] P1 WORM concurrent append (#1621).
+- [x] P3 atomic consume + redrive (#1622).
+- [ ] P4–P13, and P14 (catalog round-trip).
 - [ ] D1 step 2: move the OpenAPI specs out of git into the pinned artifact.
 - [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
 - [ ] S4: spawn-to-exit timing, plus one committed `all-providers` run.

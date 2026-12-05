@@ -14,7 +14,11 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
-import type { PendingExecutionRecord, PendingExecutionStatus } from "./pending-execution-types.js";
+import {
+  claimOutcomeUnknownRedrive,
+  type PendingExecutionRecord,
+  type PendingExecutionStatus,
+} from "./pending-execution-types.js";
 
 const DIR_MODE = 0o700;
 
@@ -246,6 +250,51 @@ export const tryConsumeApprovedSqliteEffect = (
         db.prepare(
           `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
         ).run(JSON.stringify(next), consumedAt, executionId);
+        db.exec("COMMIT");
+        return next;
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          /* ignore */
+        }
+        throw e;
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/**
+ * Keyed outcome_unknown redrive claim under BEGIN IMMEDIATE (audit 2.18).
+ * Read-modify-write without the write lock allows two claimants to both win.
+ */
+export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
+  executionId: string,
+  claimedBy: string,
+  home = resolveClawqlHome()
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.try({
+    try: () => {
+      const db = openDb(home);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db
+          .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
+          .get(executionId) as { payload_json: string } | undefined;
+        if (!row) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        const existing = rowToRecord(row.payload_json);
+        const now = new Date().toISOString();
+        const next = claimOutcomeUnknownRedrive(existing, claimedBy, now);
+        if (!next) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        db.prepare(
+          `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
+        ).run(JSON.stringify(next), now, executionId);
         db.exec("COMMIT");
         return next;
       } catch (e) {

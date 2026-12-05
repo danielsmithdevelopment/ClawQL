@@ -50,4 +50,6 @@ Full narrative, specs, and measurement plans: see the optimization review author
 - [x] S2 lexical + catalog/`memory.db` incremental ingest — #1612 / #1615
 - [x] D4 — delete unused training method stubs + `clawql-k8s-operator` draft
 - [x] D1 (partial) — derived GraphQL/`introspection.json` out of git; `clawql-providers` digest lock + verify; S4 cold-start board (`cursor/d1-graphql-digest-pin-9608`). Full `providers/` extract-from-git still open.
-- [ ] P1, P3–P13 property suites (P1: concurrent append — see `concurrent-append.property.test.ts`)
+- [x] P1 concurrent append (`concurrent-append.property.test.ts`, #1621)
+- [x] P3 atomic consume + redrive (`atomic-consume.property.test.ts`, #1622)
+- [ ] P4–P13 property suites
