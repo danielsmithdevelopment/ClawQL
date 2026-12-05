@@ -6,7 +6,7 @@ Static Astro rebuild of **[docs.clawql.com](https://docs.clawql.com)** per [ADR 
 
 Until DNS cutover, production may still point at [`apps/docs`](../docs/) (Next Worker). This package is the cutover target. **Pass 0 / pass 9:** do not grow long-lived duplicate prose in both trees — edit `apps/docs` (or `docs/`) and re-import; retire the Next Worker docs app after Astro cutover, not this package.
 
-**Cutover prep (D2):** `apps/docs/scripts/generate-agent-skills-index.mjs` dual-writes `skills/product` into this app’s `public/.well-known/agent-skills/`. Security scan history is dual-written by `scripts/ci/publish-security-scan-history.mjs`. CI runs `npm run build` here when `apps/docs-astro/**` (or Next docs) changes.
+**Cutover prep (D2):** `apps/docs/scripts/generate-agent-skills-index.mjs` dual-writes `skills/product` (and `index.json`) into this app’s `public/.well-known/agent-skills/`. `scripts/generate-well-known.mjs` also writes `agent-card.json`, `acp.json`, and `api-catalog` so DNS cutover does not drop agent discovery (those are Next route handlers today). Security scan history is dual-written by `scripts/ci/publish-security-scan-history.mjs`. CI runs `npm run build` here when `apps/docs-astro/**` (or Next docs) changes and asserts the discovery files in `dist/`.
 
 ## Dev
 

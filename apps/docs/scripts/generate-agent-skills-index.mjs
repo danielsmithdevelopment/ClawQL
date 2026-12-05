@@ -157,9 +157,18 @@ function main() {
     skills,
   }
 
+  const body = `${JSON.stringify(index, null, 2)}\n`
   fs.mkdirSync(path.dirname(outFile), { recursive: true })
-  fs.writeFileSync(outFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
+  fs.writeFileSync(outFile, body, 'utf8')
   console.log(`[agent-skills] Wrote ${skills.length} skill(s) to src/generated/agent-skills-index.json`)
+
+  // Static mirrors for Next public + Astro cutover (no route handler required).
+  for (const root of publicSkillsRoots) {
+    fs.mkdirSync(root, { recursive: true })
+    const indexPath = path.join(root, 'index.json')
+    fs.writeFileSync(indexPath, body, 'utf8')
+    console.log(`[agent-skills] Wrote ${path.relative(repoRoot, indexPath)}`)
+  }
 }
 
 main()

@@ -199,6 +199,7 @@ Evidence:
 - [x] P13 resource caps / atomic writes (#1633): MemoryBackend + audit ring caps; atomic JSON crash injection. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`.
 - [x] P14 catalog round-trip (#1634): `clawql-catalog-json` encode/parse; comment stays closed. Seeds `a458655ec` / `5e45fe01f`.
 - [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
+- [x] D2 follow-up: Astro static `/.well-known/agent-skills/index.json`, `agent-card.json`, `acp.json`, `api-catalog` + CI asserts (Next route handlers otherwise drop on cutover).
 - [x] D1 step 2a (#1636): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
 - [ ] D1 step 2b: move the OpenAPI specs out of git into the pinned artifact / published package.
 - [x] D1 hardening (this PR): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`.
