@@ -1,28 +1,64 @@
-'use client'
+"use client";
 
-import { useState } from 'react'
+import { useEffect, useState } from "react";
 
-import { PageChrome } from '@/components/managed/PageChrome'
-import { StatusDot } from '@/components/managed/StatusDot'
-import { Button } from '@/components/ui/button'
-import { AUDIT_CHAIN, AUDIT_ENTRIES, AUDIT_INCIDENT } from '@/lib/managed/fixtures-ops'
-import { cn } from '@/lib/utils'
+import { PageChrome } from "@/components/managed/PageChrome";
+import { StatusDot } from "@/components/managed/StatusDot";
+import { Button } from "@/components/ui/button";
+import {
+  fetchManagedAudit,
+  type ManagedAuditApiEntry,
+  type ManagedAuditApiIncident,
+} from "@/lib/managed/client";
+import { AUDIT_CHAIN, AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
+import { cn } from "@/lib/utils";
 
-type View = 'log' | 'incident'
+type View = "log" | "incident";
 
 export function AuditPage() {
-  const [view, setView] = useState<View>('log')
-  const [selectedId, setSelectedId] = useState('wrm_4906')
-  const selected = AUDIT_ENTRIES.find((e) => e.id === selectedId) ?? AUDIT_ENTRIES[2]!
+  const [view, setView] = useState<View>("log");
+  const [entries, setEntries] = useState<ManagedAuditApiEntry[]>([]);
+  const [incident, setIncident] = useState<ManagedAuditApiIncident | null>(null);
+  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  if (view === 'incident') {
+  useEffect(() => {
+    let cancelled = false;
+    void fetchManagedAudit()
+      .then((res) => {
+        if (cancelled) return;
+        setEntries([...res.entries]);
+        setIncident(res.incident);
+        setSource(res.source);
+        setSelectedId(res.entries[0]?.id ?? null);
+        setLoadError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setEntries([]);
+        setIncident(null);
+        setSource("live");
+        setLoadError(err instanceof Error ? err.message : "Failed to load audit feed");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selected = entries.find((e) => e.id === selectedId) ?? entries[0] ?? null;
+
+  // Rich fixture incident UI only when the API says fixture (demo deploy).
+  const showFixtureIncidentUi = source === "fixture" && incident != null;
+
+  if (view === "incident" && showFixtureIncidentUi) {
     return (
       <PageChrome
-        crumbs={['Audit']}
+        crumbs={["Audit"]}
         title="Audit"
         description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
         actions={
-          <Button type="button" variant="outline" onClick={() => setView('log')}>
+          <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
           </Button>
         }
@@ -52,7 +88,8 @@ export function AuditPage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-semibold text-slate-900">What changed</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Compared with your offsite copy of the hourly roots, which no one at ClawQL can write to.
+              Compared with your offsite copy of the hourly roots, which no one at ClawQL can write
+              to.
             </p>
             <table className="mt-4 w-full text-left text-sm">
               <thead className="text-xs text-slate-500">
@@ -65,32 +102,29 @@ export function AuditPage() {
               <tbody className="divide-y divide-slate-100">
                 {(
                   [
-                    ['Time', AUDIT_INCIDENT.written.time, AUDIT_INCIDENT.stored.time],
-                    ['Actor', AUDIT_INCIDENT.written.actor, AUDIT_INCIDENT.stored.actor],
-                    ['Action', AUDIT_INCIDENT.written.action, AUDIT_INCIDENT.stored.action],
-                    ['Outcome', AUDIT_INCIDENT.written.outcome, AUDIT_INCIDENT.stored.outcome],
-                    ['Entry hash', AUDIT_INCIDENT.written.hash, AUDIT_INCIDENT.stored.hash],
+                    ["Time", AUDIT_INCIDENT.written.time, AUDIT_INCIDENT.stored.time],
+                    ["Actor", AUDIT_INCIDENT.written.actor, AUDIT_INCIDENT.stored.actor],
+                    ["Action", AUDIT_INCIDENT.written.action, AUDIT_INCIDENT.stored.action],
+                    ["Outcome", AUDIT_INCIDENT.written.outcome, AUDIT_INCIDENT.stored.outcome],
+                    ["Entry hash", AUDIT_INCIDENT.written.hash, AUDIT_INCIDENT.stored.hash],
                   ] as const
                 ).map(([field, written, stored]) => (
-                  <tr
-                    key={field}
-                    className={cn(field === 'Outcome' && 'bg-rose-50/70')}
-                  >
+                  <tr key={field} className={cn(field === "Outcome" && "bg-rose-50/70")}>
                     <td className="py-2 font-medium text-slate-800">{field}</td>
                     <td
                       className={cn(
-                        'py-2',
-                        field === 'Outcome' ? 'font-medium text-emerald-700' : 'text-slate-700',
-                        field === 'Entry hash' && 'font-mono text-xs',
+                        "py-2",
+                        field === "Outcome" ? "font-medium text-emerald-700" : "text-slate-700",
+                        field === "Entry hash" && "font-mono text-xs"
                       )}
                     >
                       {written}
                     </td>
                     <td
                       className={cn(
-                        'py-2',
-                        field === 'Outcome' ? 'font-medium text-rose-700' : 'text-slate-700',
-                        field === 'Entry hash' && 'font-mono text-xs',
+                        "py-2",
+                        field === "Outcome" ? "font-medium text-rose-700" : "text-slate-700",
+                        field === "Entry hash" && "font-mono text-xs"
                       )}
                     >
                       {stored}
@@ -107,7 +141,7 @@ export function AuditPage() {
             <ul className="mt-3 space-y-2 text-sm text-slate-700">
               {AUDIT_INCIDENT.stillHolds.map((item) => (
                 <li key={item.text} className="flex gap-2">
-                  <StatusDot tone={item.ok ? 'ok' : 'warn'} className="mt-1.5" />
+                  <StatusDot tone={item.ok ? "ok" : "warn"} className="mt-1.5" />
                   {item.text}
                 </li>
               ))}
@@ -119,19 +153,19 @@ export function AuditPage() {
           <h3 className="text-sm font-semibold text-slate-900">What to do next</h3>
           <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
             <li>
-              Keep the evidence. Ask about the bundle.{' '}
+              Keep the evidence. Ask about the bundle.{" "}
               <button type="button" className="font-medium text-sky-700 hover:underline">
                 Download
               </button>
             </li>
             <li>
-              Find who had write access to log storage.{' '}
+              Find who had write access to log storage.{" "}
               <button type="button" className="font-medium text-sky-700 hover:underline">
                 Storage access log
               </button>
             </li>
             <li>
-              Rotate the storage credentials.{' '}
+              Rotate the storage credentials.{" "}
               <button type="button" className="font-medium text-sky-700 hover:underline">
                 Rotate
               </button>
@@ -143,7 +177,7 @@ export function AuditPage() {
               </Button>
             </li>
             <li>
-              Tell your auditors. Mention the incident report.{' '}
+              Tell your auditors. Mention the incident report.{" "}
               <button type="button" className="font-medium text-sky-700 hover:underline">
                 Incident report
               </button>
@@ -151,19 +185,49 @@ export function AuditPage() {
           </ol>
         </section>
       </PageChrome>
-    )
+    );
+  }
+
+  if (view === "incident" && incident) {
+    return (
+      <PageChrome
+        crumbs={["Audit"]}
+        title="Audit"
+        description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+        actions={
+          <Button type="button" variant="outline" onClick={() => setView("log")}>
+            View audit log
+          </Button>
+        }
+      >
+        <div
+          className="mb-5 rounded-xl border border-rose-200 bg-rose-50/80 px-4 py-4 shadow-sm"
+          data-testid="audit-incident"
+        >
+          <h2 className="text-base font-semibold text-rose-950">Incident {incident.incidentId}</h2>
+          <p className="mt-1 text-sm text-rose-900">{incident.summary}</p>
+          <p className="mt-3 text-sm text-rose-950/90">{incident.explanation}</p>
+          <p className="mt-2 text-sm text-slate-600">{incident.paymentNote}</p>
+          <p className="mt-2 text-xs text-slate-500">
+            Entry {incident.entryId} · found {incident.foundAt}
+          </p>
+        </div>
+      </PageChrome>
+    );
   }
 
   return (
     <PageChrome
-      crumbs={['Audit']}
+      crumbs={["Audit"]}
       title="Audit"
       description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
       actions={
         <>
-          <Button type="button" variant="outline" onClick={() => setView('incident')}>
-            Open incident
-          </Button>
+          {incident ? (
+            <Button type="button" variant="outline" onClick={() => setView("incident")}>
+              Open incident
+            </Button>
+          ) : null}
           <Button type="button" variant="outline">
             Export
           </Button>
@@ -171,26 +235,56 @@ export function AuditPage() {
         </>
       }
     >
-      <div
-        className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm shadow-sm"
-        data-testid="audit-verified"
-      >
-        <span className="inline-flex items-center gap-2 font-medium text-emerald-950">
-          <StatusDot tone="ok" /> Chain verified (Checked {AUDIT_CHAIN.checkedAgo})
-        </span>
-        <span className="text-slate-600">Entries: {AUDIT_CHAIN.entries}</span>
-        <span className="font-mono text-xs text-slate-500">
-          Latest root ({AUDIT_CHAIN.latestRootAt}): {AUDIT_CHAIN.latestRoot}
-        </span>
-        <span className="text-slate-600">Retention: {AUDIT_CHAIN.retention}</span>
-        <button
-          type="button"
-          className="ml-auto font-medium text-sky-700 hover:underline"
-          onClick={() => setView('incident')}
+      {source === "fixture" ? (
+        <div
+          className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm shadow-sm"
+          data-testid="audit-verified"
         >
-          Open sample incident
-        </button>
-      </div>
+          <span className="inline-flex items-center gap-2 font-medium text-emerald-950">
+            <StatusDot tone="ok" /> Chain verified (Checked {AUDIT_CHAIN.checkedAgo})
+          </span>
+          <span className="text-slate-600">Entries: {AUDIT_CHAIN.entries}</span>
+          <span className="font-mono text-xs text-slate-500">
+            Latest root ({AUDIT_CHAIN.latestRootAt}): {AUDIT_CHAIN.latestRoot}
+          </span>
+          <span className="text-slate-600">Retention: {AUDIT_CHAIN.retention}</span>
+          {incident ? (
+            <button
+              type="button"
+              className="ml-auto font-medium text-sky-700 hover:underline"
+              onClick={() => setView("incident")}
+            >
+              Open sample incident
+            </button>
+          ) : null}
+        </div>
+      ) : (
+        <div
+          className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm shadow-sm"
+          data-testid="audit-live-status"
+        >
+          <span className="font-medium text-slate-800">
+            {source === "loading" ? "Loading audit feed…" : "Live audit feed"}
+          </span>
+          <span className="text-slate-600">Entries: {entries.length}</span>
+          <span className="text-xs uppercase tracking-wide text-slate-500">source: live</span>
+          {incident ? (
+            <button
+              type="button"
+              className="ml-auto font-medium text-sky-700 hover:underline"
+              onClick={() => setView("incident")}
+            >
+              Open incident
+            </button>
+          ) : null}
+        </div>
+      )}
+
+      {loadError ? (
+        <p className="mb-4 text-sm text-rose-700" data-testid="audit-load-error">
+          {loadError}
+        </p>
+      ) : null}
 
       <div className="mb-4 flex flex-wrap gap-2">
         <input
@@ -220,12 +314,23 @@ export function AuditPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {AUDIT_ENTRIES.map((entry) => (
+            {entries.length === 0 && source !== "loading" ? (
+              <tr>
+                <td
+                  colSpan={5}
+                  className="px-4 py-8 text-center text-sm text-slate-500"
+                  data-testid="audit-empty"
+                >
+                  No audit entries for this organization yet.
+                </td>
+              </tr>
+            ) : null}
+            {entries.map((entry) => (
               <tr
                 key={entry.id}
                 className={cn(
-                  'cursor-pointer hover:bg-slate-50/80',
-                  entry.id === selected.id && 'bg-amber-50/50',
+                  "cursor-pointer hover:bg-slate-50/80",
+                  selected?.id === entry.id && "bg-amber-50/50"
                 )}
                 onClick={() => setSelectedId(entry.id)}
               >
@@ -245,70 +350,54 @@ export function AuditPage() {
         </table>
       </div>
 
-      <div className="mt-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-900">
-              {selected.action}, {selected.outcome.toLowerCase()}{' '}
-              <span className="font-mono text-sm font-normal text-sky-700">{selected.id}</span>
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Today {selected.time}, in session sess_7f2a91c4
-            </p>
+      {selected ? (
+        <div className="mt-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                {selected.action}, {selected.outcome.toLowerCase()}{" "}
+                <span className="font-mono text-sm font-normal text-sky-700">{selected.id}</span>
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">Today {selected.time}</p>
+            </div>
+            <div className="flex gap-2">
+              <Button type="button" variant="outline" size="sm">
+                Copy as OCSF
+              </Button>
+              <Button type="button" size="sm">
+                Verify this entry
+              </Button>
+            </div>
           </div>
-          <div className="flex gap-2">
-            <Button type="button" variant="outline" size="sm">
-              Copy as OCSF
-            </Button>
-            <Button type="button" size="sm">
-              Verify this entry
-            </Button>
-          </div>
-        </div>
-        <div className="mt-5 grid gap-6 sm:grid-cols-2">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Record</h3>
-            <dl className="mt-2 space-y-2 text-sm text-slate-600">
-              <div>
-                <dt className="text-xs text-slate-500">Actor</dt>
-                <dd>{selected.actor}, for Priya Shah, via Claude Code</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Action</dt>
-                <dd className="font-mono text-xs">{selected.action.split(' ')[0]}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Decision</dt>
-                <dd>
-                  {selected.tone === 'danger'
-                    ? 'Blocked. The attachment is labeled internal, and this destination only accepts public data.'
-                    : selected.outcome}
-                </dd>
-              </div>
-            </dl>
-          </div>
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Integrity</h3>
-            <dl className="mt-2 space-y-2 font-mono text-xs text-slate-600">
-              <div>
-                <dt className="font-sans text-xs text-slate-500">Entry hash</dt>
-                <dd>9f2a…c41d</dd>
-              </div>
-              <div>
-                <dt className="font-sans text-xs text-slate-500">Previous</dt>
-                <dd className="text-sky-700">e07b…5a18 (wrm_4905)</dd>
-              </div>
-              <div>
-                <dt className="font-sans text-xs text-slate-500">Hourly root</dt>
-                <dd>b41e…07c9</dd>
-              </div>
-              <div className="flex items-center gap-2 font-sans text-sm text-emerald-800">
-                <StatusDot tone="ok" /> Proven in the 09:00 root
-              </div>
-            </dl>
+          <div className="mt-5 grid gap-6 sm:grid-cols-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">Record</h3>
+              <dl className="mt-2 space-y-2 text-sm text-slate-600">
+                <div>
+                  <dt className="text-xs text-slate-500">Actor</dt>
+                  <dd>{selected.actor}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-slate-500">Action</dt>
+                  <dd className="font-mono text-xs">{selected.action.split(" ")[0]}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-slate-500">Decision</dt>
+                  <dd>{selected.outcome}</dd>
+                </div>
+              </dl>
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">Integrity</h3>
+              <p className="mt-2 text-sm text-slate-600">
+                {source === "fixture"
+                  ? "Demo chain metadata — verify against a live trail in production."
+                  : "Entry from this organization’s runtime audit feed."}
+              </p>
+            </div>
           </div>
         </div>
-      </div>
+      ) : null}
     </PageChrome>
-  )
+  );
 }
