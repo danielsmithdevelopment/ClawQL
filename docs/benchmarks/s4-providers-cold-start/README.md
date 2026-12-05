@@ -12,8 +12,12 @@ npm run benchmark:s4-providers-cold-start
 # optional: S4_ROUNDS=5 (default)
 ```
 
-Each timed sample is a **fresh Node child process**. Writes `results-local.json`
-(gitignored); committed smoke baseline is `results-smoke.json`.
+Each timed sample is a **fresh Node child process**. The board records both
+**`ms`** (loadSpec wall time inside the worker) and **`spawnToExitMs`** (parent
+spawn→exit, including import and process overhead). Writes `results-local.json`
+(gitignored). Committed baselines: `results-smoke.json` (multi-round, no
+all-providers) and `results-all-providers.json` (includes one `all-providers`
+round with spawn→exit).
 
 | Arm             | Selection                                   |
 | --------------- | ------------------------------------------- |

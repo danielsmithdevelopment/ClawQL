@@ -13,13 +13,13 @@ import { createHash } from "node:crypto";
 import {
   mkdirSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { loadDigestApi } from "./load-digest-api.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const providersDir = join(root, "providers");
@@ -44,43 +44,8 @@ if (verify.status !== 0) {
   process.exit(verify.status ?? 1);
 }
 
-async function loadListFromPackage() {
-  try {
-    const mod = await import(
-      pathToFileURL(join(root, "packages/clawql-providers/dist/index.js")).href
-    );
-    return mod.listProviderSourceFiles(providersDir);
-  } catch {
-    const vendored = new Set(["linear/schema.graphql"]);
-    const isDerived = (rel) => {
-      if (vendored.has(rel)) return false;
-      return (
-        rel.endsWith("/introspection.json") ||
-        rel === "introspection.json" ||
-        rel.endsWith("/schema.graphql") ||
-        rel === "schema.graphql"
-      );
-    };
-    const toPosix = (p) => p.split(sep).join("/");
-    const out = [];
-    const walk = (dir) => {
-      for (const name of readdirSync(dir, { withFileTypes: true })) {
-        if (name.name === "discovery-cache" || name.name === "node_modules")
-          continue;
-        const abs = join(dir, name.name);
-        if (name.isDirectory()) walk(abs);
-        else if (name.isFile()) {
-          const rel = toPosix(relative(providersDir, abs));
-          if (!isDerived(rel)) out.push(rel);
-        }
-      }
-    };
-    walk(providersDir);
-    return out.sort();
-  }
-}
-
-const files = await loadListFromPackage();
+const { listProviderSourceFiles } = await loadDigestApi(root);
+const files = listProviderSourceFiles(providersDir);
 const lock = JSON.parse(
   readFileSync(
     join(root, "packages/clawql-providers/digests/providers.lock.json"),

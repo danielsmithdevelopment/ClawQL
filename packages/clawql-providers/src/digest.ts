@@ -40,12 +40,39 @@ export function sha256Buffer(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
 }
 
+/**
+ * Symlinks under providers/ (file or directory). Reported as verify issues —
+ * the digest walk skips them, but runtime `readFile` / loaders may follow them.
+ */
+export function listProviderSymlinks(providersDir: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir, { withFileTypes: true })) {
+      if (name.name === "discovery-cache" || name.name === "node_modules") continue;
+      const abs = join(dir, name.name);
+      const rel = toPosix(relative(providersDir, abs));
+      if (name.isSymbolicLink()) {
+        out.push(rel);
+        continue;
+      }
+      if (name.isDirectory()) {
+        walk(abs);
+      }
+    }
+  };
+  walk(providersDir);
+  out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return out;
+}
+
 export function listProviderSourceFiles(providersDir: string): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir, { withFileTypes: true })) {
       if (name.name === "discovery-cache" || name.name === "node_modules") continue;
       const abs = join(dir, name.name);
+      // Do not follow symlinked directories or files into the digest.
+      if (name.isSymbolicLink()) continue;
       if (name.isDirectory()) {
         walk(abs);
         continue;
@@ -87,7 +114,9 @@ export type ProvidersVerifyIssue =
   | { kind: "missing"; path: string; expectedSha256: string }
   | { kind: "extra"; path: string; actualSha256: string }
   | { kind: "mismatch"; path: string; expectedSha256: string; actualSha256: string }
-  | { kind: "tree"; expected: string; actual: string };
+  | { kind: "tree"; expected: string; actual: string }
+  /** Symlink under providers/ — walkers used to skip these while runtime follows them. */
+  | { kind: "symlink"; path: string };
 
 export type ProvidersVerifyResult = {
   ok: boolean;
@@ -101,6 +130,9 @@ export function verifyProvidersLock(
   lock: ProvidersLockFile
 ): ProvidersVerifyResult {
   const issues: ProvidersVerifyIssue[] = [];
+  for (const path of listProviderSymlinks(providersDir)) {
+    issues.push({ kind: "symlink", path });
+  }
   const actual = buildProvidersLock(providersDir);
   const expectedPaths = new Set(Object.keys(lock.files));
   const actualPaths = new Set(Object.keys(actual.files));

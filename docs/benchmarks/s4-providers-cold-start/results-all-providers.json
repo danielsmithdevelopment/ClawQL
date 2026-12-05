@@ -1,0 +1,159 @@
+{
+  "board": "s4-providers-cold-start",
+  "generatedAt": "2026-12-05T20:15:37.321Z",
+  "rounds": 1,
+  "note": "Each timed sample is a fresh Node child. `ms` is loadSpec wall time inside the worker; `spawnToExitMs` is parent spawn→exit (includes import + process overhead). *-db arms prebuild catalog.sqlite once (untimed), then measure cold LOAD=db. Derived GraphQL is optional for OpenAPI loadSpec.",
+  "arms": [
+    {
+      "label": "empty",
+      "env": {
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [
+        314.627553
+      ],
+      "spawnToExitSamples": [
+        702.28284
+      ],
+      "ms": {
+        "min": 314.627553,
+        "p50": 314.627553,
+        "p95": 314.627553,
+        "max": 314.627553
+      },
+      "spawnToExitMs": {
+        "min": 702.28284,
+        "p50": 702.28284,
+        "p95": 702.28284,
+        "max": 702.28284
+      }
+    },
+    {
+      "label": "github",
+      "env": {
+        "CLAWQL_PROVIDER": "github",
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [
+        2075.220663
+      ],
+      "spawnToExitSamples": [
+        2449.800229
+      ],
+      "ms": {
+        "min": 2075.220663,
+        "p50": 2075.220663,
+        "p95": 2075.220663,
+        "max": 2075.220663
+      },
+      "spawnToExitMs": {
+        "min": 2449.800229,
+        "p50": 2449.800229,
+        "p95": 2449.800229,
+        "max": 2449.800229
+      }
+    },
+    {
+      "label": "default",
+      "env": {
+        "CLAWQL_PROVIDER": "default",
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [
+        7392.438767000001
+      ],
+      "spawnToExitSamples": [
+        7804.917208999999
+      ],
+      "ms": {
+        "min": 7392.438767000001,
+        "p50": 7392.438767000001,
+        "p95": 7392.438767000001,
+        "max": 7392.438767000001
+      },
+      "spawnToExitMs": {
+        "min": 7804.917208999999,
+        "p50": 7804.917208999999,
+        "p95": 7804.917208999999,
+        "max": 7804.917208999999
+      }
+    },
+    {
+      "label": "github-db",
+      "env": {
+        "CLAWQL_PROVIDER": "github",
+        "CLAWQL_CATALOG_SQLITE_LOAD": "db",
+        "note": "prebuilt catalog"
+      },
+      "samples": [
+        10.631966000000034
+      ],
+      "spawnToExitSamples": [
+        371.007028
+      ],
+      "ms": {
+        "min": 10.631966000000034,
+        "p50": 10.631966000000034,
+        "p95": 10.631966000000034,
+        "max": 10.631966000000034
+      },
+      "spawnToExitMs": {
+        "min": 371.007028,
+        "p50": 371.007028,
+        "p95": 371.007028,
+        "max": 371.007028
+      }
+    },
+    {
+      "label": "default-db",
+      "env": {
+        "CLAWQL_PROVIDER": "default",
+        "CLAWQL_CATALOG_SQLITE_LOAD": "db",
+        "note": "prebuilt catalog"
+      },
+      "samples": [
+        35.95396899999997
+      ],
+      "spawnToExitSamples": [
+        402.73132899999837
+      ],
+      "ms": {
+        "min": 35.95396899999997,
+        "p50": 35.95396899999997,
+        "p95": 35.95396899999997,
+        "max": 35.95396899999997
+      },
+      "spawnToExitMs": {
+        "min": 402.73132899999837,
+        "p50": 402.73132899999837,
+        "p95": 402.73132899999837,
+        "max": 402.73132899999837
+      }
+    },
+    {
+      "label": "all-providers",
+      "env": {
+        "CLAWQL_PROVIDER": "all-providers",
+        "CLAWQL_CATALOG_SQLITE": "0"
+      },
+      "samples": [
+        15574.64672
+      ],
+      "spawnToExitSamples": [
+        16002.253502000003
+      ],
+      "ms": {
+        "min": 15574.64672,
+        "p50": 15574.64672,
+        "p95": 15574.64672,
+        "max": 15574.64672
+      },
+      "spawnToExitMs": {
+        "min": 16002.253502000003,
+        "p50": 16002.253502000003,
+        "p95": 16002.253502000003,
+        "max": 16002.253502000003
+      }
+    }
+  ]
+}

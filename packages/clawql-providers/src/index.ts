@@ -2,6 +2,7 @@ export {
   buildProvidersLock,
   isDerivedGraphqlArtifact,
   listProviderSourceFiles,
+  listProviderSymlinks,
   providersDirByteSize,
   sha256Buffer,
   verifyProvidersLock,
@@ -10,7 +11,14 @@ export {
   type ProvidersVerifyIssue,
   type ProvidersVerifyResult,
 } from "./digest.js";
-export { resolveProvidersLockPath, resolveProvidersRoot } from "./paths.js";
+export {
+  assertProvidersRootMatchesLock,
+  clearProvidersVerifyOnLoadCache,
+  resolveProvidersLockPath,
+  resolveProvidersRoot,
+  tryResolveClawqlMcpRoot,
+  type ResolveProvidersRootOptions,
+} from "./paths.js";
 export {
   ProvidersDigestService,
   ProvidersDigestServiceLive,
