@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -7,13 +11,25 @@ import {
   getActiveImpersonationEffect,
   listSupportAuditRuntimeEffect,
   resetImpersonationForTestsEffect,
+  resolveImpersonationAuditJsonlPathEffect,
   startImpersonationEffect,
   stopImpersonationEffect,
 } from "./impersonation";
 
+const fixtureEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  CLAWQL_MANAGED_DATA_SOURCE: "fixture",
+  NODE_ENV: "test",
+};
+
 describe("support impersonation", () => {
+  const temps: string[] = [];
+
   afterEach(async () => {
     await Effect.runPromise(resetImpersonationForTestsEffect());
+    for (const t of temps.splice(0)) {
+      rmSync(t, { recursive: true, force: true });
+    }
   });
 
   it("allows owner/admin roles only", () => {
@@ -33,9 +49,11 @@ describe("support impersonation", () => {
         targetEmail: "priya@acme.example",
         targetDisplayName: "Priya Shah",
         reason: "Support ticket ST-1001 — cannot see review queue",
+        env: fixtureEnv,
       })
     );
     expect(started.targetEmail).toBe("priya@acme.example");
+    expect(started.targetUserId).toBe("priya");
 
     const active = await Effect.runPromise(
       getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId)
@@ -43,7 +61,7 @@ describe("support impersonation", () => {
     expect(active?.id).toBe(started.id);
 
     const audit = await Effect.runPromise(
-      listSupportAuditRuntimeEffect(MOCK_MANAGED_SESSION.orgId),
+      listSupportAuditRuntimeEffect(MOCK_MANAGED_SESSION.orgId)
     );
     expect(audit[0]?.action).toContain("support.impersonation.start");
     expect(audit[0]?.orgId).toBe(MOCK_MANAGED_SESSION.orgId);
@@ -54,6 +72,7 @@ describe("support impersonation", () => {
       stopImpersonationEffect({
         actorUserId: MOCK_MANAGED_SESSION.userId,
         actorEmail: MOCK_MANAGED_SESSION.email,
+        env: fixtureEnv,
       })
     );
     expect(ended?.endedAt).toBeTruthy();
@@ -71,6 +90,7 @@ describe("support impersonation", () => {
         targetEmail: "priya@acme.example",
         targetDisplayName: "Priya",
         reason: "short",
+        env: fixtureEnv,
       }).pipe(Effect.flip)
     );
     expect(short._tag).toBe("BadRequest");
@@ -82,8 +102,75 @@ describe("support impersonation", () => {
         targetEmail: MOCK_MANAGED_SESSION.email,
         targetDisplayName: MOCK_MANAGED_SESSION.displayName,
         reason: "Long enough reason text here",
+        env: fixtureEnv,
       }).pipe(Effect.flip)
     );
     expect(self._tag).toBe("BadRequest");
+  });
+
+  it("rejects a target that is not on the session org team roster", async () => {
+    const foreign = await Effect.runPromise(
+      startImpersonationEffect({
+        actor: MOCK_MANAGED_SESSION,
+        targetUserId: "victim_org_b",
+        targetEmail: "victim@orgb.example",
+        targetDisplayName: "Victim",
+        reason: "Trying to stamp foreign email into our audit log",
+        env: fixtureEnv,
+      }).pipe(Effect.flip)
+    );
+    expect(foreign._tag).toBe("BadRequest");
+    expect(foreign.message).toMatch(/not a member of this organization/i);
+  });
+
+  it("rejects mismatched target id and email for the same org", async () => {
+    const mismatch = await Effect.runPromise(
+      startImpersonationEffect({
+        actor: MOCK_MANAGED_SESSION,
+        targetUserId: "priya",
+        targetEmail: "dana@acme.example",
+        targetDisplayName: "Spoof",
+        reason: "Mismatched id and email should be refused",
+        env: fixtureEnv,
+      }).pipe(Effect.flip)
+    );
+    expect(mismatch._tag).toBe("BadRequest");
+    expect(mismatch.message).toMatch(/do not match/i);
+  });
+
+  it("writes durable JSONL under orgs/<orgId>/ in multi-tenant mode", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-impersonation-org-"));
+    temps.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...fixtureEnv,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+
+    const expected = await Effect.runPromise(
+      resolveImpersonationAuditJsonlPathEffect({
+        orgId: MOCK_MANAGED_SESSION.orgId,
+        env,
+      })
+    );
+    expect(expected).toBe(
+      join(home, "orgs", MOCK_MANAGED_SESSION.orgId, "support-impersonation-audit.jsonl")
+    );
+
+    await Effect.runPromise(
+      startImpersonationEffect({
+        actor: MOCK_MANAGED_SESSION,
+        targetUserId: "priya",
+        targetEmail: "priya@acme.example",
+        targetDisplayName: "Priya Shah",
+        reason: "Org-scoped durable audit path check",
+        env,
+      })
+    );
+
+    const raw = readFileSync(expected, "utf8");
+    expect(raw).toContain("SUPPORT_IMPERSONATION_START");
+    expect(raw).toContain(MOCK_MANAGED_SESSION.orgId);
+    expect(raw).toContain("priya@acme.example");
   });
 });

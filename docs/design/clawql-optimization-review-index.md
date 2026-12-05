@@ -192,6 +192,7 @@ Evidence:
 - [x] P8 redaction (#1627): C17 scrub + `scrubDetailJsonSlice` scrub-before-cut.
 - [x] P9 sync merge (#1628).
 - [x] P10 tenant isolation (#1629): two-org random ops; seeds `ac6ad7178` / `4ed253e7d` / `50d798f0d`.
+- [x] P10 impersonation follow-ups (this PR): target must be on `listManagedTeamEffect` for the session org; durable JSONL under org-scoped home (`orgs/<orgId>/…` in multi-tenant).
 - [x] P11 label growth / IFC family (#1630): monotone `mayFlow` + Lean oracle; seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.
 - [x] P10 hashOrgTree sqlite skip (#1631): ignore WAL checkpoint byte churn in tenant isolation suite.
 - [x] P12 pattern anchoring (#1632): full-string `toolPattern`; seeds `89a1719db` / `e43fd09eb`.

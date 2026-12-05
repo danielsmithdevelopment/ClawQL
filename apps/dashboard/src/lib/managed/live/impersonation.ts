@@ -1,7 +1,7 @@
 /**
  * Support "view as / log in as" for managed console.
  * Owner/Admin only. Every start/stop is prepended to the managed audit feed
- * and append-only JSONL under .data/ (durable across reloads of the same host).
+ * and append-only JSONL under the org-scoped home (durable across reloads).
  */
 import { createHash } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
@@ -9,6 +9,7 @@ import path from "node:path";
 
 import { Effect, Ref } from "effect";
 
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
 export type SupportImpersonation = {
@@ -39,9 +40,7 @@ export type ManagedAuditRuntimeEntry = {
 const activeByActorRef = Ref.makeUnsafe<Map<string, SupportImpersonation>>(new Map());
 const historyRef = Ref.makeUnsafe<SupportImpersonation[]>([]);
 /** Per-org runtime audit feeds (impersonation, passkey enroll, …). */
-const auditRuntimeByOrgRef = Ref.makeUnsafe<Map<string, ManagedAuditRuntimeEntry[]>>(
-  new Map(),
-);
+const auditRuntimeByOrgRef = Ref.makeUnsafe<Map<string, ManagedAuditRuntimeEntry[]>>(new Map());
 
 export function canImpersonate(role: string): boolean {
   const r = role.trim().toLowerCase();
@@ -64,7 +63,7 @@ function newId(prefix: string): string {
 }
 
 export const listSupportAuditRuntimeEffect = (
-  orgId: string,
+  orgId: string
 ): Effect.Effect<readonly ManagedAuditRuntimeEntry[]> =>
   Effect.gen(function* () {
     const key = orgId.trim();
@@ -88,7 +87,7 @@ export const appendManagedAuditRuntimeEffect = (
   entry: Omit<ManagedAuditRuntimeEntry, "id" | "time"> & {
     readonly id?: string;
     readonly time?: string;
-  },
+  }
 ): Effect.Effect<void> => {
   const orgId = entry.orgId.trim();
   if (!orgId) return Effect.void;
@@ -103,24 +102,56 @@ export const appendManagedAuditRuntimeEffect = (
   });
 };
 
-const AUDIT_DIR = path.join(process.cwd(), ".data");
-const AUDIT_JSONL = path.join(AUDIT_DIR, "support-impersonation-audit.jsonl");
+const AUDIT_JSONL_SEGMENTS = ["support-impersonation-audit.jsonl"] as const;
+
+/**
+ * Resolve the durable impersonation JSONL path for an org.
+ * Multi-tenant: `$CLAWQL_HOME/orgs/<orgId>/support-impersonation-audit.jsonl`.
+ * Single-tenant: `$CLAWQL_HOME/support-impersonation-audit.jsonl` (same helper as other stores).
+ */
+export const resolveImpersonationAuditJsonlPathEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string> =>
+  resolveManagedStorePathEffect({
+    orgId: input.orgId,
+    segments: AUDIT_JSONL_SEGMENTS,
+    env: input.env,
+  }).pipe(
+    Effect.mapError(
+      (e) => new Error(e.detail ?? `Cannot resolve impersonation audit path for org (${e.reason})`)
+    ),
+    Effect.orDie
+  );
 
 /** Append-only durable line (hash-chained within the file for tamper evidence). */
-const appendDurableAuditEffect = (body: Record<string, unknown>): Effect.Effect<void> =>
-  Effect.tryPromise({
-    try: async () => {
-      await mkdir(AUDIT_DIR, { recursive: true });
-      const prev = createHash("sha256").update(JSON.stringify(body)).digest("hex");
-      const line = JSON.stringify({
-        ...body,
-        writtenAt: new Date().toISOString(),
-        contentHash: prev,
-      });
-      await appendFile(AUDIT_JSONL, `${line}\n`, { encoding: "utf8", flag: "a" });
-    },
-    catch: () => undefined,
-  }).pipe(Effect.asVoid, Effect.catch(() => Effect.void));
+const appendDurableAuditEffect = (input: {
+  readonly orgId: string;
+  readonly body: Record<string, unknown>;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({
+      orgId: input.orgId,
+      env: input.env,
+    });
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(path.dirname(jsonlPath), { recursive: true });
+        const prev = createHash("sha256").update(JSON.stringify(input.body)).digest("hex");
+        const line = JSON.stringify({
+          ...input.body,
+          writtenAt: new Date().toISOString(),
+          contentHash: prev,
+        });
+        await appendFile(jsonlPath, `${line}\n`, { encoding: "utf8", flag: "a" });
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.void)
+    );
+  });
 
 export const getActiveImpersonationEffect = (
   actorUserId: string
@@ -136,6 +167,7 @@ export const startImpersonationEffect = (input: {
   readonly targetEmail: string;
   readonly targetDisplayName: string;
   readonly reason: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   SupportImpersonation,
   { readonly _tag: "Forbidden" | "BadRequest"; readonly message: string }
@@ -161,15 +193,58 @@ export const startImpersonationEffect = (input: {
       });
     }
 
+    const orgId = input.actor.orgId.trim();
+    if (!orgId) {
+      return yield* Effect.fail({
+        _tag: "BadRequest" as const,
+        message: "Session org is required to start support impersonation",
+      });
+    }
+
+    // Dynamic import keeps clawql-payments out of the impersonation module graph
+    // until start runs (dashboard vitest loads this file without payments dist).
+    const { listManagedTeamEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/team")
+    );
+    const team = yield* listManagedTeamEffect({
+      orgId,
+      env: input.env,
+    }).pipe(Effect.orDie);
+
+    const targetId = input.targetUserId.trim();
+    const targetEmailRaw = input.targetEmail.trim().toLowerCase();
+    const member = team.people.find(
+      (p) =>
+        (targetId && p.id === targetId) ||
+        (targetEmailRaw && p.email.trim().toLowerCase() === targetEmailRaw)
+    );
+    if (!member) {
+      return yield* Effect.fail({
+        _tag: "BadRequest" as const,
+        message: "Target is not a member of this organization",
+      });
+    }
+    // If both id and email were supplied, they must name the same person.
+    if (
+      targetId &&
+      targetEmailRaw &&
+      (member.id !== targetId || member.email.trim().toLowerCase() !== targetEmailRaw)
+    ) {
+      return yield* Effect.fail({
+        _tag: "BadRequest" as const,
+        message: "Target user id and email do not match the same org member",
+      });
+    }
+
     const record: SupportImpersonation = {
       id: newId("imp"),
-      orgId: input.actor.orgId,
+      orgId,
       actorUserId: input.actor.userId,
       actorEmail: input.actor.email,
       actorRole: input.actor.role,
-      targetUserId: input.targetUserId,
-      targetEmail: input.targetEmail,
-      targetDisplayName: input.targetDisplayName,
+      targetUserId: member.id,
+      targetEmail: member.email,
+      targetDisplayName: member.name || input.targetDisplayName || member.email,
       reason,
       startedAt: new Date().toISOString(),
     };
@@ -186,20 +261,24 @@ export const startImpersonationEffect = (input: {
       orgId: record.orgId,
       time: clockTime(),
       actor: input.actor.email,
-      action: `support.impersonation.start → ${input.targetEmail}`,
+      action: `support.impersonation.start → ${record.targetEmail}`,
       outcome: reason,
       tone: "warn",
     });
 
     yield* appendDurableAuditEffect({
-      type: "SUPPORT_IMPERSONATION_START",
-      impersonationId: record.id,
       orgId: record.orgId,
-      actorUserId: record.actorUserId,
-      actorEmail: record.actorEmail,
-      targetUserId: record.targetUserId,
-      targetEmail: record.targetEmail,
-      reason: record.reason,
+      env: input.env,
+      body: {
+        type: "SUPPORT_IMPERSONATION_START",
+        impersonationId: record.id,
+        orgId: record.orgId,
+        actorUserId: record.actorUserId,
+        actorEmail: record.actorEmail,
+        targetUserId: record.targetUserId,
+        targetEmail: record.targetEmail,
+        reason: record.reason,
+      },
     });
 
     return record;
@@ -208,6 +287,7 @@ export const startImpersonationEffect = (input: {
 export const stopImpersonationEffect = (input: {
   readonly actorUserId: string;
   readonly actorEmail: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<SupportImpersonation | null> =>
   Effect.gen(function* () {
     const map = new Map(yield* Ref.get(activeByActorRef));
@@ -231,14 +311,18 @@ export const stopImpersonationEffect = (input: {
     });
 
     yield* appendDurableAuditEffect({
-      type: "SUPPORT_IMPERSONATION_STOP",
-      impersonationId: active.id,
       orgId: active.orgId,
-      actorUserId: active.actorUserId,
-      targetUserId: active.targetUserId,
-      targetEmail: active.targetEmail,
-      startedAt: active.startedAt,
-      endedAt: ended.endedAt,
+      env: input.env,
+      body: {
+        type: "SUPPORT_IMPERSONATION_STOP",
+        impersonationId: active.id,
+        orgId: active.orgId,
+        actorUserId: active.actorUserId,
+        targetUserId: active.targetUserId,
+        targetEmail: active.targetEmail,
+        startedAt: active.startedAt,
+        endedAt: ended.endedAt,
+      },
     });
 
     return ended;
