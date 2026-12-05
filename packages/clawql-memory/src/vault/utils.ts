@@ -5,6 +5,7 @@
  * Domain APIs are Effect-primary; thin Promise façades remain for ingest/erase edges.
  */
 
+import { constants } from "node:fs";
 import { open, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { Duration, Effect, Exit } from "effect";
@@ -14,6 +15,53 @@ import {
   maybeDecryptVaultReadEffect,
   maybeEncryptForVaultWriteEffect,
 } from "../crypto/shred.js";
+
+/** Identity of a regular file as seen by a prior realpath + stat guard. */
+export type VaultFileIdentity = {
+  readonly ino: number | bigint;
+  readonly dev: number | bigint;
+};
+
+/**
+ * Open a path with O_NOFOLLOW, optionally confirm ino/dev, read UTF-8 from the fd.
+ *
+ * On Linux/macOS, `O_NOFOLLOW` refuses opening a symlink. On Windows,
+ * `constants.O_NOFOLLOW` is `undefined`, so we OR with `0` and the flag is a
+ * no-op — identity (ino/dev) is then the only TOCTOU check when provided.
+ */
+async function readUtf8NoFollowVerified(
+  absolutePath: string,
+  expected?: VaultFileIdentity
+): Promise<string> {
+  // Windows: O_NOFOLLOW is undefined → 0; identity check is the remaining guard.
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(absolutePath, constants.O_RDONLY | noFollow);
+  } catch (e: unknown) {
+    const err = e as NodeJS.ErrnoException;
+    if (err?.code === "ELOOP") {
+      throw new Error(`Vault read refused: path is a symlink (O_NOFOLLOW): ${absolutePath}`, {
+        cause: e,
+      });
+    }
+    throw e instanceof Error ? e : new Error(String(e), { cause: e });
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`Vault path is not a regular file: ${absolutePath}`);
+    }
+    if (expected && (st.ino !== expected.ino || st.dev !== expected.dev)) {
+      throw new Error(
+        `Vault read refused: file identity changed since guard (TOCTOU): ${absolutePath}`
+      );
+    }
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+}
 
 const LOCK_NAME = ".clawql-vault-write.lock";
 const LOCK_POLL_MS = 100;
@@ -113,16 +161,19 @@ export function readVaultTextFileEffect(
 }
 
 /**
- * Read a realpath-checked absolute file under the vault (audit U2).
- * Callers must pass the `absolutePath` from {@link assertSafeVaultMemoryRead}.
+ * Read a realpath-checked absolute file under the vault (audit U2 + P6 TOCTOU).
+ * Callers must pass `absolutePath` and file identity from {@link assertSafeVaultMemoryRead}.
+ * Opens with `O_NOFOLLOW` (no-op on Windows where the constant is missing) and
+ * always re-checks ino/dev before reading from that fd.
  */
 export function readVaultTextFileAtAbsoluteEffect(
   vaultRoot: string,
-  absolutePath: string
+  absolutePath: string,
+  identity: VaultFileIdentity
 ): Effect.Effect<string, Error> {
   return Effect.gen(function* () {
     assertInsideVault(vaultRoot, absolutePath);
-    const raw = yield* fromPromise(() => readFile(absolutePath, "utf8"));
+    const raw = yield* fromPromise(() => readUtf8NoFollowVerified(absolutePath, identity));
     return yield* maybeDecryptVaultReadEffect(vaultRoot, raw);
   });
 }
@@ -132,17 +183,19 @@ export async function readVaultTextFile(vaultRoot: string, relativePath: string)
   return Effect.runPromise(readVaultTextFileEffect(vaultRoot, relativePath));
 }
 
-/** Promise façade for realpath-checked absolute reads. */
+/** Promise façade for realpath-checked absolute reads (identity required). */
 export async function readVaultTextFileAtAbsolute(
   vaultRoot: string,
-  absolutePath: string
+  absolutePath: string,
+  identity: VaultFileIdentity
 ): Promise<string> {
-  return Effect.runPromise(readVaultTextFileAtAbsoluteEffect(vaultRoot, absolutePath));
+  return Effect.runPromise(readVaultTextFileAtAbsoluteEffect(vaultRoot, absolutePath, identity));
 }
 
 /**
  * Raw bytes as stored on disk (ciphertext when crypto-shredding). Used by erase
  * probes that must inspect git history / R2 mirrors without decrypting.
+ * Opens with `O_NOFOLLOW` so a symlinked note cannot redirect the probe.
  */
 export function readVaultFileRawEffect(
   vaultRoot: string,
@@ -150,7 +203,7 @@ export function readVaultFileRawEffect(
 ): Effect.Effect<string, Error> {
   return fromPromise(() => {
     const p = resolveVaultPath(vaultRoot, relativePath);
-    return readFile(p, "utf8");
+    return readUtf8NoFollowVerified(p);
   });
 }
 

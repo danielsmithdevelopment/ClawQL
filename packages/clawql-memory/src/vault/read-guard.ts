@@ -28,6 +28,14 @@ export type VaultReadGuardError = {
   readonly message: string;
 };
 
+/** Result of a successful Memory/ realpath guard (ino/dev for O_NOFOLLOW TOCTOU check). */
+export type VaultMemoryReadGuard = {
+  readonly absolutePath: string;
+  readonly relativePath: string;
+  readonly ino: number | bigint;
+  readonly dev: number | bigint;
+};
+
 function normalizeRel(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\/+/, "");
 }
@@ -63,7 +71,7 @@ export async function assertSafeVaultMemoryRead(
   vaultRoot: string,
   relativePath: string,
   options?: { readonly memorySubdir?: string }
-): Promise<{ readonly absolutePath: string; readonly relativePath: string }> {
+): Promise<VaultMemoryReadGuard> {
   const memorySubdir = options?.memorySubdir?.trim() || "Memory";
   const rel = normalizeRel(relativePath);
   if (!rel || rel.split("/").some((p) => p === "..")) {
@@ -125,14 +133,20 @@ export async function assertSafeVaultMemoryRead(
     });
   }
 
-  return { absolutePath: fileReal, relativePath: rel };
+  return {
+    absolutePath: fileReal,
+    relativePath: rel,
+    // Callers must re-check these after O_NOFOLLOW open (symlink / replace TOCTOU).
+    ino: st.ino,
+    dev: st.dev,
+  };
 }
 
 export function assertSafeVaultMemoryReadEffect(
   vaultRoot: string,
   relativePath: string,
   options?: { readonly memorySubdir?: string }
-): Effect.Effect<{ readonly absolutePath: string; readonly relativePath: string }, Error> {
+): Effect.Effect<VaultMemoryReadGuard, Error> {
   return Effect.tryPromise({
     try: () => assertSafeVaultMemoryRead(vaultRoot, relativePath, options),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

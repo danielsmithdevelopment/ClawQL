@@ -16,7 +16,11 @@ import {
   getCustomSourceCacheDir,
 } from "./custom-sources-store.js";
 import type { CustomSourceEntry } from "./custom-sources-types.js";
-import { assertSafeSourceId, resolveSafePathUnder } from "./custom-sources-security.js";
+import {
+  assertSafeSourceId,
+  resolveSafePathUnder,
+  resolveSafeSourceCachePath,
+} from "./custom-sources-security.js";
 import type { GraphQLSourceConfig } from "./native-protocol-env.js";
 import type { GrpcSourceConfig } from "./native-protocol-env.js";
 import { applyOperationRiskToLoadedOps } from "../risk/operation-risk-service.js";
@@ -47,7 +51,7 @@ async function loadOpenApiLikeSourceImpl(
     console.error(`[spec-loader] Custom source "${entry.id}" missing cachePath`);
     return [];
   }
-  const abs = resolveSafePathUnder(home, entry.cachePath);
+  const abs = resolveSafeSourceCachePath(home, entry.id, entry.cachePath);
   try {
     const loaded = await loadOpenAPIFromAbsolutePath(abs);
     return loaded.operations.map((op) => ({
@@ -85,7 +89,9 @@ export async function loadOpenApiLikeSource(
 function toGraphqlConfig(entry: CustomSourceEntry, home: string): GraphQLSourceConfig | null {
   const endpoint = entry.graphqlEndpoint?.trim();
   if (!endpoint) return null;
-  const cacheAbs = entry.cachePath ? resolveSafePathUnder(home, entry.cachePath) : undefined;
+  const cacheAbs = entry.cachePath
+    ? resolveSafeSourceCachePath(home, entry.id, entry.cachePath)
+    : undefined;
   const isIntrospection = entry.cachePath?.includes("introspection");
   return {
     name: entry.id,
@@ -177,7 +183,7 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
       if (ops.length > 0 && entry.cachePath) {
         try {
           const built = await loadOpenAPIFromAbsolutePath(
-            resolveSafePathUnder(home, entry.cachePath)
+            resolveSafeSourceCachePath(home, entry.id, entry.cachePath)
           );
           openapis.push(built.openapi);
         } catch {

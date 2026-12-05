@@ -5,7 +5,7 @@
  * re-exports them so existing `clawql-api` import paths keep working.
  */
 
-import { resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { Effect } from "effect";
 import {
   assertSafeSourceFetchUrl,
@@ -81,6 +81,28 @@ export function resolveSafePathUnder(base: string, relative: string): string {
     throw new Error("Invalid path: must stay within the source home directory.");
   }
   return abs;
+}
+
+/**
+ * Resolve a custom-source `cachePath` under `$CLAWQL_HOME/sources/<id>/` only.
+ * Rejects `sources/<id>/../vault/...` style paths that stay under home but leave the id tree.
+ */
+export function resolveSafeSourceCachePath(
+  home: string,
+  sourceId: string,
+  cachePath: string
+): string {
+  const id = assertSafeSourceId(sourceId);
+  const normalized = cachePath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const prefix = `sources/${id}/`;
+  if (!normalized.startsWith(prefix) || normalized.includes("\0")) {
+    throw new Error(`Invalid cachePath: must be under sources/${id}/ (got ${cachePath}).`);
+  }
+  const rest = normalized.slice(prefix.length);
+  if (!rest || rest.split("/").some((seg) => seg === ".." || seg === "")) {
+    throw new Error(`Invalid cachePath: must stay under sources/${id}/.`);
+  }
+  return resolveSafePathUnder(join(home, "sources", id), rest);
 }
 
 /** Fetch a user URL only after SSRF validation (single chokepoint for CodeQL + runtime policy). */

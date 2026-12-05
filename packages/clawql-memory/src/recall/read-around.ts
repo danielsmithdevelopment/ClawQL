@@ -263,10 +263,13 @@ export function executeReadAroundEffect(
           error: "vault_not_configured",
         } satisfies ReadAroundResult;
       }
-      // Audit 4.01 / U2: realpath-check, then read the resolved absolute path (not the input).
+      // Audit 4.01 / U2 / P6: realpath-check, then O_NOFOLLOW read of that absolute path.
       const checked = yield* memoryFromPromise(() => assertSafeVaultMemoryRead(vault, input.path!));
       markdown = yield* memoryFromPromise(() =>
-        readVaultTextFileAtAbsolute(vault, checked.absolutePath)
+        readVaultTextFileAtAbsolute(vault, checked.absolutePath, {
+          ino: checked.ino,
+          dev: checked.dev,
+        })
       );
       const result = yield* Effect.sync(() => readAroundFromMarkdown(markdown!, input));
       return { ...result, path: checked.relativePath };
