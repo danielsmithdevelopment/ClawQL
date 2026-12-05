@@ -133,7 +133,9 @@ export function fetchSafeSourceUrlEffect(
     return Effect.tryPromise({
       try: () =>
         fetchSafeSourceUrlImpl(raw, {
-          fetchFn: (input, init) => fetchFnOrOptions(input, init),
+          // Injected mocks use DOM `fetch` RequestInit; SafeSourceFetchInit is a
+          // compatible subset for our call sites (redirect/headers/signal).
+          fetchFn: (input, init) => fetchFnOrOptions(input, init as RequestInit | undefined),
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
