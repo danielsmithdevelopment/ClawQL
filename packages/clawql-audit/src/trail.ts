@@ -9,7 +9,7 @@ import type {
   WORMEntry,
   WORMFilter,
 } from "./entry.js";
-import { AuditError, ChainGap } from "./errors.js";
+import { AuditError } from "./errors.js";
 import { startAuditHttpServer, type AuditHttpServerHandle } from "./http/server.js";
 import { MerkleBatchLayer, type MerkleInclusionProof, type MerkleRoot } from "./merkle.js";
 import {
@@ -313,11 +313,17 @@ const makeWORMAuditTrailLayerWithMeta = (
               // After a successful tip+insert under the DB lock, another instance may have
               // advanced the durable tip so this process's in-memory tip lags (got > expected).
               // Reload tip. got <= expected means the in-memory view is ahead of durable state —
-              // that is not a concurrency lag; fail loudly.
+              // that is not a concurrency lag; map to AuditError so append's error channel stays typed.
               yield* chain.update(final).pipe(
-                Effect.catchIf(
-                  (err): err is ChainGap => err instanceof ChainGap && err.got > err.expected,
-                  () => chain.loadTip(config.local)
+                Effect.catchTag("ChainGap", (g) =>
+                  g.got > g.expected
+                    ? chain.loadTip(config.local)
+                    : Effect.fail(
+                        new AuditError({
+                          reason: `Chain gap: in-memory tip ahead of durable (expected ${g.expected}, got ${g.got})`,
+                          cause: g,
+                        })
+                      )
                 )
               );
               sinceLastRoot += 1;

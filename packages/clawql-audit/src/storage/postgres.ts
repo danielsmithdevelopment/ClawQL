@@ -192,7 +192,7 @@ export class PostgresBackend implements LocalStorageBackend {
                 [rejectIfExistsOfType]
               );
               if (rejectRes.rows[0] != null) {
-                await client.query("ROLLBACK");
+                // Throw without ROLLBACK here — the outer catch rolls back once.
                 throw new AuditError({
                   reason: `Chain already has a ${rejectIfExistsOfType} marker (at most one)`,
                 });
