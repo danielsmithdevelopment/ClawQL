@@ -128,7 +128,8 @@ export function scrubUnknownWithEnvSecretsEffect(
   return Effect.gen(function* () {
     if (yield* secretValueScrubDisabled(env)) return value;
     const secrets = yield* collectSecretValuesFromEnvEffect(env);
-    if (secrets.length === 0) return value;
+    // Always walk (even with no secrets) so `toJSON` types (Date, URL, …) normalize
+    // before a later JSON.stringify in WORM / mandate paths.
     return yield* scrubUnknownWithSecretsEffect(value, secrets);
   });
 }
@@ -158,6 +159,16 @@ function scrubUnknownSync(value: unknown, secrets: readonly string[]): unknown {
     return value.map((v) => scrubUnknownSync(v, secrets));
   }
   if (value && typeof value === "object") {
+    // Prefer JSON round-trip so `toJSON` (Date, URL, Buffer, …) runs before the
+    // tree walk; rebuilding from Object.entries alone would turn those into `{}`.
+    const withToJson = value as { toJSON?: (key?: string) => unknown };
+    if (typeof withToJson.toJSON === "function") {
+      try {
+        return scrubUnknownSync(JSON.parse(JSON.stringify(value)), secrets);
+      } catch {
+        // fall through to entries walk
+      }
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       out[k] = scrubUnknownSync(v, secrets);

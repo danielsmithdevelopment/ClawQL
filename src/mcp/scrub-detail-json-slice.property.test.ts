@@ -41,8 +41,14 @@ function assertNoSecretLeak(out: string, secret: string): void {
     expect(out).not.toContain(needle);
   }
   // Leading raw fragment (cut-first failure mode for unescaped secrets).
-  if (secret.length >= MIN_SECRET_LEN && !/["\\\n\r\t\u0000-\u001f]/.test(secret.slice(0, 12))) {
-    expect(out).not.toContain(secret.slice(0, MIN_SECRET_LEN));
+  // Skip when the prefix itself needs JSON escaping (would not appear raw).
+  const prefix = secret.slice(0, MIN_SECRET_LEN);
+  const prefixNeedsJsonEscape = [...prefix].some((ch) => {
+    const c = ch.charCodeAt(0);
+    return ch === '"' || ch === "\\" || c < 0x20;
+  });
+  if (secret.length >= MIN_SECRET_LEN && !prefixNeedsJsonEscape) {
+    expect(out).not.toContain(prefix);
   }
 }
 

@@ -6,6 +6,7 @@ import {
   expandSecretScrubVariants,
   scrubTextWithEnvSecretsEffect,
   scrubTextWithEnvSecretsSync,
+  scrubUnknownWithEnvSecretsSync,
 } from "./secret-value-scrub.js";
 
 describe("secret-value-scrub (C17)", () => {
@@ -51,5 +52,11 @@ describe("secret-value-scrub (C17)", () => {
     expect(out).not.toContain(JSON.stringify(secret).slice(1, -1));
     expect(out).toContain(VAULT_SECRET_REDACTED);
     expect(expandSecretScrubVariants(secret).length).toBeGreaterThan(1);
+  });
+
+  it("preserves toJSON serialization (Date) instead of collapsing to {}", () => {
+    const when = new Date("2024-06-01T12:00:00.000Z");
+    const out = scrubUnknownWithEnvSecretsSync({ when }, {}) as { when: string };
+    expect(out.when).toBe(when.toISOString());
   });
 });
