@@ -23,13 +23,17 @@ export type VaultFileIdentity = {
 };
 
 /**
- * Open a path with O_NOFOLLOW, confirm ino/dev match the guard, read UTF-8 from the fd.
- * Catches symlink swaps (and hardlink replacements) between check and use.
+ * Open a path with O_NOFOLLOW, optionally confirm ino/dev, read UTF-8 from the fd.
+ *
+ * On Linux/macOS, `O_NOFOLLOW` refuses opening a symlink. On Windows,
+ * `constants.O_NOFOLLOW` is `undefined`, so we OR with `0` and the flag is a
+ * no-op — identity (ino/dev) is then the only TOCTOU check when provided.
  */
 async function readUtf8NoFollowVerified(
   absolutePath: string,
   expected?: VaultFileIdentity
 ): Promise<string> {
+  // Windows: O_NOFOLLOW is undefined → 0; identity check is the remaining guard.
   const noFollow = constants.O_NOFOLLOW ?? 0;
   let handle: Awaited<ReturnType<typeof open>>;
   try {
@@ -158,13 +162,14 @@ export function readVaultTextFileEffect(
 
 /**
  * Read a realpath-checked absolute file under the vault (audit U2 + P6 TOCTOU).
- * Callers must pass the `absolutePath` (+ `ino`/`dev`) from {@link assertSafeVaultMemoryRead}.
- * Opens with `O_NOFOLLOW` and re-checks file identity before reading.
+ * Callers must pass `absolutePath` and file identity from {@link assertSafeVaultMemoryRead}.
+ * Opens with `O_NOFOLLOW` (no-op on Windows where the constant is missing) and
+ * always re-checks ino/dev before reading from that fd.
  */
 export function readVaultTextFileAtAbsoluteEffect(
   vaultRoot: string,
   absolutePath: string,
-  identity?: VaultFileIdentity
+  identity: VaultFileIdentity
 ): Effect.Effect<string, Error> {
   return Effect.gen(function* () {
     assertInsideVault(vaultRoot, absolutePath);
@@ -178,11 +183,11 @@ export async function readVaultTextFile(vaultRoot: string, relativePath: string)
   return Effect.runPromise(readVaultTextFileEffect(vaultRoot, relativePath));
 }
 
-/** Promise façade for realpath-checked absolute reads. */
+/** Promise façade for realpath-checked absolute reads (identity required). */
 export async function readVaultTextFileAtAbsolute(
   vaultRoot: string,
   absolutePath: string,
-  identity?: VaultFileIdentity
+  identity: VaultFileIdentity
 ): Promise<string> {
   return Effect.runPromise(readVaultTextFileAtAbsoluteEffect(vaultRoot, absolutePath, identity));
 }
