@@ -1,5 +1,7 @@
 import { Effect } from "effect";
 
+import { readManagedDataSource } from "@/lib/managed/data-source";
+import { isSharedMultiTenantWithoutDeployOrg } from "@/lib/managed/deploy-scoped";
 import { AUDIT_ENTRIES, AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
 import { listSupportAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 
@@ -21,19 +23,35 @@ export type ManagedAuditEntry = {
   readonly tone: "ok" | "warn" | "danger" | "neutral";
 };
 
+function fixtureIncident(): ManagedAuditIncident {
+  return {
+    entryId: AUDIT_INCIDENT.entryId,
+    incidentId: AUDIT_INCIDENT.incidentId,
+    foundAt: AUDIT_INCIDENT.foundAt,
+    summary: AUDIT_INCIDENT.summary,
+    explanation: AUDIT_INCIDENT.explanation,
+    paymentNote: AUDIT_INCIDENT.paymentNote,
+  };
+}
+
 /**
  * List audit for one org. Runtime (impersonation / passkey) entries are
- * partitioned by orgId; fixture rows are only included when not in shared
- * multi-tenant mode without a deploy org (those routes refuse at the HTTP layer).
+ * partitioned by orgId.
+ *
+ * Shared multi-tenant and explicit live data source never fall back to the
+ * Acme fixture rows / sample incident — return that org's runtime list only
+ * (possibly empty). Fixture fallback stays for single-tenant demo deploys.
  */
 export const listManagedAuditEffect = (input: {
   readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<{
   readonly entries: readonly ManagedAuditEntry[];
-  readonly incident: ManagedAuditIncident;
+  readonly incident: ManagedAuditIncident | null;
   readonly source: "live" | "fixture";
 }> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const orgId = input.orgId.trim();
     const runtime = yield* listSupportAuditRuntimeEffect(orgId);
     const runtimeRows: ManagedAuditEntry[] = runtime.map((e) => ({
@@ -44,31 +62,29 @@ export const listManagedAuditEffect = (input: {
       outcome: e.outcome,
       tone: e.tone,
     }));
-    // Fixture demo incident is deploy-scoped — omit from live org-partitioned lists.
-    if (runtimeRows.length > 0) {
+
+    const refuseFixture =
+      isSharedMultiTenantWithoutDeployOrg(env) || readManagedDataSource(env) === "live";
+
+    if (refuseFixture) {
       return {
         entries: runtimeRows,
-        incident: {
-          entryId: AUDIT_INCIDENT.entryId,
-          incidentId: AUDIT_INCIDENT.incidentId,
-          foundAt: AUDIT_INCIDENT.foundAt,
-          summary: AUDIT_INCIDENT.summary,
-          explanation: AUDIT_INCIDENT.explanation,
-          paymentNote: AUDIT_INCIDENT.paymentNote,
-        },
+        incident: null,
         source: "live" as const,
       };
     }
+
+    if (runtimeRows.length > 0) {
+      return {
+        entries: runtimeRows,
+        incident: null,
+        source: "live" as const,
+      };
+    }
+
     return {
       entries: [...AUDIT_ENTRIES],
-      incident: {
-        entryId: AUDIT_INCIDENT.entryId,
-        incidentId: AUDIT_INCIDENT.incidentId,
-        foundAt: AUDIT_INCIDENT.foundAt,
-        summary: AUDIT_INCIDENT.summary,
-        explanation: AUDIT_INCIDENT.explanation,
-        paymentNote: AUDIT_INCIDENT.paymentNote,
-      },
+      incident: fixtureIncident(),
       source: "fixture" as const,
     };
   });

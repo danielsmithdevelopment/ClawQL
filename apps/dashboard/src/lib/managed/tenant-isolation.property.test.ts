@@ -604,8 +604,10 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
             }
             case "list_audit": {
               const listed = await Effect.runPromise(
-                listManagedAuditEffect({ orgId: op.actor })
+                listManagedAuditEffect({ orgId: op.actor, env })
               );
+              expect(listed.source).toBe("live");
+              expect(listed.incident).toBeNull();
               for (const e of listed.entries) {
                 expect(owned[other(op.actor)].auditActions.has(e.action)).toBe(false);
               }
@@ -651,7 +653,9 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
           for (const c of conns.connections) {
             expect(owned[other(org)].connections.has(c.id)).toBe(false);
           }
-          const audits = await Effect.runPromise(listManagedAuditEffect({ orgId: org }));
+          const audits = await Effect.runPromise(listManagedAuditEffect({ orgId: org, env }));
+          expect(audits.source).toBe("live");
+          expect(audits.incident).toBeNull();
           for (const e of audits.entries) {
             expect(owned[other(org)].auditActions.has(e.action)).toBe(false);
           }
@@ -661,7 +665,11 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
     );
   }, 120_000);
 
-  it("audit runtime feed does not leak across orgs", async () => {
+  it("audit runtime feed does not leak across orgs (and live MT has no fixture)", async () => {
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+    };
     await Effect.runPromise(resetImpersonationForTestsEffect());
     await Effect.runPromise(
       appendManagedAuditRuntimeEffect({
@@ -672,10 +680,14 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
         tone: "warn",
       })
     );
-    const a = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A }));
-    const b = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_B }));
+    const a = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A, env }));
+    const b = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_B, env }));
+    expect(a.source).toBe("live");
+    expect(a.incident).toBeNull();
     expect(a.entries.some((e) => e.action.includes("impersonation"))).toBe(true);
-    expect(b.entries.some((e) => e.action.includes("impersonation"))).toBe(false);
+    expect(b.source).toBe("live");
+    expect(b.incident).toBeNull();
+    expect(b.entries).toEqual([]);
   });
 
   it("client org spoof is rejected (resolveTrustedOrgId)", async () => {
