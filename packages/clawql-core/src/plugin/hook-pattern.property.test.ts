@@ -17,12 +17,10 @@ import { compileToolPattern, toolMatchesPattern } from "./hook-runtime.js";
 const toolNameArb = fc
   .tuple(
     fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz".split("")),
-    fc.array(
-      fc.constantFrom(
-        ..."abcdefghijklmnopqrstuvwxyz0123456789_.-".split("")
-      ),
-      { minLength: 0, maxLength: 24 }
-    )
+    fc.array(fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_.-".split("")), {
+      minLength: 0,
+      maxLength: 24,
+    })
   )
   .map(([h, rest]) => h + rest.join(""));
 
@@ -67,10 +65,7 @@ describe("P12 toolPattern full-string anchoring", () => {
     fc.assert(
       fc.property(safePatternBodyArb, toolNameArb, (pattern, name) => {
         const viaString = toolMatchesPattern(name, pattern);
-        const viaCompiled = toolMatchesPattern(
-          name,
-          Effect.runSync(compileToolPattern(pattern))
-        );
+        const viaCompiled = toolMatchesPattern(name, Effect.runSync(compileToolPattern(pattern)));
         const oracle = anchoredOracle(pattern, name);
         expect(viaString).toBe(oracle);
         expect(viaCompiled).toBe(oracle);
@@ -130,13 +125,9 @@ describe("P12 toolPattern full-string anchoring", () => {
     expect(() => toolMatchesPattern("execute", "[")).toThrow();
 
     fc.assert(
-      fc.property(
-        fc.constantFrom("[", "(", "*", "?+", "(?P<", "\\"),
-        toolNameArb,
-        (bad, name) => {
-          expect(() => toolMatchesPattern(name, bad)).toThrow();
-        }
-      ),
+      fc.property(fc.constantFrom("[", "(", "*", "?+", "(?P<", "\\"), toolNameArb, (bad, name) => {
+        expect(() => toolMatchesPattern(name, bad)).toThrow();
+      }),
       { numRuns: 40 }
     );
   });
