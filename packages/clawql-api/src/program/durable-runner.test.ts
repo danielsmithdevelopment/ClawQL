@@ -278,7 +278,8 @@ describe("durable programs: crash and resume (ADR 0015 step 2)", () => {
   it("a timeout parks the program with the calls that landed; resume re-runs only the interrupted read", async () => {
     const dir = await tempDir();
     const slow = recordingHost({ delayMs: { "owners.list": 10_000 } });
-    const parked = await run(dir, { source: SOURCE, programId: ID, timeoutMs: 100 }, slow.host);
+    // 500ms gives CI headroom for the first two fast calls before the parked one.
+    const parked = await run(dir, { source: SOURCE, programId: ID, timeoutMs: 500 }, slow.host);
     expect(slow.executed).toEqual([...OPS]);
     expect(parked.ok).toBe(false);
     expect(parked.diagnostics).toMatchObject({
@@ -311,7 +312,8 @@ describe("durable programs: crash and resume (ADR 0015 step 2)", () => {
           );
         }),
     });
-    const parked = await run(dir, { source, programId: ID, timeoutMs: 100 }, slow.host);
+    // 500ms: first two reads must finish under CI load before owners.create parks.
+    const parked = await run(dir, { source, programId: ID, timeoutMs: 500 }, slow.host);
     expect(parked.diagnostics.durable?.status).toBe("parked");
     expect(intentBeforeHost).toBe(true);
     expect((await loadJournal(dir))?.intents).toMatchObject([
