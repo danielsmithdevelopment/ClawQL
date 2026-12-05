@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       website: ${{ steps.filter.outputs.website }}
+      docs_astro: ${{ steps.filter.outputs.docs_astro }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
       panguard: ${{ steps.filter.outputs.panguard }}
       mcp_image: ${{ steps.filter.outputs.mcp_image }}
@@ -51,7 +52,7 @@ jobs:
 
           # Always full gate on main push (merge / direct push).
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in website dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
+            for k in website docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
               out "$k" true
             done
             exit 0
@@ -74,13 +75,14 @@ jobs:
 
           # CI workflow edits must re-run gated jobs so path rules stay honest.
           if match '^\.github/workflows/ci\.yml$'; then
-            for k in website dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
+            for k in website docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
               out "$k" true
             done
             exit 0
           fi
 
           website=false
+          docs_astro=false
           dashboard=false
           panguard=false
           mcp_image=false
@@ -91,6 +93,7 @@ jobs:
           code=false
 
           if match '^(apps/docs/|packages/clawql-analytics/|packages/clawql-auth/|packages/clawql-gdp/|packages/clawql-merkle/|packages/clawql-audit/)'; then website=true; fi
+          if match '^apps/docs-astro/'; then docs_astro=true; fi
           if match '^(apps/dashboard/|\.dockerignore$|scripts/kubernetes/provider-vault|src/provider-vault/)'; then dashboard=true; fi
           if match '^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/)'; then panguard=true; fi
           if match '^(docker/|Dockerfile|bin/|src/|packages/|package\.json$|package-lock\.json$|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
@@ -101,6 +104,7 @@ jobs:
           if match '^(src/|packages/|apps/|bin/|scripts/|formal/|vitest\.config|eslint\.config|tsconfig|turbo\.json|package\.json$|package-lock\.json$)'; then code=true; fi
 
           out website "$website"
+          out docs_astro "$docs_astro"
           out dashboard "$dashboard"
           out panguard "$panguard"
           out mcp_image "$mcp_image"
@@ -505,6 +509,34 @@ jobs:
         run: |
           echo "Supply chain gate failed — OSV exit=${{ steps.osv.outputs.exit_code }}, Trivy outcome=${{ steps.trivy.outcome }}"
           exit 1
+
+  docs-astro-build:
+    name: Docs Astro build (cutover prep)
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.docs_astro == 'true' || needs.changes.outputs.website == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+          cache-dependency-path: apps/docs-astro/package-lock.json
+
+      - name: Install docs-astro deps
+        run: npm ci --prefix apps/docs-astro
+
+      - name: Build static docs-astro
+        # import-from-next (prebuild) still reads apps/docs generated MDX until pipeline re-home.
+        run: npm run build --prefix apps/docs-astro
+
+      - name: Assert skills mirror present in dist
+        run: |
+          set -euo pipefail
+          test -d apps/docs-astro/dist/.well-known/agent-skills/clawql-vault-memory
+          test -f apps/docs-astro/public/security-scan-history.json
 
   website-docker-smoke:
     name: Website Docker smoke
