@@ -42,10 +42,31 @@ export type PendingExecutionRecord = {
   /**
    * Set by compare-and-set when authorizing keyed redrive (audit 2.18).
    * Cleared on finalize. Concurrent redrives lose the CAS.
+   * There is no claim TTL today: if the claimant crashes before finalize, the
+   * record stays claimed until an operator marks applied / not applied (or a
+   * future claim-timeout lands).
    */
   readonly redriveClaimedAt: string | null;
   readonly redriveClaimedBy: string | null;
 };
+
+/**
+ * Pure claim rules for keyed outcome_unknown redrive (audit 2.18).
+ * Shared by file lockfile CAS, SQLite BEGIN IMMEDIATE, and Postgres FOR UPDATE.
+ */
+export function claimOutcomeUnknownRedrive(
+  record: PendingExecutionRecord,
+  claimedBy: string,
+  now: string = new Date().toISOString()
+): PendingExecutionRecord | null {
+  if (record.status !== "outcome_unknown" || !record.idempotencyCapable) return null;
+  if (record.redriveClaimedAt) return null;
+  return {
+    ...record,
+    redriveClaimedAt: now,
+    redriveClaimedBy: claimedBy,
+  };
+}
 
 export type OutcomeUnknownResolve = "mark_applied" | "mark_not_applied" | "retry_with_key";
 

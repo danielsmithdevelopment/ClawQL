@@ -5,12 +5,12 @@
 **Status as of 2026-12-04 (main `bfbae44af`, merged #1621 P1; after #1619 D1):**
 
 - **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1 WORM concurrent append** (#1621).
-- **Next:** property suites **P3–P14**. P3 (atomic consume + native-tool resume) lands in `packages/clawql-api/src/pending/atomic-consume.property.test.ts`.
+- **Next:** property suites **P4–P14**. P3 (atomic consume + redrive) lands in `packages/clawql-api/src/pending/atomic-consume.property.test.ts` (#1622).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **P3–P14:** property suites by bug class (see below). P3 (atomic consume / native resume) comes next.
+1. **P4–P14:** property suites by bug class (see below). P4 (payment idempotency) comes next.
 2. **D2 and D3:** finish the Astro cutover, then delete the Next docs app (about 134k lines) and the committed doc mirrors (about 67k lines).
 3. **D1 step 2: move the OpenAPI specs out of git.** That's about 93 MB of vendored specs, now covered by the lock.
    - Publish the `providers:pack-artifact` tarball, pinned on `treeSha256`.
@@ -81,7 +81,7 @@ Evidence:
 | #         | Class                           | Note                                                                                                                                                                               |
 | --------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | P1        | WORM concurrent append          | **Done (#1621).** N concurrent appenders across K trails; repair marker under lock; Q2 multi-process trail worker.                                                                 |
-| P3        | Atomic consume, at most once    | In progress: `atomic-consume.property.test.ts` + `multiprocess-native-resume-worker.mjs` (SQL workers + `gateNativeToolBeforeInvoke` / `clawql_settings_update`).                  |
+| P3        | Atomic consume, at most once    | **Done (#1622).** Consume + native resume + outcome-unknown redrive (sqlite/file properties; Postgres integration race).                                                           |
 | P4        | Payment idempotency             | Same key gives at most one charge; a lookup past the TTL fails closed.                                                                                                             |
 | P5        | Auth fails closed               | Metamorphic: removing or corrupting a credential, scope or audience never turns deny into allow. Add the `requireMandatePark` gate.                                                |
 | P6        | Path containment                | `..`, absolute paths, symlinks, NUL, Unicode, mixed separators.                                                                                                                    |
@@ -185,7 +185,8 @@ Evidence:
 ## To do
 
 - [x] P1 WORM concurrent append (#1621).
-- [ ] P3–P13, and P14 (catalog round-trip).
+- [x] P3 atomic consume + redrive (#1622).
+- [ ] P4–P13, and P14 (catalog round-trip).
 - [ ] D1 step 2: move the OpenAPI specs out of git into the pinned artifact.
 - [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
 - [ ] S4: spawn-to-exit timing, plus one committed `all-providers` run.

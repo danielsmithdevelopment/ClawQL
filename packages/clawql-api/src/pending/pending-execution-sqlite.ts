@@ -14,7 +14,11 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
-import type { PendingExecutionRecord, PendingExecutionStatus } from "./pending-execution-types.js";
+import {
+  claimOutcomeUnknownRedrive,
+  type PendingExecutionRecord,
+  type PendingExecutionStatus,
+} from "./pending-execution-types.js";
 
 const DIR_MODE = 0o700;
 
@@ -282,20 +286,12 @@ export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
           return null;
         }
         const existing = rowToRecord(row.payload_json);
-        if (
-          existing.status !== "outcome_unknown" ||
-          !existing.idempotencyCapable ||
-          existing.redriveClaimedAt
-        ) {
+        const now = new Date().toISOString();
+        const next = claimOutcomeUnknownRedrive(existing, claimedBy, now);
+        if (!next) {
           db.exec("ROLLBACK");
           return null;
         }
-        const now = new Date().toISOString();
-        const next: PendingExecutionRecord = {
-          ...existing,
-          redriveClaimedAt: now,
-          redriveClaimedBy: claimedBy,
-        };
         db.prepare(
           `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
         ).run(JSON.stringify(next), now, executionId);

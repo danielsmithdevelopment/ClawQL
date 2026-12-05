@@ -30,7 +30,11 @@ import {
   writePendingSqliteEffect,
   type TryConsumeApprovedInput as SqliteConsumeInput,
 } from "./pending-execution-sqlite.js";
-import type { PendingExecutionRecord, PendingExecutionStatus } from "./pending-execution-types.js";
+import {
+  claimOutcomeUnknownRedrive,
+  type PendingExecutionRecord,
+  type PendingExecutionStatus,
+} from "./pending-execution-types.js";
 
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
@@ -362,16 +366,6 @@ export const tryClaimOutcomeUnknownRedriveEffect = (
   home = resolveClawqlHome()
 ): Effect.Effect<PendingExecutionRecord | null, Error> => {
   const backend = pendingStoreBackend();
-  const claim = (existing: PendingExecutionRecord): PendingExecutionRecord | null => {
-    if (existing.status !== "outcome_unknown" || !existing.idempotencyCapable) return null;
-    if (existing.redriveClaimedAt) return null;
-    const now = new Date().toISOString();
-    return {
-      ...existing,
-      redriveClaimedAt: now,
-      redriveClaimedBy: claimedBy,
-    };
-  };
 
   if (backend === "postgres") {
     return tryClaimOutcomeUnknownRedrivePostgresEffect(executionId, claimedBy);
@@ -392,7 +386,7 @@ export const tryClaimOutcomeUnknownRedriveEffect = (
           throw e;
         }
         if (!isRecord(raw)) return null;
-        const next = claim(normalizeRecord(raw));
+        const next = claimOutcomeUnknownRedrive(normalizeRecord(raw), claimedBy);
         if (!next) return null;
         await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, {
           encoding: "utf8",

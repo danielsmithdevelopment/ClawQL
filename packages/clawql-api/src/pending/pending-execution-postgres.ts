@@ -9,7 +9,11 @@
 
 import { createRequire } from "node:module";
 import { Effect } from "effect";
-import type { PendingExecutionRecord, PendingExecutionStatus } from "./pending-execution-types.js";
+import {
+  claimOutcomeUnknownRedrive,
+  type PendingExecutionRecord,
+  type PendingExecutionStatus,
+} from "./pending-execution-types.js";
 
 type PgPoolClient = {
   query: (
@@ -308,20 +312,12 @@ export const tryClaimOutcomeUnknownRedrivePostgresEffect = (
           return null;
         }
         const existing = rowToRecord((r.rows[0] as { payload_json: unknown }).payload_json);
-        if (
-          existing.status !== "outcome_unknown" ||
-          !existing.idempotencyCapable ||
-          existing.redriveClaimedAt
-        ) {
+        const now = new Date().toISOString();
+        const next = claimOutcomeUnknownRedrive(existing, claimedBy, now);
+        if (!next) {
           await client.query("ROLLBACK");
           return null;
         }
-        const now = new Date().toISOString();
-        const next: PendingExecutionRecord = {
-          ...existing,
-          redriveClaimedAt: now,
-          redriveClaimedBy: claimedBy,
-        };
         await client.query(
           `UPDATE pending_executions SET payload_json = $1::jsonb, updated_at = NOW() WHERE execution_id = $2`,
           [JSON.stringify(next), executionId]

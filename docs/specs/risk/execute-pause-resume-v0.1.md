@@ -33,6 +33,10 @@ Depends on [operation risk from the spec](./operation-risk-from-spec-v0.1.md). W
      declare `Idempotency-Key` (or `x-clawql-idempotencyCapable`) may **Keyed retry** from Review
      (redrive with the same key; never a second consume). Otherwise mark applied / not applied.
      Do **not** blind-retry without the key.
+   - **Keyed retry claim (audit 2.18):** authorizing a redrive compare-and-sets
+     `redriveClaimedAt` / `redriveClaimedBy` under the store write lock. Concurrent claims lose.
+     There is **no claim TTL** today: if the claimant crashes before finalize, the record stays
+     claimed until an operator marks applied / not applied (a claim timeout is a later option).
 
 ## Pending record
 

@@ -16,7 +16,8 @@
  * - Multiprocess native gate (`multiprocess-native-resume-worker.mjs`) + shared WORM
  * - `resolvePendingOutcomeUnknown(retry_with_key)` / redrive claim CAS
  *
- * Named regression seeds: FileCAS / SqliteMP / NativeResume / CC1Settings / RedriveCAS.
+ * Named regression seeds: FileCAS / SqliteMP / NativeResume / CC1Settings / RedriveCAS /
+ * PostgresRedrive (integration).
  * Seed is logged by fast-check on failure; shrinking stays on (default).
  */
 import { existsSync } from "node:fs";
@@ -159,46 +160,51 @@ describe("P3 atomic consume + redrive properties (fast-check)", () => {
     await cleanupEnv();
   });
 
-  it("N concurrent tryConsumeApprovedMandate: exactly one win (SqliteMP / FileCAS class)", async () => {
+  it("N concurrent tryConsumeApprovedMandate: exactly one win (SqliteMP / FileCAS)", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 8, max: 40 }), async (n) => {
-        const home = await mkdtemp(join(tmpdir(), "clawql-p3-consume-"));
-        process.env.CLAWQL_HOME = home;
-        process.env.CLAWQL_PENDING_STORE = "sqlite";
-        process.env.CLAWQL_WORM_ENABLED = "1";
-        process.env.CLAWQL_WORM_LOCAL = "memory";
-        process.env.CLAWQL_WORM_REMOTE = "memory";
-        process.env.CLAWQL_WORM_SESSION_ID = "p3-consume";
-        process.env.CLAWQL_WORM_RECONCILE_MS = "0";
-        resetPendingSqliteCacheForTests();
-        await Effect.runPromise(resetProcessWormForTests());
-        const trail = await Effect.runPromise(bootProcessWormFromEnvEffect());
-        expect(trail).not.toBeNull();
+      fc.asyncProperty(
+        fc.integer({ min: 8, max: 40 }),
+        fc.constantFrom("sqlite", "file"),
+        async (n, store) => {
+          const home = await mkdtemp(join(tmpdir(), "clawql-p3-consume-"));
+          process.env.CLAWQL_HOME = home;
+          process.env.CLAWQL_PENDING_STORE = store;
+          process.env.CLAWQL_WORM_ENABLED = "1";
+          process.env.CLAWQL_WORM_LOCAL = "memory";
+          process.env.CLAWQL_WORM_REMOTE = "memory";
+          process.env.CLAWQL_WORM_SESSION_ID = "p3-consume";
+          process.env.CLAWQL_WORM_RECONCILE_MS = "0";
+          resetPendingSqliteCacheForTests();
+          await Effect.runPromise(resetProcessWormForTests());
+          const trail = await Effect.runPromise(bootProcessWormFromEnvEffect());
+          expect(trail).not.toBeNull();
 
-        const parked = await parkApprove(home, "createItem", { name: "n" });
-        const results = await Promise.all(
-          Array.from({ length: n }, (_, i) =>
-            tryConsumeApprovedMandate({
-              executionId: parked.executionId,
-              argsHash: parked.argsHash,
-              home,
-              consumedBy: `replica-${i}`,
-            })
-          )
-        );
-        const wins = results.filter((r) => r !== null);
-        expect(wins).toHaveLength(1);
-        expect(wins[0]!.status).toBe("outcome_unknown");
-        expect((await loadPendingExecution(parked.executionId, home))?.status).toBe(
-          "outcome_unknown"
-        );
-        const consumedEvents = (await Effect.runPromise(trail!.query({}))).filter(
-          (e) =>
-            e.type === "MANDATE_CONSUMED" &&
-            (e.metadata as { executionId?: string } | undefined)?.executionId === parked.executionId
-        );
-        expect(consumedEvents).toHaveLength(1);
-      }),
+          const parked = await parkApprove(home, "createItem", { name: "n" });
+          const results = await Promise.all(
+            Array.from({ length: n }, (_, i) =>
+              tryConsumeApprovedMandate({
+                executionId: parked.executionId,
+                argsHash: parked.argsHash,
+                home,
+                consumedBy: `replica-${i}`,
+              })
+            )
+          );
+          const wins = results.filter((r) => r !== null);
+          expect(wins).toHaveLength(1);
+          expect(wins[0]!.status).toBe("outcome_unknown");
+          expect((await loadPendingExecution(parked.executionId, home))?.status).toBe(
+            "outcome_unknown"
+          );
+          const consumedEvents = (await Effect.runPromise(trail!.query({}))).filter(
+            (e) =>
+              e.type === "MANDATE_CONSUMED" &&
+              (e.metadata as { executionId?: string } | undefined)?.executionId ===
+                parked.executionId
+          );
+          expect(consumedEvents).toHaveLength(1);
+        }
+      ),
       { numRuns: 8, verbose: true }
     );
   }, 60_000);
@@ -372,47 +378,51 @@ describe("P3 atomic consume + redrive properties (fast-check)", () => {
     );
   }, 120_000);
 
-  it("RedriveCAS: K concurrent retry_with_key → exactly one claim", async () => {
+  it("RedriveCAS: K concurrent retry_with_key → exactly one claim (sqlite / file)", async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 8, max: 32 }), async (k) => {
-        const home = await mkdtemp(join(tmpdir(), "clawql-p3-redrive-"));
-        process.env.CLAWQL_HOME = home;
-        process.env.CLAWQL_PENDING_STORE = "sqlite";
-        resetPendingSqliteCacheForTests();
+      fc.asyncProperty(
+        fc.integer({ min: 8, max: 32 }),
+        fc.constantFrom("sqlite", "file"),
+        async (k, store) => {
+          const home = await mkdtemp(join(tmpdir(), "clawql-p3-redrive-"));
+          process.env.CLAWQL_HOME = home;
+          process.env.CLAWQL_PENDING_STORE = store;
+          resetPendingSqliteCacheForTests();
 
-        const parked = await parkApprove(
-          home,
-          "createItem",
-          { name: "n" },
-          {
-            idempotencyCapable: true,
-          }
-        );
-        const consumed = await tryConsumeApprovedMandate({
-          executionId: parked.executionId,
-          argsHash: parked.argsHash,
-          home,
-        });
-        expect(consumed?.status).toBe("outcome_unknown");
-
-        const results = await Promise.allSettled(
-          Array.from({ length: k }, () =>
-            resolvePendingOutcomeUnknown(parked.executionId, "retry_with_key", home)
-          )
-        );
-        const wins = results.filter((r) => r.status === "fulfilled");
-        const losses = results.filter((r) => r.status === "rejected");
-        expect(wins).toHaveLength(1);
-        expect(losses).toHaveLength(k - 1);
-        for (const loss of losses) {
-          expect((loss as PromiseRejectedResult).reason?.message ?? String(loss)).toMatch(
-            /already claimed|not redriveable/i
+          const parked = await parkApprove(
+            home,
+            "createItem",
+            { name: "n" },
+            {
+              idempotencyCapable: true,
+            }
           );
+          const consumed = await tryConsumeApprovedMandate({
+            executionId: parked.executionId,
+            argsHash: parked.argsHash,
+            home,
+          });
+          expect(consumed?.status).toBe("outcome_unknown");
+
+          const results = await Promise.allSettled(
+            Array.from({ length: k }, () =>
+              resolvePendingOutcomeUnknown(parked.executionId, "retry_with_key", home)
+            )
+          );
+          const wins = results.filter((r) => r.status === "fulfilled");
+          const losses = results.filter((r) => r.status === "rejected");
+          expect(wins).toHaveLength(1);
+          expect(losses).toHaveLength(k - 1);
+          for (const loss of losses) {
+            expect((loss as PromiseRejectedResult).reason?.message ?? String(loss)).toMatch(
+              /already claimed|not redriveable/i
+            );
+          }
+          const after = await loadPendingExecution(parked.executionId, home);
+          expect(after?.redriveClaimedAt).toBeTruthy();
+          expect(after?.status).toBe("outcome_unknown");
         }
-        const after = await loadPendingExecution(parked.executionId, home);
-        expect(after?.redriveClaimedAt).toBeTruthy();
-        expect(after?.status).toBe("outcome_unknown");
-      }),
+      ),
       { numRuns: 6, verbose: true }
     );
   }, 60_000);
