@@ -205,13 +205,16 @@ describe("P7 SSRF classification (668993eb8 / cbee1f52c / 37bed3d7a / 559c1645d)
     expect(isPrivateOrLoopbackIp("172.32.0.1")).toBe(false);
   });
 
-  it("NAT64 / mapped expand helpers (informational; BlockList owns policy)", () => {
+  it("NAT64 / mapped: decode embedded IPv4 (public embeds allowed for DNS64)", () => {
     expect(expandIpv4MappedIpv6("::ffff:7f00:1")).toBe("127.0.0.1");
     expect(expandNat64Ipv4("64:ff9b::7f00:1")).toBe("127.0.0.1");
     expect(expandNat64Ipv4("64:ff9b::")).toBe("0.0.0.0");
     expect(isPrivateOrLoopbackIp("64:ff9b::7f00:1")).toBe(true);
-    expect(isPrivateOrLoopbackIp("64:ff9b::0808:0808")).toBe(true); // entire NAT64 prefix
-    expect(isPrivateOrLoopbackIp("::ffff:8.8.8.8")).toBe(true); // entire mapped prefix
+    expect(isPrivateOrLoopbackIp("::ffff:127.0.0.1")).toBe(true);
+    // Public embeds must stay allowed (IPv6-only + DNS64 / V4MAPPED resolvers).
+    expect(isPrivateOrLoopbackIp("64:ff9b::0808:0808")).toBe(false);
+    expect(isPrivateOrLoopbackIp("::ffff:8.8.8.8")).toBe(false);
+    expect(isPrivateOrLoopbackIp("2002:0808:0808::1")).toBe(false);
     expect(stripTrailingDnsDots("localhost.")).toBe("localhost");
   });
 

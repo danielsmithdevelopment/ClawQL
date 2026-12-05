@@ -1,10 +1,14 @@
 /**
  * Canonical SSRF helpers for user-supplied fetch URLs (audit 5.07 / P7).
  *
- * Classification uses Node `net.BlockList` with separate IPv4 and IPv6 lists
+ * Classification uses Node `net.BlockList` with **separate** IPv4 and IPv6 lists
  * (a shared list that includes `::ffff:0:0/96` treats every IPv4 as mapped and
- * falsely matches public v4). Connect-time DNS is gated via undici
- * `Agent` `connect.lookup` so rebinding after a pre-check cannot slip through.
+ * falsely matches public v4). IPv6 embedding forms (mapped, NAT64, 6to4, …)
+ * decode the embedded IPv4 and check that against the IPv4 list — so DNS64
+ * answers for public IPv4-only hosts still work on IPv6-only networks.
+ *
+ * Connect-time DNS is gated via undici `Agent` `connect.lookup` so rebinding
+ * after a pre-check cannot slip through.
  *
  * Prefer {@link fetchSafeSourceUrlEffect} / {@link assertSafeSourceFetchUrlResolvedEffect}.
  */
@@ -36,76 +40,175 @@ function buildIpv4BlockList(): BlockList {
 }
 
 /**
- * IPv6 ranges refused for egress.
- * Kept separate from the IPv4 list: adding `::ffff:0:0/96` to a shared BlockList
- * makes `check(publicV4, "ipv4")` return true (Node matches v4 as mapped).
+ * Native IPv6 ranges refused without decoding (ULA, link-local, ::1, unspecified).
+ * Embedding prefixes are **not** listed here — see {@link extractEmbeddedIpv4FromBytes}.
  */
-function buildIpv6BlockList(): BlockList {
+function buildIpv6NativeBlockList(): BlockList {
   const b = new BlockList();
   b.addSubnet("::1", 128, "ipv6");
   b.addSubnet("::", 128, "ipv6");
-  b.addSubnet("fc00::", 7, "ipv6"); // ULA
-  b.addSubnet("fe80::", 10, "ipv6"); // link-local (not merely fe80::/16)
-  b.addSubnet("::ffff:0:0", 96, "ipv6"); // IPv4-mapped — entire prefix
-  b.addSubnet("64:ff9b::", 96, "ipv6"); // well-known NAT64 — entire prefix
-  b.addSubnet("::ffff:0:0:0", 96, "ipv6"); // IPv4-translated
-  b.addSubnet("2002::", 16, "ipv6"); // 6to4
-  b.addSubnet("::", 96, "ipv6"); // IPv4-compatible (::a.b.c.d / ::7f00:1)
+  b.addSubnet("fc00::", 7, "ipv6");
+  b.addSubnet("fe80::", 10, "ipv6");
   return b;
 }
 
 const IPV4_BLOCK = buildIpv4BlockList();
-const IPV6_BLOCK = buildIpv6BlockList();
+const IPV6_NATIVE_BLOCK = buildIpv6NativeBlockList();
+
+function octetsToDotted(a: number, b: number, c: number, d: number): string {
+  return `${a}.${b}.${c}.${d}`;
+}
+
+/**
+ * Expand a textual IPv6 address to 16 bytes (supports `::` and dotted-v4 tails).
+ * Returns null when the text is not a well-formed IPv6 literal.
+ */
+export function ipv6LiteralToBytes(addr: string): Uint8Array | null {
+  const s = addr.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!s || isIP(s) !== 6) return null;
+
+  let head = s;
+  let v4: number[] | null = null;
+  const dottedTail = s.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dottedTail) {
+    head = dottedTail[1]!;
+    const parts = dottedTail[2]!.split(".").map((x) => Number.parseInt(x, 10));
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    v4 = parts;
+  }
+
+  const sides = head.split("::");
+  if (sides.length > 2) return null;
+  const left = sides[0] === "" ? [] : sides[0]!.split(":").filter(Boolean);
+  const right =
+    sides.length === 2 ? (sides[1] === "" ? [] : sides[1]!.split(":").filter(Boolean)) : [];
+  const hextetSlots = 8 - (v4 ? 2 : 0);
+  const need = hextetSlots - left.length - right.length;
+  if (need < 0) return null;
+  if (sides.length === 1 && need !== 0) return null;
+  if (sides.length === 2 && need === 0 && left.length + right.length !== hextetSlots) {
+    // `::` with nothing to fill is only valid when the address is empty on one side
+    // and the other already accounts for all slots — allow need===0.
+  }
+
+  const hextets: number[] = [
+    ...left.map((h) => Number.parseInt(h, 16)),
+    ...Array(sides.length === 2 ? need : 0).fill(0),
+    ...right.map((h) => Number.parseInt(h, 16)),
+  ];
+  if (v4) {
+    hextets.push((v4[0]! << 8) | v4[1]!, (v4[2]! << 8) | v4[3]!);
+  }
+  if (hextets.length !== 8 || hextets.some((n) => !Number.isFinite(n) || n < 0 || n > 0xffff)) {
+    return null;
+  }
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 8; i += 1) {
+    out[i * 2] = (hextets[i]! >> 8) & 0xff;
+    out[i * 2 + 1] = hextets[i]! & 0xff;
+  }
+  return out;
+}
+
+function bytesMatchPrefix(bytes: Uint8Array, prefix: number[]): boolean {
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (bytes[i] !== prefix[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * If `bytes` is an IPv6 embedding of an IPv4 address, return the dotted IPv4.
+ * Returns `"malformed"` when the form is recognized but structurally invalid
+ * (refuse). Returns `null` when the address is not an embedding form.
+ *
+ * Covers: IPv4-mapped, IPv4-translated, IPv4-compatible, well-known NAT64
+ * `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48` (RFC 6052), and 6to4 `2002::/16`.
+ */
+export function extractEmbeddedIpv4FromBytes(bytes: Uint8Array): string | "malformed" | null {
+  if (bytes.length !== 16) return "malformed";
+
+  // IPv4-mapped ::ffff:0:0/96 — bytes 0..9 zero, 10..11 = ff ff, 12..15 = v4
+  if (bytesMatchPrefix(bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])) {
+    return octetsToDotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+  }
+
+  // IPv4-translated ::ffff:0:0:0/96 — 0..7 zero, 8..9 = ff ff, 10..11 = 0, 12..15 = v4
+  if (bytesMatchPrefix(bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0])) {
+    return octetsToDotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+  }
+
+  // Well-known NAT64 64:ff9b::/96
+  if (bytesMatchPrefix(bytes, [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0])) {
+    return octetsToDotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+  }
+
+  // Local-use NAT64 64:ff9b:1::/48 (RFC 6052 PL=48):
+  // prefix(48) | v4(16) | u(8)=0 | v4(16) | suffix(32)
+  if (bytesMatchPrefix(bytes, [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01])) {
+    if (bytes[8] !== 0) return "malformed";
+    return octetsToDotted(bytes[6]!, bytes[7]!, bytes[9]!, bytes[10]!);
+  }
+
+  // 6to4 2002::/16 — IPv4 in bytes 2..5
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) {
+    return octetsToDotted(bytes[2]!, bytes[3]!, bytes[4]!, bytes[5]!);
+  }
+
+  // IPv4-compatible ::/96 (deprecated) — first 96 bits zero, not :: or ::1 alone
+  // (:: and ::1 are handled by the native BlockList before we get here when called
+  // from isPrivateOrLoopbackIp, but extract still returns the embedded v4).
+  let first96Zero = true;
+  for (let i = 0; i < 12; i += 1) {
+    if (bytes[i] !== 0) {
+      first96Zero = false;
+      break;
+    }
+  }
+  if (first96Zero) {
+    return octetsToDotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+  }
+
+  return null;
+}
+
+/** Decode embedding forms from an IPv6 host string. */
+export function extractEmbeddedIpv4(host: string): string | "malformed" | null {
+  const bytes = ipv6LiteralToBytes(host);
+  if (!bytes) return isIP(host) === 6 ? "malformed" : null;
+  return extractEmbeddedIpv4FromBytes(bytes);
+}
 
 /**
  * Expand IPv4-mapped IPv6 (`::ffff:127.0.0.1` or Node's `::ffff:7f00:1`) to dotted IPv4.
- * Kept for callers/tests; classification blocks the whole `::ffff:0:0/96` prefix.
  */
 export function expandIpv4MappedIpv6(host: string): string | null {
-  const h = host.toLowerCase();
-  if (!h.startsWith("::ffff:")) return null;
-  // IPv4-translated uses `::ffff:0:…` — not the classic mapped form.
-  if (h.startsWith("::ffff:0:")) return null;
-  const rest = h.slice("::ffff:".length);
-  if (isIP(rest) === 4) return rest;
-  const hexParts = rest.split(":");
-  if (hexParts.length === 2) {
-    const hi = Number.parseInt(hexParts[0]!, 16);
-    const lo = Number.parseInt(hexParts[1]!, 16);
-    if (Number.isFinite(hi) && Number.isFinite(lo)) {
-      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    }
-  }
-  return null;
+  const embedded = extractEmbeddedIpv4(host);
+  if (embedded === "malformed" || embedded === null) return null;
+  const bytes = ipv6LiteralToBytes(host);
+  if (!bytes) return null;
+  // Only classic mapped (::ffff:0:0/96), not translated.
+  if (!bytesMatchPrefix(bytes, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])) return null;
+  return embedded;
 }
 
 /**
  * Expand well-known NAT64 prefix `64:ff9b::/96` to the embedded IPv4 address.
- * Kept for callers/tests; classification blocks the whole NAT64 prefix.
  */
 export function expandNat64Ipv4(host: string): string | null {
   const h = host.toLowerCase();
   if (!h.startsWith("64:ff9b:")) return null;
-  const after = h.slice("64:ff9b:".length);
-  if (after === ":" || after === "::" || after === "") return "0.0.0.0";
-  const dotted = after.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
-  if (dotted && isIP(dotted[1]!) === 4) return dotted[1]!;
-  const hex = after.match(/([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (hex) {
-    const hi = Number.parseInt(hex[1]!, 16);
-    const lo = Number.parseInt(hex[2]!, 16);
-    if (Number.isFinite(hi) && Number.isFinite(lo)) {
-      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    }
+  const embedded = extractEmbeddedIpv4(h);
+  if (embedded === "malformed" || embedded === null) return null;
+  const bytes = ipv6LiteralToBytes(h);
+  if (!bytes) return null;
+  if (!bytesMatchPrefix(bytes, [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0])) {
+    // Local-use /48 also starts with 64:ff9b: — allow expand for /96 only here.
+    return null;
   }
-  const single = after.match(/^:+([0-9a-f]{1,4})$/);
-  if (single) {
-    const lo = Number.parseInt(single[1]!, 16);
-    if (Number.isFinite(lo)) {
-      return `0.0.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    }
-  }
-  return null;
+  return embedded;
 }
 
 /** Strip trailing DNS dots (`127.0.0.1.` / `localhost.`). */
@@ -121,13 +224,23 @@ function normalizeIpHost(host: string): string {
   return h;
 }
 
-/** True for loopback, RFC1918, link-local, CGNAT, ULA, mapped/NAT64/6to4 prefixes, etc. */
+/**
+ * True for loopback, RFC1918, link-local, CGNAT, ULA, and embedding forms whose
+ * embedded IPv4 is private. Public IPv4 embedded in NAT64/mapped/6to4 is allowed
+ * (IPv6-only + DNS64 deployments).
+ */
 export function isPrivateOrLoopbackIp(host: string): boolean {
   const h = normalizeIpHost(host);
   if (!h) return true;
   const v = isIP(h);
   if (v === 4) return IPV4_BLOCK.check(h, "ipv4");
-  if (v === 6) return IPV6_BLOCK.check(h, "ipv6");
+  if (v === 6) {
+    if (IPV6_NATIVE_BLOCK.check(h, "ipv6")) return true;
+    const embedded = extractEmbeddedIpv4(h);
+    if (embedded === "malformed") return true;
+    if (embedded) return IPV4_BLOCK.check(embedded, "ipv4");
+    return false;
+  }
   return false;
 }
 
@@ -220,7 +333,6 @@ export function getSafeSourceDispatcher(): Dispatcher {
   if (!defaultDispatcher) {
     defaultDispatcher = new Agent({
       connect: {
-        // undici LookupFunction is a subset of Node's overloaded dns.lookup.
         lookup: createSsrfGuardedLookup() as never,
       },
     });
@@ -327,29 +439,39 @@ export function assertSafeSourceFetchUrlResolvedEffect(
 
 const MAX_SAFE_SOURCE_REDIRECTS = 5;
 
+export type FetchSafeSourceUrlOptions = {
+  /**
+   * Test-only fetch that **skips** the connect-time SSRF dispatcher unless it
+   * honors `init.dispatcher`. Prefer the default path in production.
+   */
+  unsafeFetchForTests?: (input: string, init?: SafeSourceFetchInit) => Promise<Response>;
+  lookup?: DnsLookupFn;
+  dispatcher?: Dispatcher;
+};
+
 /**
  * Fetch a user URL with parse-time checks, connect-time SSRF lookup, and
  * manual redirect re-validation (audit 2.09 / P7 rebinding).
+ *
+ * When {@link FetchSafeSourceUrlOptions.unsafeFetchForTests} is set, the
+ * guarded `dispatcher` is still passed in `init` — the injected fetch must
+ * honor it (or accept losing rebinding protection intentionally in tests).
  */
 export async function fetchSafeSourceUrlImpl(
   raw: string,
-  options: {
-    fetchFn?: (input: string, init?: SafeSourceFetchInit) => Promise<Response>;
-    lookup?: DnsLookupFn;
-    dispatcher?: Dispatcher;
-  } = {}
+  options: FetchSafeSourceUrlOptions = {}
 ): Promise<{ url: URL; response: Response }> {
   const lookup = options.lookup;
   const dispatcher =
     options.dispatcher ?? (lookup ? createSafeSourceDispatcher(lookup) : getSafeSourceDispatcher());
   const fetchFn =
-    options.fetchFn ??
+    options.unsafeFetchForTests ??
     ((input: string, init?: SafeSourceFetchInit) =>
       safeSourceFetch(input, { ...init, dispatcher }));
 
   const url = await assertSafeSourceFetchUrlResolved(raw, { lookup });
   // codeql[js/request-forgery]: href validated; connect.lookup refuses private IPs.
-  let response = await fetchFn(url.href, { redirect: "manual" });
+  let response = await fetchFn(url.href, { redirect: "manual", dispatcher });
   let hops = 0;
   let current = url;
   while (
@@ -361,7 +483,7 @@ export async function fetchSafeSourceUrlImpl(
     hops += 1;
     const nextRaw = new URL(response.headers.get("location")!, current).href;
     current = await assertSafeSourceFetchUrlResolved(nextRaw, { lookup });
-    response = await fetchFn(current.href, { redirect: "manual" });
+    response = await fetchFn(current.href, { redirect: "manual", dispatcher });
   }
   if (response.status >= 300 && response.status < 400) {
     throw new Error("Source URL redirect limit exceeded.");
@@ -371,7 +493,7 @@ export async function fetchSafeSourceUrlImpl(
 
 export function fetchSafeSourceUrlEffect(
   raw: string,
-  options?: Parameters<typeof fetchSafeSourceUrlImpl>[1]
+  options?: FetchSafeSourceUrlOptions
 ): Effect.Effect<{ url: URL; response: Response }, Error> {
   return Effect.tryPromise({
     try: () => fetchSafeSourceUrlImpl(raw, options),
@@ -382,7 +504,7 @@ export function fetchSafeSourceUrlEffect(
 /** Promise façade — prefer {@link fetchSafeSourceUrlEffect}. */
 export async function fetchSafeSourceUrl(
   raw: string,
-  options?: Parameters<typeof fetchSafeSourceUrlImpl>[1]
+  options?: FetchSafeSourceUrlOptions
 ): Promise<{ url: URL; response: Response }> {
   return Effect.runPromise(fetchSafeSourceUrlEffect(raw, options));
 }

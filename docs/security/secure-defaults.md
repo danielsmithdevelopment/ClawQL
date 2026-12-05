@@ -79,6 +79,10 @@ ClawQL fails closed on networked surfaces. Flags below are **escape hatches** (o
 | `GRPC_ALLOW_INSECURE` | unset (off)       | gRPC without TLS on non-loopback | **Yes** — regulated requires TLS cert/key |
 | `GRPC_BIND`           | loopback-oriented | gRPC listen address              | Prefer `127.0.0.1` or TLS                 |
 
+## Egress / SSRF (source fetch)
+
+User-supplied HTTPS fetches (`fetchSafeSourceUrl`, web raw ingest) refuse private and loopback addresses at **connect time** (undici `Agent` `connect.lookup`). IPv6 embedding forms — IPv4-mapped, well-known NAT64 `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48`, IPv4-translated, IPv4-compatible, and 6to4 — **decode the embedded IPv4** and apply the IPv4 private ranges. Public embeds stay allowed so IPv6-only networks with DNS64 (and V4MAPPED resolver answers) can still reach IPv4-only public hosts. Malformed embedding forms fail closed. There is no `CLAWQL_EGRESS_ALLOW_NAT64_PUBLIC` hatch: decode-then-check is the default policy.
+
 ## Operator checklist
 
 1. Leave escape hatches **unset** unless you are on loopback and know why.

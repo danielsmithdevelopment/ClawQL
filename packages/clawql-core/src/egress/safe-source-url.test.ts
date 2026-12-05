@@ -42,6 +42,9 @@ describe("egress safe-source-url (audit 5.07)", () => {
     expect(isPrivateOrLoopbackIp("::7f00:1")).toBe(true);
     expect(isPrivateOrLoopbackIp("2002:7f00:1::1")).toBe(true);
     expect(isPrivateOrLoopbackIp("::ffff:0:7f00:1")).toBe(true);
+    // Public embeds (DNS64 / V4MAPPED) must not be refused wholesale.
+    expect(isPrivateOrLoopbackIp("64:ff9b::0808:0808")).toBe(false);
+    expect(isPrivateOrLoopbackIp("::ffff:8.8.8.8")).toBe(false);
   });
 
   it("Effect wrapper fails closed on private literals", async () => {

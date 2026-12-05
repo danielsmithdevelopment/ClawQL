@@ -134,14 +134,16 @@ export function defaultPathForUrl(urlStr: string): string {
  */
 async function fetchUrlResourceImpl(
   urlStr: string,
-  options: { fetchImpl?: typeof fetch } = {}
+  options: { unsafeFetchForTests?: typeof fetch; fetchImpl?: typeof fetch } = {}
 ): Promise<{
   body: string;
   bytes: Uint8Array;
   contentType: string | null;
   finalUrl: string;
 }> {
-  const raw = await fetchRawUrl(urlStr, { fetchImpl: options.fetchImpl });
+  const raw = await fetchRawUrl(urlStr, {
+    unsafeFetchForTests: options.unsafeFetchForTests ?? options.fetchImpl,
+  });
   const body = new TextDecoder("utf-8", { fatal: false }).decode(raw.bytes);
   return {
     body,
@@ -458,7 +460,7 @@ function fsError(cause: unknown): Error {
 /** Fetch a URL for external ingest (Effect-primary). */
 export function fetchUrlResourceEffect(
   urlStr: string,
-  options: { fetchImpl?: typeof fetch } = {}
+  options: { unsafeFetchForTests?: typeof fetch; fetchImpl?: typeof fetch } = {}
 ): Effect.Effect<
   {
     body: string;
@@ -477,7 +479,7 @@ export function fetchUrlResourceEffect(
 /** Promise façade for callers that still await URL fetch. */
 export async function fetchUrlResource(
   urlStr: string,
-  options: { fetchImpl?: typeof fetch } = {}
+  options: { unsafeFetchForTests?: typeof fetch; fetchImpl?: typeof fetch } = {}
 ): Promise<{
   body: string;
   bytes: Uint8Array;

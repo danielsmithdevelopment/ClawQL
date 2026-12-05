@@ -17,7 +17,7 @@ import {
   fetchSafeSourceUrlImpl,
   isPrivateOrLoopbackIp,
   type DnsLookupFn,
-  type SafeSourceFetchInit,
+  type FetchSafeSourceUrlOptions,
 } from "clawql-core";
 
 export {
@@ -110,21 +110,22 @@ export function resolveSafeSourceCachePath(
   return resolveSafePathUnder(join(home, "sources", id), rest);
 }
 
-export type FetchSafeSourceUrlOptions = {
+export type ApiFetchSafeSourceUrlOptions = FetchSafeSourceUrlOptions & {
   lookup?: DnsLookupFn;
-  fetchFn?: (input: string, init?: SafeSourceFetchInit) => Promise<Response>;
 };
 
 /**
  * Fetch a user URL only after SSRF validation.
  * Default path uses clawql-core connect-time guarded DNS (undici Agent).
- * Legacy `(raw, fetchFn)` keeps working for mock injection; the global `fetch`
- * identity is treated as "use the guarded default" so callers that pass
- * `fetch` as the default argument still get connect-time rebinding protection.
+ *
+ * Legacy `(raw, fetchFn)`: global `fetch` identity → guarded core path; any
+ * other function is {@link FetchSafeSourceUrlOptions.unsafeFetchForTests}
+ * (dispatcher is still passed in `init` — honor it or knowingly skip
+ * connect-time rebinding protection).
  */
 export function fetchSafeSourceUrlEffect(
   raw: string,
-  fetchFnOrOptions?: typeof fetch | FetchSafeSourceUrlOptions
+  fetchFnOrOptions?: typeof fetch | ApiFetchSafeSourceUrlOptions
 ): Effect.Effect<{ url: URL; response: Response }, Error> {
   if (typeof fetchFnOrOptions === "function") {
     if (fetchFnOrOptions === fetch) {
@@ -133,9 +134,8 @@ export function fetchSafeSourceUrlEffect(
     return Effect.tryPromise({
       try: () =>
         fetchSafeSourceUrlImpl(raw, {
-          // Injected mocks use DOM `fetch` RequestInit; SafeSourceFetchInit is a
-          // compatible subset for our call sites (redirect/headers/signal).
-          fetchFn: (input, init) => fetchFnOrOptions(input, init as RequestInit | undefined),
+          unsafeFetchForTests: (input, init) =>
+            fetchFnOrOptions(input, init as RequestInit | undefined),
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -146,7 +146,7 @@ export function fetchSafeSourceUrlEffect(
 /** Promise façade — prefer {@link fetchSafeSourceUrlEffect} for Effect callers. */
 export async function fetchSafeSourceUrl(
   raw: string,
-  fetchFnOrOptions?: typeof fetch | FetchSafeSourceUrlOptions
+  fetchFnOrOptions?: typeof fetch | ApiFetchSafeSourceUrlOptions
 ): Promise<{ url: URL; response: Response }> {
   if (typeof fetchFnOrOptions === "function") {
     return Effect.runPromise(fetchSafeSourceUrlEffect(raw, fetchFnOrOptions));

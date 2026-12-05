@@ -51,7 +51,7 @@ describe("external-ingest SSRF gate", () => {
     // raw-fetch defaults to undici safeSourceFetch; inject the mock explicitly.
     await expect(
       fetchUrlResource("https://example.com/start", {
-        fetchImpl: fetchMock as unknown as typeof fetch,
+        unsafeFetchForTests: fetchMock as unknown as typeof fetch,
       })
     ).rejects.toThrow(/private|link-local|loopback/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -67,7 +67,7 @@ describe("external-ingest SSRF gate", () => {
     });
     await expect(
       fetchUrlResource("https://example.com/big", {
-        fetchImpl: fetchMock as unknown as typeof fetch,
+        unsafeFetchForTests: fetchMock as unknown as typeof fetch,
       })
     ).rejects.toThrow(/exceeds cap/i);
   });
