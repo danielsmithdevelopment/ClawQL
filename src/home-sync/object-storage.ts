@@ -22,6 +22,26 @@ export class ObjectStoragePreconditionError extends Error {
   }
 }
 
+/** Object exists but the provider returned no ETag — conditional writes are impossible. */
+export class ObjectStorageMissingEtagError extends Error {
+  readonly name = "ObjectStorageMissingEtagError";
+  constructor(key: string) {
+    super(
+      `home-sync: object "${key}" exists but the provider returned no ETag, so conditional manifest writes are not possible`
+    );
+  }
+}
+
+/** Provider rejected conditional headers (e.g. 501 NotImplemented). */
+export class ObjectStorageConditionalNotSupportedError extends Error {
+  readonly name = "ObjectStorageConditionalNotSupportedError";
+  constructor(providerLabel: string) {
+    super(
+      `home-sync: ${providerLabel} does not support conditional PutObject (If-Match / If-None-Match); concurrent push safety requires a provider that does (R2 or S3)`
+    );
+  }
+}
+
 export type PutJsonOptions = {
   /** ETag from a prior get; PutObject uses IfMatch. */
   ifMatch?: string;
@@ -62,9 +82,28 @@ function isPreconditionFailure(e: unknown): boolean {
   );
 }
 
+function isNotImplemented(e: unknown): boolean {
+  const err = e as {
+    name?: string;
+    Code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  const status = err.$metadata?.httpStatusCode;
+  const name = err.name ?? "";
+  const code = err.Code ?? "";
+  return status === 501 || name === "NotImplemented" || code === "NotImplemented";
+}
+
+function isNoSuchKey(e: unknown): boolean {
+  const name = (e as { name?: string })?.name;
+  const code = (e as { Code?: string })?.Code;
+  const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+  return name === "NoSuchKey" || code === "NoSuchKey" || status === 404;
+}
+
 async function streamToBuffer(body: unknown): Promise<Buffer> {
   if (!body) return Buffer.alloc(0);
-  if (Buffer.isBuffer(body)) return Buffer.from(body);
+  if (Buffer.isBuffer(body)) return body;
   if (body instanceof Uint8Array) return Buffer.from(body);
   if (typeof body === "string") return Buffer.from(body);
   const stream = body as NodeJS.ReadableStream;
@@ -88,36 +127,36 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
     clientConfig.forcePathStyle = profile.forcePathStyle;
   }
   const client = new S3Client(clientConfig);
-
-  async function getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null> {
-    try {
-      const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
-      const buf = await streamToBuffer(res.Body);
-      if (!buf.length) return null;
-      const etag = res.ETag?.trim();
-      if (!etag) {
-        // Conditional writes need an etag; treat missing as absent so the next
-        // put uses IfNoneMatch * after a conflict retry path re-fetches.
-        return null;
-      }
-      return { value: JSON.parse(buf.toString("utf8")) as T, etag };
-    } catch (e: unknown) {
-      const name = (e as { name?: string })?.name;
-      const code = (e as { Code?: string; $metadata?: { httpStatusCode?: number } })?.Code;
-      const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
-      if (name === "NoSuchKey" || code === "NoSuchKey" || status === 404) return null;
-      throw e;
-    }
-  }
+  const providerLabel = profile.label;
 
   return {
     async getJson<T>(key: string): Promise<T | null> {
-      const withEtag = await getJsonWithEtag<T>(key);
-      return withEtag?.value ?? null;
+      try {
+        const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
+        const buf = await streamToBuffer(res.Body);
+        if (!buf.length) return null;
+        return JSON.parse(buf.toString("utf8")) as T;
+      } catch (e: unknown) {
+        if (isNoSuchKey(e)) return null;
+        throw e;
+      }
     },
-    getJsonWithEtag,
+    async getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null> {
+      try {
+        const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
+        const buf = await streamToBuffer(res.Body);
+        if (!buf.length) return null;
+        const etag = res.ETag?.trim();
+        if (!etag) throw new ObjectStorageMissingEtagError(key);
+        return { value: JSON.parse(buf.toString("utf8")) as T, etag };
+      } catch (e: unknown) {
+        if (isNoSuchKey(e)) return null;
+        throw e;
+      }
+    },
     async putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void> {
       const payload = Buffer.from(`${JSON.stringify(body, null, 2)}\n`, "utf8");
+      const conditional = Boolean(opts?.ifMatch || opts?.ifNoneMatchStar);
       try {
         await client.send(
           new PutObjectCommand({
@@ -130,6 +169,9 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
           })
         );
       } catch (e: unknown) {
+        if (conditional && isNotImplemented(e)) {
+          throw new ObjectStorageConditionalNotSupportedError(providerLabel);
+        }
         if (isPreconditionFailure(e)) throw new ObjectStoragePreconditionError();
         throw e;
       }
@@ -139,11 +181,7 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
         const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
         return await streamToBuffer(res.Body);
       } catch (e: unknown) {
-        const name = (e as { name?: string })?.name;
-        const code = (e as { Code?: string })?.Code;
-        const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata
-          ?.httpStatusCode;
-        if (name === "NoSuchKey" || code === "NoSuchKey" || status === 404) return null;
+        if (isNoSuchKey(e)) return null;
         throw e;
       }
     },
@@ -165,11 +203,7 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
       try {
         await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
       } catch (e: unknown) {
-        const name = (e as { name?: string })?.name;
-        const code = (e as { Code?: string })?.Code;
-        const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata
-          ?.httpStatusCode;
-        if (name === "NoSuchKey" || code === "NoSuchKey" || status === 404) return;
+        if (isNoSuchKey(e)) return;
         throw e;
       }
     },
@@ -200,6 +234,8 @@ export function fetchRemoteManifestEffect(
 ): Effect.Effect<SyncManifest | null, Error> {
   return Effect.tryPromise({
     try: async () => {
+      // getJson must not require an ETag — status/pull still work on providers
+      // that omit ETag; only the conditional write path needs getJsonWithEtag.
       const raw = await client.getJson<SyncManifest>(config.manifestKey);
       if (!raw || raw.version !== 1 || typeof raw.files !== "object") return null;
       return raw;

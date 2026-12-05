@@ -6,10 +6,12 @@ import {
   contentTypeForRelPath,
   createDefaultObjectStorageClientEffect,
   fetchRemoteManifestEffect,
+  ObjectStorageMissingEtagError,
   ObjectStoragePreconditionError,
   type ObjectStorageClient,
 } from "./object-storage.js";
 import { objectKeyForRelPath } from "./paths.js";
+import { syncProviderProfile } from "./providers.js";
 import type {
   ResolvedHomeSyncConfig,
   SyncFileEntry,
@@ -181,9 +183,10 @@ async function applyDownloads(
 }
 
 /**
- * Build the post-push manifest: local entries win on overlap, but remote-only
- * paths are retained. Push must not replace the team index with a sparse local
- * vault (that drops hundreds of notes from pull while leaving R2 objects intact).
+ * Build a merged index: `local` overlays remote on overlap; remote-only paths
+ * are retained. Callers that push must pass only *committed* local entries
+ * (uploaded or already in sync) — never unresolved conflicts — via
+ * {@link buildPushLocalCommitted} / {@link selectLocalOverlayForManifestWrite}.
  */
 export function mergeManifestFiles(
   local: Map<string, SyncFileEntry>,
@@ -202,6 +205,59 @@ export function mergeManifestFiles(
     files[path] = entry;
   }
   return files;
+}
+
+/**
+ * Paths whose local bytes are safe to record in the team manifest: uploaded in
+ * this push, or already in sync with remote. Conflict paths are omitted so the
+ * remote hash (and matching bucket bytes) stay authoritative.
+ */
+export function buildPushLocalCommitted(
+  local: Map<string, SyncFileEntry>,
+  actions: readonly SyncPlanEntry[]
+): { localCommitted: Map<string, SyncFileEntry>; uploadedPaths: Set<string> } {
+  const localCommitted = new Map<string, SyncFileEntry>();
+  const uploadedPaths = new Set<string>();
+  for (const a of actions) {
+    const entry = local.get(a.path);
+    if (!entry) continue;
+    if (a.action === "upload") {
+      uploadedPaths.add(a.path);
+      localCommitted.set(a.path, entry);
+    } else if (a.action === "skip") {
+      localCommitted.set(a.path, entry);
+    }
+    // conflict / delete: do not overlay local
+  }
+  return { localCommitted, uploadedPaths };
+}
+
+/**
+ * Drop uploaded paths whose remote manifest entry moved since plan time (another
+ * home committed first). Keep the remote entry; report those paths as conflicts.
+ */
+export function selectLocalOverlayForManifestWrite(
+  localCommitted: Map<string, SyncFileEntry>,
+  uploadedPaths: ReadonlySet<string>,
+  baselineRemote: SyncManifest | null,
+  fetchedRemote: SyncManifest | null
+): { overlay: Map<string, SyncFileEntry>; raceConflicts: string[] } {
+  const overlay = new Map<string, SyncFileEntry>();
+  const raceConflicts: string[] = [];
+  const baselineFiles = baselineRemote?.files ?? {};
+  const fetchedFiles = fetchedRemote?.files ?? {};
+  for (const [path, entry] of localCommitted) {
+    if (uploadedPaths.has(path)) {
+      const plannedSha = baselineFiles[path]?.sha256;
+      const nowSha = fetchedFiles[path]?.sha256;
+      if (nowSha !== plannedSha && nowSha && nowSha !== entry.sha256) {
+        raceConflicts.push(path);
+        continue;
+      }
+    }
+    overlay.set(path, entry);
+  }
+  return { overlay, raceConflicts };
 }
 
 /** Delete bucket objects for newly shared erasure tombstones (audit U1). */
@@ -230,40 +286,83 @@ async function applyTombstoneDeletes(
 /** Max conditional put retries when another home wins the manifest race (P9). */
 export const MANIFEST_WRITE_MAX_ATTEMPTS = 8;
 
+export type ManifestWriteInput = {
+  localCommitted: Map<string, SyncFileEntry>;
+  uploadedPaths: ReadonlySet<string>;
+  baselineRemote: SyncManifest | null;
+  erasureTombstones?: ReadonlySet<string>;
+};
+
+export type ManifestWriteResult = {
+  raceConflicts: string[];
+};
+
+/** Jittered backoff between conditional-put retries (50–400 ms, doubling). */
+export function manifestWriteBackoffMs(attempt: number, random = Math.random): number {
+  const base = Math.min(400, 50 * 2 ** attempt);
+  return Math.floor(base * (0.5 + random() * 0.5));
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Re-fetch + merge + conditional put until the manifest lands or attempts are
- * exhausted. Two homes that both read M0 can no longer last-write-wins drop
- * each other's paths (#1406 class bug across agents).
+ * exhausted. Only `localCommitted` overlays remote; uploaded paths whose remote
+ * entry moved since plan time become race conflicts (remote kept).
  */
 export function writeRemoteManifestEffect(
   client: ObjectStorageClient,
   config: ResolvedHomeSyncConfig,
-  local: Map<string, SyncFileEntry>,
-  _remote: SyncManifest | null,
-  dryRun: boolean,
-  erasureTombstones: ReadonlySet<string> = new Set()
-): Effect.Effect<void, Error> {
+  input: ManifestWriteInput,
+  dryRun: boolean
+): Effect.Effect<ManifestWriteResult, Error> {
   return Effect.gen(function* () {
-    if (dryRun) return;
+    if (dryRun) return { raceConflicts: [] as string[] };
+    const profile = syncProviderProfile(config.provider);
+    if (!profile.supportsConditionalPut) {
+      return yield* Effect.fail(
+        new Error(
+          `home-sync: ${profile.label} does not support conditional PutObject (If-Match / If-None-Match); use R2 or S3 for concurrent team sync`
+        )
+      );
+    }
+    const erasureTombstones = input.erasureTombstones ?? new Set<string>();
     const tombstoneList = [...erasureTombstones].sort();
+    const allRaceConflicts = new Set<string>();
     for (let attempt = 0; attempt < MANIFEST_WRITE_MAX_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        yield* Effect.tryPromise({
+          try: () => sleepMs(manifestWriteBackoffMs(attempt - 1)),
+          catch: asError,
+        });
+      }
       const fetched = yield* Effect.tryPromise({
         try: async () => {
           const meta = await client.getJsonWithEtag<SyncManifest>(config.manifestKey);
-          if (!meta)
+          if (!meta) {
             return { remote: null as SyncManifest | null, etag: undefined as string | undefined };
+          }
           const raw = meta.value;
           if (!raw || raw.version !== 1 || typeof raw.files !== "object") {
             return { remote: null as SyncManifest | null, etag: undefined as string | undefined };
           }
           return { remote: raw, etag: meta.etag };
         },
-        catch: asError,
+        catch: (e) => (e instanceof ObjectStorageMissingEtagError ? e : asError(e)),
       });
+      const { overlay, raceConflicts } = selectLocalOverlayForManifestWrite(
+        input.localCommitted,
+        input.uploadedPaths,
+        input.baselineRemote,
+        fetched.remote
+      );
+      for (const p of raceConflicts) allRaceConflicts.add(p);
       const manifest: SyncManifest = {
         version: 1,
         updatedAt: new Date().toISOString(),
-        files: mergeManifestFiles(local, fetched.remote, erasureTombstones),
+        files: mergeManifestFiles(overlay, fetched.remote, erasureTombstones),
         erasureTombstones: tombstoneList,
       };
       const putError = yield* Effect.tryPromise({
@@ -281,7 +380,7 @@ export function writeRemoteManifestEffect(
         },
         catch: asError,
       });
-      if (!putError) return;
+      if (!putError) return { raceConflicts: [...allRaceConflicts].sort() };
       if (putError instanceof ObjectStoragePreconditionError) continue;
       return yield* Effect.fail(putError);
     }
@@ -290,7 +389,6 @@ export function writeRemoteManifestEffect(
     );
   });
 }
-
 export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<SyncRunResult, Error> {
   return Effect.gen(function* () {
     const { client, config } = yield* createDefaultObjectStorageClientEffect();
@@ -332,8 +430,28 @@ export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
       try: () => applyTombstoneDeletes(client, config, remote, tombstones, dryRun),
       catch: asError,
     });
-    if (!dryRun) yield* writeRemoteManifestEffect(client, config, local, remote, false, tombstones);
-    return summarize(config, [...actions, ...deleteActions], uploaded, 0, dryRun);
+    const { localCommitted, uploadedPaths } = buildPushLocalCommitted(local, actions);
+    let raceConflicts: string[] = [];
+    if (!dryRun) {
+      const writeResult = yield* writeRemoteManifestEffect(
+        client,
+        config,
+        {
+          localCommitted,
+          uploadedPaths,
+          baselineRemote: remote,
+          erasureTombstones: tombstones,
+        },
+        false
+      );
+      raceConflicts = writeResult.raceConflicts;
+    }
+    const raceActions: SyncPlanEntry[] = raceConflicts.map((path) => ({
+      path,
+      action: "conflict" as const,
+      reason: "remote changed during push (concurrent edit)",
+    }));
+    return summarize(config, [...actions, ...deleteActions, ...raceActions], uploaded, 0, dryRun);
   });
 }
 

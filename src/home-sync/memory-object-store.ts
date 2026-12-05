@@ -3,6 +3,7 @@
  * Conditional putJson honours If-Match / If-None-Match * like S3.
  */
 import {
+  ObjectStorageMissingEtagError,
   ObjectStoragePreconditionError,
   type ObjectStorageClient,
   type PutJsonOptions,
@@ -10,13 +11,17 @@ import {
 
 type JsonSlot = { body: string; etag: string };
 
-export function createMemoryObjectStorageClient(): ObjectStorageClient & {
+export function createMemoryObjectStorageClient(opts?: {
+  /** Simulate a provider that returns bodies without ETags. */
+  omitEtag?: boolean;
+}): ObjectStorageClient & {
   /** Test helper: current parsed JSON or null. */
   peekJson<T>(key: string): T | null;
 } {
   const json = new Map<string, JsonSlot>();
   const bytes = new Map<string, Buffer>();
   let seq = 0;
+  const omitEtag = Boolean(opts?.omitEtag);
 
   function nextEtag(): string {
     seq += 1;
@@ -30,20 +35,22 @@ export function createMemoryObjectStorageClient(): ObjectStorageClient & {
       return JSON.parse(slot.body) as T;
     },
     async getJson<T>(key: string): Promise<T | null> {
-      const withEtag = await client.getJsonWithEtag<T>(key);
-      return withEtag?.value ?? null;
+      const slot = json.get(key);
+      if (!slot) return null;
+      return JSON.parse(slot.body) as T;
     },
     async getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null> {
       const slot = json.get(key);
       if (!slot) return null;
+      if (omitEtag) throw new ObjectStorageMissingEtagError(key);
       return { value: JSON.parse(slot.body) as T, etag: slot.etag };
     },
-    async putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void> {
+    async putJson(key: string, body: unknown, putOpts?: PutJsonOptions): Promise<void> {
       const existing = json.get(key);
-      if (opts?.ifNoneMatchStar) {
+      if (putOpts?.ifNoneMatchStar) {
         if (existing) throw new ObjectStoragePreconditionError();
-      } else if (opts?.ifMatch) {
-        if (!existing || existing.etag !== opts.ifMatch) {
+      } else if (putOpts?.ifMatch) {
+        if (!existing || existing.etag !== putOpts.ifMatch) {
           throw new ObjectStoragePreconditionError();
         }
       }
@@ -56,7 +63,7 @@ export function createMemoryObjectStorageClient(): ObjectStorageClient & {
       return bytes.get(key) ?? null;
     },
     async putBytes(key: string, body: Buffer): Promise<void> {
-      bytes.set(key, body);
+      bytes.set(key, Buffer.from(body));
     },
     async deleteObject(key: string): Promise<void> {
       json.delete(key);
