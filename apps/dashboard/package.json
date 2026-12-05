@@ -90,7 +90,7 @@
     "graphql-scalars": "2.0.1",
     "minimatch": "11.0.10",
     "glob": "14.0.6",
-    "cross-spawn": "7.1.0",
+    "cross-spawn": "7.1.2",
     "ws": "8.23.1",
     "ws@7": "7.5.14",
     "tar": "8.0.5",
