@@ -5,6 +5,7 @@
  * - Conflict paths: local does not overlay remote when plan said conflict.
  * - Same-path race: conditional byte uploads + manifest; hash always matches bytes.
  * - Concurrent plain removal: missing nowSha after plan had one is a race conflict.
+ * - Leftover object (no manifest): identical bytes adopt; --force overwrites via If-Match.
  */
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
@@ -333,15 +334,59 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
     await mkdir(join(home, "Memory"), { recursive: true });
     await writeFile(join(home, path), "body-a");
     const actions: SyncPlanEntry[] = [{ path, action: "upload", reason: "new locally" }];
-    const first = await applyUploads(store, config, home, actions, false, null, true);
+    const first = await applyUploads(store, config, home, actions, false, null, true, false);
     expect(first.uploaded).toBe(1);
     expect(first.byteConflicts).toEqual([]);
     await writeFile(join(home, path), "body-b");
-    const second = await applyUploads(store, config, home, actions, false, null, true);
+    const second = await applyUploads(store, config, home, actions, false, null, true, false);
     expect(second.uploaded).toBe(0);
     expect(second.byteConflicts).toEqual([path]);
     const bytes = await store.getBytes(objectKeyForRelPath("", path));
     expect(sha256Hex(bytes!)).toBe(sha256Hex("body-a"));
+  });
+
+  it("leftover object with no manifest entry: identical bytes adopt ETag; different conflict or --force overwrite", async () => {
+    const path = "Memory/leftover.md";
+    const key = objectKeyForRelPath("", path);
+    const actions: SyncPlanEntry[] = [{ path, action: "upload", reason: "new locally" }];
+
+    // Same content as leftover → adopt (no stuck conflict).
+    {
+      const store = createMemoryObjectStorageClient();
+      const config = stubConfig("leftover-same.json");
+      const put = await store.putBytes(key, Buffer.from("same-body"), undefined);
+      expect(put.etag).toBeTruthy();
+      const home = await mkdtemp(join(tmpdir(), "clawql-p9-same-"));
+      await mkdir(join(home, "Memory"), { recursive: true });
+      await writeFile(join(home, path), "same-body");
+      const result = await applyUploads(store, config, home, actions, false, null, true, false);
+      expect(result.uploaded).toBe(1);
+      expect(result.byteConflicts).toEqual([]);
+      expect(result.etagsByPath.get(path)).toBe(put.etag);
+      const bytes = await store.getBytes(key);
+      expect(sha256Hex(bytes!)).toBe(sha256Hex("same-body"));
+    }
+
+    // Different content without --force → conflict; bytes unchanged.
+    {
+      const store = createMemoryObjectStorageClient();
+      const config = stubConfig("leftover-diff.json");
+      await store.putBytes(key, Buffer.from("remote-body"), undefined);
+      const home = await mkdtemp(join(tmpdir(), "clawql-p9-diff-"));
+      await mkdir(join(home, "Memory"), { recursive: true });
+      await writeFile(join(home, path), "local-body");
+      const conflicted = await applyUploads(store, config, home, actions, false, null, true, false);
+      expect(conflicted.uploaded).toBe(0);
+      expect(conflicted.byteConflicts).toEqual([path]);
+      expect(sha256Hex((await store.getBytes(key))!)).toBe(sha256Hex("remote-body"));
+
+      // --force looks up live ETag and overwrites with If-Match.
+      const forced = await applyUploads(store, config, home, actions, false, null, true, true);
+      expect(forced.uploaded).toBe(1);
+      expect(forced.byteConflicts).toEqual([]);
+      expect(forced.etagsByPath.has(path)).toBe(true);
+      expect(sha256Hex((await store.getBytes(key))!)).toBe(sha256Hex("local-body"));
+    }
   });
 
   it("gcs refuses conditional writes unless CLAWQL_SYNC_SINGLE_WRITER=1", async () => {

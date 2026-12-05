@@ -19,7 +19,7 @@ import type {
   SyncPlanEntry,
   SyncRunResult,
 } from "./types.js";
-import { assertManifestSha256 } from "./verify.js";
+import { assertManifestSha256, sha256HexBuffer } from "./verify.js";
 
 function normalizeSyncPath(path: string): string {
   return path.replace(/\\/g, "/");
@@ -154,6 +154,11 @@ export type ApplyUploadsResult = {
  * Upload planned paths. When conditional puts are required: new paths use
  * If-None-Match *; overwrites use If-Match with the recorded (or live) ETag.
  * A 412 becomes a byte conflict — that path is not committed to the manifest.
+ *
+ * Create-only leftovers (object exists, no manifest entry): on 412, if remote
+ * bytes match local, treat as uploaded and record the live ETag. With `--force`
+ * and no manifest entry, use If-Match on the live ETag (or unconditional put
+ * if the object is gone) so leftovers can be overwritten on purpose.
  */
 export async function applyUploads(
   client: ObjectStorageClient,
@@ -162,7 +167,8 @@ export async function applyUploads(
   actions: SyncPlanEntry[],
   dryRun: boolean,
   remote: SyncManifest | null,
-  conditional: boolean
+  conditional: boolean,
+  force = false
 ): Promise<ApplyUploadsResult> {
   let uploaded = 0;
   const byteConflicts: string[] = [];
@@ -188,7 +194,15 @@ export async function applyUploads(
     try {
       let put: { etag?: string };
       if (!prior) {
-        put = await client.putBytes(key, body, contentType, { ifNoneMatchStar: true });
+        if (force) {
+          // Leftover object with no manifest entry: overwrite via live ETag.
+          const live = (await client.getEtag(key))?.trim() || undefined;
+          put = live
+            ? await client.putBytes(key, body, contentType, { ifMatch: live })
+            : await client.putBytes(key, body, contentType);
+        } else {
+          put = await client.putBytes(key, body, contentType, { ifNoneMatchStar: true });
+        }
       } else {
         const ifMatch = prior.etag?.trim() || (await client.getEtag(key)) || undefined;
         if (!ifMatch) {
@@ -202,6 +216,16 @@ export async function applyUploads(
       uploaded += 1;
     } catch (e) {
       if (e instanceof ObjectStoragePreconditionError) {
+        // Create-only 412 with identical leftover bytes: adopt, do not stuck-conflict.
+        if (!prior && !force) {
+          const existing = await client.getBytes(key);
+          if (existing && sha256HexBuffer(existing) === sha256HexBuffer(body)) {
+            const live = (await client.getEtag(key))?.trim();
+            if (live) etagsByPath.set(a.path, live);
+            uploaded += 1;
+            continue;
+          }
+        }
         byteConflicts.push(a.path);
         continue;
       }
@@ -527,7 +551,17 @@ export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
     const dryRun = Boolean(opts.dryRun);
     const conditional = requiresConditionalPuts(config);
     const uploadResult = yield* Effect.tryPromise({
-      try: () => applyUploads(client, config, config.home, actions, dryRun, remote, conditional),
+      try: () =>
+        applyUploads(
+          client,
+          config,
+          config.home,
+          actions,
+          dryRun,
+          remote,
+          conditional,
+          Boolean(opts.force)
+        ),
       catch: asError,
     });
     const actionsAfterBytes: SyncPlanEntry[] = actions.map((a) =>
