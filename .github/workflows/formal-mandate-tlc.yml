@@ -106,6 +106,9 @@ jobs:
       - name: Run account-deletion vs WORM TLC dual configs
         run: bash scripts/formal/run-account-deletion-worm-tlc.sh
 
+      - name: Run MemoryErase TLC dual configs (CX6)
+        run: bash scripts/formal/run-memory-erase-tlc.sh
+
       - name: Run program-proposal graph TLC dual configs
         run: bash scripts/formal/run-program-proposal-tlc.sh
 
