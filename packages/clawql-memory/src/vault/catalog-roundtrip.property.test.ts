@@ -52,12 +52,7 @@ const relArb: fc.Arbitrary<string> = fc
     fc.constantFrom("Memory", "Memory/nested", "Memory/a (b)", "Memory/中文"),
     fc
       .array(
-        fc.constantFrom(
-          ..."abcdefghijklmnopqrstuvwxyz0123456789._- ()[]".split(""),
-          ")",
-          "[",
-          "]"
-        ),
+        fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789._- ()[]".split(""), ")", "[", "]"),
         { minLength: 1, maxLength: 18 }
       )
       .map((chars) => chars.join(""))
@@ -107,7 +102,9 @@ describe("P14 clawql-catalog-json round-trip (a458655ec / 5e45fe01f)", () => {
   it("encoded payload never contains --> or raw <>; comment stays closed", () => {
     fc.assert(
       fc.property(rowsArb, (rows) => {
-        const payload = catalogJsonForHtmlComment(rows.map((r) => ({ rel: r.rel, title: r.title })));
+        const payload = catalogJsonForHtmlComment(
+          rows.map((r) => ({ rel: r.rel, title: r.title }))
+        );
         expect(payload.includes("-->")).toBe(false);
         expect(/[<>]/.test(payload)).toBe(false);
 
