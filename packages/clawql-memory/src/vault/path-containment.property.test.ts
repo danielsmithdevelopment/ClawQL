@@ -11,7 +11,7 @@ import { Effect } from "effect";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { executeReadAroundEffect } from "../recall/read-around.js";
-import { NAMED_BAD_PATHS, hostilePathArb } from "../../../../src/testing/hostile-path-arb.js";
+import { NAMED_BAD_PATHS, hostilePathArb } from "../testing/hostile-path-arb.js";
 import {
   assertSafeVaultMemoryRead,
   filterConfiguredFileRoots,

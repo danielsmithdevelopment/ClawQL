@@ -37,9 +37,11 @@ async function readUtf8NoFollowVerified(
   } catch (e: unknown) {
     const err = e as NodeJS.ErrnoException;
     if (err?.code === "ELOOP") {
-      throw new Error(`Vault read refused: path is a symlink (O_NOFOLLOW): ${absolutePath}`);
+      throw new Error(`Vault read refused: path is a symlink (O_NOFOLLOW): ${absolutePath}`, {
+        cause: e,
+      });
     }
-    throw e instanceof Error ? e : new Error(String(e));
+    throw e instanceof Error ? e : new Error(String(e), { cause: e });
   }
   try {
     const st = await handle.stat();

@@ -5,7 +5,7 @@
 import { join, resolve, sep } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { NAMED_BAD_PATHS, hostilePathArb } from "../../../../src/testing/hostile-path-arb.js";
+import { NAMED_BAD_PATHS, hostilePathArb } from "../testing/hostile-path-arb.js";
 import { resolveSafePathUnder, resolveSafeSourceCachePath } from "./custom-sources-security.js";
 
 function isUnder(root: string, abs: string): boolean {

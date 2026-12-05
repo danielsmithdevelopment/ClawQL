@@ -1,7 +1,7 @@
 /**
  * P6 — Documents file-roots + pdf/anydoc read-path (seed 776c9220c).
  */
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
