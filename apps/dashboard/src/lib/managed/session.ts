@@ -6,6 +6,10 @@
 import { Context, Data, Effect, Layer } from "effect";
 
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
+import {
+  claimsFromSupabaseUserBody,
+  type SupabaseUserClaims,
+} from "@/lib/managed/supabase-user-claims";
 
 export type ManagedAuthMode = "supabase" | "mock";
 
@@ -124,16 +128,6 @@ export const resolveManagedSessionEffect = (input: {
     );
   });
 
-type SupabaseUserClaims = {
-  readonly userId: string;
-  readonly email: string;
-  readonly displayName: string;
-  readonly role: string;
-  readonly orgId: string | undefined;
-  readonly orgName: string;
-  readonly planLabel: string;
-};
-
 const fetchSupabaseUserEffect = (input: {
   readonly url: string;
   readonly anonKey: string;
@@ -147,25 +141,9 @@ const fetchSupabaseUserEffect = (input: {
           Authorization: `Bearer ${input.accessToken}`,
         },
       });
-      const body = (await res.json().catch(() => ({}))) as {
-        id?: string;
-        email?: string;
-        app_metadata?: {
-          org_id?: string;
-          org_name?: string;
-          role?: string;
-          plan?: string;
-          plan_label?: string;
-        };
-        user_metadata?: {
-          full_name?: string;
-          name?: string;
-          org_id?: string;
-          org_name?: string;
-          role?: string;
-          plan?: string;
-          plan_label?: string;
-        };
+      const body = (await res.json().catch(() => ({}))) as Parameters<
+        typeof claimsFromSupabaseUserBody
+      >[0] & {
         msg?: string;
         message?: string;
         error_description?: string;
@@ -178,23 +156,9 @@ const fetchSupabaseUserEffect = (input: {
             `Supabase user lookup failed (${res.status})`
         );
       }
-      const userId = body.id?.trim();
-      if (!userId) throw new Error("Supabase user response missing id");
-      const email = body.email?.trim() || "unknown@example.com";
-      // Display name may come from user_metadata (user-editable). Role and org MUST
-      // come only from app_metadata (service-role writable) — never user_metadata
-      // (audit AA1: users can forge role/org via updateUser).
-      const app = body.app_metadata ?? {};
-      const displayName =
-        body.user_metadata?.full_name?.trim() ||
-        body.user_metadata?.name?.trim() ||
-        email.split("@")[0] ||
-        "User";
-      const role = app.role?.trim() || "Member";
-      const orgId = app.org_id?.trim() || undefined;
-      const orgName = app.org_name?.trim() || "Your organization";
-      const planLabel = app.plan_label?.trim() || app.plan?.trim() || "Team plan";
-      return { userId, email, displayName, role, orgId, orgName, planLabel };
+      const claims = claimsFromSupabaseUserBody(body);
+      if (!claims) throw new Error("Supabase user response missing id");
+      return claims;
     },
     catch: (cause) =>
       new ManagedSessionError({

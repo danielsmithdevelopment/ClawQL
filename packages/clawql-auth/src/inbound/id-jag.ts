@@ -110,11 +110,19 @@ function readClaim(payload: JWTPayload, claim: string): unknown {
   return cur;
 }
 
-function audienceMatches(payload: JWTPayload, expected: string | string[]): boolean {
+/** True when JWT `aud` intersects the expected resource audience (ID-JAG / EMA). */
+export function idJagAudienceMatches(
+  payload: Pick<JWTPayload, "aud">,
+  expected: string | string[]
+): boolean {
   const aud = payload.aud;
   const expectedList = Array.isArray(expected) ? expected : [expected];
   const audList = aud === undefined ? [] : Array.isArray(aud) ? aud : [aud];
   return expectedList.some((want) => audList.some((got) => got === want));
+}
+
+function audienceMatches(payload: JWTPayload, expected: string | string[]): boolean {
+  return idJagAudienceMatches(payload, expected);
 }
 
 function resolveVerifyKey(config: EmaOrgConfig): JWTVerifyGetKey {
