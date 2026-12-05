@@ -5,12 +5,12 @@
 **Status as of 2026-12-04 (main `bfbae44af`, merged #1621 P1; after #1619 D1):**
 
 - **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1 WORM concurrent append** (#1621).
-- **Next:** property suites **P6–P14**. P4 (#1623) is on `main`; P5 (auth fails closed) is this PR.
+- **Next:** property suites **P7–P14**. P5 (#1624) is on `main`; P6 (path containment) is this PR.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **P6–P14:** property suites by bug class (see below). P6 (path containment) comes next.
+1. **P7–P14:** property suites by bug class (see below). P7 (SSRF classification) comes next.
 2. **D2 and D3:** finish the Astro cutover, then delete the Next docs app (about 134k lines) and the committed doc mirrors (about 67k lines).
 3. **D1 step 2: move the OpenAPI specs out of git.** That's about 93 MB of vendored specs, now covered by the lock.
    - Publish the `providers:pack-artifact` tarball, pinned on `treeSha256`.
@@ -83,8 +83,8 @@ Evidence:
 | P1        | WORM concurrent append          | **Done (#1621).** N concurrent appenders across K trails; repair marker under lock; Q2 multi-process trail worker.                                                                                                                        |
 | P3        | Atomic consume, at most once    | **Done (#1622).** Consume + native resume + outcome-unknown redrive (sqlite/file properties; Postgres integration race).                                                                                                                  |
 | P4        | Payment idempotency             | **Done (#1623).** Atomic JSON (fsync after rename) + fail-closed corrupt reads; stale `wx` reclaim with ino/mtime check (shared with pending); real-service ACH/ACP races via `clawql-payments/testing`; seeds `003b61bdf` / `0c0fe0b0b`. |
-| P5        | Auth fails closed               | **Done (this PR).** Allow-based near-miss properties (API key / audience / ATR); dashboard AA1/AA2/V1/k8s seeds; `requireMandatePark` + cross-tool resume; seeds `d8bbde57a` / `1287a462c` / `f3abb3ca1` / `c7f033118`.                   |
-| P6        | Path containment                | `..`, absolute paths, symlinks, NUL, Unicode, mixed separators.                                                                                                                                                                           |
+| P5        | Auth fails closed               | **Done (#1624).** Allow-based near-miss properties + `requireMandatePark`; seeds `d8bbde57a` / `1287a462c` / `f3abb3ca1` / `c7f033118`.                                                                                                   |
+| P6        | Path containment                | **Done (this PR).** `..` / absolute / NUL / mixed separators / symlink escape / U2 absolute read; seeds `776c9220c` / `d835cc624` + home-sync suite.                                                                                      |
 | P7        | SSRF classification             | Every encoding of private and loopback addresses; differential against a reference classifier.                                                                                                                                            |
 | P8        | Redaction                       | Generated secrets are redacted; `redact(redact(x)) == redact(x)`. Add: `scrubDetailJsonSlice` output is always well formed and never holds a secret fragment that crosses the cut.                                                        |
 | P9        | Sync merge, no loss             | Extend with the ctime cache and concurrent pushers.                                                                                                                                                                                       |
@@ -187,8 +187,9 @@ Evidence:
 - [x] P1 WORM concurrent append (#1621).
 - [x] P3 atomic consume + redrive (#1622).
 - [x] P4 payment idempotency (#1623): atomic JSON + stale-lock + multiprocess real-service properties.
-- [x] P5 auth fails closed (this PR).
-- [ ] P6–P13, and P14 (catalog round-trip).
+- [x] P5 auth fails closed (#1624).
+- [x] P6 path containment (this PR): vault/sync/documents/`resolveSafePathUnder`; seeds `776c9220c` / `d835cc624`.
+- [ ] P7–P13, and P14 (catalog round-trip).
 - [ ] D1 step 2: move the OpenAPI specs out of git into the pinned artifact.
 - [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
 - [ ] S4: spawn-to-exit timing, plus one committed `all-providers` run.
