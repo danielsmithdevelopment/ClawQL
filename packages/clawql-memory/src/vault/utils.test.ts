@@ -1,13 +1,14 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  readVaultFileRaw,
   readVaultTextFile,
   resolveVaultPath,
   withVaultWriteLock,
   writeVaultTextFileAtomic,
-} from "clawql-memory/vault/utils";
+} from "./utils.js";
 
 describe("vault-utils", () => {
   const dirs: string[] = [];
@@ -36,6 +37,17 @@ describe("vault-utils", () => {
     expect(text).toBe("# hi\n");
     const disk = await readFile(join(root, "notes", "hello.md"), "utf8");
     expect(disk).toBe("# hi\n");
+  });
+
+  it("readVaultFileRaw refuses symlink notes (O_NOFOLLOW)", async () => {
+    const root = await freshVault();
+    await mkdir(join(root, "Memory"), { recursive: true });
+    await mkdir(join(root, "vault"), { recursive: true });
+    await writeFile(join(root, "vault", "providers.json"), "secret\n", "utf8");
+    await symlink(join(root, "vault", "providers.json"), join(root, "Memory", "note.md"));
+    await expect(readVaultFileRaw(root, "Memory/note.md")).rejects.toThrow(
+      /symlink|O_NOFOLLOW|ELOOP/i
+    );
   });
 
   it("withVaultWriteLock allows only one writer at a time", async () => {

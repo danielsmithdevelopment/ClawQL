@@ -4,6 +4,7 @@ import {
   assertSafeSourceFetchUrl,
   assertSafeSourceId,
   resolveSafePathUnder,
+  resolveSafeSourceCachePath,
 } from "./custom-sources-security.js";
 import { slugifySourceId } from "./custom-sources-types.js";
 
@@ -48,5 +49,16 @@ describe("custom-sources-security", () => {
       "/tmp/clawql-home/sources/my-api/openapi.json"
     );
     expect(() => resolveSafePathUnder(home, "../etc/passwd")).toThrow();
+  });
+
+  it("resolveSafeSourceCachePath refuses leaving sources/<id>/", () => {
+    const home = "/tmp/clawql-home";
+    expect(resolveSafeSourceCachePath(home, "my-api", "sources/my-api/openapi.json")).toBe(
+      "/tmp/clawql-home/sources/my-api/openapi.json"
+    );
+    expect(() => resolveSafeSourceCachePath(home, "my-api", "sources/../vault/x")).toThrow();
+    expect(() =>
+      resolveSafeSourceCachePath(home, "my-api", "sources/my-api/../Auth/keys.json")
+    ).toThrow();
   });
 });

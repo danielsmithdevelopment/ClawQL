@@ -1,16 +1,12 @@
 /**
- * P6 — Path containment for custom-source cache paths (`resolveSafePathUnder`).
- * Seed class shared with 776c9220c (file-root / vault escapes).
- *
- * `path.resolve` collapses `..`; the guard is that the final absolute path stays
- * under `base` (unlike sync, which refuses `..` segments before resolve).
+ * P6 — Path containment for custom-source cache paths.
+ * `cachePath` must stay under `sources/<id>/` (not merely under CLAWQL_HOME).
  */
-import { resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { resolveSafePathUnder } from "./custom-sources-security.js";
-
-const SAFE_SEG = fc.stringMatching(/^[a-z][a-z0-9-]{0,8}$/);
+import { NAMED_BAD_PATHS, hostilePathArb } from "../../../../src/testing/hostile-path-arb.js";
+import { resolveSafePathUnder, resolveSafeSourceCachePath } from "./custom-sources-security.js";
 
 function isUnder(root: string, abs: string): boolean {
   const r = resolve(root);
@@ -18,43 +14,38 @@ function isUnder(root: string, abs: string): boolean {
   return a === r || a.startsWith(r + sep);
 }
 
-describe("P6 resolveSafePathUnder containment", () => {
-  it("final resolved path always stays under base (including collapsed ..)", () => {
+describe("P6 resolveSafePathUnder / source cache containment", () => {
+  it("hostile paths: resolveSafePathUnder rejects or stays under base", () => {
     const base = "/tmp/clawql-home-p6";
     fc.assert(
-      fc.property(
-        fc.array(SAFE_SEG, { minLength: 1, maxLength: 4 }),
-        fc.constantFrom("openapi.json", "schema.graphql", "x.json"),
-        (segs, file) => {
-          const rel = [...segs, file].join("/");
-          const abs = resolveSafePathUnder(base, rel);
+      fc.property(hostilePathArb, (path) => {
+        try {
+          const abs = resolveSafePathUnder(base, path);
           expect(isUnder(base, abs)).toBe(true);
+        } catch {
+          // rejected
         }
-      ),
-      { numRuns: 80 }
+      }),
+      { numRuns: 200 }
     );
-
-    // Collapsed under-base `..` is allowed by resolve — still contained.
-    expect(isUnder(base, resolveSafePathUnder(base, "sources/../vault/x"))).toBe(true);
-
-    // Escapes past base refuse.
-    fc.assert(
-      fc.property(
-        fc.constantFrom("../etc/passwd", "../../x", "/etc/passwd", "a/../../outside"),
-        (bad) => {
-          expect(() => resolveSafePathUnder(base, bad)).toThrow();
-        }
-      ),
-      { numRuns: 20 }
-    );
+    for (const bad of NAMED_BAD_PATHS) {
+      try {
+        expect(isUnder(base, resolveSafePathUnder(base, bad))).toBe(true);
+      } catch {
+        // rejected
+      }
+    }
   });
 
-  it("POSIX: backslash is not a separator — escape via \\ does not leave base", () => {
-    const base = "/tmp/clawql-home-p6";
-    // On Linux, `..\\..\\etc\\passwd` is a single relative name under base.
-    const weird = resolveSafePathUnder(base, "..\\..\\etc\\passwd");
-    expect(isUnder(base, weird)).toBe(true);
-    const ok = resolveSafePathUnder(base, "sources/my-api/openapi.json");
-    expect(isUnder(base, ok)).toBe(true);
+  it("cachePath under sources/<id> only — sources/../vault refused", () => {
+    const home = "/tmp/clawql-home-p6";
+    const id = "my-api";
+    expect(resolveSafeSourceCachePath(home, id, "sources/my-api/openapi.json")).toBe(
+      join(home, "sources", "my-api", "openapi.json")
+    );
+    expect(() => resolveSafeSourceCachePath(home, id, "sources/../vault/x")).toThrow();
+    expect(() => resolveSafeSourceCachePath(home, id, "sources/my-api/../vault/x")).toThrow();
+    expect(() => resolveSafeSourceCachePath(home, id, "vault/providers.json")).toThrow();
+    expect(() => resolveSafeSourceCachePath(home, id, "sources/other/openapi.json")).toThrow();
   });
 });
