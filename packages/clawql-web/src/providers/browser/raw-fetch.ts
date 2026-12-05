@@ -9,6 +9,7 @@
 import {
   assertSafeSourceFetchUrl,
   assertSafeSourceFetchUrlResolved,
+  safeSourceFetch,
 } from "clawql-core";
 import { Effect } from "effect";
 
@@ -85,6 +86,12 @@ async function fetchRawUrlImpl(
     timeoutMs?: number;
     maxBytes?: number;
     dryRun?: boolean;
+    /**
+     * Test-only fetch that skips the undici connect-time SSRF dispatcher unless
+     * it honors `init.dispatcher`. Prefer the default path in production.
+     */
+    unsafeFetchForTests?: typeof fetch;
+    /** @deprecated Use {@link unsafeFetchForTests}. */
     fetchImpl?: typeof fetch;
     /** Override User-Agent (IDP may pass legacy `clawql-mcp-external-ingest/1.0`). */
     userAgent?: string;
@@ -101,7 +108,17 @@ async function fetchRawUrlImpl(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch;
+  // Default to clawql-core safeSourceFetch (undici Agent connect.lookup SSRF gate).
+  const unsafe = options.unsafeFetchForTests ?? options.fetchImpl;
+  const fetchImpl =
+    unsafe ??
+    ((input: string, init?: RequestInit) =>
+      safeSourceFetch(input, {
+        redirect: init?.redirect,
+        signal: init?.signal ?? undefined,
+        headers: init?.headers,
+        method: init?.method,
+      }));
   const maxBytes = options.maxBytes ?? MAX_URL_RESPONSE_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const userAgent = options.userAgent?.trim() || DEFAULT_UA;
@@ -154,6 +171,8 @@ export function fetchRawUrlEffect(
     timeoutMs?: number;
     maxBytes?: number;
     dryRun?: boolean;
+    unsafeFetchForTests?: typeof fetch;
+    /** @deprecated Use {@link unsafeFetchForTests}. */
     fetchImpl?: typeof fetch;
     userAgent?: string;
   } = {}
@@ -171,6 +190,8 @@ export async function fetchRawUrl(
     timeoutMs?: number;
     maxBytes?: number;
     dryRun?: boolean;
+    unsafeFetchForTests?: typeof fetch;
+    /** @deprecated Use {@link unsafeFetchForTests}. */
     fetchImpl?: typeof fetch;
     userAgent?: string;
   } = {}

@@ -132,13 +132,18 @@ export function defaultPathForUrl(urlStr: string): string {
  * Returns UTF-8 `body` for markdown formatting plus raw `bytes` for
  * pdf-inspector / anydoc classification before Docling.
  */
-async function fetchUrlResourceImpl(urlStr: string): Promise<{
+async function fetchUrlResourceImpl(
+  urlStr: string,
+  options: { unsafeFetchForTests?: typeof fetch; fetchImpl?: typeof fetch } = {}
+): Promise<{
   body: string;
   bytes: Uint8Array;
   contentType: string | null;
   finalUrl: string;
 }> {
-  const raw = await fetchRawUrl(urlStr);
+  const raw = await fetchRawUrl(urlStr, {
+    unsafeFetchForTests: options.unsafeFetchForTests ?? options.fetchImpl,
+  });
   const body = new TextDecoder("utf-8", { fatal: false }).decode(raw.bytes);
   return {
     body,
@@ -453,7 +458,10 @@ function fsError(cause: unknown): Error {
 }
 
 /** Fetch a URL for external ingest (Effect-primary). */
-export function fetchUrlResourceEffect(urlStr: string): Effect.Effect<
+export function fetchUrlResourceEffect(
+  urlStr: string,
+  options: { unsafeFetchForTests?: typeof fetch; fetchImpl?: typeof fetch } = {}
+): Effect.Effect<
   {
     body: string;
     bytes: Uint8Array;
@@ -462,17 +470,23 @@ export function fetchUrlResourceEffect(urlStr: string): Effect.Effect<
   },
   Error
 > {
-  return Effect.tryPromise({ try: () => fetchUrlResourceImpl(urlStr), catch: fsError });
+  return Effect.tryPromise({
+    try: () => fetchUrlResourceImpl(urlStr, options),
+    catch: fsError,
+  });
 }
 
 /** Promise façade for callers that still await URL fetch. */
-export async function fetchUrlResource(urlStr: string): Promise<{
+export async function fetchUrlResource(
+  urlStr: string,
+  options: { unsafeFetchForTests?: typeof fetch; fetchImpl?: typeof fetch } = {}
+): Promise<{
   body: string;
   bytes: Uint8Array;
   contentType: string | null;
   finalUrl: string;
 }> {
-  return Effect.runPromise(fetchUrlResourceEffect(urlStr));
+  return Effect.runPromise(fetchUrlResourceEffect(urlStr, options));
 }
 
 /** Validate + optional Presidio redact for Markdown documents (Effect-primary). */
