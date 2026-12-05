@@ -10,7 +10,7 @@ import { Effect } from "effect";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import { createRequire } from "node:module";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
 import { getObsidianVaultPath } from "../vault/config.js";
@@ -241,9 +241,12 @@ export function deleteDocumentFromMemoryDbEffect(
     }
     try {
       db.exec("PRAGMA foreign_keys = ON;");
+      // Overwrite deleted page contents so sql.js export() does not retain title/path bytes.
+      db.exec("PRAGMA secure_delete = ON;");
       migrate(db);
       const path = documentPath.replace(/\\/g, "/");
       db.run("DELETE FROM wikilink_edge WHERE from_path = ?", [path]);
+      db.run("DELETE FROM wikilink_edge WHERE to_resolved_path = ?", [path]);
       db.run("DELETE FROM vault_chunk WHERE document_path = ?", [path]);
       db.run("DELETE FROM vault_document WHERE path = ?", [path]);
       await persistDb(db, absDb);
@@ -260,6 +263,68 @@ export async function deleteDocumentFromMemoryDb(
   documentPath: string
 ): Promise<{ deleted: boolean }> {
   return Effect.runPromise(deleteDocumentFromMemoryDbEffect(vaultRoot, documentPath));
+}
+
+/**
+ * After erase scrubs `log.md` / rebuilds `index.md` + `_INDEX_*`, re-ingest those
+ * catalog files into memory.db and VACUUM so free-page residue of the erased title
+ * is not left in `export()` bytes.
+ */
+export function resyncMemoryCatalogAfterEraseEffect(
+  vaultRoot: string
+): Effect.Effect<{ synced: number; vacuumed: boolean }, MemoryError> {
+  return memoryFromPromise(async () => {
+    if (!memoryDbSyncEnabled()) return { synced: 0, vacuumed: false };
+
+    const docs: Array<{ path: string; text: string; mtimeMs: number }> = [];
+    const candidates = ["Memory/log.md", "Memory/index.md"];
+    try {
+      const entries = await readdir(join(vaultRoot, "Memory"));
+      for (const name of entries) {
+        if (name.startsWith("_INDEX_") && name.toLowerCase().endsWith(".md")) {
+          candidates.push(`Memory/${name}`);
+        }
+      }
+    } catch {
+      /* no Memory/ */
+    }
+
+    for (const rel of candidates) {
+      try {
+        const text = await readVaultTextFile(vaultRoot, rel);
+        const st = await stat(resolveVaultPath(vaultRoot, rel));
+        docs.push({ path: rel.replace(/\\/g, "/"), text, mtimeMs: st.mtimeMs });
+      } catch {
+        /* missing catalog file */
+      }
+    }
+
+    if (docs.length > 0) {
+      await syncMemoryDbFromDocuments(vaultRoot, docs);
+    }
+
+    const absDb = resolveMemoryDatabasePath(vaultRoot);
+    let db: Database;
+    try {
+      db = await openOrCreateDb(absDb);
+    } catch {
+      return { synced: docs.length, vacuumed: false };
+    }
+    try {
+      db.exec("PRAGMA secure_delete = ON;");
+      db.exec("VACUUM;");
+      await persistDb(db, absDb);
+      return { synced: docs.length, vacuumed: true };
+    } finally {
+      db.close();
+    }
+  });
+}
+
+export async function resyncMemoryCatalogAfterErase(
+  vaultRoot: string
+): Promise<{ synced: number; vacuumed: boolean }> {
+  return Effect.runPromise(resyncMemoryCatalogAfterEraseEffect(vaultRoot));
 }
 
 /**

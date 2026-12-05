@@ -23,7 +23,7 @@ import {
   resolveVaultPath,
   withVaultWriteLock,
 } from "../vault/utils.js";
-import { deleteDocumentFromMemoryDb } from "../db/memory-db.js";
+import { deleteDocumentFromMemoryDb, resyncMemoryCatalogAfterErase } from "../db/memory-db.js";
 import { deletePostgresChunkVectorsByPaths } from "../vector/pgvector.js";
 import { deleteOntologyRowsByVaultNotePath } from "../ontology/ontology-erase.js";
 import {
@@ -259,6 +259,14 @@ async function eraseUnderVaultLock(
   } catch (e: unknown) {
     state.indexPageRebuilt = false;
     state.indexPageError = e instanceof Error ? e.message : String(e);
+  }
+
+  // Catalog scrub rewrites log/index on disk; memory.db still holds pre-scrub
+  // chunks/wikilinks until we re-sync those paths and VACUUM free pages.
+  try {
+    await resyncMemoryCatalogAfterErase(vault);
+  } catch {
+    state.memoryDbErased = false;
   }
 }
 
@@ -641,198 +649,4 @@ export async function memoryContentRecoverableFromStores(opts: {
   needle: string;
 }): Promise<MemoryRecoverableProbe> {
   return Effect.runPromise(memoryContentRecoverableFromStoresEffect(opts));
-}
-
-/**
- * CX6 store-enumeration probe: after erase, the note **title** (and readable
- * path in live catalog stores) must be gone. Tombstones may retain path by
- * design; git/bucket history of log/index is DD6 (not in `liveAny`).
- */
-export type MemoryTitleRecoverableProbe = {
-  vaultNote: boolean;
-  memoryDb: boolean;
-  ontology: boolean;
-  okfLog: boolean;
-  indexPage: boolean;
-  pathMap: boolean;
-  erasureDenyHasPathOrTitle: boolean;
-  tombstoneHasTitle: boolean;
-  /** OR of live working-tree / DB / catalog stores (excludes DD6 history). */
-  liveAny: boolean;
-};
-
-async function memoryTitleRecoverableFromStoresImpl(opts: {
-  vaultRoot: string;
-  path: string;
-  title: string;
-}): Promise<MemoryTitleRecoverableProbe> {
-  const { createRequire } = await import("node:module");
-  const { readFile } = await import("node:fs/promises");
-  const { join, dirname } = await import("node:path");
-  const { resolveMemoryDatabasePath } = await import("../db/memory-db.js");
-  const { resolveOntologyDatabasePath } = await import("../ontology/ontology-db.js");
-  const { loadErasureDenyFile, loadErasureTombstonePaths, lookupPathMapByPath } =
-    await import("../crypto/shred.js");
-
-  const title = opts.title.trim();
-  const pathNeedle = opts.path.trim();
-  const containsTitleOrPath = (text: string): boolean =>
-    (title.length > 0 && text.includes(title)) ||
-    (pathNeedle.length > 0 && text.includes(pathNeedle));
-
-  let vaultNote = false;
-  try {
-    const body = await readVaultTextFile(opts.vaultRoot, opts.path);
-    vaultNote = containsTitleOrPath(body);
-  } catch {
-    /* missing */
-  }
-  try {
-    const raw = await readFile(resolveVaultPath(opts.vaultRoot, opts.path), "utf8");
-    if (containsTitleOrPath(raw)) vaultNote = true;
-  } catch {
-    /* deleted */
-  }
-
-  let memoryDb = false;
-  try {
-    const initSqlJs = (await import("sql.js")).default;
-    const require = createRequire(import.meta.url);
-    const sqlEntry = require.resolve("sql.js");
-    const wasmPath = join(dirname(sqlEntry), "sql-wasm.wasm");
-    const SQL = await initSqlJs({ locateFile: () => wasmPath });
-    const absDb = resolveMemoryDatabasePath(opts.vaultRoot);
-    const buf = await readFile(absDb);
-    const db = new SQL.Database(buf);
-    try {
-      const esc = opts.path.replace(/'/g, "''");
-      const docs = db.exec(
-        `SELECT path, COALESCE(title,'') FROM vault_document WHERE path = '${esc}'`
-      );
-      for (const row of docs[0]?.values ?? []) {
-        if (
-          containsTitleOrPath(String(row[0] ?? "")) ||
-          containsTitleOrPath(String(row[1] ?? ""))
-        ) {
-          memoryDb = true;
-        }
-      }
-      const chunks = db.exec(`SELECT text FROM vault_chunk WHERE document_path = '${esc}'`);
-      for (const row of chunks[0]?.values ?? []) {
-        if (containsTitleOrPath(String(row[0] ?? ""))) memoryDb = true;
-      }
-    } finally {
-      db.close();
-    }
-  } catch {
-    /* no memory.db */
-  }
-
-  let ontology = false;
-  try {
-    const initSqlJs = (await import("sql.js")).default;
-    const require = createRequire(import.meta.url);
-    const sqlEntry = require.resolve("sql.js");
-    const wasmPath = join(dirname(sqlEntry), "sql-wasm.wasm");
-    const SQL = await initSqlJs({ locateFile: () => wasmPath });
-    const absOnt = resolveOntologyDatabasePath(opts.vaultRoot);
-    const buf = await readFile(absOnt);
-    const db = new SQL.Database(buf);
-    try {
-      for (const table of ["matters", "clients", "attorneys", "documents", "dynamic_records"]) {
-        try {
-          const rows = db.exec(
-            `SELECT COUNT(*) FROM ${table} WHERE vault_note_path = '${opts.path.replace(/'/g, "''")}'`
-          );
-          if (Number(rows[0]?.values?.[0]?.[0] ?? 0) > 0) ontology = true;
-        } catch {
-          /* table may not exist */
-        }
-      }
-    } finally {
-      db.close();
-    }
-  } catch {
-    /* no ontology.db */
-  }
-
-  let okfLog = false;
-  try {
-    const log = await readFile(join(opts.vaultRoot, "Memory", "log.md"), "utf8");
-    okfLog = containsTitleOrPath(log);
-  } catch {
-    /* no log */
-  }
-
-  let indexPage = false;
-  try {
-    const index = await readFile(join(opts.vaultRoot, "Memory", "index.md"), "utf8");
-    indexPage = containsTitleOrPath(index);
-  } catch {
-    /* no index */
-  }
-
-  let pathMap = false;
-  try {
-    const mapped = await lookupPathMapByPath(opts.vaultRoot, opts.path);
-    pathMap = mapped != null;
-  } catch {
-    /* no path-map */
-  }
-
-  let erasureDenyHasPathOrTitle = false;
-  try {
-    const deny = await loadErasureDenyFile(opts.vaultRoot);
-    const blob = JSON.stringify(deny);
-    erasureDenyHasPathOrTitle = containsTitleOrPath(blob);
-  } catch {
-    /* no deny file */
-  }
-
-  let tombstoneHasTitle = false;
-  try {
-    const paths = await loadErasureTombstonePaths(opts.vaultRoot);
-    // Path retention is intentional; title must not appear in the tombstone set serialization.
-    const blob = JSON.stringify([...paths]);
-    tombstoneHasTitle = title.length > 0 && blob.includes(title);
-  } catch {
-    /* no tombstones */
-  }
-
-  const liveAny =
-    vaultNote ||
-    memoryDb ||
-    ontology ||
-    okfLog ||
-    indexPage ||
-    pathMap ||
-    erasureDenyHasPathOrTitle;
-
-  return {
-    vaultNote,
-    memoryDb,
-    ontology,
-    okfLog,
-    indexPage,
-    pathMap,
-    erasureDenyHasPathOrTitle,
-    tombstoneHasTitle,
-    liveAny,
-  };
-}
-
-export function memoryTitleRecoverableFromStoresEffect(opts: {
-  vaultRoot: string;
-  path: string;
-  title: string;
-}): Effect.Effect<MemoryTitleRecoverableProbe> {
-  return Effect.promise(() => memoryTitleRecoverableFromStoresImpl(opts));
-}
-
-export async function memoryTitleRecoverableFromStores(opts: {
-  vaultRoot: string;
-  path: string;
-  title: string;
-}): Promise<MemoryTitleRecoverableProbe> {
-  return Effect.runPromise(memoryTitleRecoverableFromStoresEffect(opts));
 }

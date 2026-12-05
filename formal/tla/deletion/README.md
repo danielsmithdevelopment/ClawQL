@@ -79,4 +79,5 @@ scripts/formal/run-memory-erase-tlc.sh
 | Weak\*                        | skip `okfLog`/`indexPage`, leave path-map, incomplete-with-title |
 
 Implementation: `packages/clawql-memory/src/erase/erase.ts`  
-Property: `erase.store-enumeration.property.test.ts` (`memoryTitleRecoverableFromStores`)
+Property: `erase.store-enumeration.property.test.ts`
+(`packages/clawql-memory/src/testing/memory-title-recoverable.ts`)
