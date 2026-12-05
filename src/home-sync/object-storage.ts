@@ -14,9 +14,26 @@ import {
 import { syncProviderProfile } from "./providers.js";
 import type { ResolvedHomeSyncConfig, SyncManifest } from "./types.js";
 
+/** Thrown when If-Match / If-None-Match rejects a conditional PutObject. */
+export class ObjectStoragePreconditionError extends Error {
+  readonly name = "ObjectStoragePreconditionError";
+  constructor(message = "object storage precondition failed") {
+    super(message);
+  }
+}
+
+export type PutJsonOptions = {
+  /** ETag from a prior get; PutObject uses IfMatch. */
+  ifMatch?: string;
+  /** Create-only: PutObject uses IfNoneMatch `*`. */
+  ifNoneMatchStar?: boolean;
+};
+
 export type ObjectStorageClient = {
   getJson<T>(key: string): Promise<T | null>;
-  putJson(key: string, body: unknown): Promise<void>;
+  /** Like getJson, plus the opaque ETag for conditional manifest writes. */
+  getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null>;
+  putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void>;
   getBytes(key: string): Promise<Buffer | null>;
   putBytes(key: string, body: Buffer, contentType?: string): Promise<void>;
   /** Audit U1: remove a tombstoned note from the shared bucket. */
@@ -27,9 +44,27 @@ function asError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
+function isPreconditionFailure(e: unknown): boolean {
+  const err = e as {
+    name?: string;
+    Code?: string;
+    $metadata?: { httpStatusCode?: number };
+  };
+  const status = err.$metadata?.httpStatusCode;
+  const name = err.name ?? "";
+  const code = err.Code ?? "";
+  return (
+    status === 412 ||
+    name === "PreconditionFailed" ||
+    code === "PreconditionFailed" ||
+    name === "ConditionalRequestConflict" ||
+    code === "ConditionalRequestConflict"
+  );
+}
+
 async function streamToBuffer(body: unknown): Promise<Buffer> {
   if (!body) return Buffer.alloc(0);
-  if (Buffer.isBuffer(body)) return body;
+  if (Buffer.isBuffer(body)) return Buffer.from(body);
   if (body instanceof Uint8Array) return Buffer.from(body);
   if (typeof body === "string") return Buffer.from(body);
   const stream = body as NodeJS.ReadableStream;
@@ -54,32 +89,50 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
   }
   const client = new S3Client(clientConfig);
 
+  async function getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null> {
+    try {
+      const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
+      const buf = await streamToBuffer(res.Body);
+      if (!buf.length) return null;
+      const etag = res.ETag?.trim();
+      if (!etag) {
+        // Conditional writes need an etag; treat missing as absent so the next
+        // put uses IfNoneMatch * after a conflict retry path re-fetches.
+        return null;
+      }
+      return { value: JSON.parse(buf.toString("utf8")) as T, etag };
+    } catch (e: unknown) {
+      const name = (e as { name?: string })?.name;
+      const code = (e as { Code?: string; $metadata?: { httpStatusCode?: number } })?.Code;
+      const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+      if (name === "NoSuchKey" || code === "NoSuchKey" || status === 404) return null;
+      throw e;
+    }
+  }
+
   return {
     async getJson<T>(key: string): Promise<T | null> {
+      const withEtag = await getJsonWithEtag<T>(key);
+      return withEtag?.value ?? null;
+    },
+    getJsonWithEtag,
+    async putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void> {
+      const payload = Buffer.from(`${JSON.stringify(body, null, 2)}\n`, "utf8");
       try {
-        const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
-        const buf = await streamToBuffer(res.Body);
-        if (!buf.length) return null;
-        return JSON.parse(buf.toString("utf8")) as T;
+        await client.send(
+          new PutObjectCommand({
+            Bucket: config.bucket,
+            Key: key,
+            Body: payload,
+            ContentType: "application/json",
+            ...(opts?.ifMatch ? { IfMatch: opts.ifMatch } : {}),
+            ...(opts?.ifNoneMatchStar ? { IfNoneMatch: "*" } : {}),
+          })
+        );
       } catch (e: unknown) {
-        const name = (e as { name?: string })?.name;
-        const code = (e as { Code?: string; $metadata?: { httpStatusCode?: number } })?.Code;
-        const status = (e as { $metadata?: { httpStatusCode?: number } })?.$metadata
-          ?.httpStatusCode;
-        if (name === "NoSuchKey" || code === "NoSuchKey" || status === 404) return null;
+        if (isPreconditionFailure(e)) throw new ObjectStoragePreconditionError();
         throw e;
       }
-    },
-    async putJson(key: string, body: unknown): Promise<void> {
-      const payload = Buffer.from(`${JSON.stringify(body, null, 2)}\n`, "utf8");
-      await client.send(
-        new PutObjectCommand({
-          Bucket: config.bucket,
-          Key: key,
-          Body: payload,
-          ContentType: "application/json",
-        })
-      );
     },
     async getBytes(key: string): Promise<Buffer | null> {
       try {

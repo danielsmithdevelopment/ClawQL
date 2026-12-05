@@ -6,6 +6,7 @@ import {
   contentTypeForRelPath,
   createDefaultObjectStorageClientEffect,
   fetchRemoteManifestEffect,
+  ObjectStoragePreconditionError,
   type ObjectStorageClient,
 } from "./object-storage.js";
 import { objectKeyForRelPath } from "./paths.js";
@@ -226,27 +227,67 @@ async function applyTombstoneDeletes(
   return actions;
 }
 
-function writeRemoteManifestEffect(
+/** Max conditional put retries when another home wins the manifest race (P9). */
+export const MANIFEST_WRITE_MAX_ATTEMPTS = 8;
+
+/**
+ * Re-fetch + merge + conditional put until the manifest lands or attempts are
+ * exhausted. Two homes that both read M0 can no longer last-write-wins drop
+ * each other's paths (#1406 class bug across agents).
+ */
+export function writeRemoteManifestEffect(
   client: ObjectStorageClient,
   config: ResolvedHomeSyncConfig,
   local: Map<string, SyncFileEntry>,
-  remote: SyncManifest | null,
+  _remote: SyncManifest | null,
   dryRun: boolean,
   erasureTombstones: ReadonlySet<string> = new Set()
 ): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
-    const tombstoneList = [...erasureTombstones].sort();
-    const manifest: SyncManifest = {
-      version: 1,
-      updatedAt: new Date().toISOString(),
-      files: mergeManifestFiles(local, remote, erasureTombstones),
-      erasureTombstones: tombstoneList,
-    };
     if (dryRun) return;
-    yield* Effect.tryPromise({
-      try: () => client.putJson(config.manifestKey, manifest),
-      catch: asError,
-    });
+    const tombstoneList = [...erasureTombstones].sort();
+    for (let attempt = 0; attempt < MANIFEST_WRITE_MAX_ATTEMPTS; attempt++) {
+      const fetched = yield* Effect.tryPromise({
+        try: async () => {
+          const meta = await client.getJsonWithEtag<SyncManifest>(config.manifestKey);
+          if (!meta)
+            return { remote: null as SyncManifest | null, etag: undefined as string | undefined };
+          const raw = meta.value;
+          if (!raw || raw.version !== 1 || typeof raw.files !== "object") {
+            return { remote: null as SyncManifest | null, etag: undefined as string | undefined };
+          }
+          return { remote: raw, etag: meta.etag };
+        },
+        catch: asError,
+      });
+      const manifest: SyncManifest = {
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        files: mergeManifestFiles(local, fetched.remote, erasureTombstones),
+        erasureTombstones: tombstoneList,
+      };
+      const putError = yield* Effect.tryPromise({
+        try: async (): Promise<Error | null> => {
+          try {
+            await client.putJson(
+              config.manifestKey,
+              manifest,
+              fetched.etag ? { ifMatch: fetched.etag } : { ifNoneMatchStar: true }
+            );
+            return null;
+          } catch (e) {
+            return e instanceof Error ? e : asError(e);
+          }
+        },
+        catch: asError,
+      });
+      if (!putError) return;
+      if (putError instanceof ObjectStoragePreconditionError) continue;
+      return yield* Effect.fail(putError);
+    }
+    return yield* Effect.fail(
+      new Error(`home-sync: manifest write conflict after ${MANIFEST_WRITE_MAX_ATTEMPTS} attempts`)
+    );
   });
 }
 
