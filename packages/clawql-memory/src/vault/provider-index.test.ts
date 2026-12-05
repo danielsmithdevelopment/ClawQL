@@ -171,8 +171,8 @@ describe("memory-provider-index", () => {
     const catalogPayload = idx.match(/clawql-catalog-json:(\[[\s\S]*?\])\s*-->/)?.[1] ?? "";
     expect(catalogPayload).toContain("A --\\u003e B");
     expect(catalogPayload).not.toContain("-->");
-    // Visible wikilink strips HTML comment tokens; machine JSON keeps the real title.
-    expect(idx).toContain("[[A  B]]");
+    // Visible wikilink neutralizes `<`/`>` (‹›); machine JSON keeps the real title.
+    expect(idx).toContain("[[A --› B]]");
     expect(idx).toMatch(/clawql-catalog-json:.*"A --\\u003e B"/);
   });
 
