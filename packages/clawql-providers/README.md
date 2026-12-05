@@ -29,6 +29,20 @@ Docker). This package is the **pin + verify** surface; a future release can
 extract the packed artifact to `CLAWQL_PROVIDERS_ROOT` without changing callers
 that already honor that env var via `resolveProvidersRoot()`.
 
+## Root resolution (D1 hardening)
+
+1. **`CLAWQL_PROVIDERS_ROOT`** — install/extract root (or the `providers/` dir
+   itself). On resolve, the tree is verified against `digests/providers.lock.json`
+   (result cached by lock file mtime+size).
+2. Else **`createRequire(…).resolve("clawql-mcp/package.json")`** — prefer the
+   clawql-mcp install root so a hoisted consumer `providers/` folder (common in
+   React/Next apps) does not win when `clawql-providers` is nested under that app.
+3. Else walk upward from this package looking for `providers/`.
+
+Lock / pack / verify scripts import walk and derived-file rules from this
+package only (`scripts/providers/load-digest-api.mjs` → dist or `src/digest.ts`).
+Symlinks under `providers/` are verify failures (`kind: "symlink"`).
+
 ## Verify
 
 ```bash

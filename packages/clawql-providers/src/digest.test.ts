@@ -1,10 +1,11 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildProvidersLock,
   isDerivedGraphqlArtifact,
+  listProviderSymlinks,
   verifyProvidersLock,
   VENDORED_SCHEMA_SDL_PATHS,
 } from "./digest.js";
@@ -39,5 +40,21 @@ describe("providers lock", () => {
     const bad = verifyProvidersLock(providers, lock);
     expect(bad.ok).toBe(false);
     expect(bad.issues.some((i) => i.kind === "mismatch")).toBe(true);
+  });
+
+  it("reports symlinks as verify issues (not hashed into the lock)", () => {
+    const root = mkdtempSync(join(tmpdir(), "clawql-providers-symlink-"));
+    const providers = join(root, "providers");
+    mkdirSync(join(providers, "demo"), { recursive: true });
+    writeFileSync(join(providers, "demo", "openapi.yaml"), "openapi: 3.0.3\n");
+    writeFileSync(join(root, "outside.yaml"), "secret: true\n");
+    symlinkSync(join(root, "outside.yaml"), join(providers, "demo", "leak.yaml"));
+
+    expect(listProviderSymlinks(providers)).toEqual(["demo/leak.yaml"]);
+    const lock = buildProvidersLock(providers);
+    expect(lock.files["demo/leak.yaml"]).toBeUndefined();
+    const result = verifyProvidersLock(providers, lock);
+    expect(result.ok).toBe(false);
+    expect(result.issues).toContainEqual({ kind: "symlink", path: "demo/leak.yaml" });
   });
 });

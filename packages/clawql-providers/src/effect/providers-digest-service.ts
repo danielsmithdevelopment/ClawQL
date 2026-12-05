@@ -7,7 +7,11 @@ import {
   type ProvidersVerifyResult,
   verifyProvidersLock,
 } from "../digest.js";
-import { resolveProvidersLockPath, resolveProvidersRoot } from "../paths.js";
+import {
+  assertProvidersRootMatchesLock,
+  resolveProvidersLockPath,
+  resolveProvidersRoot,
+} from "../paths.js";
 
 export class ProvidersDigestService extends Context.Service<
   ProvidersDigestService,
@@ -19,6 +23,11 @@ export class ProvidersDigestService extends Context.Service<
       providersRoot?: string;
       lockPath?: string;
       lock?: ProvidersLockFile;
+    }) => Effect.Effect<ProvidersVerifyResult, Error>;
+    /** Verify `CLAWQL_PROVIDERS_ROOT` (or an explicit root) against the lock; cached. */
+    readonly verifyOnLoad: (options?: {
+      providersRoot?: string;
+      lockPath?: string;
     }) => Effect.Effect<ProvidersVerifyResult, Error>;
   }
 >()("clawql/ProvidersDigestService") {}
@@ -37,12 +46,12 @@ export const ProvidersDigestServiceLive = Layer.succeed(
       }),
     buildLock: (providersRoot) =>
       Effect.sync(() => {
-        const root = providersRoot ?? resolveProvidersRoot();
+        const root = providersRoot ?? resolveProvidersRoot({ verifyOnLoad: false });
         return buildProvidersLock(join(root, "providers"));
       }),
     verify: (options = {}) =>
       Effect.gen(function* () {
-        const root = options.providersRoot ?? resolveProvidersRoot();
+        const root = options.providersRoot ?? resolveProvidersRoot({ verifyOnLoad: false });
         const lock =
           options.lock ??
           (yield* Effect.try({
@@ -54,6 +63,14 @@ export const ProvidersDigestServiceLive = Layer.succeed(
               e instanceof Error ? e : new Error(`verify loadLock failed: ${String(e)}`),
           }));
         return verifyProvidersLock(join(root, "providers"), lock);
+      }),
+    verifyOnLoad: (options = {}) =>
+      Effect.try({
+        try: () => {
+          const root = options.providersRoot ?? resolveProvidersRoot({ verifyOnLoad: false });
+          return assertProvidersRootMatchesLock(root, options.lockPath);
+        },
+        catch: (e) => (e instanceof Error ? e : new Error(`verifyOnLoad failed: ${String(e)}`)),
       }),
   })
 );

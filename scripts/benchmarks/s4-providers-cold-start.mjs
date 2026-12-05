@@ -60,12 +60,14 @@ function runWorker(env) {
   }
   childEnv.CLAWQL_BUNDLED_OFFLINE = "1";
 
+  const tSpawn = performance.now();
   const r = spawnSync(process.execPath, [worker], {
     encoding: "utf8",
     env: childEnv,
     cwd: root,
     timeout: Number(process.env.S4_SAMPLE_TIMEOUT_MS || 600_000),
   });
+  const spawnToExitMs = performance.now() - tSpawn;
   const line = (r.stdout || "").trim().split("\n").filter(Boolean).at(-1);
   let parsed;
   try {
@@ -73,16 +75,18 @@ function runWorker(env) {
   } catch {
     return {
       error: `bad worker output: ${r.stdout || r.stderr || r.status}`,
+      spawnToExitMs,
     };
   }
   if (parsed.error || r.status !== 0) {
-    return { error: parsed.error || `exit ${r.status}` };
+    return { error: parsed.error || `exit ${r.status}`, spawnToExitMs };
   }
-  return { ms: Number(parsed.ms) };
+  return { ms: Number(parsed.ms), spawnToExitMs };
 }
 
 function measurePack(label, env, rounds, options = {}) {
   const samples = [];
+  const spawnSamples = [];
   let catalogHome;
 
   if (options.prebuildCatalog) {
@@ -115,6 +119,7 @@ function measurePack(label, env, rounds, options = {}) {
       return { label, env, error: got.error, samples: [] };
     }
     samples.push(got.ms);
+    spawnSamples.push(got.spawnToExitMs);
   }
 
   if (catalogHome) rmSync(catalogHome, { recursive: true, force: true });
@@ -123,11 +128,18 @@ function measurePack(label, env, rounds, options = {}) {
     label,
     env: catalogHome ? { ...env, CLAWQL_CATALOG_SQLITE_LOAD: "db", note: "prebuilt catalog" } : env,
     samples,
+    spawnToExitSamples: spawnSamples,
     ms: {
       min: Math.min(...samples),
       p50: pct(samples, 50),
       p95: pct(samples, 95),
       max: Math.max(...samples),
+    },
+    spawnToExitMs: {
+      min: Math.min(...spawnSamples),
+      p50: pct(spawnSamples, 50),
+      p95: pct(spawnSamples, 95),
+      max: Math.max(...spawnSamples),
     },
   };
 }
@@ -161,7 +173,7 @@ const result = {
   board: "s4-providers-cold-start",
   generatedAt: new Date().toISOString(),
   rounds,
-  note: "Each timed sample is a fresh Node child. *-db arms prebuild catalog.sqlite once (untimed), then measure cold LOAD=db. Derived GraphQL is optional for OpenAPI loadSpec.",
+  note: "Each timed sample is a fresh Node child. `ms` is loadSpec wall time inside the worker; `spawnToExitMs` is parent spawn→exit (includes import + process overhead). *-db arms prebuild catalog.sqlite once (untimed), then measure cold LOAD=db. Derived GraphQL is optional for OpenAPI loadSpec.",
   arms,
 };
 

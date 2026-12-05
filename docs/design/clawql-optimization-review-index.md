@@ -2,10 +2,10 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-05 (D2 prep #1635 on main; D1 step 2a this PR):**
+**Status as of 2026-12-05 (D1 step 2a #1636 on main; D1 hardening this PR):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), and D2 cutover prep (#1635).
-- **Next:** D2 DNS/Pages flip (ops), then D3 delete Next docs; D1 step 2b delete `providers/` from git after consumers fetch the pack. This PR is **D1 step 2a** (CI pack + extract-verify + artifact upload; `providers/` stays in git).
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), and D1 step 2a pack artifact (#1636).
+- **Next:** D2 DNS/Pages flip (ops), then D3 delete Next docs; D1 step 2b delete `providers/` from git after consumers fetch the pack. This PR is **D1 hardening** (`createRequire` root, verify-on-load, symlink issues, single walk-rule source, S4 spawn→exit).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
@@ -16,13 +16,13 @@
    - Point installs at it through `CLAWQL_PROVIDERS_ROOT` or a dependency.
    - Delete `providers/` from the repo.
    - **Acceptance:** the installed tree passes `verifyProvidersLock`, and S4 shows no regression.
-3. **D1 hardening and S4:**
-   - **Root resolution:** resolve the install root with `createRequire(import.meta.url).resolve("clawql-mcp/package.json")` before walking up. When clawql-mcp is a dependency of another project, npm hoists `clawql-providers` to that project's `node_modules`. The upward search then stops at the project's own `providers/` folder, which is common in React and Next.js apps. This predates #1619.
-   - **Verify on load:** check a `CLAWQL_PROVIDERS_ROOT` tree against the lock, with the result cached by file stats.
-   - **Symlinks:** report them as lock issues. Today the walkers skip them, but the runtime follows them.
-   - **Vendored SDL:** keep an explicit list. Today `.gitignore` and `isDerivedGraphqlArtifact` treat every `schema.graphql` except Linear's as derived.
-   - **One copy of the rules:** have the lock, verify and pack scripts import the walk and derived-file rules from `clawql-providers/dist`.
-   - **S4 bench:** record each child's total time from spawn to exit, because the current timer starts after `clawql-api` is imported. Commit one `all-providers` run.
+3. **D1 hardening and S4 (this PR — most items):**
+   - [x] **Root resolution:** `createRequire(…).resolve("clawql-mcp/package.json")` before walking up.
+   - [x] **Verify on load:** `CLAWQL_PROVIDERS_ROOT` checked against the lock; cached by lock mtime+size.
+   - [x] **Symlinks:** `kind: "symlink"` verify issues.
+   - [x] **Vendored SDL:** `VENDORED_SCHEMA_SDL_PATHS` (Linear); `.gitignore` matches.
+   - [x] **One copy of the rules:** lock/verify/pack via `load-digest-api.mjs` → dist or `src/digest.ts`.
+   - [x] **S4 bench:** parent records `spawnToExitMs` alongside worker `ms`; committed `results-all-providers.json`.
 4. **Small follow-ups:**
    - C6 model: a TLA+ `MemoryErase` spec in `formal/tla/deletion/`, plus a property that searches every store for an erased note's title.
    - Recall bench evidence: commit the 10,000-note e2e numbers under `docs/benchmarks/`, and add a recall case to `scripts/benchmarks/hotpath-micro.mts`.
@@ -198,10 +198,9 @@ Evidence:
 - [x] P13 resource caps / atomic writes (#1633): MemoryBackend + audit ring caps; atomic JSON crash injection. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`.
 - [x] P14 catalog round-trip (#1634): `clawql-catalog-json` encode/parse; comment stays closed. Seeds `a458655ec` / `5e45fe01f`.
 - [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
-- [x] D1 step 2a (this PR): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
+- [x] D1 step 2a (#1636): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
 - [ ] D1 step 2b: move the OpenAPI specs out of git into the pinned artifact / published package.
-- [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
-- [ ] S4: spawn-to-exit timing, plus one committed `all-providers` run.
+- [x] D1 hardening (this PR): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`.
 - [ ] D2 and D3: Astro cutover, then drop the Next docs app and the mirrors.
 - [ ] C6 follow-up: TLA+ `MemoryErase` spec plus the store-enumeration property.
 - [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.
