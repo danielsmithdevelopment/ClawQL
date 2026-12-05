@@ -31,14 +31,58 @@ export function expandIpv4MappedIpv6(host: string): string | null {
   return null;
 }
 
-/** True for loopback, RFC1918, link-local, CGNAT, and unique-local IPv6 addresses. */
-export function isPrivateOrLoopbackIp(host: string): boolean {
-  const mapped = expandIpv4MappedIpv6(host);
-  if (mapped) return isPrivateOrLoopbackIp(mapped);
+/**
+ * Expand well-known NAT64 prefix `64:ff9b::/96` to the embedded IPv4 address.
+ * https://www.rfc-editor.org/rfc/rfc6052
+ */
+export function expandNat64Ipv4(host: string): string | null {
+  const h = host.toLowerCase();
+  if (!h.startsWith("64:ff9b:")) return null;
+  // Node may present dotted or hex-compressed forms after URL parse.
+  const after = h.slice("64:ff9b:".length);
+  // Bare prefix `64:ff9b::` (URL-compressed `64:ff9b::0:0`) embeds 0.0.0.0.
+  if (after === ":" || after === "::" || after === "") return "0.0.0.0";
+  // Forms: 64:ff9b::127.0.0.1 → after is ":127.0.0.1" or "::127.0.0.1"
+  //        64:ff9b::7f00:1
+  const dotted = after.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted && isIP(dotted[1]!) === 4) return dotted[1]!;
+  const hex = after.match(/([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hex) {
+    const hi = Number.parseInt(hex[1]!, 16);
+    const lo = Number.parseInt(hex[2]!, 16);
+    if (Number.isFinite(hi) && Number.isFinite(lo)) {
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+  }
+  // Trailing single hextet after :: (rare) — treat as low 16 bits of IPv4.
+  const single = after.match(/^:+([0-9a-f]{1,4})$/);
+  if (single) {
+    const lo = Number.parseInt(single[1]!, 16);
+    if (Number.isFinite(lo)) {
+      return `0.0.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+  }
+  return null;
+}
 
-  const ipVersion = isIP(host);
+/** Strip trailing DNS dots (`127.0.0.1.` / `localhost.`). */
+export function stripTrailingDnsDots(host: string): string {
+  let h = host;
+  while (h.endsWith(".")) h = h.slice(0, -1);
+  return h;
+}
+
+/** True for loopback, RFC1918, link-local, CGNAT, NAT64-embedded private, and ULA IPv6. */
+export function isPrivateOrLoopbackIp(host: string): boolean {
+  const stripped = stripTrailingDnsDots(host.toLowerCase());
+  const mapped = expandIpv4MappedIpv6(stripped);
+  if (mapped) return isPrivateOrLoopbackIp(mapped);
+  const nat64 = expandNat64Ipv4(stripped);
+  if (nat64) return isPrivateOrLoopbackIp(nat64);
+
+  const ipVersion = isIP(stripped);
   if (ipVersion === 4) {
-    const parts = host.split(".").map((p) => Number.parseInt(p, 10));
+    const parts = stripped.split(".").map((p) => Number.parseInt(p, 10));
     if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
     const [a, b] = parts;
     if (a === 127) return true;
@@ -52,7 +96,7 @@ export function isPrivateOrLoopbackIp(host: string): boolean {
     return false;
   }
   if (ipVersion === 6) {
-    const h = host.toLowerCase();
+    const h = stripped;
     if (h === "::1" || h === "::") return true;
     if (h.startsWith("fc") || h.startsWith("fd")) return true;
     if (h.startsWith("fe80:")) return true;
@@ -82,6 +126,7 @@ export function assertSafeSourceFetchUrl(raw: string): URL {
   if (host.startsWith("[") && host.endsWith("]")) {
     host = host.slice(1, -1);
   }
+  host = stripTrailingDnsDots(host);
   if (!host || BLOCKED_HOSTNAMES.has(host) || host.endsWith(".localhost")) {
     throw new Error("Source URL host is not allowed.");
   }
@@ -97,6 +142,7 @@ export async function assertSafeSourceFetchUrlResolved(raw: string): Promise<URL
   const url = assertSafeSourceFetchUrl(raw);
   let host = url.hostname.toLowerCase();
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  host = stripTrailingDnsDots(host);
   if (isIP(host)) return url;
   const { lookup } = await import("node:dns/promises");
   const results = await lookup(host, { all: true });

@@ -8,5 +8,7 @@ export {
   assertSafeSourceFetchUrlResolved,
   assertSafeSourceFetchUrlResolvedEffect,
   expandIpv4MappedIpv6,
+  expandNat64Ipv4,
   isPrivateOrLoopbackIp,
+  stripTrailingDnsDots,
 } from "./safe-source-url.js";
