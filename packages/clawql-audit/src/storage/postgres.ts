@@ -166,11 +166,15 @@ export class PostgresBackend implements LocalStorageBackend {
 
   appendSealedFromTip(
     seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
-    options?: { readonly returnExistingOfType?: string }
+    options?: {
+      readonly returnExistingOfType?: string;
+      readonly rejectIfExistsOfType?: string;
+    }
   ): Effect.Effect<{ entry: WORMEntry; inserted: boolean }, AuditError> {
     const pool = this.pool;
     const ensure = this.ensureSchema();
     const returnExistingOfType = options?.returnExistingOfType?.trim();
+    const rejectIfExistsOfType = options?.rejectIfExistsOfType?.trim();
     return Effect.gen(function* () {
       yield* ensure;
       return yield* Effect.tryPromise({
@@ -180,6 +184,20 @@ export class PostgresBackend implements LocalStorageBackend {
             await client.query("BEGIN");
             // Exclusive lock so tip read + insert cannot interleave across connections.
             await client.query("LOCK TABLE worm_entries IN EXCLUSIVE MODE");
+            if (rejectIfExistsOfType) {
+              const rejectRes = await client.query(
+                `SELECT 1 AS ok FROM worm_entries
+                 WHERE entry_json->>'type' = $1
+                 LIMIT 1`,
+                [rejectIfExistsOfType]
+              );
+              if (rejectRes.rows[0] != null) {
+                // Throw without ROLLBACK here — the outer catch rolls back once.
+                throw new AuditError({
+                  reason: `Chain already has a ${rejectIfExistsOfType} marker (at most one)`,
+                });
+              }
+            }
             if (returnExistingOfType) {
               // U1: check-under-lock — earliest record of this type wins across connections.
               const existingRes = await client.query(
@@ -231,7 +249,10 @@ export class PostgresBackend implements LocalStorageBackend {
             client.release();
           }
         },
-        catch: (cause) => new AuditError({ reason: "Postgres appendSealedFromTip failed", cause }),
+        catch: (cause) =>
+          cause instanceof AuditError
+            ? cause
+            : new AuditError({ reason: "Postgres appendSealedFromTip failed", cause }),
       });
     });
   }

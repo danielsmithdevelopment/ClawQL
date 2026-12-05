@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
+import { AuditError } from "../errors.js";
 import type { MerkleRoot } from "../merkle.js";
 import { applyWORMFilter } from "../query/filter.js";
-import type { LocalStorageBackend } from "./types.js";
+import type { AppendSealedFromTipOptions, LocalStorageBackend } from "./types.js";
 
 export type MemoryBackendOptions = {
   /**
@@ -69,24 +70,36 @@ export class MemoryBackend implements LocalStorageBackend {
 
   appendSealedFromTip = (
     seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
-    options?: { readonly returnExistingOfType?: string }
-  ): Effect.Effect<{ entry: WORMEntry; inserted: boolean }, never> =>
-    Effect.sync(() => {
-      const existingType = options?.returnExistingOfType?.trim();
-      if (existingType) {
-        const existing = [...this.entries]
-          .filter((e) => e.type === existingType)
-          .sort((a, b) => a.chainIndex - b.chainIndex)[0];
-        if (existing) return { entry: existing, inserted: false };
-      }
-      const tip = this.entries.length ? this.entries[this.entries.length - 1]! : null;
-      const sealed = seal(tip);
-      const entry: WORMEntry = { ...sealed, backendAcks: [] };
-      this.entries.push(entry);
-      this.entries.sort((a, b) => a.chainIndex - b.chainIndex);
-      this.outbox.push(entry);
-      this.trim();
-      return { entry, inserted: true };
+    options?: AppendSealedFromTipOptions
+  ): Effect.Effect<{ entry: WORMEntry; inserted: boolean }, AuditError> =>
+    Effect.try({
+      try: () => {
+        const rejectType = options?.rejectIfExistsOfType?.trim();
+        if (rejectType && this.entries.some((e) => e.type === rejectType)) {
+          throw new AuditError({
+            reason: `Chain already has a ${rejectType} marker (at most one)`,
+          });
+        }
+        const existingType = options?.returnExistingOfType?.trim();
+        if (existingType) {
+          const existing = [...this.entries]
+            .filter((e) => e.type === existingType)
+            .sort((a, b) => a.chainIndex - b.chainIndex)[0];
+          if (existing) return { entry: existing, inserted: false };
+        }
+        const tip = this.entries.length ? this.entries[this.entries.length - 1]! : null;
+        const sealed = seal(tip);
+        const entry: WORMEntry = { ...sealed, backendAcks: [] };
+        this.entries.push(entry);
+        this.entries.sort((a, b) => a.chainIndex - b.chainIndex);
+        this.outbox.push(entry);
+        this.trim();
+        return { entry, inserted: true };
+      },
+      catch: (cause) =>
+        cause instanceof AuditError
+          ? cause
+          : new AuditError({ reason: "MemoryBackend appendSealedFromTip failed", cause }),
     });
 
   outboxList = (): Effect.Effect<WORMEntry[], never> => Effect.sync(() => [...this.outbox]);

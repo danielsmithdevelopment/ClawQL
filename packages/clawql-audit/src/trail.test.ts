@@ -217,6 +217,59 @@ describe("WORMAuditTrail (memory dual-ack)", () => {
   });
 });
 
+describe("P1 ChainGap typed as AuditError", () => {
+  it("append fails with AuditError when durable tip is rolled back under in-memory tip", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "worm-gap-ahead-"));
+    const path = join(dir, "w.sqlite");
+    try {
+      const local = new SQLiteBackend({ path });
+      const worm = await WORMAuditTrail.create({
+        writeDialectFixedOnBoot: false,
+        local,
+        remote: new MemoryBackend(),
+        ...trailDefaults,
+      });
+      const first = await worm.append({
+        type: "SESSION_START",
+        timestamp: "2026-12-04T12:00:00.000Z",
+        sessionId: "gap-ahead",
+      });
+      expect(first.chainIndex).toBe(0);
+
+      // Simulate durable rollback / file replace: delete last row while this trail's tip stays.
+      const { createRequire } = await import("node:module");
+      const require = createRequire(import.meta.url);
+      const { DatabaseSync } = require("node:sqlite") as {
+        DatabaseSync: new (p: string) => {
+          exec(sql: string): void;
+          prepare(sql: string): { run(...params: unknown[]): unknown };
+          close(): void;
+        };
+      };
+      const raw = new DatabaseSync(path);
+      raw.prepare(`DELETE FROM worm_entries WHERE chain_index = ?`).run(first.chainIndex);
+      raw.prepare(`DELETE FROM worm_outbox WHERE id = ?`).run(first.id);
+      raw.close();
+
+      await expect(
+        worm.append({
+          type: "SESSION_END",
+          timestamp: "2026-12-04T12:00:01.000Z",
+          sessionId: "gap-ahead",
+        })
+      ).rejects.toMatchObject({
+        _tag: "AuditError",
+        reason: expect.stringMatching(/in-memory tip ahead of durable/),
+      });
+
+      await worm.stop();
+      local.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("U1 WORM_DIALECT_FIXED idempotent boot", () => {
   it("concurrent create on one SQLite file yields a single FIXED record", async () => {
     const dir = mkdtempSync(join(tmpdir(), "worm-u1-"));

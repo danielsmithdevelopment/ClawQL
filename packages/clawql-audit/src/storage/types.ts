@@ -15,9 +15,12 @@ export type StorageBackend = {
  * Options for {@link LocalStorageBackend.appendSealedFromTip}.
  * `returnExistingOfType` (U1): under the write lock, if an entry of that type
  * already exists, return the earliest one instead of inserting (idempotent boot).
+ * `rejectIfExistsOfType` (P1 repair marker): under the write lock, if an entry of
+ * that type already exists, fail with AuditError (at most one).
  */
 export type AppendSealedFromTipOptions = {
   readonly returnExistingOfType?: string;
+  readonly rejectIfExistsOfType?: string;
 };
 
 export type AppendSealedFromTipResult = {
