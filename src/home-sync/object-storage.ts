@@ -1,6 +1,7 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
   type S3ClientConfig,
@@ -27,7 +28,7 @@ export class ObjectStorageMissingEtagError extends Error {
   readonly name = "ObjectStorageMissingEtagError";
   constructor(key: string) {
     super(
-      `home-sync: object "${key}" exists but the provider returned no ETag, so conditional manifest writes are not possible`
+      `home-sync: object "${key}" exists but the provider returned no ETag, so conditional writes are not possible`
     );
   }
 }
@@ -37,25 +38,37 @@ export class ObjectStorageConditionalNotSupportedError extends Error {
   readonly name = "ObjectStorageConditionalNotSupportedError";
   constructor(providerLabel: string) {
     super(
-      `home-sync: ${providerLabel} does not support conditional PutObject (If-Match / If-None-Match); concurrent push safety requires a provider that does (R2 or S3)`
+      `home-sync: ${providerLabel} does not support conditional PutObject (If-Match / If-None-Match); concurrent push safety requires a provider that does (R2 or S3), or set CLAWQL_SYNC_SINGLE_WRITER=1 for a single-home GCS vault`
     );
   }
 }
 
-export type PutJsonOptions = {
-  /** ETag from a prior get; PutObject uses IfMatch. */
+export type PutConditionalOptions = {
+  /** ETag from a prior get / manifest entry; PutObject uses IfMatch. */
   ifMatch?: string;
   /** Create-only: PutObject uses IfNoneMatch `*`. */
   ifNoneMatchStar?: boolean;
 };
 
+export type PutJsonOptions = PutConditionalOptions;
+
+export type PutBytesOptions = PutConditionalOptions;
+
 export type ObjectStorageClient = {
   getJson<T>(key: string): Promise<T | null>;
   /** Like getJson, plus the opaque ETag for conditional manifest writes. */
   getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null>;
+  /** Head-style ETag for an object key (null if missing). */
+  getEtag(key: string): Promise<string | null>;
   putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void>;
   getBytes(key: string): Promise<Buffer | null>;
-  putBytes(key: string, body: Buffer, contentType?: string): Promise<void>;
+  /** Returns the new object ETag when the provider supplies one. */
+  putBytes(
+    key: string,
+    body: Buffer,
+    contentType?: string,
+    opts?: PutBytesOptions
+  ): Promise<{ etag?: string }>;
   /** Audit U1: remove a tombstoned note from the shared bucket. */
   deleteObject(key: string): Promise<void>;
 };
@@ -154,6 +167,16 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
         throw e;
       }
     },
+    async getEtag(key: string): Promise<string | null> {
+      try {
+        const res = await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+        const etag = res.ETag?.trim();
+        return etag || null;
+      } catch (e: unknown) {
+        if (isNoSuchKey(e)) return null;
+        throw e;
+      }
+    },
     async putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void> {
       const payload = Buffer.from(`${JSON.stringify(body, null, 2)}\n`, "utf8");
       const conditional = Boolean(opts?.ifMatch || opts?.ifNoneMatchStar);
@@ -188,16 +211,30 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
     async putBytes(
       key: string,
       body: Buffer,
-      contentType = "application/octet-stream"
-    ): Promise<void> {
-      await client.send(
-        new PutObjectCommand({
-          Bucket: config.bucket,
-          Key: key,
-          Body: body,
-          ContentType: contentType,
-        })
-      );
+      contentType = "application/octet-stream",
+      opts?: PutBytesOptions
+    ): Promise<{ etag?: string }> {
+      const conditional = Boolean(opts?.ifMatch || opts?.ifNoneMatchStar);
+      try {
+        const res = await client.send(
+          new PutObjectCommand({
+            Bucket: config.bucket,
+            Key: key,
+            Body: body,
+            ContentType: contentType,
+            ...(opts?.ifMatch ? { IfMatch: opts.ifMatch } : {}),
+            ...(opts?.ifNoneMatchStar ? { IfNoneMatch: "*" } : {}),
+          })
+        );
+        const etag = res.ETag?.trim();
+        return etag ? { etag } : {};
+      } catch (e: unknown) {
+        if (conditional && isNotImplemented(e)) {
+          throw new ObjectStorageConditionalNotSupportedError(providerLabel);
+        }
+        if (isPreconditionFailure(e)) throw new ObjectStoragePreconditionError();
+        throw e;
+      }
     },
     async deleteObject(key: string): Promise<void> {
       try {

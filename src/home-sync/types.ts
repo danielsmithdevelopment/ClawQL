@@ -24,6 +24,12 @@ export type SyncFileEntry = {
   sha256: string;
   size: number;
   mtimeMs: number;
+  /**
+   * Object ETag from the last successful conditional PutObject (P9).
+   * Used as If-Match on the next overwrite so concurrent byte uploads cannot
+   * silently replace another home's content.
+   */
+  etag?: string;
 };
 
 /**

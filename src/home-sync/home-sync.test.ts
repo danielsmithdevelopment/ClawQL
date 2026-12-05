@@ -57,6 +57,12 @@ describe("syncProviderProfile", () => {
     expect(syncProviderProfile("s3").forcePathStyle).toBe(false);
     expect(syncProviderProfile("gcs").defaultEndpoint).toBe("https://storage.googleapis.com");
   });
+
+  it("marks R2/S3 as conditional-put capable; GCS is not", () => {
+    expect(syncProviderProfile("r2").supportsConditionalPut).toBe(true);
+    expect(syncProviderProfile("s3").supportsConditionalPut).toBe(true);
+    expect(syncProviderProfile("gcs").supportsConditionalPut).toBe(false);
+  });
 });
 
 describe("resolveSyncCredentials", () => {

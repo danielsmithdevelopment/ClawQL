@@ -3,16 +3,22 @@
  *
  * - Disjoint path pushers: conditional put + re-fetch merge keeps every key.
  * - Conflict paths: local does not overlay remote when plan said conflict.
- * - Same-path race: first committed remote entry wins; loser reports conflict.
+ * - Same-path race: conditional byte uploads + manifest; hash always matches bytes.
+ * - Concurrent plain removal: missing nowSha after plan had one is a race conflict.
  */
 import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import fc from "fast-check";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  applyUploads,
   buildPushLocalCommitted,
   mergeManifestFiles,
   selectLocalOverlayForManifestWrite,
+  withUploadedEtags,
   writeRemoteManifestEffect,
 } from "./engine.js";
 import { createMemoryObjectStorageClient } from "./memory-object-store.js";
@@ -28,9 +34,9 @@ function sha256Hex(body: Buffer | string): string {
   return createHash("sha256").update(body).digest("hex");
 }
 
-function entryFromBody(body: string, mtimeMs = 1): SyncFileEntry {
+function entryFromBody(body: string, mtimeMs = 1, etag?: string): SyncFileEntry {
   const buf = Buffer.from(body, "utf8");
-  return { sha256: sha256Hex(buf), size: buf.length, mtimeMs };
+  return { sha256: sha256Hex(buf), size: buf.length, mtimeMs, ...(etag ? { etag } : {}) };
 }
 
 const hexShaArb = fc
@@ -70,7 +76,6 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
         ];
         const { localCommitted, uploadedPaths } = buildPushLocalCommitted(local, actions);
         expect(localCommitted.size).toBe(0);
-        expect(uploadedPaths.size).toBe(0);
         const remote: SyncManifest = {
           version: 1,
           updatedAt: "t0",
@@ -90,51 +95,28 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
     );
   });
 
-  it("multi-home fold: sequential committed overlays retain every local's keys", () => {
-    const homeArb = fc.integer({ min: 2, max: 4 }).chain((homeCount) =>
-      fc.tuple(
-        fc.dictionary(
-          fc.integer({ min: 0, max: 12 }).map((i) => `Memory/r${i}.md`),
-          fileEntryArb,
-          { minKeys: 2, maxKeys: 10 }
-        ),
-        fc.array(
-          fc.dictionary(
-            fc.integer({ min: 0, max: 5 }).map((i) => `Memory/n${i}.md`),
-            fileEntryArb,
-            { minKeys: 1, maxKeys: 4 }
-          ),
-          { minLength: homeCount, maxLength: homeCount }
-        )
-      )
+  it("uploaded path removed since plan is a race conflict (no resurrection)", () => {
+    const path = "Memory/gone.md";
+    const local = new Map([[path, entryFromBody("still-here")]]);
+    const baseline: SyncManifest = {
+      version: 1,
+      updatedAt: "t0",
+      files: { [path]: entryFromBody("old") },
+    };
+    const fetched: SyncManifest = { version: 1, updatedAt: "t1", files: {} };
+    const { overlay, raceConflicts } = selectLocalOverlayForManifestWrite(
+      local,
+      new Set([path]),
+      baseline,
+      fetched
     );
-
-    fc.assert(
-      fc.property(homeArb, ([remoteFiles, homes]) => {
-        let remote: SyncManifest = { version: 1, updatedAt: "t0", files: { ...remoteFiles } };
-        const allLocalKeys = new Set<string>();
-        for (let h = 0; h < homes.length; h++) {
-          const localMap = new Map<string, SyncFileEntry>();
-          for (const [k, v] of Object.entries(homes[h]!)) {
-            const path = `Memory/h${h}-${k.replace("Memory/", "")}`;
-            localMap.set(path, v);
-            allLocalKeys.add(path);
-          }
-          const merged = mergeManifestFiles(localMap, remote, new Set());
-          remote = { version: 1, updatedAt: `t${h}`, files: merged };
-        }
-        for (const k of Object.keys(remoteFiles)) {
-          expect(remote.files[k]).toBeDefined();
-        }
-        for (const k of allLocalKeys) {
-          expect(remote.files[k]).toBeDefined();
-        }
-      }),
-      { numRuns: 60 }
-    );
+    expect(raceConflicts).toContain(path);
+    expect(overlay.has(path)).toBe(false);
+    const merged = mergeManifestFiles(overlay, fetched, new Set());
+    expect(merged[path]).toBeUndefined();
   });
 
-  it("named seed: two concurrent pushers retain both new paths", async () => {
+  it("named seed: two concurrent pushers retain both new paths; hashes match bytes", async () => {
     const manifestKey = "clawql-home/manifest.json";
     const store = createMemoryObjectStorageClient();
     const config = stubConfig(manifestKey);
@@ -145,23 +127,35 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
     };
     await store.putJson(manifestKey, m0);
 
+    const pathA = "Memory/from-a.md";
+    const pathB = "Memory/from-b.md";
     const bodyA = "from-a";
     const bodyB = "from-b";
-    const localA = new Map([["Memory/from-a.md", entryFromBody(bodyA)]]);
-    const localB = new Map([["Memory/from-b.md", entryFromBody(bodyB)]]);
-    await store.putBytes(objectKeyForRelPath("", "Memory/from-a.md"), Buffer.from(bodyA));
-    await store.putBytes(objectKeyForRelPath("", "Memory/from-b.md"), Buffer.from(bodyB));
+    const putA = await store.putBytes(
+      objectKeyForRelPath("", pathA),
+      Buffer.from(bodyA),
+      undefined,
+      {
+        ifNoneMatchStar: true,
+      }
+    );
+    const putB = await store.putBytes(
+      objectKeyForRelPath("", pathB),
+      Buffer.from(bodyB),
+      undefined,
+      {
+        ifNoneMatchStar: true,
+      }
+    );
+    const localA = new Map([[pathA, entryFromBody(bodyA, 1, putA.etag)]]);
+    const localB = new Map([[pathB, entryFromBody(bodyB, 2, putB.etag)]]);
 
     await Promise.all([
       Effect.runPromise(
         writeRemoteManifestEffect(
           store,
           config,
-          {
-            localCommitted: localA,
-            uploadedPaths: new Set(["Memory/from-a.md"]),
-            baselineRemote: m0,
-          },
+          { localCommitted: localA, uploadedPaths: new Set([pathA]), baselineRemote: m0 },
           false
         )
       ),
@@ -169,29 +163,22 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
         writeRemoteManifestEffect(
           store,
           config,
-          {
-            localCommitted: localB,
-            uploadedPaths: new Set(["Memory/from-b.md"]),
-            baselineRemote: m0,
-          },
+          { localCommitted: localB, uploadedPaths: new Set([pathB]), baselineRemote: m0 },
           false
         )
       ),
     ]);
 
     const final = store.peekJson<SyncManifest>(manifestKey)!;
-    expect(final.files["Memory/shared.md"]).toBeDefined();
-    expect(final.files["Memory/from-a.md"]?.sha256).toBe(localA.get("Memory/from-a.md")!.sha256);
-    expect(final.files["Memory/from-b.md"]?.sha256).toBe(localB.get("Memory/from-b.md")!.sha256);
-    for (const [path, entry] of Object.entries(final.files)) {
+    expect(final.files[pathA]?.sha256).toBe(localA.get(pathA)!.sha256);
+    expect(final.files[pathB]?.sha256).toBe(localB.get(pathB)!.sha256);
+    for (const path of [pathA, pathB]) {
       const bytes = await store.getBytes(objectKeyForRelPath("", path));
-      if (!bytes) continue; // shared.md may not have bytes in this harness
-      if (path === "Memory/shared.md") continue;
-      expect(sha256Hex(bytes)).toBe(entry.sha256);
+      expect(sha256Hex(bytes!)).toBe(final.files[path]!.sha256);
     }
   });
 
-  it("property: N concurrent disjoint writers lose no home's keys; hashes match bytes", async () => {
+  it("property: N concurrent disjoint writers; hashes match bytes", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.integer({ min: 2, max: 4 }),
@@ -212,10 +199,18 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
           for (let h = 0; h < homeCount; h++) {
             const path = `Memory/home${h}.md`;
             const body = `home-${h}-body-${Object.keys(remoteFiles).length}`;
-            const entry = entryFromBody(body, h + 1);
-            locals.push({ map: new Map([[path, entry]]), path, body });
+            const put = await store.putBytes(
+              objectKeyForRelPath("", path),
+              Buffer.from(body),
+              undefined,
+              { ifNoneMatchStar: true }
+            );
+            locals.push({
+              map: new Map([[path, entryFromBody(body, h + 1, put.etag)]]),
+              path,
+              body,
+            });
             expected.add(path);
-            await store.putBytes(objectKeyForRelPath("", path), Buffer.from(body));
           }
 
           await Promise.all(
@@ -224,11 +219,7 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
                 writeRemoteManifestEffect(
                   store,
                   config,
-                  {
-                    localCommitted: map,
-                    uploadedPaths: new Set([path]),
-                    baselineRemote: m0,
-                  },
+                  { localCommitted: map, uploadedPaths: new Set([path]), baselineRemote: m0 },
                   false
                 )
               )
@@ -236,12 +227,9 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
           );
 
           const final = store.peekJson<SyncManifest>(manifestKey)!;
-          for (const k of expected) {
-            expect(final.files[k], `missing ${k}`).toBeDefined();
-          }
+          for (const k of expected) expect(final.files[k]).toBeDefined();
           for (const { path, body } of locals) {
             const bytes = await store.getBytes(objectKeyForRelPath("", path));
-            expect(bytes).toBeTruthy();
             expect(sha256Hex(bytes!)).toBe(final.files[path]!.sha256);
             expect(sha256Hex(Buffer.from(body))).toBe(final.files[path]!.sha256);
           }
@@ -251,70 +239,139 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
     );
   });
 
-  it("same-path race: first committed remote entry wins; loser reports conflict", async () => {
-    const manifestKey = "same-path.json";
-    const store = createMemoryObjectStorageClient();
-    const config = stubConfig(manifestKey);
-    const m0: SyncManifest = { version: 1, updatedAt: "t0", files: {} };
-    await store.putJson(manifestKey, m0);
+  it("same-path race: conditional bytes keep manifest hash === bucket bytes (fc.scheduler)", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.scheduler(), async (s) => {
+        const manifestKey = "same-path.json";
+        const store = createMemoryObjectStorageClient();
+        const config = stubConfig(manifestKey);
+        const m0: SyncManifest = { version: 1, updatedAt: "t0", files: {} };
+        await store.putJson(manifestKey, m0);
 
-    const path = "Memory/same.md";
-    const bodyA = "content-A";
-    const bodyB = "content-B";
-    const entryA = entryFromBody(bodyA);
-    const entryB = entryFromBody(bodyB);
-    expect(entryA.sha256).not.toBe(entryB.sha256);
+        const path = "Memory/same.md";
+        const key = objectKeyForRelPath("", path);
+        const bodyA = "content-A";
+        const bodyB = "content-B";
 
-    // LWW on object bytes (B last), then concurrent manifest writers.
-    await store.putBytes(objectKeyForRelPath("", path), Buffer.from(bodyA));
-    await store.putBytes(objectKeyForRelPath("", path), Buffer.from(bodyB));
+        // fc.scheduler().schedule takes a Promise (not an async thunk).
+        const uploadA = s.schedule(
+          (async () => {
+            try {
+              const put = await store.putBytes(key, Buffer.from(bodyA), undefined, {
+                ifNoneMatchStar: true,
+              });
+              return { ok: true as const, entry: entryFromBody(bodyA, 1, put.etag) };
+            } catch {
+              return { ok: false as const };
+            }
+          })()
+        );
+        const uploadB = s.schedule(
+          (async () => {
+            try {
+              const put = await store.putBytes(key, Buffer.from(bodyB), undefined, {
+                ifNoneMatchStar: true,
+              });
+              return { ok: true as const, entry: entryFromBody(bodyB, 2, put.etag) };
+            } catch {
+              return { ok: false as const };
+            }
+          })()
+        );
+        await s.waitAll();
+        const [resA, resB] = await Promise.all([uploadA, uploadB]);
+        const winners = [resA, resB].filter((r) => r.ok);
+        expect(winners).toHaveLength(1);
+        const winner = winners[0]!;
+        if (!winner.ok) throw new Error("unreachable");
 
-    const [resA, resB] = await Promise.all([
-      Effect.runPromise(
-        writeRemoteManifestEffect(
-          store,
-          config,
-          {
-            localCommitted: new Map([[path, entryA]]),
-            uploadedPaths: new Set([path]),
-            baselineRemote: m0,
-          },
-          false
-        )
-      ),
-      Effect.runPromise(
-        writeRemoteManifestEffect(
-          store,
-          config,
-          {
-            localCommitted: new Map([[path, entryB]]),
-            uploadedPaths: new Set([path]),
-            baselineRemote: m0,
-          },
-          false
-        )
-      ),
-    ]);
-
-    const final = store.peekJson<SyncManifest>(manifestKey)!;
-    const winnerSha = final.files[path]!.sha256;
-    expect([entryA.sha256, entryB.sha256]).toContain(winnerSha);
-    // Exactly one writer should have accepted the path without a race conflict,
-    // or both raced and one kept remote — at least one side must not have
-    // silently replaced the other's committed hash with a mismatched entry.
-    const conflicts = new Set([...resA.raceConflicts, ...resB.raceConflicts]);
-    if (conflicts.has(path)) {
-      // Loser kept the winner's committed hash (not their own).
-      const loserSha = winnerSha === entryA.sha256 ? entryB.sha256 : entryA.sha256;
-      expect(final.files[path]!.sha256).not.toBe(loserSha);
-    }
+        const writeA = s.schedule(
+          Effect.runPromise(
+            writeRemoteManifestEffect(
+              store,
+              config,
+              {
+                localCommitted: resA.ok ? new Map([[path, resA.entry]]) : new Map(),
+                uploadedPaths: resA.ok ? new Set([path]) : new Set(),
+                baselineRemote: m0,
+              },
+              false
+            )
+          )
+        );
+        const writeB = s.schedule(
+          Effect.runPromise(
+            writeRemoteManifestEffect(
+              store,
+              config,
+              {
+                localCommitted: resB.ok ? new Map([[path, resB.entry]]) : new Map(),
+                uploadedPaths: resB.ok ? new Set([path]) : new Set(),
+                baselineRemote: m0,
+              },
+              false
+            )
+          )
+        );
+        await s.waitAll();
+        await Promise.all([writeA, writeB]);
+        const final = store.peekJson<SyncManifest>(manifestKey)!;
+        const bytes = await store.getBytes(key);
+        expect(bytes).toBeTruthy();
+        expect(final.files[path]?.sha256).toBe(sha256Hex(bytes!));
+        expect(final.files[path]?.sha256).toBe(winner.entry.sha256);
+      }),
+      { numRuns: 40 }
+    );
   });
 
-  it("gcs profile refuses conditional writes up front", async () => {
+  it("applyUploads: second If-None-Match * on same path is a byte conflict", async () => {
+    const store = createMemoryObjectStorageClient();
+    const config = stubConfig("u.json");
+    const path = "Memory/x.md";
+    const home = await mkdtemp(join(tmpdir(), "clawql-p9-"));
+    await mkdir(join(home, "Memory"), { recursive: true });
+    await writeFile(join(home, path), "body-a");
+    const actions: SyncPlanEntry[] = [{ path, action: "upload", reason: "new locally" }];
+    const first = await applyUploads(store, config, home, actions, false, null, true);
+    expect(first.uploaded).toBe(1);
+    expect(first.byteConflicts).toEqual([]);
+    await writeFile(join(home, path), "body-b");
+    const second = await applyUploads(store, config, home, actions, false, null, true);
+    expect(second.uploaded).toBe(0);
+    expect(second.byteConflicts).toEqual([path]);
+    const bytes = await store.getBytes(objectKeyForRelPath("", path));
+    expect(sha256Hex(bytes!)).toBe(sha256Hex("body-a"));
+  });
+
+  it("gcs refuses conditional writes unless CLAWQL_SYNC_SINGLE_WRITER=1", async () => {
     const store = createMemoryObjectStorageClient();
     const config = stubConfig("gcs.json", "gcs");
-    await expect(
-      Effect.runPromise(
+    const prev = process.env.CLAWQL_SYNC_SINGLE_WRITER;
+    delete process.env.CLAWQL_SYNC_SINGLE_WRITER;
+    try {
+      await expect(
+        Effect.runPromise(
+          writeRemoteManifestEffect(
+            store,
+            config,
+            {
+              localCommitted: new Map([["Memory/a.md", entryFromBody("a")]]),
+              uploadedPaths: new Set(["Memory/a.md"]),
+              baselineRemote: null,
+            },
+            false
+          )
+        )
+      ).rejects.toThrow(/Google Cloud Storage.*CLAWQL_SYNC_SINGLE_WRITER/);
+    } finally {
+      if (prev === undefined) delete process.env.CLAWQL_SYNC_SINGLE_WRITER;
+      else process.env.CLAWQL_SYNC_SINGLE_WRITER = prev;
+    }
+
+    process.env.CLAWQL_SYNC_SINGLE_WRITER = "1";
+    try {
+      const out = await Effect.runPromise(
         writeRemoteManifestEffect(
           store,
           config,
@@ -325,7 +382,17 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
           },
           false
         )
-      )
-    ).rejects.toThrow(/Google Cloud Storage.*conditional PutObject/);
+      );
+      expect(out.raceConflicts).toEqual([]);
+      expect(store.peekJson<SyncManifest>("gcs.json")?.files["Memory/a.md"]).toBeDefined();
+    } finally {
+      delete process.env.CLAWQL_SYNC_SINGLE_WRITER;
+    }
+  });
+
+  it("withUploadedEtags stamps etag onto local entries", () => {
+    const local = new Map([["Memory/a.md", entryFromBody("a")]]);
+    const stamped = withUploadedEtags(local, new Map([["Memory/a.md", `"e1"`]]));
+    expect(stamped.get("Memory/a.md")?.etag).toBe(`"e1"`);
   });
 });

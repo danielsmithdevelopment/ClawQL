@@ -66,6 +66,23 @@ function asError(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 
+/**
+ * Single-home / GCS escape hatch: unconditional puts (no concurrent-push safety).
+ * Set `CLAWQL_SYNC_SINGLE_WRITER=1` when the vault has only one writer.
+ */
+export function syncSingleWriterEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CLAWQL_SYNC_SINGLE_WRITER?.trim() === "1";
+}
+
+/** Whether this push must use conditional PutObject (If-Match / If-None-Match). */
+export function requiresConditionalPuts(
+  config: ResolvedHomeSyncConfig,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (syncProviderProfile(config.provider).supportsConditionalPut) return true;
+  return !syncSingleWriterEnabled(env);
+}
+
 function planPush(
   local: Map<string, { sha256: string }>,
   remote: SyncManifest | null,
@@ -125,27 +142,73 @@ function planPull(
   return actions;
 }
 
-async function applyUploads(
+export type ApplyUploadsResult = {
+  uploaded: number;
+  /** Paths that hit a 412 on conditional byte put (another home won). */
+  byteConflicts: string[];
+  /** Fresh object ETags from successful puts — stamped onto SyncFileEntry. */
+  etagsByPath: Map<string, string>;
+};
+
+/**
+ * Upload planned paths. When conditional puts are required: new paths use
+ * If-None-Match *; overwrites use If-Match with the recorded (or live) ETag.
+ * A 412 becomes a byte conflict — that path is not committed to the manifest.
+ */
+export async function applyUploads(
   client: ObjectStorageClient,
   config: ResolvedHomeSyncConfig,
   home: string,
   actions: SyncPlanEntry[],
-  dryRun: boolean
-): Promise<number> {
-  let count = 0;
+  dryRun: boolean,
+  remote: SyncManifest | null,
+  conditional: boolean
+): Promise<ApplyUploadsResult> {
+  let uploaded = 0;
+  const byteConflicts: string[] = [];
+  const etagsByPath = new Map<string, string>();
+  const remoteFiles = remote?.files ?? {};
   for (const a of actions) {
     if (a.action !== "upload") continue;
     const key = objectKeyForRelPath(config.prefix ?? "", a.path);
     if (dryRun) {
-      count += 1;
+      uploaded += 1;
       continue;
     }
     const abs = absPathForRel(home, a.path);
     const body = await readFile(abs);
-    await client.putBytes(key, body, contentTypeForRelPath(a.path));
-    count += 1;
+    const contentType = contentTypeForRelPath(a.path);
+    if (!conditional) {
+      const put = await client.putBytes(key, body, contentType);
+      if (put.etag) etagsByPath.set(a.path, put.etag);
+      uploaded += 1;
+      continue;
+    }
+    const prior = remoteFiles[a.path];
+    try {
+      let put: { etag?: string };
+      if (!prior) {
+        put = await client.putBytes(key, body, contentType, { ifNoneMatchStar: true });
+      } else {
+        const ifMatch = prior.etag?.trim() || (await client.getEtag(key)) || undefined;
+        if (!ifMatch) {
+          // Object missing or no ETag — treat as create-only race / unsupported.
+          put = await client.putBytes(key, body, contentType, { ifNoneMatchStar: true });
+        } else {
+          put = await client.putBytes(key, body, contentType, { ifMatch });
+        }
+      }
+      if (put.etag) etagsByPath.set(a.path, put.etag);
+      uploaded += 1;
+    } catch (e) {
+      if (e instanceof ObjectStoragePreconditionError) {
+        byteConflicts.push(a.path);
+        continue;
+      }
+      throw e;
+    }
   }
-  return count;
+  return { uploaded, byteConflicts, etagsByPath };
 }
 
 async function applyDownloads(
@@ -234,7 +297,9 @@ export function buildPushLocalCommitted(
 
 /**
  * Drop uploaded paths whose remote manifest entry moved since plan time (another
- * home committed first). Keep the remote entry; report those paths as conflicts.
+ * home committed first or removed the path). Keep the remote entry; report those
+ * paths as conflicts. A missing `nowSha` when the plan had one is also a conflict
+ * so a concurrent plain removal cannot be resurrected by this push.
  */
 export function selectLocalOverlayForManifestWrite(
   localCommitted: Map<string, SyncFileEntry>,
@@ -250,14 +315,33 @@ export function selectLocalOverlayForManifestWrite(
     if (uploadedPaths.has(path)) {
       const plannedSha = baselineFiles[path]?.sha256;
       const nowSha = fetchedFiles[path]?.sha256;
-      if (nowSha !== plannedSha && nowSha && nowSha !== entry.sha256) {
-        raceConflicts.push(path);
-        continue;
+      if (nowSha !== plannedSha) {
+        // Moved to another hash, or removed (nowSha undefined while planned existed).
+        // Same as our sha (idempotent) may still overlay.
+        if (nowSha !== entry.sha256) {
+          raceConflicts.push(path);
+          continue;
+        }
       }
     }
     overlay.set(path, entry);
   }
   return { overlay, raceConflicts };
+}
+
+/** Stamp fresh object ETags onto local entries after conditional byte puts. */
+export function withUploadedEtags(
+  local: Map<string, SyncFileEntry>,
+  etagsByPath: ReadonlyMap<string, string>
+): Map<string, SyncFileEntry> {
+  if (etagsByPath.size === 0) return local;
+  const out = new Map(local);
+  for (const [path, etag] of etagsByPath) {
+    const entry = out.get(path);
+    if (!entry) continue;
+    out.set(path, { ...entry, etag });
+  }
+  return out;
 }
 
 /** Delete bucket objects for newly shared erasure tombstones (audit U1). */
@@ -321,17 +405,25 @@ export function writeRemoteManifestEffect(
   return Effect.gen(function* () {
     if (dryRun) return { raceConflicts: [] as string[] };
     const profile = syncProviderProfile(config.provider);
-    if (!profile.supportsConditionalPut) {
+    const conditional = requiresConditionalPuts(config);
+    if (!conditional && !profile.supportsConditionalPut) {
+      // GCS (etc.) single-writer path: unconditional put after merge.
+      console.warn(
+        `[home-sync] ${profile.label}: CLAWQL_SYNC_SINGLE_WRITER=1 — unconditional manifest put; concurrent pushes can lose updates. Prefer R2 or S3 for team sync.`
+      );
+    }
+    if (!profile.supportsConditionalPut && conditional) {
       return yield* Effect.fail(
         new Error(
-          `home-sync: ${profile.label} does not support conditional PutObject (If-Match / If-None-Match); use R2 or S3 for concurrent team sync`
+          `home-sync: ${profile.label} does not support conditional PutObject (If-Match / If-None-Match); use R2 or S3 for concurrent team sync, or set CLAWQL_SYNC_SINGLE_WRITER=1 for a single-home vault`
         )
       );
     }
     const erasureTombstones = input.erasureTombstones ?? new Set<string>();
     const tombstoneList = [...erasureTombstones].sort();
     const allRaceConflicts = new Set<string>();
-    for (let attempt = 0; attempt < MANIFEST_WRITE_MAX_ATTEMPTS; attempt++) {
+    const maxAttempts = conditional ? MANIFEST_WRITE_MAX_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (attempt > 0) {
         yield* Effect.tryPromise({
           try: () => sleepMs(manifestWriteBackoffMs(attempt - 1)),
@@ -340,6 +432,13 @@ export function writeRemoteManifestEffect(
       }
       const fetched = yield* Effect.tryPromise({
         try: async () => {
+          if (!conditional) {
+            const raw = await client.getJson<SyncManifest>(config.manifestKey);
+            if (!raw || raw.version !== 1 || typeof raw.files !== "object") {
+              return { remote: null as SyncManifest | null, etag: undefined as string | undefined };
+            }
+            return { remote: raw, etag: undefined as string | undefined };
+          }
           const meta = await client.getJsonWithEtag<SyncManifest>(config.manifestKey);
           if (!meta) {
             return { remote: null as SyncManifest | null, etag: undefined as string | undefined };
@@ -368,6 +467,10 @@ export function writeRemoteManifestEffect(
       const putError = yield* Effect.tryPromise({
         try: async (): Promise<Error | null> => {
           try {
+            if (!conditional) {
+              await client.putJson(config.manifestKey, manifest);
+              return null;
+            }
             await client.putJson(
               config.manifestKey,
               manifest,
@@ -422,15 +525,29 @@ export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
       (a) => !tombstones.has(normalizeSyncPath(a.path))
     );
     const dryRun = Boolean(opts.dryRun);
-    const uploaded = yield* Effect.tryPromise({
-      try: () => applyUploads(client, config, config.home, actions, dryRun),
+    const conditional = requiresConditionalPuts(config);
+    const uploadResult = yield* Effect.tryPromise({
+      try: () => applyUploads(client, config, config.home, actions, dryRun, remote, conditional),
       catch: asError,
     });
+    const actionsAfterBytes: SyncPlanEntry[] = actions.map((a) =>
+      uploadResult.byteConflicts.includes(a.path)
+        ? {
+            path: a.path,
+            action: "conflict" as const,
+            reason: "remote object changed during upload (concurrent edit)",
+          }
+        : a
+    );
     const deleteActions = yield* Effect.tryPromise({
       try: () => applyTombstoneDeletes(client, config, remote, tombstones, dryRun),
       catch: asError,
     });
-    const { localCommitted, uploadedPaths } = buildPushLocalCommitted(local, actions);
+    const localWithEtags = withUploadedEtags(local, uploadResult.etagsByPath);
+    const { localCommitted, uploadedPaths } = buildPushLocalCommitted(
+      localWithEtags,
+      actionsAfterBytes
+    );
     let raceConflicts: string[] = [];
     if (!dryRun) {
       const writeResult = yield* writeRemoteManifestEffect(
@@ -451,7 +568,13 @@ export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
       action: "conflict" as const,
       reason: "remote changed during push (concurrent edit)",
     }));
-    return summarize(config, [...actions, ...deleteActions, ...raceActions], uploaded, 0, dryRun);
+    return summarize(
+      config,
+      [...actionsAfterBytes, ...deleteActions, ...raceActions],
+      uploadResult.uploaded,
+      0,
+      dryRun
+    );
   });
 }
 
