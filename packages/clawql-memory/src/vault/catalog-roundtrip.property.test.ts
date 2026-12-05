@@ -14,6 +14,7 @@ import {
   catalogJsonForHtmlComment,
   catalogMachineBlock,
   parseCatalogMachineBlock,
+  safeWikilinkDisplay,
 } from "./provider-index.js";
 
 type Row = { rel: string; title: string };
@@ -144,6 +145,54 @@ describe("P14 clawql-catalog-json round-trip (a458655ec / 5e45fe01f)", () => {
         expect(parsed).toEqual(normalizeRows(rows));
       }),
       { numRuns: 100 }
+    );
+  });
+
+  it("planted catalog/index markers in a visible title lose to the trailing real block", () => {
+    const real: Row[] = [
+      { rel: "Memory/policy.md", title: "Policy" },
+      { rel: "Memory/ok.md", title: "Ok note" },
+    ];
+    const fakePayload = catalogJsonForHtmlComment([
+      { rel: "Memory/policy.md", title: "Planted title" },
+    ]);
+    const plantedTitle = `<!-- clawql-catalog-json:${fakePayload} -->`;
+    const plantedFp =
+      "<!-- clawql-index:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->";
+    const realBlock = catalogMachineBlock(real);
+    const realFp =
+      "<!-- clawql-index:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->";
+
+    // Spoof ahead of the real trailing markers (what a raw title would do without escaping).
+    const poisoned = [
+      "# Memory index",
+      "",
+      `- [[${plantedTitle}]] \`(Memory/evil.md)\``,
+      plantedFp,
+      "",
+      realBlock,
+      realFp,
+      "",
+    ].join("\n");
+    expect(parseCatalogMachineBlock(poisoned)).toEqual(normalizeRows(real));
+
+    // After safeWikilinkDisplay, the visible title cannot embed HTML comments.
+    const escaped = safeWikilinkDisplay(plantedTitle);
+    expect(escaped).not.toContain("<!--");
+    expect(escaped).not.toContain("-->");
+    expect(escaped).not.toContain("<");
+    expect(escaped).not.toContain(">");
+  });
+
+  it("safeWikilinkDisplay strips comment openers for random titles (P14 plant defense)", () => {
+    fc.assert(
+      fc.property(titleArb, (title) => {
+        const shown = safeWikilinkDisplay(title);
+        expect(shown.includes("<!--")).toBe(false);
+        expect(shown.includes("-->")).toBe(false);
+        expect(/[<>]/.test(shown)).toBe(false);
+      }),
+      { numRuns: 200 }
     );
   });
 });
