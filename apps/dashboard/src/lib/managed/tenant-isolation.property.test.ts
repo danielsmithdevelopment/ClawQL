@@ -130,8 +130,20 @@ async function hashOrgTree(root: string): Promise<string> {
     }
     entries.sort();
     for (const name of entries) {
-      // SQLite WAL/SHM sidecars are ephemeral and race with concurrent parks.
-      if (name.endsWith("-wal") || name.endsWith("-shm")) continue;
+      // Pending review uses WAL-mode `pending-executions.sqlite`. Skipping only
+      // *-wal/*-shm is not enough: a later checkpoint (connection close / GC /
+      // second open) rewrites the main DB bytes while logical rows are unchanged,
+      // so hashing the .sqlite file flakes across org-switch cache churn (CI seed
+      // 1556873902 path 5). Durable tenant state here is JSON under Auth/ etc.
+      if (
+        name.endsWith("-wal") ||
+        name.endsWith("-shm") ||
+        name.endsWith(".sqlite") ||
+        name.endsWith(".sqlite3") ||
+        name.endsWith(".db")
+      ) {
+        continue;
+      }
       const abs = join(dir, name);
       const r = rel ? `${rel}/${name}` : name;
       let st;
