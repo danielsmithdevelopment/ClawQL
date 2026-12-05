@@ -46,6 +46,37 @@ const SECRET_KEY_HINT = /(?:TOKEN|SECRET|PASSWORD|API[_-]?KEY|BEARER|CREDENTIAL)
 /** Minimum secret length to scrub (avoid wiping short env noise). */
 const MIN_SECRET_LEN = 12;
 
+/**
+ * Expand a raw secret into scrub needles: raw, JSON-string body escape
+ * (`JSON.stringify(s).slice(1, -1)`), and URL-encoded form. Longest first.
+ * Catches secrets that only appear after `JSON.stringify` or in query URLs.
+ */
+export function expandSecretScrubVariants(secret: string): readonly string[] {
+  if (!secret) return [];
+  const out = new Set<string>([secret]);
+  try {
+    const jsonBody = JSON.stringify(secret).slice(1, -1);
+    if (jsonBody && jsonBody !== secret) out.add(jsonBody);
+  } catch {
+    // ignore non-stringifiable edge cases
+  }
+  try {
+    const url = encodeURIComponent(secret);
+    if (url && url !== secret) out.add(url);
+  } catch {
+    // ignore
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
+function expandAllSecretVariants(secrets: readonly string[]): readonly string[] {
+  const out = new Set<string>();
+  for (const s of secrets) {
+    for (const v of expandSecretScrubVariants(s)) out.add(v);
+  }
+  return [...out].sort((a, b) => b.length - a.length);
+}
+
 export function secretValueScrubDisabled(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<boolean> {
@@ -56,18 +87,19 @@ export function collectSecretValuesFromEnvEffect(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly string[]> {
   return Effect.sync(() => {
-    const out = new Set<string>();
+    const raw = new Set<string>();
     for (const key of SECRET_ENV_KEYS) {
       const v = env[key]?.trim();
-      if (v && v.length >= MIN_SECRET_LEN) out.add(v);
+      if (v && v.length >= MIN_SECRET_LEN) raw.add(v);
     }
-    for (const [key, raw] of Object.entries(env)) {
+    for (const [key, val] of Object.entries(env)) {
       if (!SECRET_KEY_HINT.test(key)) continue;
-      const v = raw?.trim();
-      if (v && v.length >= MIN_SECRET_LEN) out.add(v);
+      const v = val?.trim();
+      if (v && v.length >= MIN_SECRET_LEN) raw.add(v);
     }
-    // Longest first so overlapping substrings scrub completely.
-    return [...out].sort((a, b) => b.length - a.length);
+    // Raw only — expand JSON/URL encodings once at scrub time (scrubSecretValuesEffect /
+    // scrubUnknownWithSecretsEffect) so needles are not re-escaped.
+    return [...raw].sort((a, b) => b.length - a.length);
   });
 }
 
@@ -75,7 +107,7 @@ export function scrubSecretValuesEffect(
   text: string,
   secrets: readonly string[]
 ): Effect.Effect<string> {
-  return Effect.sync(() => scrubStringSync(text, secrets));
+  return Effect.sync(() => scrubStringSync(text, expandAllSecretVariants(secrets)));
 }
 
 export function scrubTextWithEnvSecretsEffect(
@@ -96,7 +128,8 @@ export function scrubUnknownWithEnvSecretsEffect(
   return Effect.gen(function* () {
     if (yield* secretValueScrubDisabled(env)) return value;
     const secrets = yield* collectSecretValuesFromEnvEffect(env);
-    if (secrets.length === 0) return value;
+    // Always walk (even with no secrets) so `toJSON` types (Date, URL, …) normalize
+    // before a later JSON.stringify in WORM / mandate paths.
     return yield* scrubUnknownWithSecretsEffect(value, secrets);
   });
 }
@@ -105,7 +138,7 @@ function scrubUnknownWithSecretsEffect(
   value: unknown,
   secrets: readonly string[]
 ): Effect.Effect<unknown> {
-  return Effect.sync(() => scrubUnknownSync(value, secrets));
+  return Effect.sync(() => scrubUnknownSync(value, expandAllSecretVariants(secrets)));
 }
 
 function scrubStringSync(text: string, secrets: readonly string[]): string {
@@ -126,6 +159,16 @@ function scrubUnknownSync(value: unknown, secrets: readonly string[]): unknown {
     return value.map((v) => scrubUnknownSync(v, secrets));
   }
   if (value && typeof value === "object") {
+    // Prefer JSON round-trip so `toJSON` (Date, URL, Buffer, …) runs before the
+    // tree walk; rebuilding from Object.entries alone would turn those into `{}`.
+    const withToJson = value as { toJSON?: (key?: string) => unknown };
+    if (typeof withToJson.toJSON === "function") {
+      try {
+        return scrubUnknownSync(JSON.parse(JSON.stringify(value)), secrets);
+      } catch {
+        // fall through to entries walk
+      }
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       out[k] = scrubUnknownSync(v, secrets);
