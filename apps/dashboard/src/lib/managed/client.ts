@@ -1,187 +1,209 @@
-'use client'
+"use client";
 
-import type { ApiKeyItem, ConnectionItem } from '@/lib/managed/fixtures'
-import type { ManagedUsageSnapshot } from '@/lib/managed/live/usage'
-import type { ReviewItem } from '@/lib/managed/fixtures-ops'
+import type { ApiKeyItem, ConnectionItem } from "@/lib/managed/fixtures";
+import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
+import type { ReviewItem } from "@/lib/managed/fixtures-ops";
 
 async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { cache: 'no-store' })
+  const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) {
-    throw new Error(`Request failed (${res.status})`)
+    throw new Error(`Request failed (${res.status})`);
   }
-  return (await res.json()) as T
+  return (await res.json()) as T;
 }
 
 export async function fetchManagedKeys(): Promise<{
-  keys: ApiKeyItem[]
-  source: 'live' | 'fixture'
+  keys: ApiKeyItem[];
+  source: "live" | "fixture";
 }> {
-  return getJson('/api/managed/keys')
+  return getJson("/api/managed/keys");
 }
 
 export async function fetchManagedConnections(): Promise<{
-  connections: ConnectionItem[]
-  source: 'live' | 'fixture'
+  connections: ConnectionItem[];
+  source: "live" | "fixture";
 }> {
-  return getJson('/api/managed/connections')
+  return getJson("/api/managed/connections");
 }
 
 export async function openManagedBillingPortal(returnUrl?: string): Promise<{
-  url: string
-  customerId: string
-  source: 'live'
+  url: string;
+  customerId: string;
+  source: "live";
 }> {
-  const res = await fetch('/api/managed/billing/portal', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+  const res = await fetch("/api/managed/billing/portal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ returnUrl }),
-  })
+  });
   const body = (await res.json().catch(() => ({}))) as {
-    url?: string
-    customerId?: string
-    source?: 'live'
-    error?: string
-  }
+    url?: string;
+    customerId?: string;
+    source?: "live";
+    error?: string;
+  };
   if (!res.ok || !body.url || !body.customerId) {
-    throw new Error(body.error || `Portal failed (${res.status})`)
+    throw new Error(body.error || `Portal failed (${res.status})`);
   }
-  return { url: body.url, customerId: body.customerId, source: 'live' }
+  return { url: body.url, customerId: body.customerId, source: "live" };
 }
 
 export async function issueManagedKey(input: {
-  name: string
-  scope?: string[]
-  teamId?: string
-  expiresAt?: string
-}): Promise<{ key: ApiKeyItem; secret: string; source: 'live' }> {
-  const res = await fetch('/api/managed/keys', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+  name: string;
+  scope?: string[];
+  teamId?: string;
+  expiresAt?: string;
+}): Promise<{ key: ApiKeyItem; secret: string; source: "live" }> {
+  const res = await fetch("/api/managed/keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
-  })
+  });
   const body = (await res.json().catch(() => ({}))) as {
-    key?: ApiKeyItem
-    secret?: string
-    source?: 'live'
-    error?: string
-  }
+    key?: ApiKeyItem;
+    secret?: string;
+    source?: "live";
+    error?: string;
+  };
   if (!res.ok || !body.key || !body.secret) {
-    throw new Error(body.error || `Issue failed (${res.status})`)
+    throw new Error(body.error || `Issue failed (${res.status})`);
   }
-  return { key: body.key, secret: body.secret, source: 'live' }
+  return { key: body.key, secret: body.secret, source: "live" };
 }
 
 export async function fetchManagedUsage(): Promise<{
-  usage: ManagedUsageSnapshot
-  source: 'live' | 'fixture'
+  usage: ManagedUsageSnapshot;
+  source: "live" | "fixture";
 }> {
-  return getJson('/api/managed/usage')
+  return getJson("/api/managed/usage");
 }
 
 export async function fetchManagedMemory(input?: {
-  query?: string
-  kind?: string
-  id?: string
+  query?: string;
+  kind?: string;
+  id?: string;
 }): Promise<unknown> {
-  const params = new URLSearchParams()
-  if (input?.id) params.set('id', input.id)
-  if (input?.query) params.set('q', input.query)
-  if (input?.kind) params.set('kind', input.kind)
-  const qs = params.toString()
-  return getJson(`/api/managed/memory${qs ? `?${qs}` : ''}`)
+  const params = new URLSearchParams();
+  if (input?.id) params.set("id", input.id);
+  if (input?.query) params.set("q", input.query);
+  if (input?.kind) params.set("kind", input.kind);
+  const qs = params.toString();
+  return getJson(`/api/managed/memory${qs ? `?${qs}` : ""}`);
 }
 
 export async function fetchManagedSessions(): Promise<unknown> {
-  return getJson('/api/managed/sessions')
+  return getJson("/api/managed/sessions");
 }
 
 export async function fetchManagedSkills(): Promise<unknown> {
-  return getJson('/api/managed/skills')
+  return getJson("/api/managed/skills");
 }
 
 export async function fetchManagedTeam(): Promise<unknown> {
-  return getJson('/api/managed/team')
+  return getJson("/api/managed/team");
 }
 
 export async function fetchManagedGateway(): Promise<unknown> {
-  return getJson('/api/managed/gateway')
+  return getJson("/api/managed/gateway");
 }
 
 export async function fetchManagedAutomations(): Promise<unknown> {
-  return getJson('/api/managed/automations')
+  return getJson("/api/managed/automations");
 }
 
-export async function fetchManagedAudit(): Promise<unknown> {
-  return getJson('/api/managed/audit')
+export type ManagedAuditApiEntry = {
+  id: string;
+  time: string;
+  actor: string;
+  action: string;
+  outcome: string;
+  tone: "ok" | "warn" | "danger" | "neutral";
+};
+
+export type ManagedAuditApiIncident = {
+  entryId: string;
+  incidentId: string;
+  foundAt: string;
+  summary: string;
+  explanation: string;
+  paymentNote: string;
+};
+
+export async function fetchManagedAudit(): Promise<{
+  entries: ManagedAuditApiEntry[];
+  incident: ManagedAuditApiIncident | null;
+  source: "live" | "fixture";
+}> {
+  return getJson("/api/managed/audit");
 }
 
 export async function fetchManagedSettings(): Promise<unknown> {
-  return getJson('/api/managed/settings')
+  return getJson("/api/managed/settings");
 }
 
 export async function fetchManagedReview(): Promise<{
-  items: ReviewItem[]
-  source: 'live' | 'fixture'
+  items: ReviewItem[];
+  source: "live" | "fixture";
 }> {
-  return getJson('/api/managed/review')
+  return getJson("/api/managed/review");
 }
 
 async function webauthnApproveAssertion(input: {
-  id: string
-  kind: 'change' | 'source'
-  decision: 'approve' | 'retry_with_key'
-}): Promise<{ method: 'webauthn'; response: unknown }> {
-  const challengeRes = await fetch('/api/managed/review', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...input, action: 'approve_challenge' }),
-  })
+  id: string;
+  kind: "change" | "source";
+  decision: "approve" | "retry_with_key";
+}): Promise<{ method: "webauthn"; response: unknown }> {
+  const challengeRes = await fetch("/api/managed/review", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...input, action: "approve_challenge" }),
+  });
   const challenged = (await challengeRes.json().catch(() => ({}))) as {
-    options?: Record<string, unknown>
-    error?: string
-  }
+    options?: Record<string, unknown>;
+    error?: string;
+  };
   if (!challengeRes.ok || !challenged.options) {
-    throw new Error(challenged.error || `Passkey challenge failed (${challengeRes.status})`)
+    throw new Error(challenged.error || `Passkey challenge failed (${challengeRes.status})`);
   }
-  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
-    throw new Error('WebAuthn is not available in this browser')
+  if (typeof window === "undefined" || !window.PublicKeyCredential) {
+    throw new Error("WebAuthn is not available in this browser");
   }
-  const { startAuthentication } = await import('@simplewebauthn/browser')
+  const { startAuthentication } = await import("@simplewebauthn/browser");
   const response = await startAuthentication({
     optionsJSON: challenged.options as unknown as Parameters<
       typeof startAuthentication
-    >[0]['optionsJSON'],
-  })
-  return { method: 'webauthn', response }
+    >[0]["optionsJSON"],
+  });
+  return { method: "webauthn", response };
 }
 
 export async function decideManagedReview(input: {
-  id: string
-  kind: 'change' | 'source'
-  decision: 'approve' | 'decline' | 'mark_applied' | 'mark_not_applied' | 'retry_with_key'
+  id: string;
+  kind: "change" | "source";
+  decision: "approve" | "decline" | "mark_applied" | "mark_not_applied" | "retry_with_key";
 }): Promise<{ ok: true; id: string; status: string }> {
-  let approvalProof: { method: 'webauthn'; response: unknown } | undefined
-  if (input.decision === 'approve' || input.decision === 'retry_with_key') {
+  let approvalProof: { method: "webauthn"; response: unknown } | undefined;
+  if (input.decision === "approve" || input.decision === "retry_with_key") {
     approvalProof = await webauthnApproveAssertion({
       id: input.id,
       kind: input.kind,
       decision: input.decision,
-    })
+    });
   }
 
-  const res = await fetch('/api/managed/review', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+  const res = await fetch("/api/managed/review", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ...input, approvalProof }),
-  })
+  });
   const body = (await res.json().catch(() => ({}))) as {
-    ok?: true
-    id?: string
-    status?: string
-    error?: string
-  }
+    ok?: true;
+    id?: string;
+    status?: string;
+    error?: string;
+  };
   if (!res.ok || !body.ok || !body.id || !body.status) {
-    throw new Error(body.error || `Decision failed (${res.status})`)
+    throw new Error(body.error || `Decision failed (${res.status})`);
   }
-  return { ok: true, id: body.id, status: body.status }
+  return { ok: true, id: body.id, status: body.status };
 }
