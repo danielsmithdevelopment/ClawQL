@@ -114,6 +114,10 @@ theorem non_family_blocked_into_family
     mayFlow [lbl] dest = false := by
   simp [mayFlow, hDest, hFrom, hNotPublic, hNotEq, Bool.and_false]
 
+-- mayFlow monotonicity under from-set growth is property-tested in
+-- packages/clawql-api/src/ifc/label-growth.property.test.ts (P11) against
+-- this model's TS oracle (`leanOracleMayFlow`).
+
 /-- Fixture lemmas used by the TS differential suite (same inputs). -/
 theorem fixture_empty_flows : mayFlow [] "source:slack" = true := rfl
 
