@@ -94,6 +94,7 @@ export {
   IdJagAuthError,
   atrClaimsFromIdJag,
   createMemoryEmaConfigStore,
+  idJagAudienceMatches,
   resolveGroupToScope,
   resetIdJagJwksCacheForTests,
   verifyIdJagAssertionEffect,
