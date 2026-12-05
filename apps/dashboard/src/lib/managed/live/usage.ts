@@ -64,9 +64,13 @@ function centsToDollars(cents: number): number {
 }
 
 export const loadManagedUsageEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  input: {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
 ): Effect.Effect<{ readonly usage: ManagedUsageSnapshot; readonly source: "live" | "fixture" }> => {
-  const orgId = managedOrgId(env);
+  const env = input.env ?? process.env;
+  const orgId = (input.orgId ?? managedOrgId(env) ?? "").trim() || undefined;
   const actorTenantId = managedTenantId(env);
 
   const EMPTY_USAGE: ManagedUsageSnapshot = {

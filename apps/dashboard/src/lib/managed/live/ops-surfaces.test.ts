@@ -25,9 +25,29 @@ describe("managed ops surfaces", () => {
   it("lists automations, audit, and settings", async () => {
     const automations = await Effect.runPromise(listManagedAutomationsEffect());
     expect(automations.automations.some((a) => a.id === "sec_slack")).toBe(true);
-    const audit = await Effect.runPromise(listManagedAuditEffect());
-    expect(audit.incident.incidentId).toBe("inc_1005_01");
+    const audit = await Effect.runPromise(
+      listManagedAuditEffect({
+        orgId: "org_fixture",
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
+    );
+    expect(audit.source).toBe("fixture");
+    expect(audit.incident?.incidentId).toBe("inc_1005_01");
     expect(audit.entries.length).toBeGreaterThan(0);
+
+    const liveEmpty = await Effect.runPromise(
+      listManagedAuditEffect({
+        orgId: "org_live_empty",
+        env: {
+          ...process.env,
+          CLAWQL_MANAGED_MULTI_TENANT: "1",
+          CLAWQL_MANAGED_DATA_SOURCE: "live",
+        },
+      }),
+    );
+    expect(liveEmpty.source).toBe("live");
+    expect(liveEmpty.entries).toEqual([]);
+    expect(liveEmpty.incident).toBeNull();
     const settings = await Effect.runPromise(getManagedSettingsEffect());
     expect(settings.org.name).toMatch(/Acme/);
     expect(settings.webhookHosts.length).toBeGreaterThan(0);

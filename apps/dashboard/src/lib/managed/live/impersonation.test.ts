@@ -42,8 +42,13 @@ describe("support impersonation", () => {
     );
     expect(active?.id).toBe(started.id);
 
-    const audit = await Effect.runPromise(listSupportAuditRuntimeEffect());
+    const audit = await Effect.runPromise(
+      listSupportAuditRuntimeEffect(MOCK_MANAGED_SESSION.orgId),
+    );
     expect(audit[0]?.action).toContain("support.impersonation.start");
+    expect(audit[0]?.orgId).toBe(MOCK_MANAGED_SESSION.orgId);
+    const other = await Effect.runPromise(listSupportAuditRuntimeEffect("org_other"));
+    expect(other).toHaveLength(0);
 
     const ended = await Effect.runPromise(
       stopImpersonationEffect({

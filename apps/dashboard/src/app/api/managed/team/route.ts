@@ -23,7 +23,9 @@ export async function GET(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const result = await Effect.runPromise(listManagedTeamEffect());
+  const result = await Effect.runPromise(
+    listManagedTeamEffect({ orgId: auth.session.orgId }),
+  );
   return NextResponse.json(result);
 }
 
@@ -32,7 +34,6 @@ export async function POST(req: Request) {
   if (denied) return denied;
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
-
 
   const body = (await req.json().catch(() => ({}))) as {
     email?: string;
@@ -52,6 +53,7 @@ export async function POST(req: Request) {
         acceptCanApprove: body.acceptCanApprove,
         acceptSecurityKeys: body.acceptSecurityKeys,
         acceptAuditRecorded: body.acceptAuditRecorded,
+        orgId: auth.session.orgId,
       }),
     );
     return NextResponse.json(result);
@@ -59,9 +61,11 @@ export async function POST(req: Request) {
     const msg = cause instanceof Error ? cause.message : String(cause);
     const reason = msg.includes("already_invited")
       ? "already_invited"
-      : msg.includes("required")
-        ? "acceptance_required"
-        : "invite_failed";
+      : msg.includes("orgId required")
+        ? "org_required"
+        : msg.includes("required")
+          ? "acceptance_required"
+          : "invite_failed";
     return NextResponse.json({ error: reason, detail: msg }, { status: 400 });
   }
 }

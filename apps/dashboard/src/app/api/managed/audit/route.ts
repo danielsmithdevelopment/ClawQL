@@ -14,6 +14,8 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const result = await Effect.runPromise(listManagedAuditEffect());
+  const result = await Effect.runPromise(
+    listManagedAuditEffect({ orgId: auth.session.orgId }),
+  );
   return NextResponse.json(result);
 }
