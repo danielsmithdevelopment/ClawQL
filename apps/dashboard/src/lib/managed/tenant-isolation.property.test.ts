@@ -13,6 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +22,7 @@ import {
   clearAllSessionLabelsSync,
   getSessionLabelsSync,
   parkMandateExecute,
+  resetPendingSqliteCacheForTests,
   resolveSessionLabelKey,
   writeCustomSourcesFile,
 } from "clawql-api";
@@ -54,10 +56,7 @@ import {
   eraseManagedMemorySubjectEffect,
   listManagedMemoryUploadsEffect,
 } from "@/lib/managed/live/memory";
-import {
-  decideManagedReviewEffect,
-  listManagedReviewEffect,
-} from "@/lib/managed/live/review";
+import { decideManagedReviewEffect, listManagedReviewEffect } from "@/lib/managed/live/review";
 import { listManagedConnectionsEffect } from "@/lib/managed/live/connections";
 
 const ORG_A = "org_a";
@@ -118,6 +117,80 @@ function assertNotFoundStyle(reason: string): void {
   expect(lower).toMatch(/unknown|not_found|not found|attachment_not_found/);
 }
 
+type DatabaseSyncInstance = {
+  prepare(sql: string): {
+    all(...params: unknown[]): unknown[];
+    run(...params: unknown[]): unknown;
+  };
+  exec(sql: string): void;
+  close(): void;
+};
+
+type DatabaseSyncCtor = new (path: string) => DatabaseSyncInstance;
+
+function loadDatabaseSync(): DatabaseSyncCtor {
+  const req = createRequire(import.meta.url);
+  try {
+    return (req("node:sqlite") as { DatabaseSync: DatabaseSyncCtor }).DatabaseSync;
+  } catch {
+    return (req("sqlite") as { DatabaseSync: DatabaseSyncCtor }).DatabaseSync;
+  }
+}
+
+function isSqliteDbName(name: string): boolean {
+  return name.endsWith(".sqlite") || name.endsWith(".sqlite3") || name.endsWith(".db");
+}
+
+function quoteIdent(ident: string): string {
+  return `"${ident.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Logical SQLite content for tenant hashing. Raw `.sqlite` bytes flake under WAL
+ * checkpoints; row dumps stay stable while still catching cross-org writes into
+ * `pending-executions.sqlite` (and other org DBs).
+ */
+function dumpSqliteSortedRows(absPath: string): string {
+  const DatabaseSync = loadDatabaseSync();
+  const db = new DatabaseSync(absPath);
+  try {
+    const tables = db
+      .prepare(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`
+      )
+      .all() as Array<{ name: string }>;
+    const parts: string[] = [];
+    for (const { name } of tables) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+      const cols = db.prepare(`PRAGMA table_info(${quoteIdent(name)})`).all() as Array<{
+        name: string;
+        cid: number;
+      }>;
+      cols.sort((a, b) => a.cid - b.cid);
+      const colNames = cols.map((c) => c.name);
+      if (colNames.length === 0) {
+        parts.push(`T:${name}:empty-schema`);
+        continue;
+      }
+      const orderBy = colNames.map(quoteIdent).join(", ");
+      const rows = db
+        .prepare(`SELECT * FROM ${quoteIdent(name)} ORDER BY ${orderBy}`)
+        .all() as Array<Record<string, unknown>>;
+      parts.push(`T:${name}:${colNames.join(",")}`);
+      for (const row of rows) {
+        parts.push(JSON.stringify(colNames.map((c) => row[c] ?? null)));
+      }
+    }
+    return parts.join("\n");
+  } finally {
+    try {
+      db.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 async function hashOrgTree(root: string): Promise<string> {
   const h = createHash("sha256");
   async function walk(dir: string, rel = ""): Promise<void> {
@@ -130,18 +203,8 @@ async function hashOrgTree(root: string): Promise<string> {
     }
     entries.sort();
     for (const name of entries) {
-      // Pending review uses WAL-mode `pending-executions.sqlite`. Skipping only
-      // *-wal/*-shm is not enough: a later checkpoint (connection close / GC /
-      // second open) rewrites the main DB bytes while logical rows are unchanged,
-      // so hashing the .sqlite file flakes across org-switch cache churn (CI seed
-      // 1556873902 path 5). Durable tenant state here is JSON under Auth/ etc.
-      if (
-        name.endsWith("-wal") ||
-        name.endsWith("-shm") ||
-        name.endsWith(".sqlite") ||
-        name.endsWith(".sqlite3") ||
-        name.endsWith(".db")
-      ) {
+      // Skip WAL/SHM sidecars — logical rows are read from the main DB (WAL-visible).
+      if (name.endsWith("-wal") || name.endsWith("-shm")) {
         continue;
       }
       const abs = join(dir, name);
@@ -156,6 +219,16 @@ async function hashOrgTree(root: string): Promise<string> {
       if (st.isDirectory()) {
         h.update(`D:${r}\n`);
         await walk(abs, r);
+      } else if (isSqliteDbName(name)) {
+        let dump: string;
+        try {
+          dump = dumpSqliteSortedRows(abs);
+        } catch (e: unknown) {
+          // Empty / mid-create files: still bind path + error so presence matters.
+          const msg = e instanceof Error ? e.message : String(e);
+          dump = `UNREADABLE:${msg}`;
+        }
+        h.update(`S:${r}:${createHash("sha256").update(dump).digest("hex")}\n`);
       } else {
         let body: Buffer;
         try {
@@ -171,7 +244,6 @@ async function hashOrgTree(root: string): Promise<string> {
   await walk(root);
   return h.digest("hex");
 }
-
 const actorArb = fc.constantFrom(ORG_A, ORG_B);
 const other = (a: Actor): Actor => (a === ORG_A ? ORG_B : ORG_A);
 
@@ -489,9 +561,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               break;
             }
             case "clear_devices": {
-              await Effect.runPromise(
-                clearManagedPushDevicesEffect({ orgId: op.actor, env })
-              );
+              await Effect.runPromise(clearManagedPushDevicesEffect({ orgId: op.actor, env }));
               owned[op.actor].devices.clear();
               break;
             }
@@ -647,21 +717,15 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
           for (const d of devices.devices) {
             expect(owned[other(org)].devices.has(d.id)).toBe(false);
           }
-          const mem = await Effect.runPromise(
-            listManagedMemoryUploadsEffect({ orgId: org, env })
-          );
+          const mem = await Effect.runPromise(listManagedMemoryUploadsEffect({ orgId: org, env }));
           for (const s of mem.erasedSubjects) {
             expect(owned[other(org)].subjects.has(s)).toBe(false);
           }
-          const reviews = await Effect.runPromise(
-            listManagedReviewEffect({ orgId: org, env })
-          );
+          const reviews = await Effect.runPromise(listManagedReviewEffect({ orgId: org, env }));
           for (const item of reviews.items) {
             expect(owned[other(org)].reviews.has(item.id)).toBe(false);
           }
-          const conns = await Effect.runPromise(
-            listManagedConnectionsEffect({ orgId: org, env })
-          );
+          const conns = await Effect.runPromise(listManagedConnectionsEffect({ orgId: org, env }));
           for (const c of conns.connections) {
             expect(owned[other(org)].connections.has(c.id)).toBe(false);
           }
@@ -700,6 +764,65 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
     expect(b.source).toBe("live");
     expect(b.incident).toBeNull();
     expect(b.entries).toEqual([]);
+  });
+
+  it("hashOrgTree notices pending-executions.sqlite row writes (logical dump)", async () => {
+    const homeRoot = await mkdtemp(join(tmpdir(), "clawql-p10-sqlite-hash-"));
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: homeRoot,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+    };
+    const homeB = await Effect.runPromise(resolveDashboardManagedHomeEffect({ orgId: ORG_B, env }));
+    resetPendingSqliteCacheForTests();
+    await parkMandateExecute({
+      operationId: "op.seed_b_hash",
+      args: { n: 1 },
+      risk: {
+        level: "MEDIUM",
+        policy: "mandate",
+        source: "spec-default",
+        reason: "HTTP POST",
+      },
+      home: homeB,
+    });
+    resetPendingSqliteCacheForTests();
+
+    const before = await hashOrgTree(homeB);
+    // Checkpoint rewrites raw bytes; logical dump must stay stable.
+    {
+      const db = new (loadDatabaseSync())(join(homeB, "pending-executions.sqlite"));
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      } finally {
+        db.close();
+      }
+    }
+    expect(await hashOrgTree(homeB)).toBe(before);
+
+    {
+      const db = new (loadDatabaseSync())(join(homeB, "pending-executions.sqlite"));
+      try {
+        db.prepare(
+          `INSERT INTO pending_executions (
+            execution_id, payload_json, status, args_hash, expires_at_ms,
+            consumed_at, consumed_by, last_error, updated_at
+          ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`
+        ).run(
+          "exec_cross_org_plant",
+          JSON.stringify({ planted: true }),
+          "pending",
+          "deadbeef",
+          Date.now() + 60_000,
+          new Date().toISOString()
+        );
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      } finally {
+        db.close();
+      }
+    }
+
+    expect(await hashOrgTree(homeB)).not.toBe(before);
   });
 
   it("client org spoof is rejected (resolveTrustedOrgId)", async () => {
