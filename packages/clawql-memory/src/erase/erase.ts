@@ -777,7 +777,7 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
     const mapped = await lookupPathMapByPath(opts.vaultRoot, opts.path);
     pathMap = mapped != null;
   } catch {
-    pathMap = false;
+    /* no path-map */
   }
 
   let erasureDenyHasPathOrTitle = false;
