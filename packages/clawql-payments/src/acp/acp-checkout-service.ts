@@ -8,6 +8,7 @@ import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { buildAcpCheckoutCompletedEntry, buildAcpCheckoutCreatedEntry } from "../audit/events.js";
 import { StripeClientService, stripeTryPromise } from "../stripe/stripe-client-service.js";
 import { StripeApiError, StripeNotConfigured } from "../stripe/stripe-errors.js";
+import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
 import {
   decidePostTtlPaymentIntentAction,
   lookupPaymentIntentByMetadata,
@@ -59,6 +60,19 @@ async function saveStore(env: NodeJS.ProcessEnv, store: SessionStore): Promise<v
   const path = sessionsPath(env);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+}
+
+/** Load→mutate→save under exclusive lock so sibling sessions survive shared-home races. */
+async function mutateSessionStore(
+  env: NodeJS.ProcessEnv,
+  fn: (store: SessionStore) => void | Promise<void>
+): Promise<void> {
+  const path = sessionsPath(env);
+  await withPaymentsJsonFileLock(path, async () => {
+    const store = await loadStore(env);
+    await fn(store);
+    await saveStore(env, store);
+  });
 }
 
 /** Effect service for ACP merchant-side checkout sessions + Stripe SPT complete. */
@@ -124,9 +138,9 @@ export function acpCheckoutLiveLayer(
               created_at: now,
               updated_at: now,
             };
-            const store = await loadStore(env);
-            store[session.id] = session;
-            await saveStore(env, store);
+            await mutateSessionStore(env, (store) => {
+              store[session.id] = session;
+            });
             return session;
           },
           catch: (cause) =>
@@ -216,11 +230,23 @@ export function acpCheckoutLiveLayer(
               updated_at: nowRecover,
             };
             yield* Effect.tryPromise({
-              try: async () => {
-                const store = await loadStore(env);
-                store[recovered.id] = recovered;
-                await saveStore(env, store);
-              },
+              try: () =>
+                mutateSessionStore(env, (store) => {
+                  const current = store[recovered.id];
+                  if (current?.payment_intent_id?.trim()) {
+                    store[recovered.id] = {
+                      ...recovered,
+                      payment_intent_id: current.payment_intent_id,
+                      stripe_idempotency_key:
+                        current.stripe_idempotency_key ?? recovered.stripe_idempotency_key,
+                      stripe_idempotency_written_at:
+                        current.stripe_idempotency_written_at ??
+                        recovered.stripe_idempotency_written_at,
+                    };
+                    return;
+                  }
+                  store[recovered.id] = recovered;
+                }),
               catch: (cause) =>
                 new AcpError({
                   reason: cause instanceof Error ? cause.message : String(cause),
@@ -231,32 +257,46 @@ export function acpCheckoutLiveLayer(
           }
 
           // Write-ahead: durable idempotency key BEFORE Stripe create.
-          const idempotencyKey =
+          let idempotencyKey =
             session.stripe_idempotency_key?.trim() ||
             stripeIdempotencyKeyForAcpComplete(session.id);
-          const idempotencyWrittenAt =
+          let idempotencyWrittenAt =
             session.stripe_idempotency_written_at?.trim() || new Date().toISOString();
           if (
             !session.stripe_idempotency_key?.trim() ||
             !session.stripe_idempotency_written_at?.trim()
           ) {
-            const withKey: AcpCheckoutSession = {
-              ...session,
-              stripe_idempotency_key: idempotencyKey,
-              stripe_idempotency_written_at: idempotencyWrittenAt,
-              updated_at: new Date().toISOString(),
-            };
             yield* Effect.tryPromise({
-              try: async () => {
-                const store = await loadStore(env);
-                store[withKey.id] = withKey;
-                await saveStore(env, store);
-              },
-              catch: (cause) =>
-                new AcpError({
-                  reason: cause instanceof Error ? cause.message : String(cause),
-                  cause,
+              try: () =>
+                mutateSessionStore(env, (store) => {
+                  const current = store[session.id];
+                  if (!current) {
+                    throw new AcpError({
+                      reason: `Checkout session not found: ${session.id}`,
+                    });
+                  }
+                  if (
+                    current.stripe_idempotency_key?.trim() &&
+                    current.stripe_idempotency_written_at?.trim()
+                  ) {
+                    idempotencyKey = current.stripe_idempotency_key.trim();
+                    idempotencyWrittenAt = current.stripe_idempotency_written_at.trim();
+                    return;
+                  }
+                  store[session.id] = {
+                    ...current,
+                    stripe_idempotency_key: idempotencyKey,
+                    stripe_idempotency_written_at: idempotencyWrittenAt,
+                    updated_at: new Date().toISOString(),
+                  };
                 }),
+              catch: (cause) =>
+                cause instanceof AcpError
+                  ? cause
+                  : new AcpError({
+                      reason: cause instanceof Error ? cause.message : String(cause),
+                      cause,
+                    }),
             });
           }
 
@@ -326,11 +366,18 @@ export function acpCheckoutLiveLayer(
           };
 
           yield* Effect.tryPromise({
-            try: async () => {
-              const store = await loadStore(env);
-              store[completed.id] = completed;
-              await saveStore(env, store);
-            },
+            try: () =>
+              mutateSessionStore(env, (store) => {
+                const current = store[completed.id];
+                if (current?.payment_intent_id?.trim()) {
+                  store[completed.id] = {
+                    ...completed,
+                    payment_intent_id: current.payment_intent_id,
+                  };
+                  return;
+                }
+                store[completed.id] = completed;
+              }),
             catch: (cause) =>
               new AcpError({
                 reason: cause instanceof Error ? cause.message : String(cause),

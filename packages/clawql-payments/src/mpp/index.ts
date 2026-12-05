@@ -75,6 +75,13 @@ export {
 } from "./verification-service.js";
 
 export {
+  attachMppStripePaymentIntentId,
+  ensureMppStripeIntent,
+  loadMppStripeIntent,
+  type MppStripeIntent,
+} from "./mpp-stripe-intent-store.js";
+
+export {
   buildMppPaymentReceipt,
   mppPaymentReceiptHeader,
   type MppPaymentReceipt,
