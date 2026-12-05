@@ -285,6 +285,63 @@ export const tryConsumeApprovedPostgresEffect = (
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/**
+ * Keyed outcome_unknown redrive claim under row lock (audit 2.18).
+ */
+export const tryClaimOutcomeUnknownRedrivePostgresEffect = (
+  executionId: string,
+  claimedBy: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const p = await ensureSchema(env);
+      const client = await p.connect();
+      try {
+        await client.query("BEGIN");
+        const r = await client.query(
+          `SELECT payload_json FROM pending_executions WHERE execution_id = $1 FOR UPDATE`,
+          [executionId]
+        );
+        if (!r.rows[0]) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+        const existing = rowToRecord((r.rows[0] as { payload_json: unknown }).payload_json);
+        if (
+          existing.status !== "outcome_unknown" ||
+          !existing.idempotencyCapable ||
+          existing.redriveClaimedAt
+        ) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+        const now = new Date().toISOString();
+        const next: PendingExecutionRecord = {
+          ...existing,
+          redriveClaimedAt: now,
+          redriveClaimedBy: claimedBy,
+        };
+        await client.query(
+          `UPDATE pending_executions SET payload_json = $1::jsonb, updated_at = NOW() WHERE execution_id = $2`,
+          [JSON.stringify(next), executionId]
+        );
+        await client.query("COMMIT");
+        return next;
+      } catch (e) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          /* ignore */
+        }
+        throw e;
+      } finally {
+        client.release();
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 export const listPendingPostgresIdsEffect = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly string[], Error> =>

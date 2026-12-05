@@ -260,6 +260,59 @@ export const tryConsumeApprovedSqliteEffect = (
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/**
+ * Keyed outcome_unknown redrive claim under BEGIN IMMEDIATE (audit 2.18).
+ * Read-modify-write without the write lock allows two claimants to both win.
+ */
+export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
+  executionId: string,
+  claimedBy: string,
+  home = resolveClawqlHome()
+): Effect.Effect<PendingExecutionRecord | null, Error> =>
+  Effect.try({
+    try: () => {
+      const db = openDb(home);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db
+          .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
+          .get(executionId) as { payload_json: string } | undefined;
+        if (!row) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        const existing = rowToRecord(row.payload_json);
+        if (
+          existing.status !== "outcome_unknown" ||
+          !existing.idempotencyCapable ||
+          existing.redriveClaimedAt
+        ) {
+          db.exec("ROLLBACK");
+          return null;
+        }
+        const now = new Date().toISOString();
+        const next: PendingExecutionRecord = {
+          ...existing,
+          redriveClaimedAt: now,
+          redriveClaimedBy: claimedBy,
+        };
+        db.prepare(
+          `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
+        ).run(JSON.stringify(next), now, executionId);
+        db.exec("COMMIT");
+        return next;
+      } catch (e) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {
+          /* ignore */
+        }
+        throw e;
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 export const listPendingSqliteIdsEffect = (
   home = resolveClawqlHome()
 ): Effect.Effect<readonly string[], Error> =>

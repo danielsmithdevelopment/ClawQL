@@ -30,6 +30,12 @@ const here = dirname(fileURLToPath(import.meta.url));
 const distIndex = join(here, "..", "..", "dist", "index.js");
 const { gateNativeToolBeforeInvoke } = await import(pathToFileURL(distIndex).href);
 
+// Process WORM append is best-effort and no-ops until boot — enable for shared-file audit.
+if (process.env.CLAWQL_WORM_ENABLED !== "0") {
+  const { bootProcessWormFromEnv } = await import("clawql-audit");
+  await bootProcessWormFromEnv();
+}
+
 if (Number.isFinite(startAtMs) && startAtMs > Date.now()) {
   await new Promise((r) => setTimeout(r, startAtMs - Date.now()));
 }
