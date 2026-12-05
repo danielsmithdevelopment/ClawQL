@@ -155,14 +155,14 @@ function folderKeyForRel(rel: string): string {
  */
 export function safeWikilinkDisplay(title: string): string {
   const t = title.trim() || "Untitled";
+  // Neutralize `<`/`>` first so comment/tag openers cannot survive a multi-pass
+  // strip (CodeQL: incomplete multi-character sanitization / bad HTML filter).
   return t
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
     .replace(/\[\[/g, "")
     .replace(/\]\]/g, "")
     .replace(/\|/g, "—")
-    .replace(/<!--/g, "")
-    .replace(/-->/g, "")
-    .replace(/</g, "‹")
-    .replace(/>/g, "›")
     .trim();
 }
 
