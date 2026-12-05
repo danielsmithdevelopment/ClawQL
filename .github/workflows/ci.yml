@@ -427,16 +427,33 @@ jobs:
           node scripts/benchmarks/check-www-evidence-paths.mjs
 
   # D1 — digest lock must match committed OpenAPI/Discovery/Linear SDL under providers/.
+  # Step 2a: also pack the tree and prove extract+verify (artifact kept for consumers).
   providers-lock-verify:
     name: Providers digest lock
     needs: [lint, workflow-scripts]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Verify providers.lock.json
         run: npm run providers:verify-lock
+
+      - name: Pack providers artifact (treeSha256 pin)
+        run: npm run providers:pack-artifact
+
+      - name: Extract pack and re-verify
+        run: npm run providers:extract-verify-pack
+
+      - name: Upload providers pack artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: clawql-providers-sources
+          path: |
+            artifacts/clawql-providers-sources.tgz
+            artifacts/clawql-providers-sources.tgz.sha256.json
+          if-no-files-found: error
+          retention-days: 14
 
   supply-chain:
     name: Supply chain (OSV + Trivy + SBOM)

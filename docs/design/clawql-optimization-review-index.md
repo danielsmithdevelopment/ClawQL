@@ -2,16 +2,16 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-05 (P14 #1634 on main; D2 cutover prep this PR):**
+**Status as of 2026-12-05 (D2 prep #1635 on main; D1 step 2a this PR):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), and **P1–P14** property suites (#1621–#1634), plus P10 hash flake follow-up (#1631).
-- **Next:** finish **D2** (DNS/Pages flip for `docs.clawql.com`) then **D3** (delete Next docs + committed mirrors). This PR is **D2 cutover prep** (dual-write skills/security history + Astro CI build) — production still serves Next until DNS flips.
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), and D2 cutover prep (#1635).
+- **Next:** D2 DNS/Pages flip (ops), then D3 delete Next docs; D1 step 2b delete `providers/` from git after consumers fetch the pack. This PR is **D1 step 2a** (CI pack + extract-verify + artifact upload; `providers/` stays in git).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
 1. **D2 (remaining):** Cloudflare Pages preview → DNS cutover for `docs.clawql.com`; agent `Accept: text/markdown` on Pages; retarget deploy scripts. Then **D3:** delete `apps/docs` and committed mirrors.
-2. **D1 step 2: move the OpenAPI specs out of git.** That's about 93 MB of vendored specs, now covered by the lock.
+2. **D1 step 2b:** after 2a consumers can fetch the pack, delete `providers/` from git (~93 MB) and point installs at the artifact / `CLAWQL_PROVIDERS_ROOT`.
    - Publish the `providers:pack-artifact` tarball, pinned on `treeSha256`.
    - Point installs at it through `CLAWQL_PROVIDERS_ROOT` or a dependency.
    - Delete `providers/` from the repo.
@@ -197,8 +197,9 @@ Evidence:
 - [x] P12 pattern anchoring (#1632): full-string `toolPattern`; seeds `89a1719db` / `e43fd09eb`.
 - [x] P13 resource caps / atomic writes (#1633): MemoryBackend + audit ring caps; atomic JSON crash injection. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`.
 - [x] P14 catalog round-trip (#1634): `clawql-catalog-json` encode/parse; comment stays closed. Seeds `a458655ec` / `5e45fe01f`.
-- [x] D2 cutover prep (this PR): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
-- [ ] D1 step 2: move the OpenAPI specs out of git into the pinned artifact.
+- [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
+- [x] D1 step 2a (this PR): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
+- [ ] D1 step 2b: move the OpenAPI specs out of git into the pinned artifact / published package.
 - [ ] D1 hardening: `createRequire` root resolution, lock check on load, symlink issues, an explicit vendored-SDL list, one source for the walk rules.
 - [ ] S4: spawn-to-exit timing, plus one committed `all-providers` run.
 - [ ] D2 and D3: Astro cutover, then drop the Next docs app and the mirrors.
