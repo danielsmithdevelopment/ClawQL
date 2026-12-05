@@ -15,10 +15,7 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { NATIVE_FIRST_PARTY_SPEC_LABELS } from "../governance/native-tool-policy.js";
-import {
-  assertSafeSourceId,
-  isReservedSourceId,
-} from "../spec/custom-sources-security.js";
+import { assertSafeSourceId, isReservedSourceId } from "../spec/custom-sources-security.js";
 import {
   LEAN_IFC_FIXTURES,
   leanOracleAccumulateLabels,
@@ -58,7 +55,13 @@ const THIRD_PARTY: readonly Label[] = [
 /** Labels where Lean prefix-family and production registry-family agree. */
 const AGREEMENT_POOL: readonly Label[] = [PUBLIC_LABEL, ...FAMILY_LABELS, ...THIRD_PARTY];
 
-const RESERVED_BARE_IDS = ["public", "clawql", "clawql-notes", "clawql-memory", "source-github"] as const;
+const RESERVED_BARE_IDS = [
+  "public",
+  "clawql",
+  "clawql-notes",
+  "clawql-memory",
+  "source-github",
+] as const;
 
 const slugArb = fc.stringMatching(/^[a-z][a-z0-9-]{0,12}$/);
 
@@ -91,23 +94,20 @@ describe("P11 label growth and IFC family", () => {
 
   it("session accumulate: labels only grow (production store)", () => {
     fc.assert(
-      fc.property(
-        fc.array(labelBagArb, { minLength: 1, maxLength: 6 }),
-        (batches) => {
-          clearAllSessionLabelsSync();
-          const key = "p11-grow";
-          let prior = new Set<Label>();
-          for (const news of batches) {
-            const after = accumulateSessionLabelsSync(key, news);
-            expect(isSubset(prior, after)).toBe(true);
-            for (const n of news) {
-              if (n.trim()) expect(after.has(n)).toBe(true);
-            }
-            prior = new Set(after);
+      fc.property(fc.array(labelBagArb, { minLength: 1, maxLength: 6 }), (batches) => {
+        clearAllSessionLabelsSync();
+        const key = "p11-grow";
+        let prior = new Set<Label>();
+        for (const news of batches) {
+          const after = accumulateSessionLabelsSync(key, news);
+          expect(isSubset(prior, after)).toBe(true);
+          for (const n of news) {
+            if (n.trim()) expect(after.has(n)).toBe(true);
           }
-          expect(getSessionLabelsSync(key)).toEqual(prior);
+          prior = new Set(after);
         }
-      ),
+        expect(getSessionLabelsSync(key)).toEqual(prior);
+      }),
       { numRuns: 80 }
     );
   });
@@ -205,10 +205,7 @@ describe("P11 label growth and IFC family", () => {
       fc.property(
         slugArb.filter(
           (s) =>
-            !isReservedSourceId(s) &&
-            !s.startsWith("clawql") &&
-            s !== "public" &&
-            s !== "source"
+            !isReservedSourceId(s) && !s.startsWith("clawql") && s !== "public" && s !== "source"
         ),
         (id) => {
           expect(assertSafeSourceId(id)).toBe(id);
