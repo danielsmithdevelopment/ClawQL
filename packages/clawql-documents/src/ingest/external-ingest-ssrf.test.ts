@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { assertSafeExternalIngestUrl, fetchUrlResource } from "./external-ingest.js";
 
 describe("external-ingest SSRF gate", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it("blocks private, link-local, and metadata hosts", () => {
     expect(() => assertSafeExternalIngestUrl("https://169.254.169.254/latest/meta-data/")).toThrow(
       /private|link-local/i
@@ -52,25 +48,27 @@ describe("external-ingest SSRF gate", () => {
       }
       return new Response("should-not-fetch", { status: 200 });
     });
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(fetchUrlResource("https://example.com/start")).rejects.toThrow(
-      /private|link-local|loopback/i
-    );
+    // raw-fetch defaults to undici safeSourceFetch; inject the mock explicitly.
+    await expect(
+      fetchUrlResource("https://example.com/start", {
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      })
+    ).rejects.toThrow(/private|link-local|loopback/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("rejects bodies over the byte cap even when Content-Length lies", async () => {
     const big = "x".repeat(2 * 1024 * 1024 + 1);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        return new Response(big, {
-          status: 200,
-          headers: { "Content-Type": "text/plain", "Content-Length": "10" },
-        });
+    const fetchMock = vi.fn(async () => {
+      return new Response(big, {
+        status: 200,
+        headers: { "Content-Type": "text/plain", "Content-Length": "10" },
+      });
+    });
+    await expect(
+      fetchUrlResource("https://example.com/big", {
+        fetchImpl: fetchMock as unknown as typeof fetch,
       })
-    );
-    await expect(fetchUrlResource("https://example.com/big")).rejects.toThrow(/exceeds cap/i);
+    ).rejects.toThrow(/exceeds cap/i);
   });
 });
