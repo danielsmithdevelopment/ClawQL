@@ -32,7 +32,11 @@ function findRepoRoot() {
 const repoRoot = findRepoRoot()
 /** User-facing MCP skills — never `.cursor/skills` (dev-only / optional). */
 const skillsRoot = path.join(repoRoot, 'skills/product')
-const publicSkillsRoot = path.join(__dirname, '../public/.well-known/agent-skills')
+/** Next docs (production until D2 DNS cutover) + Astro cutover target. */
+const publicSkillsRoots = [
+  path.join(__dirname, '../public/.well-known/agent-skills'),
+  path.join(repoRoot, 'apps/docs-astro/public/.well-known/agent-skills'),
+]
 const outFile = path.join(__dirname, '../src/generated/agent-skills-index.json')
 
 const SCHEMA = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json'
@@ -126,10 +130,12 @@ function main() {
     const hashHex = crypto.createHash('sha256').update(content).digest('hex')
     const digest = `sha256:${hashHex}`
 
-    const destDir = path.join(publicSkillsRoot, name)
-    fs.mkdirSync(destDir, { recursive: true })
-    const destFile = path.join(destDir, 'SKILL.md')
-    fs.copyFileSync(skillMd, destFile)
+    for (const publicSkillsRoot of publicSkillsRoots) {
+      const destDir = path.join(publicSkillsRoot, name)
+      fs.mkdirSync(destDir, { recursive: true })
+      const destFile = path.join(destDir, 'SKILL.md')
+      fs.copyFileSync(skillMd, destFile)
+    }
 
     const description =
       parsed.description ||

@@ -13,7 +13,12 @@ import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 
 const root = resolve(process.cwd())
-const historyPath = resolve(root, 'apps/docs/public/security-scan-history.json')
+/** Next docs (live) + Astro cutover target — keep both until D2 DNS flip. */
+const historyPaths = [
+  resolve(root, 'apps/docs/public/security-scan-history.json'),
+  resolve(root, 'apps/docs-astro/public/security-scan-history.json'),
+]
+const historyPath = historyPaths[0]
 const repo = process.env.GITHUB_REPOSITORY ?? 'danielsmithdevelopment/ClawQL'
 const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN
 const maxRuns = Number(process.env.SECURITY_STATUS_MAX_RUNS ?? '30')
@@ -168,7 +173,11 @@ async function main() {
   if (!runs?.length) {
     console.log('No completed main CI runs found')
     history.latestRelease = buildLatestRelease(history.runs[0] ?? null)
-    writeFileSync(historyPath, `${JSON.stringify(history, null, 2)}\n`)
+    const body = `${JSON.stringify(history, null, 2)}\n`
+    for (const p of historyPaths) {
+      mkdirSync(resolve(p, '..'), { recursive: true })
+      writeFileSync(p, body)
+    }
     return
   }
 
@@ -195,9 +204,12 @@ async function main() {
   history.latestRelease = buildLatestRelease(history.runs[0] ?? null)
   history.updatedAt = new Date().toISOString()
 
-  mkdirSync(resolve(historyPath, '..'), { recursive: true })
-  writeFileSync(historyPath, `${JSON.stringify(history, null, 2)}\n`)
-  console.log(`[security-status] wrote ${history.runs.length} runs to ${historyPath}`)
+  const body = `${JSON.stringify(history, null, 2)}\n`
+  for (const p of historyPaths) {
+    mkdirSync(resolve(p, '..'), { recursive: true })
+    writeFileSync(p, body)
+  }
+  console.log(`[security-status] wrote ${history.runs.length} runs to ${historyPaths.join(', ')}`)
 }
 
 main().catch((err) => {
