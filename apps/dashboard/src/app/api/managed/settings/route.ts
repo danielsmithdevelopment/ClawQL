@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
+import { refuseSharedMultiTenantDeployScoped } from "@/lib/managed/deploy-scoped";
 import { getManagedSettingsEffect } from "@/lib/managed/live/settings";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
@@ -13,6 +14,8 @@ export async function GET(req: Request) {
   }
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
+  const deployScoped = refuseSharedMultiTenantDeployScoped();
+  if (deployScoped) return deployScoped;
 
   const result = await Effect.runPromise(getManagedSettingsEffect());
   return NextResponse.json(result);

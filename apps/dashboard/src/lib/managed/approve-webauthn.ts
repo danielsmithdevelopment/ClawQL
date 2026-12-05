@@ -611,6 +611,7 @@ export function notifyPasskeyEnrollmentEffect(
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect({
+      orgId: event.orgId,
       actor: event.email || event.userId,
       action: "passkey.enroll",
       outcome: event.firstKey

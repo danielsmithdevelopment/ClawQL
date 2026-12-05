@@ -78,6 +78,15 @@ describe("managed org home (CC1 partition)", () => {
     expect(slash.reason).toBe("org_invalid");
   });
 
+  it("rejects . and leading-dot org ids (defense in depth)", async () => {
+    const dot = await Effect.runPromise(sanitizeManagedOrgIdEffect(".").pipe(Effect.flip));
+    expect(dot.reason).toBe("org_invalid");
+    const hidden = await Effect.runPromise(
+      sanitizeManagedOrgIdEffect(".org_a").pipe(Effect.flip),
+    );
+    expect(hidden.reason).toBe("org_invalid");
+  });
+
   it("ignores path overrides in multi-tenant mode", async () => {
     const env = {
       CLAWQL_HOME: "/tmp/shared",

@@ -14,7 +14,10 @@ describe("managed team live layer", () => {
 
   it("lists fixture people, groups, and roles", async () => {
     const listed = await Effect.runPromise(
-      listManagedTeamEffect({ ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" }),
+      listManagedTeamEffect({
+        orgId: "org_acme",
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
     );
     expect(listed.source).toBe("fixture");
     expect(listed.people.some((p) => p.id === "dana")).toBe(true);
@@ -25,10 +28,13 @@ describe("managed team live layer", () => {
   it("returns an empty live roster when org id is unset (no Acme fixture)", async () => {
     const listed = await Effect.runPromise(
       listManagedTeamEffect({
-        ...process.env,
-        CLAWQL_MANAGED_DATA_SOURCE: "live",
-        CLAWQL_MANAGED_ORG_ID: "",
-        NODE_ENV: "production",
+        orgId: "",
+        env: {
+          ...process.env,
+          CLAWQL_MANAGED_DATA_SOURCE: "live",
+          CLAWQL_MANAGED_ORG_ID: "",
+          NODE_ENV: "production",
+        },
       }),
     );
     expect(listed.source).toBe("live");
@@ -39,6 +45,7 @@ describe("managed team live layer", () => {
     const exit = await Effect.runPromiseExit(
       inviteManagedTeamPersonEffect({
         email: "new@acme.example",
+        orgId: "org_acme",
         acceptCanApprove: true,
         acceptSecurityKeys: false,
         acceptAuditRecorded: true,
@@ -53,6 +60,7 @@ describe("managed team live layer", () => {
         email: "alex@acme.example",
         name: "Alex Rivera",
         role: "Member",
+        orgId: "org_acme",
         acceptCanApprove: true,
         acceptSecurityKeys: true,
         acceptAuditRecorded: true,
@@ -61,8 +69,20 @@ describe("managed team live layer", () => {
     expect(invited.person.email).toBe("alex@acme.example");
     expect(invited.person.invitePending).toBe(true);
     const listed = await Effect.runPromise(
-      listManagedTeamEffect({ ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" }),
+      listManagedTeamEffect({
+        orgId: "org_acme",
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
     );
     expect(listed.people.some((p) => p.email === "alex@acme.example")).toBe(true);
+
+    // Org B does not see org A's invite.
+    const other = await Effect.runPromise(
+      listManagedTeamEffect({
+        orgId: "org_other",
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
+    );
+    expect(other.people.some((p) => p.email === "alex@acme.example")).toBe(false);
   });
 });

@@ -37,7 +37,8 @@ export type ManagedTeamInviteInput = {
   readonly acceptAuditRecorded?: boolean;
 };
 
-const invitesRef = Ref.makeUnsafe<ManagedTeamPerson[]>([]);
+/** Per-org invite scratch (fixture path) — never shared across orgs. */
+const invitesByOrgRef = Ref.makeUnsafe<Map<string, ManagedTeamPerson[]>>(new Map());
 
 function mapFixturePerson(person: (typeof TEAM_PEOPLE)[number]): ManagedTeamPerson {
   const groups = person.groups.split(",").map((g) => g.trim()).filter(Boolean);
@@ -66,7 +67,10 @@ function fixturePeopleWithInvites(
 }
 
 export const listManagedTeamEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  input: {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
 ): Effect.Effect<{
   readonly people: readonly ManagedTeamPerson[];
   readonly groups: typeof TEAM_GROUPS;
@@ -75,7 +79,10 @@ export const listManagedTeamEffect = (
   readonly source: "live" | "fixture";
 }> =>
   Effect.gen(function* () {
-    const invites = yield* Ref.get(invitesRef);
+    const env = input.env ?? process.env;
+    const orgKey = (input.orgId ?? managedOrgId(env) ?? "").trim();
+    const inviteMap = yield* Ref.get(invitesByOrgRef);
+    const invites = orgKey ? (inviteMap.get(orgKey) ?? []) : [];
     const fixturePeople = fixturePeopleWithInvites(invites);
 
     const resolved = yield* resolveWithFallbackEffect<ManagedTeamPerson[]>({
@@ -85,7 +92,7 @@ export const listManagedTeamEffect = (
       env,
       isLiveUseful: (people) => people.length > 0 && people[0]?.id.startsWith("member_") === true,
       live: Effect.gen(function* () {
-        const orgId = managedOrgId(env);
+        const orgId = orgKey;
         if (!orgId) {
           // Empty live roster — never invent Acme members (audit 8.03).
           return [] as ManagedTeamPerson[];
@@ -128,9 +135,17 @@ export const listManagedTeamEffect = (
   });
 
 export const inviteManagedTeamPersonEffect = (
-  input: ManagedTeamInviteInput,
+  input: ManagedTeamInviteInput & {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  },
 ): Effect.Effect<{ readonly person: ManagedTeamPerson; readonly source: "fixture" }, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgKey = (input.orgId ?? managedOrgId(env) ?? "").trim();
+    if (!orgKey) {
+      return yield* Effect.fail(new Error("orgId required"));
+    }
     const email = input.email.trim().toLowerCase();
     if (!email || !email.includes("@")) {
       return yield* Effect.fail(new Error("valid email required"));
@@ -141,8 +156,8 @@ export const inviteManagedTeamPersonEffect = (
       );
     }
     const existing = yield* listManagedTeamEffect({
-      ...process.env,
-      CLAWQL_MANAGED_DATA_SOURCE: "fixture",
+      orgId: orgKey,
+      env: { ...env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
     });
 
     if (existing.people.some((p) => p.email.toLowerCase() === email)) {
@@ -162,9 +177,14 @@ export const inviteManagedTeamPersonEffect = (
       canApproveSummary: "Nothing yet",
       keysLabel: "Invite sent, expires in 7 days",
     };
-    yield* Ref.update(invitesRef, (rows) => [...rows, person]);
+    yield* Ref.update(invitesByOrgRef, (map) => {
+      const next = new Map(map);
+      const rows = next.get(orgKey) ?? [];
+      next.set(orgKey, [...rows, person]);
+      return next;
+    });
     return { person, source: "fixture" as const };
   });
 
 export const resetManagedTeamInvitesEffect = (): Effect.Effect<void> =>
-  Ref.set(invitesRef, []);
+  Ref.set(invitesByOrgRef, new Map());

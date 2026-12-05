@@ -59,6 +59,8 @@ export const sanitizeManagedOrgIdEffect = (
         );
       }
       if (
+        id === "." ||
+        id.startsWith(".") ||
         id.includes("..") ||
         id.includes("/") ||
         id.includes("\\") ||
@@ -67,7 +69,7 @@ export const sanitizeManagedOrgIdEffect = (
         return Effect.fail(
           new OrgHomeError({
             reason: "org_invalid",
-            detail: "orgId must not contain path separators or ..",
+            detail: "orgId must not contain path separators, .., or leading dots",
           }),
         );
       }

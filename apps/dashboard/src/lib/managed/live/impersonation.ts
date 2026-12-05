@@ -27,6 +27,8 @@ export type SupportImpersonation = {
 
 export type ManagedAuditRuntimeEntry = {
   readonly id: string;
+  /** Session org that owns this entry — required for multi-tenant list isolation. */
+  readonly orgId: string;
   readonly time: string;
   readonly actor: string;
   readonly action: string;
@@ -36,7 +38,10 @@ export type ManagedAuditRuntimeEntry = {
 
 const activeByActorRef = Ref.makeUnsafe<Map<string, SupportImpersonation>>(new Map());
 const historyRef = Ref.makeUnsafe<SupportImpersonation[]>([]);
-const auditRuntimeRef = Ref.makeUnsafe<ManagedAuditRuntimeEntry[]>([]);
+/** Per-org runtime audit feeds (impersonation, passkey enroll, …). */
+const auditRuntimeByOrgRef = Ref.makeUnsafe<Map<string, ManagedAuditRuntimeEntry[]>>(
+  new Map(),
+);
 
 export function canImpersonate(role: string): boolean {
   const r = role.trim().toLowerCase();
@@ -58,31 +63,45 @@ function newId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export const listSupportAuditRuntimeEffect = (): Effect.Effect<
-  readonly ManagedAuditRuntimeEntry[]
-> => Ref.get(auditRuntimeRef);
+export const listSupportAuditRuntimeEffect = (
+  orgId: string,
+): Effect.Effect<readonly ManagedAuditRuntimeEntry[]> =>
+  Effect.gen(function* () {
+    const key = orgId.trim();
+    if (!key) return [];
+    const map = yield* Ref.get(auditRuntimeByOrgRef);
+    return map.get(key) ?? [];
+  });
 
 const pushAuditEffect = (entry: ManagedAuditRuntimeEntry): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const cur = yield* Ref.get(auditRuntimeRef);
-    yield* Ref.set(auditRuntimeRef, [entry, ...cur].slice(0, 200));
+    const orgKey = entry.orgId.trim();
+    if (!orgKey) return;
+    const map = new Map(yield* Ref.get(auditRuntimeByOrgRef));
+    const cur = map.get(orgKey) ?? [];
+    map.set(orgKey, [entry, ...cur].slice(0, 200));
+    yield* Ref.set(auditRuntimeByOrgRef, map);
   });
 
-/** Shared runtime audit feed (impersonation, passkey enroll, …) — CC3. */
+/** Org-partitioned runtime audit feed (impersonation, passkey enroll, …) — CC3 / P10. */
 export const appendManagedAuditRuntimeEffect = (
   entry: Omit<ManagedAuditRuntimeEntry, "id" | "time"> & {
     readonly id?: string;
     readonly time?: string;
   },
-): Effect.Effect<void> =>
-  pushAuditEffect({
+): Effect.Effect<void> => {
+  const orgId = entry.orgId.trim();
+  if (!orgId) return Effect.void;
+  return pushAuditEffect({
     id: entry.id ?? newId("aud"),
+    orgId,
     time: entry.time ?? clockTime(),
     actor: entry.actor,
     action: entry.action,
     outcome: entry.outcome,
     tone: entry.tone,
   });
+};
 
 const AUDIT_DIR = path.join(process.cwd(), ".data");
 const AUDIT_JSONL = path.join(AUDIT_DIR, "support-impersonation-audit.jsonl");
@@ -164,6 +183,7 @@ export const startImpersonationEffect = (input: {
 
     yield* pushAuditEffect({
       id: record.id,
+      orgId: record.orgId,
       time: clockTime(),
       actor: input.actor.email,
       action: `support.impersonation.start → ${input.targetEmail}`,
@@ -202,6 +222,7 @@ export const stopImpersonationEffect = (input: {
 
     yield* pushAuditEffect({
       id: newId("imp_end"),
+      orgId: active.orgId,
       time: clockTime(),
       actor: input.actorEmail,
       action: `support.impersonation.stop → ${active.targetEmail}`,
@@ -228,5 +249,5 @@ export const resetImpersonationForTestsEffect = (): Effect.Effect<void> =>
   Effect.gen(function* () {
     yield* Ref.set(activeByActorRef, new Map());
     yield* Ref.set(historyRef, []);
-    yield* Ref.set(auditRuntimeRef, []);
+    yield* Ref.set(auditRuntimeByOrgRef, new Map());
   });

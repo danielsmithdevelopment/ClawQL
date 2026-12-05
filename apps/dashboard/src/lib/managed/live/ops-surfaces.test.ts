@@ -25,7 +25,7 @@ describe("managed ops surfaces", () => {
   it("lists automations, audit, and settings", async () => {
     const automations = await Effect.runPromise(listManagedAutomationsEffect());
     expect(automations.automations.some((a) => a.id === "sec_slack")).toBe(true);
-    const audit = await Effect.runPromise(listManagedAuditEffect());
+    const audit = await Effect.runPromise(listManagedAuditEffect({ orgId: "org_fixture" }));
     expect(audit.incident.incidentId).toBe("inc_1005_01");
     expect(audit.entries.length).toBeGreaterThan(0);
     const settings = await Effect.runPromise(getManagedSettingsEffect());

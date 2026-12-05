@@ -30,6 +30,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { resolveTrustedOrgIdEffect } from "@/lib/managed/org-scope";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
+import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 import {
   addManagedEvidenceEffect,
   listManagedEvidenceEffect,
@@ -40,6 +41,10 @@ import {
   listManagedPushDevicesEffect,
   registerManagedPushDeviceEffect,
 } from "@/lib/managed/live/devices-push";
+import {
+  appendManagedAuditRuntimeEffect,
+  resetImpersonationForTestsEffect,
+} from "@/lib/managed/live/impersonation";
 import {
   issueManagedKeyEffect,
   listManagedKeysEffect,
@@ -58,8 +63,9 @@ import { listManagedConnectionsEffect } from "@/lib/managed/live/connections";
 const ORG_A = "org_a";
 const ORG_B = "org_b";
 
-afterEach(() => {
+afterEach(async () => {
   clearAllSessionLabelsSync();
+  await Effect.runPromise(resetImpersonationForTestsEffect());
 });
 
 type Actor = typeof ORG_A | typeof ORG_B;
@@ -98,7 +104,13 @@ type Op =
       readonly target: Actor;
     }
   | { readonly kind: "write_connection"; readonly actor: Actor; readonly sourceId: string }
-  | { readonly kind: "list_connections"; readonly actor: Actor };
+  | { readonly kind: "list_connections"; readonly actor: Actor }
+  | {
+      readonly kind: "append_audit";
+      readonly actor: Actor;
+      readonly action: string;
+    }
+  | { readonly kind: "list_audit"; readonly actor: Actor };
 
 function assertNotFoundStyle(reason: string): void {
   const lower = reason.toLowerCase();
@@ -216,7 +228,13 @@ const opArb: fc.Arbitrary<Op> = fc.oneof(
       .stringMatching(/^[a-z][a-z0-9-]{0,11}$/)
       .filter((s) => s !== "public" && !s.startsWith("clawql")),
   }),
-  fc.record({ kind: fc.constant("list_connections" as const), actor: actorArb })
+  fc.record({ kind: fc.constant("list_connections" as const), actor: actorArb }),
+  fc.record({
+    kind: fc.constant("append_audit" as const),
+    actor: actorArb,
+    action: slugArb.map((s) => `audit.${s}`),
+  }),
+  fc.record({ kind: fc.constant("list_audit" as const), actor: actorArb })
 );
 
 describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
@@ -238,6 +256,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
             subjects: new Set<string>(),
             reviews: new Set<string>(),
             connections: new Set<string>(),
+            auditActions: new Set<string>(),
           },
           [ORG_B]: {
             keys: new Set<string>(),
@@ -246,6 +265,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
             subjects: new Set<string>(),
             reviews: new Set<string>(),
             connections: new Set<string>(),
+            auditActions: new Set<string>(),
           },
         };
 
@@ -569,6 +589,28 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               }
               break;
             }
+            case "append_audit": {
+              await Effect.runPromise(
+                appendManagedAuditRuntimeEffect({
+                  orgId: op.actor,
+                  actor: `user@${op.actor}.example`,
+                  action: op.action,
+                  outcome: "ok",
+                  tone: "ok",
+                })
+              );
+              owned[op.actor].auditActions.add(op.action);
+              break;
+            }
+            case "list_audit": {
+              const listed = await Effect.runPromise(
+                listManagedAuditEffect({ orgId: op.actor })
+              );
+              for (const e of listed.entries) {
+                expect(owned[other(op.actor)].auditActions.has(e.action)).toBe(false);
+              }
+              break;
+            }
             default: {
               const _exhaustive: never = op;
               void _exhaustive;
@@ -609,11 +651,32 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
           for (const c of conns.connections) {
             expect(owned[other(org)].connections.has(c.id)).toBe(false);
           }
+          const audits = await Effect.runPromise(listManagedAuditEffect({ orgId: org }));
+          for (const e of audits.entries) {
+            expect(owned[other(org)].auditActions.has(e.action)).toBe(false);
+          }
         }
       }),
       { numRuns: 25 }
     );
   }, 120_000);
+
+  it("audit runtime feed does not leak across orgs", async () => {
+    await Effect.runPromise(resetImpersonationForTestsEffect());
+    await Effect.runPromise(
+      appendManagedAuditRuntimeEffect({
+        orgId: ORG_A,
+        actor: "a@example.com",
+        action: "support.impersonation.start → victim",
+        outcome: "ticket",
+        tone: "warn",
+      })
+    );
+    const a = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A }));
+    const b = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_B }));
+    expect(a.entries.some((e) => e.action.includes("impersonation"))).toBe(true);
+    expect(b.entries.some((e) => e.action.includes("impersonation"))).toBe(false);
+  });
 
   it("client org spoof is rejected (resolveTrustedOrgId)", async () => {
     const exit = await Effect.runPromiseExit(
