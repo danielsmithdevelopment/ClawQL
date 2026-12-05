@@ -1,7 +1,9 @@
 /**
- * Property: local hash cache reuses sha256 only when inode+size+mtimeNs+ctimeMs
- * all match. Restoring size+mtime after a rewrite (touch -r) still changes ctime,
- * so the cache must miss.
+ * P9 — ctime cache (seed #1605).
+ *
+ * Local hash cache reuses sha256 only when inode+size+mtimeNs+ctimeMs all match.
+ * A file edited without size/mtime change (touch -r / same-size rewrite) still
+ * bumps ctime, so the cache must miss and the new content still syncs.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -37,8 +39,8 @@ function entry(rnd: () => number): LocalHashCacheEntry {
   };
 }
 
-describe("reuseSha256FromLocalCache property", () => {
-  it("reuses only on exact inode+size+mtimeNs+ctimeMs; alwaysHash never reuses", () => {
+describe("P9 reuseSha256FromLocalCache property (#1605)", () => {
+  it("reuses only on exact inode+size+mtimeNs+ctimeMs; ctime bump alone must re-hash", () => {
     const rnd = mulberry32(0xc011ec7);
     for (let i = 0; i < 300; i++) {
       const prior = entry(rnd);

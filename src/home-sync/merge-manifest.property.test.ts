@@ -1,5 +1,7 @@
 /**
- * Property lock: sparse local push must never drop remote-only manifest paths
+ * P9 — sync merge, no loss (seed 8ece734d4 / #1406).
+ *
+ * Sparse local push must never drop remote-only manifest paths
  * (production bug: ~401 → 12). Tombstones remove; local reuse clears tombstone.
  */
 import { describe, expect, it } from "vitest";
@@ -30,7 +32,7 @@ function entry(rnd: () => number): SyncFileEntry {
   };
 }
 
-describe("mergeManifestFiles property", () => {
+describe("P9 mergeManifestFiles property (8ece734d4)", () => {
   it("∀ random local ⊆ remote: remote-only keys survive unless tombstoned", () => {
     const rnd = mulberry32(0x1604_0002);
     for (let trial = 0; trial < 200; trial++) {

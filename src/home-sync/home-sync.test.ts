@@ -57,6 +57,12 @@ describe("syncProviderProfile", () => {
     expect(syncProviderProfile("s3").forcePathStyle).toBe(false);
     expect(syncProviderProfile("gcs").defaultEndpoint).toBe("https://storage.googleapis.com");
   });
+
+  it("marks R2/S3 as conditional-put capable; GCS is not", () => {
+    expect(syncProviderProfile("r2").supportsConditionalPut).toBe(true);
+    expect(syncProviderProfile("s3").supportsConditionalPut).toBe(true);
+    expect(syncProviderProfile("gcs").supportsConditionalPut).toBe(false);
+  });
 });
 
 describe("resolveSyncCredentials", () => {
@@ -233,5 +239,34 @@ describe("mergeManifestFiles", () => {
     tombs.delete("Memory/reused.md");
     const merged = mergeManifestFiles(local, remote, tombs);
     expect(merged["Memory/reused.md"]?.sha256).toBe("n".repeat(64));
+  });
+
+  it("P9: conflict paths are omitted from localCommitted so remote hash is kept", async () => {
+    const { buildPushLocalCommitted, mergeManifestFiles } = await import("./engine.js");
+    const path = "Memory/conflict.md";
+    const local = new Map([
+      [path, { sha256: "l".repeat(64), size: 2, mtimeMs: 2 }],
+      ["Memory/new.md", { sha256: "n".repeat(64), size: 3, mtimeMs: 3 }],
+      ["Memory/sync.md", { sha256: "s".repeat(64), size: 4, mtimeMs: 4 }],
+    ]);
+    const { localCommitted, uploadedPaths } = buildPushLocalCommitted(local, [
+      { path, action: "conflict", reason: "remote differs (use --force)" },
+      { path: "Memory/new.md", action: "upload", reason: "new locally" },
+      { path: "Memory/sync.md", action: "skip", reason: "in sync" },
+    ]);
+    expect(localCommitted.has(path)).toBe(false);
+    expect(uploadedPaths.has("Memory/new.md")).toBe(true);
+    expect(localCommitted.get("Memory/sync.md")?.sha256).toBe("s".repeat(64));
+    const remote = {
+      version: 1 as const,
+      updatedAt: "t",
+      files: {
+        [path]: { sha256: "r".repeat(64), size: 1, mtimeMs: 1 },
+        "Memory/sync.md": { sha256: "s".repeat(64), size: 4, mtimeMs: 4 },
+      },
+    };
+    const merged = mergeManifestFiles(localCommitted, remote, new Set());
+    expect(merged[path]?.sha256).toBe("r".repeat(64));
+    expect(merged["Memory/new.md"]?.sha256).toBe("n".repeat(64));
   });
 });

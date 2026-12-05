@@ -8,17 +8,24 @@ How ClawQL keeps `CLAWQL_HOME/Memory/` durable across Cloud Agent VMs and laptop
 
 ## Defaults
 
-| Setting                          | Default                                      | Notes                                            |
-| -------------------------------- | -------------------------------------------- | ------------------------------------------------ |
-| Bucket                           | `clawql-team-vault`                          | Override with `CLAWQL_SYNC_BUCKET` / `sync.json` |
-| Prefix                           | `teams/shared/`                              | Override with `CLAWQL_SYNC_PREFIX`               |
-| Include                          | `Memory/`                                    | Relative paths under `CLAWQL_HOME`               |
-| Manifest key                     | `{prefix}.clawql/sync/manifest.v1.json`      | Authoritative file index for pull/status         |
-| `CLAWQL_SYNC_AUTO`               | **off**                                      | Set `1` for debounced push after `memory_ingest` |
-| `CLAWQL_SYNC_AUTO_PULL`          | **off**, or **on when `CLAWQL_SYNC_AUTO=1`** | Explicit `0` always wins                         |
-| `CLAWQL_SYNC_AUTO_PULL_ON_START` | **off**, or **on when `CLAWQL_SYNC_AUTO=1`** | Explicit `0` always wins                         |
+| Setting                          | Default                                      | Notes                                                    |
+| -------------------------------- | -------------------------------------------- | -------------------------------------------------------- |
+| Bucket                           | `clawql-team-vault`                          | Override with `CLAWQL_SYNC_BUCKET` / `sync.json`         |
+| Prefix                           | `teams/shared/`                              | Override with `CLAWQL_SYNC_PREFIX`                       |
+| Include                          | `Memory/`                                    | Relative paths under `CLAWQL_HOME`                       |
+| Manifest key                     | `{prefix}.clawql/sync/manifest.v1.json`      | Authoritative file index for pull/status                 |
+| `CLAWQL_SYNC_AUTO`               | **off**                                      | Set `1` for debounced push after `memory_ingest`         |
+| `CLAWQL_SYNC_AUTO_PULL`          | **off**, or **on when `CLAWQL_SYNC_AUTO=1`** | Explicit `0` always wins                                 |
+| `CLAWQL_SYNC_AUTO_PULL_ON_START` | **off**, or **on when `CLAWQL_SYNC_AUTO=1`** | Explicit `0` always wins                                 |
+| `CLAWQL_SYNC_SINGLE_WRITER`      | **off**                                      | Set `1` only for a **single-home** GCS vault (see below) |
 
 Cloud Agent install (`.cursor/scripts/cloud-agent-install.sh`) writes all three auto flags to `1` in a new `clawql.env`, then runs `sync ensure` + `sync pull` when credentials exist.
+
+### Providers and concurrent push
+
+**Team sync (multiple homes / Cloud Agents) needs R2 or S3.** Those providers honour conditional `PutObject` (`If-Match` / `If-None-Match`), so two agents cannot silently overwrite each other's file bytes or truncate the shared manifest.
+
+**GCS** (S3-compatible XML API) does not reliably support those preconditions. ClawQL therefore refuses concurrent-safe push on GCS unless you set **`CLAWQL_SYNC_SINGLE_WRITER=1`**, which allows unconditional puts for a **single writer** and prints a warning. Concurrent GCS pushes can still lose updates — migrate team vaults to R2 or S3, or keep exactly one home writing.
 
 ---
 

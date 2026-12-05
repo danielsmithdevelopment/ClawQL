@@ -7,6 +7,11 @@ export type SyncProviderProfile = {
   defaultRegion?: string;
   /** S3 API path-style (R2 + GCS interop); AWS S3 uses virtual-hosted. */
   forcePathStyle: boolean;
+  /**
+   * PutObject If-Match / If-None-Match are reliable (P9 concurrent push).
+   * GCS S3 interop may ignore or 501 these headers — refuse conditional writes.
+   */
+  supportsConditionalPut: boolean;
 };
 
 export const SYNC_PROVIDER_PROFILES: Record<SyncProvider, SyncProviderProfile> = {
@@ -15,11 +20,13 @@ export const SYNC_PROVIDER_PROFILES: Record<SyncProvider, SyncProviderProfile> =
     label: "Cloudflare R2",
     defaultRegion: "auto",
     forcePathStyle: true,
+    supportsConditionalPut: true,
   },
   s3: {
     id: "s3",
     label: "Amazon S3",
     forcePathStyle: false,
+    supportsConditionalPut: true,
   },
   gcs: {
     id: "gcs",
@@ -27,6 +34,8 @@ export const SYNC_PROVIDER_PROFILES: Record<SyncProvider, SyncProviderProfile> =
     defaultEndpoint: "https://storage.googleapis.com",
     defaultRegion: "auto",
     forcePathStyle: true,
+    // XML API PutObject often ignores or rejects If-Match / If-None-Match.
+    supportsConditionalPut: false,
   },
 };
 
