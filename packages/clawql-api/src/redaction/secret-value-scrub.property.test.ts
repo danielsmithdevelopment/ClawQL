@@ -1,13 +1,15 @@
 /**
  * P8 — redaction properties (C17 / seeds a6e9e8629, 7006995e1).
  *
- * Generated secrets are scrubbed; scrub(scrub(x)) === scrub(x).
+ * Generated secrets are scrubbed (including JSON/URL encodings);
+ * scrub(scrub(x)) === scrub(x). Object keys are intentionally not scrubbed.
  */
 import fc from "fast-check";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   VAULT_SECRET_REDACTED,
+  expandSecretScrubVariants,
   scrubSecretValuesEffect,
   scrubTextWithEnvSecretsSync,
   scrubUnknownWithEnvSecretsSync,
@@ -15,10 +17,21 @@ import {
 
 const MIN_SECRET_LEN = 12;
 
-/** Secrets long enough to scrub; alphabet avoids the redaction marker. */
+const specialCharArb = fc.constantFrom('"', "\\", "/", "\n", "\r", "\t", "\u0001");
+
 const secretArb = fc
-  .stringMatching(/^[A-Za-z0-9_-]{12,48}$/)
-  .filter((s) => !s.includes("vault") && !s.includes("redacted"));
+  .tuple(
+    fc.string({ minLength: 6, maxLength: 20 }),
+    specialCharArb,
+    fc.string({ minLength: 6, maxLength: 20 })
+  )
+  .map(([a, mid, b]) => `${a}${mid}${b}`)
+  .filter(
+    (s) =>
+      s.length >= MIN_SECRET_LEN &&
+      !s.toLowerCase().includes("vault") &&
+      !s.toLowerCase().includes("redacted")
+  );
 
 const textAroundSecretArb = (secret: string) =>
   fc
@@ -34,15 +47,23 @@ function scrubWith(text: string, secrets: readonly string[]): string {
 }
 
 describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
-  it("generated secrets are scrubbed from surrounding text", () => {
+  it("generated secrets (incl. JSON/URL forms) are scrubbed from surrounding text", () => {
     fc.assert(
       fc.property(
-        secretArb.chain((secret) => textAroundSecretArb(secret).map((text) => ({ secret, text }))),
+        secretArb.chain((secret) =>
+          textAroundSecretArb(secret).map((text) => ({ secret, text }))
+        ),
         ({ secret, text }) => {
           expect(secret.length).toBeGreaterThanOrEqual(MIN_SECRET_LEN);
           const out = scrubWith(text, [secret]);
           expect(out).not.toContain(secret);
-          if (text.includes(secret)) {
+          for (const needle of expandSecretScrubVariants(secret)) {
+            expect(out).not.toContain(needle);
+          }
+          const hadSecret =
+            text.includes(secret) ||
+            expandSecretScrubVariants(secret).some((n) => text.includes(n));
+          if (hadSecret) {
             expect(out).toContain(VAULT_SECRET_REDACTED);
           }
         }
@@ -54,7 +75,9 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
   it("idempotent: scrub(scrub(x)) === scrub(x)", () => {
     fc.assert(
       fc.property(
-        secretArb.chain((secret) => textAroundSecretArb(secret).map((text) => ({ secret, text }))),
+        secretArb.chain((secret) =>
+          textAroundSecretArb(secret).map((text) => ({ secret, text }))
+        ),
         ({ secret, text }) => {
           const once = scrubWith(text, [secret]);
           const twice = scrubWith(once, [secret]);
@@ -69,14 +92,16 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
     fc.assert(
       fc.property(
         secretArb.chain((secret) =>
-          fc.tuple(fc.string({ maxLength: 20 }), fc.string({ maxLength: 20 })).map(([a, b]) => ({
-            secret,
-            value: {
-              msg: `${a}${secret}${b}`,
-              nested: { token: secret, ok: true },
-              list: [secret, a],
-            },
-          }))
+          fc
+            .tuple(fc.string({ maxLength: 20 }), fc.string({ maxLength: 20 }))
+            .map(([a, b]) => ({
+              secret,
+              value: {
+                msg: `${a}${secret}${b}`,
+                nested: { token: secret, ok: true },
+                list: [secret, a],
+              },
+            }))
         ),
         ({ secret, value }) => {
           const env = { CLAWQL_GITHUB_TOKEN: secret };
@@ -90,7 +115,25 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
     );
   });
 
-  it("env scrub helper matches explicit secret list", () => {
+  it("object keys are not scrubbed (pinned intentional)", () => {
+    const secret = "c17-canary-KEY_AS_SECRET99";
+    const env = { CLAWQL_GITHUB_TOKEN: secret };
+    const value = { [secret]: "visible-value", other: secret };
+    const out = scrubUnknownWithEnvSecretsSync(value, env) as Record<string, unknown>;
+    expect(Object.keys(out)).toContain(secret);
+    expect(out[secret]).toBe("visible-value");
+    expect(out.other).toBe(VAULT_SECRET_REDACTED);
+  });
+
+  it("expandSecretScrubVariants adds JSON and URL encodings", () => {
+    const secret = 'pa"ss\\word-123456';
+    const variants = expandSecretScrubVariants(secret);
+    expect(variants).toContain(secret);
+    expect(variants).toContain(JSON.stringify(secret).slice(1, -1));
+    expect(variants).toContain(encodeURIComponent(secret));
+  });
+
+  it("env scrub helper matches expanded secret list", () => {
     const secret = "c17-canary-NEVER_ECHO_propseed99";
     const env = { CLAWQL_GITHUB_TOKEN: secret };
     const text = `leak ${secret} end`;

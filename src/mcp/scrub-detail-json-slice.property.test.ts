@@ -2,23 +2,48 @@
  * P8 — scrubDetailJsonSlice properties (seeds a6e9e8629 / 55a4f8eb8 / #1618).
  *
  * Output is always Unicode-well-formed; scrub-before-cut so no secret fragment
- * that straddles `max` survives as a prefix of the secret.
+ * that straddles `max` survives. Secrets with JSON-special chars must not leak
+ * in escaped form.
  */
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { VAULT_SECRET_REDACTED } from "clawql-api";
+import { VAULT_SECRET_REDACTED, expandSecretScrubVariants } from "clawql-api";
 import { scrubDetailJsonSlice } from "./scrub-detail-json-slice.js";
 
 const MIN_SECRET_LEN = 12;
 
+const specialCharArb = fc.constantFrom('"', "\\", "/", "\n", "\r", "\t", "\u0001");
+
+/** Includes `"`, `\`, `/`, and controls so JSON/URL escapes are exercised. */
 const secretArb = fc
-  .stringMatching(/^[A-Za-z0-9_-]{12,48}$/)
-  .filter((s) => !s.includes("vault") && !s.includes("redacted"));
+  .tuple(
+    fc.string({ minLength: 6, maxLength: 20 }),
+    specialCharArb,
+    fc.string({ minLength: 6, maxLength: 20 })
+  )
+  .map(([a, mid, b]) => `${a}${mid}${b}`)
+  .filter(
+    (s) =>
+      s.length >= MIN_SECRET_LEN &&
+      !s.toLowerCase().includes("vault") &&
+      !s.toLowerCase().includes("redacted")
+  );
 
 function isUnicodeWellFormed(s: string): boolean {
   return typeof (s as string & { isWellFormed?: () => boolean }).isWellFormed === "function"
     ? (s as string & { isWellFormed: () => boolean }).isWellFormed()
     : true;
+}
+
+function assertNoSecretLeak(out: string, secret: string): void {
+  expect(out).not.toContain(secret);
+  for (const needle of expandSecretScrubVariants(secret)) {
+    expect(out).not.toContain(needle);
+  }
+  // Leading raw fragment (cut-first failure mode for unescaped secrets).
+  if (secret.length >= MIN_SECRET_LEN && !/["\\\n\r\t\u0000-\u001f]/.test(secret.slice(0, 12))) {
+    expect(out).not.toContain(secret.slice(0, MIN_SECRET_LEN));
+  }
 }
 
 describe("P8 scrubDetailJsonSlice properties (a6e9e8629 / 55a4f8eb8)", () => {
@@ -41,11 +66,11 @@ describe("P8 scrubDetailJsonSlice properties (a6e9e8629 / 55a4f8eb8)", () => {
     );
   });
 
-  it("scrub-before-cut: no full secret and no leading secret fragment across the cut", () => {
+  it("scrub-before-cut: no raw or JSON-escaped secret across the cut", () => {
     fc.assert(
       fc.property(
         secretArb,
-        fc.integer({ min: 0, max: 450 }),
+        fc.integer({ min: 0, max: 200 }),
         fc.integer({ min: 80, max: 500 }),
         (secret, prefixLen, max) => {
           const env = { CLAWQL_GITHUB_TOKEN: secret };
@@ -54,21 +79,20 @@ describe("P8 scrubDetailJsonSlice properties (a6e9e8629 / 55a4f8eb8)", () => {
           const out = scrubDetailJsonSlice(value, max, env);
           expect(out.length).toBeLessThanOrEqual(max);
           expect(isUnicodeWellFormed(out)).toBe(true);
-          expect(out).not.toContain(secret);
-          // A cut-first path would leave secret.slice(0, k) when the secret straddles max.
-          expect(out).not.toContain(secret.slice(0, MIN_SECRET_LEN));
-          const fullScrubWouldMark =
-            JSON.stringify(value).includes(secret) &&
-            // Marker only appears when the scrubbed span still fits before the cut.
-            scrubDetailJsonSlice(value, Math.max(max, 2000), env).includes(VAULT_SECRET_REDACTED);
-          if (fullScrubWouldMark && max >= VAULT_SECRET_REDACTED.length + prefixLen) {
-            // When the marker itself fits in the window, it should be present.
-            // (Tight cuts may truncate the marker; that is still free of secret bytes.)
-          }
+          assertNoSecretLeak(out, secret);
         }
       ),
       { numRuns: 100 }
     );
+  });
+
+  it("JSON-escaped password-shaped secrets do not leak (review counterexample)", () => {
+    const secret = 'pa"ss\\word-123456';
+    const env = { DATABASE_PASSWORD: secret };
+    const out = scrubDetailJsonSlice({ err: `x ${secret}` }, 500, env);
+    expect(out).toContain(VAULT_SECRET_REDACTED);
+    assertNoSecretLeak(out, secret);
+    expect(out).not.toContain('pa\\"ss');
   });
 
   it("named seed: secret straddling cut is fully scrubbed (55a4f8eb8)", () => {
