@@ -1,23 +1,51 @@
 /**
- * P7 test-only reference SSRF classifier (decode encodings → octet policy).
- * Kept out of production so differential tests can catch classifier drift/gaps.
+ * P7 test-only reference SSRF classifier.
+ *
+ * Intentionally independent of production helpers:
+ * - IPv4 encodings → WHATWG `URL` hostname normalization (same path as fetch)
+ * - Ranges → Node `net.BlockList` with explicit subnets (separate v4/v6 lists)
+ *
+ * Do not import expand/NAT64 parsers from `safe-source-url.ts`.
  */
-import { isIP } from "node:net";
+import { isIP, BlockList } from "node:net";
 
 export type Ipv4Octets = readonly [number, number, number, number];
 
-const PRIVATE_OCTET_RANGES: ReadonlyArray<(o: Ipv4Octets) => boolean> = [
-  ([a]) => a === 0,
-  ([a]) => a === 10,
-  ([a]) => a === 127,
-  ([a, b]) => a === 169 && b === 254,
-  ([a, b]) => a === 172 && b >= 16 && b <= 31,
-  ([a, b]) => a === 192 && b === 168,
-  ([a, b]) => a === 100 && b >= 64 && b <= 127,
-];
+/** Fresh IPv4 BlockList — mirrors the review's explicit subnet set. */
+function referenceIpv4BlockList(): BlockList {
+  const b = new BlockList();
+  b.addSubnet("0.0.0.0", 8, "ipv4");
+  b.addSubnet("10.0.0.0", 8, "ipv4");
+  b.addSubnet("127.0.0.0", 8, "ipv4");
+  b.addSubnet("169.254.0.0", 16, "ipv4");
+  b.addSubnet("172.16.0.0", 12, "ipv4");
+  b.addSubnet("192.168.0.0", 16, "ipv4");
+  b.addSubnet("100.64.0.0", 10, "ipv4");
+  return b;
+}
+
+/** Fresh IPv6 BlockList — separate from v4 so `::ffff:0:0/96` does not poison v4 checks. */
+function referenceIpv6BlockList(): BlockList {
+  const b = new BlockList();
+  b.addSubnet("::1", 128, "ipv6");
+  b.addSubnet("::", 128, "ipv6");
+  b.addSubnet("fc00::", 7, "ipv6");
+  b.addSubnet("fe80::", 10, "ipv6");
+  b.addSubnet("::ffff:0:0", 96, "ipv6");
+  b.addSubnet("64:ff9b::", 96, "ipv6");
+  b.addSubnet("::ffff:0:0:0", 96, "ipv6");
+  b.addSubnet("2002::", 16, "ipv6");
+  b.addSubnet("::", 96, "ipv6");
+  return b;
+}
+
+const REF_V4 = referenceIpv4BlockList();
+const REF_V6 = referenceIpv6BlockList();
+
+const BLOCKED_NAMES = new Set(["localhost", "metadata.google.internal", "metadata.google"]);
 
 export function ipv4OctetsPrivate(octets: Ipv4Octets): boolean {
-  return PRIVATE_OCTET_RANGES.some((fn) => fn(octets));
+  return REF_V4.check(`${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}`, "ipv4");
 }
 
 export function dwordToOctets(n: number): Ipv4Octets | null {
@@ -25,80 +53,52 @@ export function dwordToOctets(n: number): Ipv4Octets | null {
   return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
 }
 
-/** Decode a hostname that may use decimal/hex/octal/short/mapped/NAT64 forms. */
-export function referenceDecodeToIpv4(host: string): Ipv4Octets | null {
-  let h = host.toLowerCase().replace(/^\[|\]$/g, "");
-  while (h.endsWith(".")) h = h.slice(0, -1);
-
-  if (h.startsWith("::ffff:")) {
-    const rest = h.slice("::ffff:".length);
-    if (isIP(rest) === 4) {
-      const p = rest.split(".").map((x) => Number.parseInt(x, 10));
-      if (p.length === 4) return [p[0]!, p[1]!, p[2]!, p[3]!];
-    }
-    const hexParts = rest.split(":");
-    if (hexParts.length === 2) {
-      const hi = Number.parseInt(hexParts[0]!, 16);
-      const lo = Number.parseInt(hexParts[1]!, 16);
-      if (Number.isFinite(hi) && Number.isFinite(lo)) {
-        return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
-      }
-    }
+/** Normalize a host the way fetch would see it via WHATWG URL. */
+export function referenceUrlNormalizeHost(host: string): string | null {
+  try {
+    const h = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    let parsed = new URL(`https://${h}/`).hostname.toLowerCase();
+    if (parsed.startsWith("[") && parsed.endsWith("]")) parsed = parsed.slice(1, -1);
+    while (parsed.endsWith(".")) parsed = parsed.slice(0, -1);
+    return parsed || null;
+  } catch {
+    return null;
   }
-
-  if (h.startsWith("64:ff9b:")) {
-    const after = h.slice("64:ff9b:".length);
-    if (after === ":" || after === "::" || after === "") return [0, 0, 0, 0];
-    const dotted = after.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (dotted) {
-      const p = dotted[1]!.split(".").map((x) => Number.parseInt(x, 10));
-      if (p.length === 4) return [p[0]!, p[1]!, p[2]!, p[3]!];
-    }
-    const hex = after.match(/([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hex) {
-      const hi = Number.parseInt(hex[1]!, 16);
-      const lo = Number.parseInt(hex[2]!, 16);
-      if (Number.isFinite(hi) && Number.isFinite(lo)) {
-        return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
-      }
-    }
-  }
-
-  if (isIP(h) === 4) {
-    const p = h.split(".").map((x) => Number.parseInt(x, 10));
-    if (p.length === 4) return [p[0]!, p[1]!, p[2]!, p[3]!];
-  }
-
-  // Decimal dword
-  if (/^\d+$/.test(h)) {
-    const n = Number.parseInt(h, 10);
-    return dwordToOctets(n);
-  }
-  // Hex dword
-  if (/^0x[0-9a-f]+$/i.test(h)) {
-    const n = Number.parseInt(h, 16);
-    return dwordToOctets(n);
-  }
-
-  return null;
 }
 
-const BLOCKED_NAMES = new Set(["localhost", "metadata.google.internal", "metadata.google"]);
+/** Reference IP policy after URL normalization (IPv4/IPv6 literals only). */
+export function referenceIpBlocked(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  const v = isIP(h);
+  if (v === 4) return REF_V4.check(h, "ipv4");
+  if (v === 6) return REF_V6.check(h, "ipv6");
+  return false;
+}
 
 /**
  * Reference: should this hostname be refused for egress?
- * Covers IP encodings, blocked names, *.localhost, and trailing-dot variants.
+ * Name rules match production; IP rules use BlockList only on IP literals
+ * (never `startsWith("fc")` on ordinary DNS labels).
  */
 export function referenceHostnameBlocked(host: string): boolean {
-  let h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  const normalized = referenceUrlNormalizeHost(host) ?? host.toLowerCase().replace(/^\[|\]$/g, "");
+  let h = normalized;
   while (h.endsWith(".")) h = h.slice(0, -1);
   if (!h) return true;
   if (BLOCKED_NAMES.has(h) || h.endsWith(".localhost")) return true;
-  if (h === "::1" || h === "::") return true;
-  if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true;
-  const octets = referenceDecodeToIpv4(h);
-  if (octets) return ipv4OctetsPrivate(octets);
-  return false;
+  if (isIP(h) === 0) return false;
+  return referenceIpBlocked(h);
+}
+
+/** Production-shaped refuse predicate for differential (parse + IP/name policy). */
+export function referenceAssertWouldThrow(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl.trim());
+    if (u.protocol !== "https:" && u.protocol !== "http:") return true;
+    return referenceHostnameBlocked(u.hostname);
+  } catch {
+    return true;
+  }
 }
 
 /** Build https URL for a host (bracket IPv6). */

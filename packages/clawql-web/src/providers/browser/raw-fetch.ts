@@ -9,6 +9,7 @@
 import {
   assertSafeSourceFetchUrl,
   assertSafeSourceFetchUrlResolved,
+  safeSourceFetch,
 } from "clawql-core";
 import { Effect } from "effect";
 
@@ -101,7 +102,17 @@ async function fetchRawUrlImpl(
     };
   }
 
-  const fetchImpl = options.fetchImpl ?? fetch;
+  // Default to clawql-core safeSourceFetch (undici Agent connect.lookup SSRF gate).
+  // Loopback-allow tests may inject fetchImpl; otherwise connect-time DNS is enforced.
+  const fetchImpl =
+    options.fetchImpl ??
+    ((input: string, init?: RequestInit) =>
+      safeSourceFetch(input, {
+        redirect: init?.redirect,
+        signal: init?.signal ?? undefined,
+        headers: init?.headers,
+        method: init?.method,
+      }));
   const maxBytes = options.maxBytes ?? MAX_URL_RESPONSE_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const userAgent = options.userAgent?.trim() || DEFAULT_UA;

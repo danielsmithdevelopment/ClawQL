@@ -12,7 +12,12 @@ import {
   assertSafeSourceFetchUrlResolved,
   assertSafeSourceFetchUrlResolvedEffect,
   expandIpv4MappedIpv6,
+  fetchSafeSourceUrl as fetchSafeSourceUrlCore,
+  fetchSafeSourceUrlEffect as fetchSafeSourceUrlEffectCore,
+  fetchSafeSourceUrlImpl,
   isPrivateOrLoopbackIp,
+  type DnsLookupFn,
+  type SafeSourceFetchInit,
 } from "clawql-core";
 
 export {
@@ -105,48 +110,44 @@ export function resolveSafeSourceCachePath(
   return resolveSafePathUnder(join(home, "sources", id), rest);
 }
 
-/** Fetch a user URL only after SSRF validation (single chokepoint for CodeQL + runtime policy). */
-async function fetchSafeSourceUrlImpl(
-  raw: string,
-  fetchFn: typeof fetch = fetch
-): Promise<{ url: URL; response: Response }> {
-  const url = await assertSafeSourceFetchUrlResolved(raw);
-  // Do not follow redirects automatically — each hop must be re-validated (audit 2.09).
-  // codeql[js/request-forgery]: href is validated for public HTTPS hosts only (assertSafeSourceFetchUrl).
-  let response = await fetchFn(url.href, { redirect: "manual" });
-  let hops = 0;
-  let current = url;
-  while (
-    hops < 5 &&
-    response.status >= 300 &&
-    response.status < 400 &&
-    response.headers.get("location")
-  ) {
-    hops += 1;
-    const nextRaw = new URL(response.headers.get("location")!, current).href;
-    current = await assertSafeSourceFetchUrlResolved(nextRaw);
-    response = await fetchFn(current.href, { redirect: "manual" });
-  }
-  if (response.status >= 300 && response.status < 400) {
-    throw new Error("Source URL redirect limit exceeded.");
-  }
-  return { url, response };
-}
+export type FetchSafeSourceUrlOptions = {
+  lookup?: DnsLookupFn;
+  fetchFn?: (input: string, init?: SafeSourceFetchInit) => Promise<Response>;
+};
 
+/**
+ * Fetch a user URL only after SSRF validation.
+ * Default path uses clawql-core connect-time guarded DNS (undici Agent).
+ * Legacy `(raw, fetchFn)` keeps working for mock injection; the global `fetch`
+ * identity is treated as "use the guarded default" so callers that pass
+ * `fetch` as the default argument still get connect-time rebinding protection.
+ */
 export function fetchSafeSourceUrlEffect(
   raw: string,
-  fetchFn: typeof fetch = fetch
+  fetchFnOrOptions?: typeof fetch | FetchSafeSourceUrlOptions
 ): Effect.Effect<{ url: URL; response: Response }, Error> {
-  return Effect.tryPromise({
-    try: () => fetchSafeSourceUrlImpl(raw, fetchFn),
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  });
+  if (typeof fetchFnOrOptions === "function") {
+    if (fetchFnOrOptions === fetch) {
+      return fetchSafeSourceUrlEffectCore(raw);
+    }
+    return Effect.tryPromise({
+      try: () =>
+        fetchSafeSourceUrlImpl(raw, {
+          fetchFn: (input, init) => fetchFnOrOptions(input, init),
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  }
+  return fetchSafeSourceUrlEffectCore(raw, fetchFnOrOptions);
 }
 
 /** Promise façade — prefer {@link fetchSafeSourceUrlEffect} for Effect callers. */
 export async function fetchSafeSourceUrl(
   raw: string,
-  fetchFn: typeof fetch = fetch
+  fetchFnOrOptions?: typeof fetch | FetchSafeSourceUrlOptions
 ): Promise<{ url: URL; response: Response }> {
-  return Effect.runPromise(fetchSafeSourceUrlEffect(raw, fetchFn));
+  if (typeof fetchFnOrOptions === "function") {
+    return Effect.runPromise(fetchSafeSourceUrlEffect(raw, fetchFnOrOptions));
+  }
+  return fetchSafeSourceUrlCore(raw, fetchFnOrOptions);
 }

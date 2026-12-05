@@ -34,6 +34,14 @@ describe("egress safe-source-url (audit 5.07)", () => {
     expect(expandIpv4MappedIpv6("::ffff:7f00:1")).toBe("127.0.0.1");
     expect(isPrivateOrLoopbackIp("10.0.0.1")).toBe(true);
     expect(isPrivateOrLoopbackIp("8.8.8.8")).toBe(false);
+    // fe80::/10 (not merely fe80::/16)
+    expect(isPrivateOrLoopbackIp("fe80::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("fe90::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("fea0::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("febf::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("::7f00:1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("2002:7f00:1::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("::ffff:0:7f00:1")).toBe(true);
   });
 
   it("Effect wrapper fails closed on private literals", async () => {
