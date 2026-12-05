@@ -3,9 +3,8 @@
  *
  * Under risk enforce, write natives park iff `requireMandatePark` is set;
  * destructive natives always park; ordinary writes without the flag do not.
- * Corrupting resume credentials (executionId / args) never turns a park into
- * allow. Seeds for the broader P5 suite: d8bbde57a / 1287a462c / f3abb3ca1 /
- * c7f033118.
+ * Corrupting resume credentials never turns a park into allow. Cross-tool
+ * resume of an approved settings mandate stays blocked and unconsumed.
  */
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,7 +12,10 @@ import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { clearAllSessionLabelsSync } from "../ifc/session-label-store.js";
-import { decidePendingExecution } from "../pending/pending-execution-service.js";
+import {
+  decidePendingExecution,
+  loadPendingExecution,
+} from "../pending/pending-execution-service.js";
 import { resetPendingSqliteCacheForTests } from "../pending/pending-execution-store.js";
 import { gateNativeToolBeforeInvoke } from "./native-tool-gate.js";
 import { NATIVE_TOOL_POLICY, resolveNativeToolPolicy } from "./native-tool-policy.js";
@@ -28,36 +30,38 @@ afterEach(() => {
   delete process.env.CLAWQL_SESSION_ID;
 });
 
-const KNOWN_TOOLS = Object.keys(NATIVE_TOOL_POLICY);
 const WRITE_TOOL = "clawql_settings_update";
+const PARKED_WRITE_TOOLS = new Set(["clawql_settings_update"]);
+
+async function withTempHome(): Promise<string> {
+  const home = await mkdtemp(join(tmpdir(), "clawql-p5-gate-"));
+  process.env.CLAWQL_HOME = home;
+  process.env.CLAWQL_PENDING_STORE = "file";
+  process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
+  process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
+  resetPendingSqliteCacheForTests();
+  return home;
+}
 
 describe("P5 requireMandatePark gate", () => {
-  it("policy: only explicit requireMandatePark writes are park-gated", () => {
-    fc.assert(
-      fc.property(fc.constantFrom(...KNOWN_TOOLS), (toolName) => {
-        const policy = resolveNativeToolPolicy(toolName);
-        if (policy.kind === "write") {
-          if (toolName === "clawql_settings_update") {
-            expect(policy.requireMandatePark).toBe(true);
-          } else if (policy.requireMandatePark) {
-            // Future rule-rewriting writes must opt in explicitly.
-            expect(policy.requireMandatePark).toBe(true);
-          } else {
-            expect(policy.requireMandatePark).toBeUndefined();
-          }
-        }
-        if (policy.kind !== "write") {
-          expect(policy.requireMandatePark).toBeUndefined();
-        }
-      }),
-      { numRuns: Math.max(20, KNOWN_TOOLS.length) }
-    );
+  it("policy: requireMandatePark tools equal {clawql_settings_update}", () => {
+    const parked = Object.entries(NATIVE_TOOL_POLICY)
+      .filter(([, p]) => p.requireMandatePark === true)
+      .map(([name]) => name)
+      .sort();
+    expect(parked).toEqual([...PARKED_WRITE_TOOLS].sort());
+    for (const name of Object.keys(NATIVE_TOOL_POLICY)) {
+      const policy = resolveNativeToolPolicy(name);
+      if (PARKED_WRITE_TOOLS.has(name)) {
+        expect(policy.kind).toBe("write");
+        expect(policy.requireMandatePark).toBe(true);
+      } else {
+        expect(policy.requireMandatePark).toBeUndefined();
+      }
+    }
   });
 
   it("gate parks requireMandatePark writes and unknown destructives; not ordinary writes", async () => {
-    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
-    process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
-
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom(
@@ -68,12 +72,14 @@ describe("P5 requireMandatePark gate", () => {
         ),
         fc.uuid(),
         async (toolName, sessionId) => {
+          await withTempHome();
           process.env.CLAWQL_SESSION_ID = sessionId;
           const policy = resolveNativeToolPolicy(toolName);
           const decision = await gateNativeToolBeforeInvoke({
             toolName,
             args: { probe: true },
             sessionId,
+            env: process.env,
           });
           const shouldPark =
             policy.kind === "destructive" ||
@@ -94,7 +100,7 @@ describe("P5 requireMandatePark gate", () => {
       ),
       { numRuns: 24 }
     );
-  });
+  }, 60_000);
 
   it("corrupting resume credential never turns park into allow (requireMandatePark)", async () => {
     await fc.assert(
@@ -103,12 +109,7 @@ describe("P5 requireMandatePark gate", () => {
         fc.stringMatching(/^[a-f0-9]{32}$/),
         fc.string({ minLength: 1, maxLength: 12 }),
         async (mode, foreignHex, salt) => {
-          const home = await mkdtemp(join(tmpdir(), "clawql-p5-resume-"));
-          process.env.CLAWQL_HOME = home;
-          process.env.CLAWQL_PENDING_STORE = "file";
-          process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
-          process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
-          resetPendingSqliteCacheForTests();
+          const home = await withTempHome();
 
           const bindArgs = { set: { evidenceDetail: "full" } };
           const parked = await gateNativeToolBeforeInvoke({
@@ -126,7 +127,6 @@ describe("P5 requireMandatePark gate", () => {
             approvedBy: { kind: "operator", id: "p5-operator" },
           });
 
-          // Well-formed but wrong pex_ id — malformed ids throw path checks.
           let wrongId = `pex_${foreignHex}`;
           if (wrongId === body.executionId) wrongId = `pex_${foreignHex.slice(0, -1)}a`;
           const mutatedArgs =
@@ -154,4 +154,74 @@ describe("P5 requireMandatePark gate", () => {
       { numRuns: 12 }
     );
   }, 60_000);
+
+  it("cross-tool resume: settings mandate on a destructive tool stays blocked and approved", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom("brand_new_native_tool_xyz", "totally_unknown_tool"),
+        async (otherTool) => {
+          const home = await withTempHome();
+          const bindArgs = { set: { evidenceDetail: "full" } };
+          const parked = await gateNativeToolBeforeInvoke({
+            toolName: WRITE_TOOL,
+            args: bindArgs,
+            env: process.env,
+          });
+          expect(parked.blocked).toBe(true);
+          if (!parked.blocked) throw new Error("expected park");
+          const body = JSON.parse(parked.errorResult.content[0]!.text) as {
+            executionId: string;
+          };
+          await decidePendingExecution(body.executionId, "approve", {
+            home,
+            approvedBy: { kind: "operator", id: "p5-operator" },
+          });
+
+          // operationId is in the args hash — consume fails closed; mandate stays approved.
+          const cross = await gateNativeToolBeforeInvoke({
+            toolName: otherTool,
+            args: { probe: true, approvedExecutionId: body.executionId },
+            env: process.env,
+          });
+          expect(cross.blocked).toBe(true);
+          if (cross.blocked) {
+            const out = JSON.parse(cross.errorResult.content[0]!.text);
+            expect(out.status).toBe("mandate_required");
+          }
+
+          const still = await loadPendingExecution(body.executionId, home);
+          expect(still?.status).toBe("approved");
+        }
+      ),
+      { numRuns: 8 }
+    );
+  }, 60_000);
+
+  it("cross-tool: memory_ingest ignores foreign approvedExecutionId and does not consume", async () => {
+    const home = await withTempHome();
+    const bindArgs = { set: { evidenceDetail: "full" } };
+    const parked = await gateNativeToolBeforeInvoke({
+      toolName: WRITE_TOOL,
+      args: bindArgs,
+      env: process.env,
+    });
+    expect(parked.blocked).toBe(true);
+    if (!parked.blocked) throw new Error("expected park");
+    const body = JSON.parse(parked.errorResult.content[0]!.text) as { executionId: string };
+    await decidePendingExecution(body.executionId, "approve", {
+      home,
+      approvedBy: { kind: "operator", id: "p5-operator" },
+    });
+
+    // Ordinary write without requireMandatePark does not enter consume — allow,
+    // but the settings mandate must remain approved (unused).
+    const cross = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "t", insights: "i", approvedExecutionId: body.executionId },
+      env: process.env,
+    });
+    expect(cross.blocked).toBe(false);
+    const still = await loadPendingExecution(body.executionId, home);
+    expect(still?.status).toBe("approved");
+  });
 });
