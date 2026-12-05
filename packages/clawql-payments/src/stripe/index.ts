@@ -93,3 +93,4 @@ export {
   stripeIdempotencyKeyLikelyExpired,
   type PaymentIntentMetadataLookup,
 } from "./stripe-idempotency.js";
+export { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";

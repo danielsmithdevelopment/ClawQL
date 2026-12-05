@@ -52,4 +52,5 @@ Full narrative, specs, and measurement plans: see the optimization review author
 - [x] D1 (partial) — derived GraphQL/`introspection.json` out of git; `clawql-providers` digest lock + verify; S4 cold-start board (`cursor/d1-graphql-digest-pin-9608`). Full `providers/` extract-from-git still open.
 - [x] P1 concurrent append (`concurrent-append.property.test.ts`, #1621)
 - [x] P3 atomic consume + redrive (`atomic-consume.property.test.ts`, #1622)
-- [ ] P4–P13 property suites
+- [x] P4 payment idempotency (`payment-idempotency.property.test.ts`, #1623)
+- [ ] P5–P13 property suites

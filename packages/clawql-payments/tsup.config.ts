@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     "stripe/index": "src/stripe/index.ts",
+    "testing/index": "src/testing/index.ts",
     "x402/index": "src/x402/index.ts",
     "plans/index": "src/plans/index.ts",
     "audit/index": "src/audit/index.ts",

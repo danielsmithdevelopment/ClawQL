@@ -1,0 +1,73 @@
+/**
+ * Atomic JSON object file IO.
+ *
+ * Write: temp file → fsync → rename → fsync directory (same filesystem).
+ * Read: `null` only on ENOENT; parse / type errors throw (fail closed).
+ */
+
+import { randomBytes } from "node:crypto";
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { mkdir, readFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+
+export async function readJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`corrupt JSON object file: ${path}`, { cause });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`corrupt JSON object file (expected object): ${path}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function fsyncDirBestEffort(dir: string): void {
+  try {
+    const dirFd = openSync(dir, "r");
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
+  } catch {
+    /* directory fsync is not supported on every platform */
+  }
+}
+
+/**
+ * Atomically replace `path` with pretty-printed JSON + trailing newline.
+ * Temp → fsync file → rename → fsync parent dir so the rename is durable.
+ */
+export async function writeJsonObjectFileAtomic(path: string, value: unknown): Promise<void> {
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
+  const body = `${JSON.stringify(value, null, 2)}\n`;
+  const tmp = join(dir, `.${basename(path)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+  const fd = openSync(tmp, "w");
+  try {
+    writeSync(fd, body, undefined, "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, path);
+    fsyncDirBestEffort(dir);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore */
+    }
+    throw e;
+  }
+}

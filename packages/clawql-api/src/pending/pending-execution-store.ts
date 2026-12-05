@@ -6,9 +6,10 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { withWxFileLock } from "clawql-core";
 import { resolveClawqlHome } from "../spec/custom-sources-store.js";
 import { pendingStoreBackend } from "./pending-store-backend.js";
 import {
@@ -96,30 +97,10 @@ function normalizeRecord(raw: PendingExecutionRecord): PendingExecutionRecord {
 }
 
 async function withPendingFileLock<A>(path: string, fn: () => Promise<A>): Promise<A> {
-  const lockPath = `${path}.lock`;
-  const started = Date.now();
-  for (;;) {
-    try {
-      const fh = await open(lockPath, "wx");
-      try {
-        await fh.writeFile(`${process.pid}\n`);
-        return await fn();
-      } finally {
-        await fh.close();
-        try {
-          await unlink(lockPath);
-        } catch {
-          /* ignore */
-        }
-      }
-    } catch (e: unknown) {
-      if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") throw e;
-      if (Date.now() - started > LOCK_TIMEOUT_MS) {
-        throw new Error(`pending execution lock timeout: ${path}`, { cause: e });
-      }
-      await new Promise((r) => setTimeout(r, 2 + Math.floor(Math.random() * 18)));
-    }
-  }
+  return withWxFileLock(path, fn, {
+    timeoutMs: LOCK_TIMEOUT_MS,
+    label: `pending execution ${path}`,
+  });
 }
 
 const readFilePending = (
