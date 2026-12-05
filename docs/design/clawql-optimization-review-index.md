@@ -25,6 +25,7 @@
    - [x] **S4 bench:** parent records `spawnToExitMs` alongside worker `ms`; committed `results-all-providers.json`.
 4. **Small follow-ups:**
    - [x] C6 model: TLA+ `MemoryErase` in `formal/tla/deletion/` + `memoryTitleRecoverableFromStores` property (this PR).
+   - [x] CX6 follow-up: strengthen title probe (per-store before asserts, raw `.db`/`-wal` + `_INDEX_*`); move helper to `src/testing/`; erase re-syncs catalog into memory.db + VACUUM.
    - Recall bench evidence: commit the 10,000-note e2e numbers under `docs/benchmarks/`, and add a recall case to `scripts/benchmarks/hotpath-micro.mts`.
    - Ledger ids: rename the review items to CX1–CX8 wherever they appear in ledger text.
    - C1 operator-path residual (optional): labels from `CLAWQL_SPEC_PATHS` come from the spec file's parent directory (`labelFromSpecPath`) and skip `assertSafeSourceId`. A spec at `/x/clawql-memory/openapi.yaml` would therefore join the first-party family. This is operator-controlled, so the risk is low.
