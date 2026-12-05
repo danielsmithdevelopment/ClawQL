@@ -35,7 +35,7 @@ process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "sk_test_p4_fak
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distIndex = join(here, "..", "dist", "index.js");
-const distStripe = join(here, "..", "dist", "stripe", "index.js");
+const distTesting = join(here, "..", "dist", "testing", "index.js");
 
 const {
   AchTopupService,
@@ -45,7 +45,7 @@ const {
   STRIPE_IDEMPOTENCY_TTL_MS,
 } = await import(pathToFileURL(distIndex).href);
 const { fakeStripeClientLayer, achTopupHarnessLayer, runWithLayer, listFakeStripeCreates } =
-  await import(pathToFileURL(distStripe).href);
+  await import(pathToFileURL(distTesting).href);
 
 if (Number.isFinite(startAtMs) && startAtMs > Date.now()) {
   await new Promise((r) => setTimeout(r, startAtMs - Date.now()));

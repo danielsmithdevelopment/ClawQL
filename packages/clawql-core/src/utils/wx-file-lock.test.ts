@@ -31,13 +31,10 @@ describe("withWxFileLock", () => {
     await mkdir(dir, { recursive: true });
     const path = join(dir, "data.json");
     const lockPath = `${path}.lock`;
-    // PID 1 is almost never our process; after making the lock old, reclaim by age+dead check.
-    // Use a definitely-dead pid (max uint31-ish that isn't us).
     const deadPid = process.pid === 2_147_483_646 ? 2_147_483_645 : 2_147_483_646;
     const fh = await open(lockPath, "wx");
     await fh.writeFile(`${deadPid}\n`);
     await fh.close();
-    // Backdate mtime via writing then relying on staleMs: 0 threshold.
     await writeFile(lockPath, `${deadPid}\n`, "utf8");
     let ran = false;
     await withWxFileLock(
@@ -48,5 +45,34 @@ describe("withWxFileLock", () => {
       { staleMs: 0, timeoutMs: 2_000 }
     );
     expect(ran).toBe(true);
+  });
+
+  it("does not retry fn when fn throws EEXIST", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-wx-fn-"));
+    const path = join(dir, "data.json");
+    let runs = 0;
+    const err = Object.assign(new Error("not a lock miss"), { code: "EEXIST" });
+    await expect(
+      withWxFileLock(path, async () => {
+        runs += 1;
+        throw err;
+      })
+    ).rejects.toBe(err);
+    expect(runs).toBe(1);
+  });
+
+  it("sweeps orphaned atomic temp files older than the threshold", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-wx-sweep-"));
+    const path = join(dir, "store.json");
+    const staleTmp = join(dir, ".store.json.tmp-1-deadbeef");
+    await writeFile(staleTmp, "{}\n", "utf8");
+    // Force old mtime via utimes if available; otherwise sweep with 0 threshold after touch.
+    const { utimes } = await import("node:fs/promises");
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    await utimes(staleTmp, old, old);
+    await withWxFileLock(path, async () => {
+      /* hold */
+    });
+    await expect(open(staleTmp, "r")).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

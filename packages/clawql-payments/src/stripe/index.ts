@@ -94,15 +94,3 @@ export {
   type PaymentIntentMetadataLookup,
 } from "./stripe-idempotency.js";
 export { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";
-export {
-  countFakeStripeCreates,
-  fakeStripeClientLayer,
-  fakeStripeCreatesPath,
-  listFakeStripeCreates,
-  type FakeStripeLookupMode,
-} from "./fake-stripe-shared.js";
-export {
-  achTopupHarnessLayer,
-  acpCheckoutHarnessLayer,
-  runWithLayer,
-} from "./p4-harness-layers.js";

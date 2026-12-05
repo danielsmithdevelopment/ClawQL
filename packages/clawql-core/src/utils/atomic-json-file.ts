@@ -1,20 +1,12 @@
 /**
  * Atomic JSON object file IO.
  *
- * Write: temp file → fsync → rename over the destination (same filesystem).
+ * Write: temp file → fsync → rename → fsync directory (same filesystem).
  * Read: `null` only on ENOENT; parse / type errors throw (fail closed).
  */
 
 import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from "node:fs";
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
@@ -38,17 +30,28 @@ export async function readJsonObjectFile(path: string): Promise<Record<string, u
   return parsed as Record<string, unknown>;
 }
 
+function fsyncDirBestEffort(dir: string): void {
+  try {
+    const dirFd = openSync(dir, "r");
+    try {
+      fsyncSync(dirFd);
+    } finally {
+      closeSync(dirFd);
+    }
+  } catch {
+    /* directory fsync is not supported on every platform */
+  }
+}
+
 /**
  * Atomically replace `path` with pretty-printed JSON + trailing newline.
- * Uses sync fsync/rename so a crash mid-write cannot leave a truncated target.
+ * Temp → fsync file → rename → fsync parent dir so the rename is durable.
  */
 export async function writeJsonObjectFileAtomic(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+  const dir = dirname(path);
+  await mkdir(dir, { recursive: true });
   const body = `${JSON.stringify(value, null, 2)}\n`;
-  const tmp = join(
-    dirname(path),
-    `.${basename(path)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`
-  );
+  const tmp = join(dir, `.${basename(path)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
   const fd = openSync(tmp, "w");
   try {
     writeSync(fd, body, undefined, "utf8");
@@ -57,19 +60,8 @@ export async function writeJsonObjectFileAtomic(path: string, value: unknown): P
     closeSync(fd);
   }
   try {
-    // Ensure parent dir entry is durable on platforms that support it.
-    try {
-      mkdirSync(dirname(path), { recursive: true });
-      const dirFd = openSync(dirname(path), "r");
-      try {
-        fsyncSync(dirFd);
-      } finally {
-        closeSync(dirFd);
-      }
-    } catch {
-      /* directory fsync unsupported on some platforms */
-    }
     renameSync(tmp, path);
+    fsyncDirBestEffort(dir);
   } catch (e) {
     try {
       unlinkSync(tmp);

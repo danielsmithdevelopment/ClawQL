@@ -15,7 +15,7 @@ import { creditsRequestsLiveLayer } from "../credits/requests.js";
 import { creditsStepUpLiveLayer } from "../credits/step-up.js";
 import { pendingActionsLiveLayer } from "../compensation/pending-actions.js";
 import { paymentAuditLiveLayer, PaymentAuditService } from "../plugin/payment-audit-service.js";
-import type { StripeClientService } from "./stripe-client-service.js";
+import type { StripeClientService } from "../stripe/stripe-client-service.js";
 
 function auditStack(env: NodeJS.ProcessEnv): Layer.Layer<PaymentAuditService> {
   const lokiPush = lokiPushLiveLayer(env);

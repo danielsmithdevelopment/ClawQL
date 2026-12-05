@@ -11,8 +11,8 @@ import { Effect } from "effect";
 import type Stripe from "stripe";
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";
-import { StripeClientService } from "./stripe-client-service.js";
+import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
+import { StripeClientService } from "../stripe/stripe-client-service.js";
 
 export type FakeStripeLookupMode = "found" | "not_found" | "search_unavailable";
 

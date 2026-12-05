@@ -40,9 +40,10 @@ import { AcpCheckoutService, acpCheckoutSessionsPath } from "../acp/acp-checkout
 import {
   achTopupHarnessLayer,
   acpCheckoutHarnessLayer,
+  countFakeStripeCreates,
+  fakeStripeClientLayer,
   runWithLayer,
-} from "./p4-harness-layers.js";
-import { countFakeStripeCreates, fakeStripeClientLayer } from "./fake-stripe-shared.js";
+} from "../testing/index.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const distIndex = join(here, "..", "..", "dist", "index.js");

@@ -18,6 +18,11 @@
       "import": "./dist/stripe/index.js",
       "require": "./dist/stripe/index.cjs"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js",
+      "require": "./dist/testing/index.cjs"
+    },
     "./x402": {
       "types": "./dist/x402/index.d.ts",
       "import": "./dist/x402/index.js",
