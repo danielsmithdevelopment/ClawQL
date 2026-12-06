@@ -45,7 +45,18 @@ function noteTitleFromMarkdown(rel: string, text: string): string {
 }
 
 /** Machine-readable row list — survives titles with `]` and paths with `)`. */
-const CATALOG_JSON_RE = /<!--\s*clawql-catalog-json:(\[[\s\S]*?\])\s*-->/;
+const CATALOG_JSON_RE = /<!--\s*clawql-catalog-json:(\[[\s\S]*?\])\s*-->/g;
+
+/**
+ * Last match of a global regex (planted title/comment spoofs earlier in the
+ * visible list must not win over the trailing machine block).
+ */
+function matchLast(re: RegExp, text: string): RegExpMatchArray | null {
+  let last: RegExpMatchArray | null = null;
+  re.lastIndex = 0;
+  for (const m of text.matchAll(re)) last = m;
+  return last;
+}
 
 /**
  * Keep `-->` / tags from terminating the HTML comment early; JSON.parse restores them.
@@ -63,7 +74,9 @@ export function catalogMachineBlock(rows: readonly { rel: string; title: string 
 
 /** Parse `clawql-catalog-json` rows from index markdown. Exported for P14. */
 export function parseCatalogMachineBlock(markdown: string): Row[] | null {
-  const m = markdown.match(CATALOG_JSON_RE);
+  // Prefer the *last* machine block so a note title that embeds
+  // `<!-- clawql-catalog-json:… -->` in the visible list cannot plant the catalog.
+  const m = matchLast(CATALOG_JSON_RE, markdown);
   if (!m) return null;
   try {
     const parsed = JSON.parse(m[1]!) as unknown;
@@ -134,10 +147,23 @@ function folderKeyForRel(rel: string): string {
   return d === "." ? "." : d;
 }
 
-/** Avoid `]]`, `|`, and nested `[` in Obsidian wikilink display text. */
-function safeWikilinkDisplay(title: string): string {
+/**
+ * Avoid `]]`, `|`, nested `[`, and HTML comment / tag openers in Obsidian
+ * wikilink display text. Titles that embed `<!-- clawql-catalog-json:… -->`
+ * or `<!-- clawql-index:… -->` would otherwise plant spoof markers ahead of
+ * the real trailing machine blocks (P14 follow-up).
+ */
+export function safeWikilinkDisplay(title: string): string {
   const t = title.trim() || "Untitled";
-  return t.replace(/\[\[/g, "").replace(/\]\]/g, "").replace(/\|/g, "—").trim();
+  // Neutralize `<`/`>` first so comment/tag openers cannot survive a multi-pass
+  // strip (CodeQL: incomplete multi-character sanitization / bad HTML filter).
+  return t
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
+    .replace(/\[\[/g, "")
+    .replace(/\]\]/g, "")
+    .replace(/\|/g, "—")
+    .trim();
 }
 
 function indexFingerprint(rows: { rel: string; title: string }[]): string {
@@ -151,10 +177,11 @@ function indexFingerprint(rows: { rel: string; title: string }[]): string {
   return h.digest("hex");
 }
 
-const INDEX_FP_RE = /<!--\s*clawql-index:([a-f0-9]{64})\s*-->/;
+const INDEX_FP_RE = /<!--\s*clawql-index:([a-f0-9]{64})\s*-->/g;
 
 function fingerprintFromExisting(markdown: string): string | null {
-  const m = markdown.match(INDEX_FP_RE);
+  // Last fingerprint wins — same plant-ahead defense as the catalog block.
+  const m = matchLast(INDEX_FP_RE, markdown);
   return m ? m[1]! : null;
 }
 

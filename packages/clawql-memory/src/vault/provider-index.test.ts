@@ -171,8 +171,9 @@ describe("memory-provider-index", () => {
     const catalogPayload = idx.match(/clawql-catalog-json:(\[[\s\S]*?\])\s*-->/)?.[1] ?? "";
     expect(catalogPayload).toContain("A --\\u003e B");
     expect(catalogPayload).not.toContain("-->");
-    // Incremental upsert still resolves the escaped title after parse.
-    expect(idx).toContain("[[A --> B]]");
+    // Visible wikilink neutralizes `<`/`>` (‹›); machine JSON keeps the real title.
+    expect(idx).toContain("[[A --› B]]");
+    expect(idx).toMatch(/clawql-catalog-json:.*"A --\\u003e B"/);
   });
 
   it("S2(a): path list picks up notes added outside ClawQL", async () => {
