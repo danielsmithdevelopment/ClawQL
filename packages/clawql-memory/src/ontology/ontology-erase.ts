@@ -55,7 +55,7 @@ export function deleteOntologyRowsByVaultNotePathEffect(
             handle.db.exec("VACUUM;");
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
-            throw new Error(`ontology VACUUM failed after erase: ${msg}`);
+            throw new Error(`ontology VACUUM failed after erase: ${msg}`, { cause: e });
           }
           await handle.persist();
           return { deleted };
