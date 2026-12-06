@@ -4,32 +4,49 @@
  * Seeds: `211d5ae2e` / `a9bc3fddc` (atomic JSON + durable rename fsync),
  * `e8e6a1cc5` (onboarding MCP config atomic writes, audit 2.14).
  *
- * Crash-phase model of writeJsonObjectFileAtomic: after any crash point the
- * visible path is old content, new content, or missing — never a torn partial
- * of a successful commit. Corrupt leftovers fail closed on read.
+ * Crash phases drive the **real** `writeJsonObjectFileAtomic` by mocking
+ * `node:fs` (`fsyncSync` / `renameSync`). After any crash the visible path is
+ * old content, new content, or missing — never a torn partial of a successful
+ * commit. Corrupt leftovers fail closed on read.
  */
-import { randomBytes } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 
 import fc from "fast-check";
-import { afterEach, describe, expect, it } from "vitest";
-
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "./atomic-json-file.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type CrashPhase = "after_tmp_write" | "after_fsync_before_rename" | "after_rename";
+
+const crashCtl: { phase: CrashPhase | null; fileFsyncSeen: boolean } = {
+  phase: null,
+  fileFsyncSeen: false,
+};
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    fsyncSync: (fd: number) => {
+      // First fsync is the temp file; directory fsync is best-effort afterward.
+      if (crashCtl.phase === "after_tmp_write" && !crashCtl.fileFsyncSeen) {
+        crashCtl.fileFsyncSeen = true;
+        throw new Error("injected crash: after_tmp_write");
+      }
+      crashCtl.fileFsyncSeen = true;
+      return actual.fsyncSync(fd);
+    },
+    renameSync: (from: string, to: string) => {
+      if (crashCtl.phase === "after_fsync_before_rename") {
+        throw new Error("injected crash: after_fsync_before_rename");
+      }
+      return actual.renameSync(from, to);
+    },
+  };
+});
+
+const { readJsonObjectFile, writeJsonObjectFileAtomic } = await import("./atomic-json-file.js");
 
 const crashPhaseArb = fc.constantFrom<CrashPhase>(
   "after_tmp_write",
@@ -46,40 +63,6 @@ const jsonObjectArb = fc.dictionary(
 async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "clawql-p13-atomic-"));
   return fn(dir);
-}
-
-/**
- * Mirror of writeJsonObjectFileAtomic with injectable crash points.
- * Returns the temp path if left behind.
- */
-function writeWithCrash(
-  path: string,
-  value: unknown,
-  crash: CrashPhase
-): { readonly tmpLeft: string | null } {
-  const dir = dirname(path);
-  const body = `${JSON.stringify(value, null, 2)}\n`;
-  const tmp = join(dir, `.${basename(path)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
-  const fd = openSync(tmp, "w");
-  try {
-    writeSync(fd, body, undefined, "utf8");
-    if (crash === "after_tmp_write") {
-      closeSync(fd);
-      return { tmpLeft: tmp };
-    }
-    fsyncSync(fd);
-  } finally {
-    try {
-      closeSync(fd);
-    } catch {
-      /* already closed */
-    }
-  }
-  if (crash === "after_fsync_before_rename") {
-    return { tmpLeft: tmp };
-  }
-  renameSync(tmp, path);
-  return { tmpLeft: null };
 }
 
 function visibleState(path: string, oldRaw: string | null): "old" | "new" | "missing" | "corrupt" {
@@ -100,17 +83,14 @@ function visibleState(path: string, oldRaw: string | null): "old" | "new" | "mis
   }
 }
 
-const temps: string[] = [];
+beforeEach(() => {
+  crashCtl.phase = null;
+  crashCtl.fileFsyncSeen = false;
+});
 
 afterEach(() => {
-  for (const t of temps) {
-    try {
-      unlinkSync(t);
-    } catch {
-      /* ignore */
-    }
-  }
-  temps.length = 0;
+  crashCtl.phase = null;
+  crashCtl.fileFsyncSeen = false;
 });
 
 describe("P13 atomic JSON crash injection", () => {
@@ -130,7 +110,7 @@ describe("P13 atomic JSON crash injection", () => {
     );
   });
 
-  it("crash phases leave old, new, or missing — never torn final content", async () => {
+  it("real writeJsonObjectFileAtomic crash phases leave old, new, or missing", async () => {
     await fc.assert(
       fc.asyncProperty(
         jsonObjectArb,
@@ -142,20 +122,41 @@ describe("P13 atomic JSON crash injection", () => {
             const path = join(dir, "cfg.json");
             const oldRaw = `${JSON.stringify(oldVal, null, 2)}\n`;
             writeFileSync(path, oldRaw, "utf8");
-            const { tmpLeft } = writeWithCrash(path, newVal, phase);
-            if (tmpLeft) temps.push(tmpLeft);
+
+            crashCtl.phase = phase === "after_rename" ? null : phase;
+            crashCtl.fileFsyncSeen = false;
+
+            if (phase === "after_rename") {
+              await writeJsonObjectFileAtomic(path, newVal);
+              expect(visibleState(path, oldRaw)).toBe("new");
+              expect(await readJsonObjectFile(path)).toEqual(newVal);
+              return;
+            }
+
+            await expect(writeJsonObjectFileAtomic(path, newVal)).rejects.toThrow(/injected crash/);
 
             const state = visibleState(path, oldRaw);
             expect(["old", "new", "missing"]).toContain(state);
             expect(state).not.toBe("corrupt");
+            // Crash before rename: durable path still old (tmp may be left or unlinked).
+            expect(state).toBe("old");
+            expect(await readJsonObjectFile(path)).toEqual(oldVal);
 
-            if (phase === "after_rename") {
-              expect(state).toBe("new");
-              expect(await readJsonObjectFile(path)).toEqual(newVal);
-            } else {
-              // Crash before rename: durable path still old.
-              expect(state).toBe("old");
-              expect(await readJsonObjectFile(path)).toEqual(oldVal);
+            // Best-effort cleanup of any leftover tmp files in the dir.
+            // (after_tmp_write leaves a tmp; after_fsync_before_rename unlinks it.)
+            try {
+              const { readdirSync } = await import("node:fs");
+              for (const name of readdirSync(dir)) {
+                if (name.includes(".tmp-")) {
+                  try {
+                    unlinkSync(join(dir, name));
+                  } catch {
+                    /* ignore */
+                  }
+                }
+              }
+            } catch {
+              /* ignore */
             }
           });
         }
