@@ -2,10 +2,10 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-05 (D1 step 2a #1636 on main; D1 hardening this PR):**
+**Status as of 2026-12-06 (main `a0487cf7`, after #1659):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), and D1 step 2a pack artifact (#1636).
-- **Next:** D2 DNS/Pages flip (ops), then D3 delete Next docs; D1 step 2b delete `providers/` from git after consumers fetch the pack. This PR is **D1 hardening** (`createRequire` root, verify-on-load, symlink issues, single walk-rule source, S4 spawn→exit).
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), and the **#1629–#1639 review follow-ups** (#1638–#1659; see "Review follow-ups" below). That review has no open items.
+- **Next:** D2 DNS/Pages flip (ops), then D3 delete Next docs; D1 step 2b delete `providers/` from git after consumers fetch the pack. Priority among remaining work: `MEMORY_EDITED` (blocks #1597 / erasure claim), then D1 2b and D2/D3 (most of the repo's lines).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
@@ -16,7 +16,7 @@
    - Point installs at it through `CLAWQL_PROVIDERS_ROOT` or a dependency.
    - Delete `providers/` from the repo.
    - **Acceptance:** the installed tree passes `verifyProvidersLock`, and S4 shows no regression.
-3. **D1 hardening and S4 (this PR — most items):**
+3. **D1 hardening and S4 (landed, #1637; verify-on-load docs #1655):**
    - [x] **Root resolution:** `createRequire(…).resolve("clawql-mcp/package.json")` before walking up.
    - [x] **Verify on load:** `CLAWQL_PROVIDERS_ROOT` checked against the lock; cached by lock mtime+size.
    - [x] **Symlinks:** `kind: "symlink"` verify issues.
@@ -24,9 +24,10 @@
    - [x] **One copy of the rules:** lock/verify/pack via `load-digest-api.mjs` → dist or `src/digest.ts`.
    - [x] **S4 bench:** parent records `spawnToExitMs` alongside worker `ms`; committed `results-all-providers.json`.
 4. **Small follow-ups:**
-   - [x] C6 model: TLA+ `MemoryErase` in `formal/tla/deletion/` + `memoryTitleRecoverableFromStores` property (this PR).
-   - [x] CX6 follow-up: strengthen title probe (per-store before asserts, raw `.db`/`-wal` + `_INDEX_*`); move helper to `src/testing/`; erase re-syncs catalog into memory.db + VACUUM.
-   - [x] CX6 follow-up 2: resync via `CLAWQL_MEMORY_RECALL_SCAN_ROOT` helpers; ontology seed + `secure_delete`/`VACUUM` on ontology erase.
+   - [x] C6 model: TLA+ `MemoryErase` in `formal/tla/deletion/` + `memoryTitleRecoverableFromStores` property (#1639).
+   - [x] CX6 follow-up: strengthen title probe (per-store before asserts, raw `.db`/`-wal` + `_INDEX_*`); move helper to `src/testing/`; erase re-syncs catalog into memory.db + VACUUM (#1643). This found a real bug: scrubbed `log.md` left titled chunks in `memory.db`.
+   - [x] CX6 follow-up 2: resync via `CLAWQL_MEMORY_RECALL_SCAN_ROOT` helpers; ontology seed + `secure_delete`/`VACUUM` on ontology erase (#1646).
+   - [x] CX6 follow-up 3: ontology deletes persist before `VACUUM`; a failed `VACUUM` reports incomplete without discarding rows; `provider-index.ts` uses the shared scan-root helpers (#1649).
    - Recall bench evidence: commit the 10,000-note e2e numbers under `docs/benchmarks/`, and add a recall case to `scripts/benchmarks/hotpath-micro.mts`.
    - Ledger ids: rename the review items to CX1–CX8 wherever they appear in ledger text.
    - C1 operator-path residual (optional): labels from `CLAWQL_SPEC_PATHS` come from the spec file's parent directory (`labelFromSpecPath`) and skip `assertSafeSourceId`. A spec at `/x/clawql-memory/openapi.yaml` would therefore join the first-party family. This is operator-controlled, so the risk is low.
@@ -42,7 +43,7 @@
 | C3  | medium, latent       | Seals collapse `Date`, `Error`, `Map` and `Set` to `{}`; a `Date` reload re-seals differently; a `Uint8Array` collides with the index-keyed object | #1613, #1618    | None. Non-plain objects are rejected at append, and the error names the field.                                                                           |
 | C4  | low                  | Lone surrogates collide with U+FFFD                                                                                                                | #1613, #1618    | None. Ill-formed strings are rejected at append. Verify still re-hashes legacy rows without throwing (#1618).                                            |
 | C5  | info                 | `-0` sealed as integer 0; the encoder comment claimed Node byte-compatibility                                                                      | #1613           | None. The comment is corrected and there is a `-0` golden test.                                                                                          |
-| C6  | high (erase claim)   | Erase leaves titles and paths in `log.md` and `index.md`                                                                                           | #1608 + this PR | Scrub landed; TLA `MemoryErase` + title store-enumeration property. Git/bucket history of catalog remains DD6.                                           |
+| C6  | high (erase claim)   | Erase leaves titles and paths in `log.md` and `index.md`                                                                                           | #1608, #1639, #1643, #1646, #1649 | Scrub landed; TLA `MemoryErase` + title store-enumeration property; `memory.db` resync and ontology `secure_delete`/`VACUUM`. Git/bucket history of catalog remains DD6. |
 | C7  | medium               | Recall over more than 2,000 notes depended on filesystem `readdir` order                                                                           | #1611           | None. Listing is sorted and uncapped.                                                                                                                    |
 | C8  | medium, latent       | `NaN` and `±Infinity` seal as floats but are stored as `null`; `bigint` seals but makes storage throw                                              | #1613           | None. Both are rejected at append.                                                                                                                       |
 
@@ -89,11 +90,11 @@ Evidence:
 | P7  | SSRF classification             | **Done (#1626).** Generated encodings + connect-time undici lookup; decode NAT64/mapped embeds (public allowed); differential vs BlockList reference; seeds `668993eb8` / `cbee1f52c` / `37bed3d7a` / `559c1645d`. Follow-ups: local-use NAT64 all PL lengths; rename upstream `fetchFn`.                                                                                             |
 | P8  | Redaction                       | **Done (#1627) — C17 secret scrub** (not e2e harness card/bank/phone in `world.ts`; those stay with Presidio / Privacy Filter / harness). Scrub incl. JSON/URL encodings; idempotence; `scrubDetailJsonSlice` = scrub-unknown → stringify → scrub-text → cut; seeds `a6e9e8629` / `55a4f8eb8` / `7006995e1`. Original seeds `7bea9694d` / `b84526326` / `aa899f9a4` are harness-only. |
 | P9  | Sync merge, no loss             | **Done (#1628).** Conditional byte + manifest puts; GCS single-writer escape; leftover adopt; seed `8ece734d4`.                                                                                                                                                                                                                                                                       |
-| P10 | Tenant isolation                | **Done (#1629).** Two orgs, random ops through real managed stores; lists never leak foreign ids; actor writes leave the other org's durable tree unchanged; cross-org by-id is not-found (not forbidden). Seeds `ac6ad7178` / `4ed253e7d` / `50d798f0d`.                                                                                                                             |
-| P11 | Label growth and IFC family     | **Done (#1630).** Labels only grow; `mayFlow` monotone under from-set growth; generators cover `public`, registry `source:clawql-*`, squat prefix, reserved ids; Lean oracle on the agreement pool; production never allows more than Lean on squats. Seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.                                                                    |
-| P12 | Pattern anchoring               | **Done (#1632).** `toolPattern` matches iff full tool name; rejects unanchored substring hits; fail-closed invalid regex. Seeds `89a1719db` / `e43fd09eb`.                                                                                                                                                                                                                            |
-| P13 | Resource caps and atomic writes | **Done (#1633).** MemoryBackend + audit ring bounded by cap; atomic JSON crash phases leave old∨new∨missing, never torn; corrupt reads fail closed. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`.                                                                                                                                                                                    |
-| P14 | Catalog round-trip              | **Done (#1634).** Random titles/paths (`]`, `)`, `-->`, `<`, `>`, Unicode) round-trip through `clawql-catalog-json`; HTML comment stays closed. Seeds `a458655ec` / `5e45fe01f`.                                                                                                                                                                                                      |
+| P10 | Tenant isolation                | **Done (#1629).** Two orgs, random ops through real managed stores; lists never leak foreign ids; actor writes leave the other org's durable tree unchanged; cross-org by-id is not-found (not forbidden). Seeds `ac6ad7178` / `4ed253e7d` / `50d798f0d`. Per-org audit feed, deploy-scoped route refusal and a structural route scan; SQLite files hashed as sorted row dumps (#1642, #1648). |
+| P11 | Label growth and IFC family     | **Done (#1630).** Labels only grow; `mayFlow` monotone under from-set growth; generators cover `public`, registry `source:clawql-*`, squat prefix, reserved ids; Lean oracle on the agreement pool; production never allows more than Lean on squats. Seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`. Allowlist monotonicity + Lean `allowlist_grow_monotone` and production ≡ `leanOracleMayFlowAllow` under random allowlists (#1652, #1656, #1659; Lean `mayFlowAllow` has no first-party family rule — the differential always puts `dest` in `allowedSourcesByDest` so production never takes the family branch). |
+| P12 | Pattern anchoring               | **Done (#1632).** `toolPattern` matches iff full tool name; rejects unanchored substring hits; fail-closed invalid regex. Seeds `89a1719db` / `e43fd09eb`. Alternation cases `a|b` / `x|.*_y` (#1645).                                                                                                                                                                                                                            |
+| P13 | Resource caps and atomic writes | **Done (#1633).** MemoryBackend + audit ring bounded by cap; atomic JSON crash phases leave old∨new∨missing, never torn; corrupt reads fail closed. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`. Crash injection now drives the real `writeJsonObjectFileAtomic` via a `node:fs` mock, with an exact-payload check (#1653, #1657). |
+| P14 | Catalog round-trip              | **Done (#1634).** Random titles/paths (`]`, `)`, `-->`, `<`, `>`, Unicode) round-trip through `clawql-catalog-json`; HTML comment stays closed. Seeds `a458655ec` / `5e45fe01f`. Planted-block titles: markers parsed from the last match, `<`/`>` in titles rendered as `‹`/`›` (#1640). |
 
 ## Speed (landed)
 
@@ -125,7 +126,7 @@ Evidence:
 
 ## Delete
 
-**Repo size:** 6,873 tracked files.
+**Repo size:** 6,950 tracked files.
 
 **D1 step 1 (landed, #1619):**
 
@@ -134,7 +135,7 @@ Evidence:
   - `tools.ts` falls back to live proxy introspection when a file is missing.
   - Pregenerate is left out of npm and Docker on purpose (documented), so installed builds introspect on the first GraphQL `execute`.
 - **The `clawql-providers` package:**
-  - A SHA-256 lock covers 135 source files (96.5 MB). The tree digest is `32fc9e94…8a74`.
+  - A SHA-256 lock covers the source specs. At #1619 that was 135 files (96.5 MB, tree digest `32fc9e94…8a74`). Since #1655, `*.md` docs are excluded so prose edits don't move the pin: now 126 files (96,435,980 bytes, about 92 MB), tree digest `a8813e89…135c`.
   - `providers:verify-lock` runs in CI.
   - `getPackageRoot` delegates to `resolveProvidersRoot`.
   - `CLAWQL_PROVIDERS_ROOT` accepts only a root with a `providers/` folder inside, or a folder named exactly `providers`. Anything else throws.
@@ -194,22 +195,48 @@ Evidence:
 - [x] P8 redaction (#1627): C17 scrub + `scrubDetailJsonSlice` scrub-before-cut.
 - [x] P9 sync merge (#1628).
 - [x] P10 tenant isolation (#1629): two-org random ops; seeds `ac6ad7178` / `4ed253e7d` / `50d798f0d`.
-- [x] P10 impersonation follow-ups (this PR): target must be on `listManagedTeamEffect` for the session org; durable JSONL under org-scoped home (`orgs/<orgId>/…` in multi-tenant).
+- [x] P10 impersonation follow-ups (#1638): target must be on `listManagedTeamEffect` for the session org; durable JSONL under org-scoped home (`orgs/<orgId>/…` in multi-tenant).
 - [x] P11 label growth / IFC family (#1630): monotone `mayFlow` + Lean oracle; seeds `984aebceb` / `dccb92bf6` / `409f5ae4c` / `06e0e6f03`.
-- [x] P10 hashOrgTree sqlite skip (#1631): ignore WAL checkpoint byte churn in tenant isolation suite.
+- [x] P10 hashOrgTree sqlite skip (#1631): ignore WAL checkpoint byte churn in tenant isolation suite. Superseded by #1642: SQLite files are hashed again as sorted row dumps.
 - [x] P12 pattern anchoring (#1632): full-string `toolPattern`; seeds `89a1719db` / `e43fd09eb`.
 - [x] P13 resource caps / atomic writes (#1633): MemoryBackend + audit ring caps; atomic JSON crash injection. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`.
 - [x] P14 catalog round-trip (#1634): `clawql-catalog-json` encode/parse; comment stays closed. Seeds `a458655ec` / `5e45fe01f`.
 - [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
-- [x] D2 follow-up: Astro static `/.well-known/agent-skills/index.json`, `agent-card.json`, `acp.json`, `api-catalog` + CI asserts (Next route handlers otherwise drop on cutover).
+- [x] D2 follow-up (#1644, #1650): Astro static `/.well-known/agent-skills/index.json`, `agent-card.json` (version from root `package.json`), `acp.json`, `api-catalog` (`_headers` for linkset content type + RFC 9727 `Link`) + CI asserts; CI regenerates the skills index and fails on drift.
 - [x] D1 step 2a (#1636): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
 - [ ] D1 step 2b: move the OpenAPI specs out of git into the pinned artifact / published package.
-- [x] D1 hardening (this PR): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`.
+- [x] D1 hardening (#1637): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`. Verify-on-load cost/cache docs and `*.md` lock exclusion (#1655).
 - [ ] D2 and D3: Astro cutover, then drop the Next docs app and the mirrors.
-- [x] C6 follow-up (this PR): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
+- [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
 - [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.
 - [ ] An operator command for a full catalog and `memory.db` rebuild.
 - [ ] Rename the review ids to CX1–CX8 in ledger text.
 - [ ] Optional: validate `CLAWQL_SPEC_PATHS` labels against reserved ids.
 - [ ] Open from the invariant inventory: `MEMORY_EDITED` keeps erasable content in WORM (blocks #1597); C19 items CC3, CC4 and BB3–BB5.
+
+**Deferred nits** (accepted as non-blocking during review; pick up opportunistically):
+
+- [ ] P1: on a tip-ahead `ChainGap`, call `chain.loadTip` before failing and say the entry was written; add `BEFORE UPDATE`/`BEFORE DELETE` abort triggers on local `worm_entries`; move `stop()`/`close()` into `finally` in the tip-ahead test.
+- [ ] P7: decode local-use NAT64 (`64:ff9b:1::/48`) with every RFC 6052 prefix length and refuse if any is private; rename upstream `fetchFn` options (`detectSourceFromUrl`, `ProposeSourceParams`) to `unsafeFetchForTests`.
+- [ ] P8: base64 (Basic-auth) secret variants; object keys stay unscrubbed by design (pinned in a test).
+- [ ] P9: single `GET` returning body + `ETag` when adopting a leftover object.
+- [ ] P5: reject blank entries in EMA connector `audience` arrays and ignore blank values in `idJagAudienceMatches`.
+
+## Review follow-ups (#1629–#1639 review → #1638–#1659)
+
+All closed and merged.
+
+| PR | Fix |
+| --- | --- |
+| #1638 | Impersonation target must belong to the session org; durable JSONL under the org's home. |
+| #1640 | P14: catalog markers parsed from the last match; `<`/`>` in titles rendered as `‹`/`›`. |
+| #1641, #1647 | `AuditPage` loads `/api/managed/audit`; demo incident and chain banner only for `source: "fixture"`; demo-only buttons disabled. |
+| #1642, #1648 | P10: SQLite files hashed as sorted row dumps (no more skip); odd table names via `quoteIdent`. |
+| #1643, #1646, #1649 | CX6: stronger erase probe found and fixed titled chunks left in `memory.db`; scan-root-aware resync; ontology deletes persisted before `VACUUM`. |
+| #1644, #1650 | D2: Astro static `.well-known` discovery with correct version and headers; skills-index drift check in CI. |
+| #1645 | P12: alternation anchoring cases. |
+| #1652, #1656, #1659 | P11: allowlist monotonicity, from-set growth under allowlists, Lean/TS allowlist agreement, Lean multi-label proof; comment that Lean `mayFlowAllow` is allow-list-only (differential keeps a map entry for `dest`). |
+| #1653, #1657 | P13: crash injection through the real `writeJsonObjectFileAtomic`, exact payload check. |
+| #1654, #1658 | Impersonation audit: start fails closed (503) before activation; stop always clears the session and reports `auditWritten: false` (207) if the durable write fails. |
+| #1655 | Verify-on-load cost/cache docs; `*.md` excluded from the providers lock. |
