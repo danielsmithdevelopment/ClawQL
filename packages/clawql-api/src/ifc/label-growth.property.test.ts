@@ -21,6 +21,7 @@ import {
   leanOracleAccumulateLabels,
   leanOracleIsClawqlFirstParty,
   leanOracleMayFlow,
+  leanOracleMayFlowAllow,
   leanOracleMem,
 } from "./information-flow-oracle.js";
 import {
@@ -151,6 +152,32 @@ describe("P11 label growth and IFC family", () => {
     );
   });
 
+  it("mayFlow from-set growth stays monotone under a random allowlist", () => {
+    const allowArb = fc.uniqueArray(agreementLabelArb, { minLength: 0, maxLength: 6 });
+    fc.assert(
+      fc.property(
+        labelBagArb,
+        labelBagArb,
+        agreementLabelArb,
+        allowArb,
+        (from, extra, dest, allow) => {
+          fc.pre(dest !== PUBLIC_LABEL);
+          const cfg: IfcFlowConfig = {
+            publicDestinations: new Set(),
+            allowedSourcesByDest: new Map([[dest, new Set(allow)]]),
+          };
+          const fromPrime = [...new Set([...from, ...extra])];
+          const small = mayFlow(new Set(from), new Set([dest]), cfg);
+          const large = mayFlow(new Set(fromPrime), new Set([dest]), cfg);
+          // Growing the from-set never enables a previously blocked flow.
+          if (large) expect(small).toBe(true);
+          if (!small) expect(large).toBe(false);
+        }
+      ),
+      { numRuns: 200 }
+    );
+  });
+
   it("mayFlow is monotone under allowlist growth (A ⊆ A′)", () => {
     // If dest has allow-list A and A ⊆ A′, any flow allowed under A stays
     // allowed under A′. Shrinking the allow-list must never enable a flow.
@@ -188,6 +215,22 @@ describe("P11 label growth and IFC family", () => {
         expect(productionMayFlowSingle(from, dest)).toBe(leanOracleMayFlow(from, dest));
       }),
       { numRuns: 200 }
+    );
+  });
+
+  it("production ≡ Lean mayFlowAllow under random allowlists", () => {
+    const allowArb = fc.uniqueArray(agreementLabelArb, { minLength: 0, maxLength: 6 });
+    fc.assert(
+      fc.property(labelBagArb, agreementLabelArb, allowArb, (from, dest, allow) => {
+        const cfg: IfcFlowConfig = {
+          publicDestinations: new Set(),
+          allowedSourcesByDest: new Map([[dest, new Set(allow)]]),
+        };
+        const prod = mayFlow(new Set(from), new Set([dest]), cfg);
+        const lean = leanOracleMayFlowAllow(from, dest, allow);
+        expect(prod).toBe(lean);
+      }),
+      { numRuns: 250 }
     );
   });
 

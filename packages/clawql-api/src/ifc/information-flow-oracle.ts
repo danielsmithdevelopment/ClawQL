@@ -43,6 +43,18 @@ export function leanOracleMayFlow(fromUnion: readonly Label[], dest: Label): boo
   );
 }
 
+/** Lean `labelAllowed` / `mayFlowAllow` — explicit allow-list at one destination. */
+export function leanOracleMayFlowAllow(
+  fromUnion: readonly Label[],
+  dest: Label,
+  allowed: readonly Label[]
+): boolean {
+  if (fromUnion.length === 0) return true;
+  if (dest === PUBLIC_LABEL) return true;
+  if (leanOracleMem("*", allowed)) return true;
+  return fromUnion.every((lbl) => lbl === PUBLIC_LABEL || leanOracleMem(lbl, allowed));
+}
+
 export function leanOracleWriteAllowed(fromUnion: readonly Label[], dest: Label): boolean {
   return leanOracleMayFlow(fromUnion, dest);
 }
