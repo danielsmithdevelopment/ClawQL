@@ -52,21 +52,20 @@ export async function POST(req: Request) {
       stopImpersonationEffect({
         actorUserId: session.userId,
         actorEmail: session.email,
-      }).pipe(
-        Effect.map((ended) => ({ ok: true as const, ended })),
-        Effect.catch((err: { _tag: string; message: string }) =>
-          Effect.succeed({
-            ok: false as const,
-            status: err._tag === "AuditWriteFailed" ? 503 : 400,
-            error: err.message,
-          })
-        )
-      )
+      })
     );
-    if (!stopResult.ok) {
-      return NextResponse.json({ error: stopResult.error }, { status: stopResult.status });
-    }
-    const res = NextResponse.json({ ok: true, ended: stopResult.ended });
+    // Always clear the cookie / session; surface durable-audit failure without 503.
+    const bodyJson = {
+      ok: true as const,
+      ended: stopResult?.ended ?? null,
+      auditWritten: stopResult?.auditWritten ?? true,
+      ...(stopResult && !stopResult.auditWritten
+        ? { auditError: stopResult.auditError, warning: "durable_audit_write_failed" }
+        : {}),
+    };
+    const res = NextResponse.json(bodyJson, {
+      status: stopResult && !stopResult.auditWritten ? 207 : 200,
+    });
     res.cookies.set(COOKIE, "", { path: "/", maxAge: 0 });
     return res;
   }

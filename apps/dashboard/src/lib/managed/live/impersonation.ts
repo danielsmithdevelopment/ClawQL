@@ -295,14 +295,22 @@ export const startImpersonationEffect = (input: {
     return record;
   });
 
+export type StopImpersonationResult = {
+  readonly ended: SupportImpersonation;
+  /** False when durable JSONL append failed after the session was cleared. */
+  readonly auditWritten: boolean;
+  readonly auditError?: string;
+};
+
+/**
+ * End impersonation. Always clears the active session (access decreases) even
+ * when the durable audit write fails — fail closed only when access increases.
+ */
 export const stopImpersonationEffect = (input: {
   readonly actorUserId: string;
   readonly actorEmail: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<
-  SupportImpersonation | null,
-  { readonly _tag: "AuditWriteFailed"; readonly message: string }
-> =>
+}): Effect.Effect<StopImpersonationResult | null> =>
   Effect.gen(function* () {
     const map = new Map(yield* Ref.get(activeByActorRef));
     const active = map.get(input.actorUserId);
@@ -312,27 +320,7 @@ export const stopImpersonationEffect = (input: {
       endedAt: new Date().toISOString(),
     };
 
-    // Durable stop record before clearing active — leave session up if write fails.
-    yield* appendDurableAuditEffect({
-      orgId: active.orgId,
-      env: input.env,
-      body: {
-        type: "SUPPORT_IMPERSONATION_STOP",
-        impersonationId: active.id,
-        orgId: active.orgId,
-        actorUserId: active.actorUserId,
-        targetUserId: active.targetUserId,
-        targetEmail: active.targetEmail,
-        startedAt: active.startedAt,
-        endedAt: ended.endedAt,
-      },
-    }).pipe(
-      Effect.mapError((e) => ({
-        _tag: "AuditWriteFailed" as const,
-        message: e.message || "Durable impersonation audit write failed",
-      }))
-    );
-
+    // Clear first — stopping must not depend on the audit disk.
     map.delete(input.actorUserId);
     yield* Ref.set(activeByActorRef, map);
 
@@ -346,7 +334,37 @@ export const stopImpersonationEffect = (input: {
       tone: "ok",
     });
 
-    return ended;
+    const auditAttempt = yield* appendDurableAuditEffect({
+      orgId: active.orgId,
+      env: input.env,
+      body: {
+        type: "SUPPORT_IMPERSONATION_STOP",
+        impersonationId: active.id,
+        orgId: active.orgId,
+        actorUserId: active.actorUserId,
+        targetUserId: active.targetUserId,
+        targetEmail: active.targetEmail,
+        startedAt: active.startedAt,
+        endedAt: ended.endedAt,
+      },
+    }).pipe(
+      Effect.as({ auditWritten: true as const }),
+      Effect.catch((e) =>
+        Effect.sync(() => {
+          const auditError = e.message || "Durable impersonation audit write failed";
+          console.error(
+            `[impersonation] durable STOP audit failed after session cleared: ${auditError}`
+          );
+          return { auditWritten: false as const, auditError };
+        })
+      )
+    );
+
+    return {
+      ended,
+      auditWritten: auditAttempt.auditWritten,
+      ...(auditAttempt.auditWritten ? {} : { auditError: auditAttempt.auditError }),
+    };
   });
 
 /** Test helper — clear runtime state. */
