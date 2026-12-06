@@ -23,14 +23,19 @@ function siteOrigin() {
 }
 
 function packageVersion() {
+  // clawql-mcp is the monorepo root package (not packages/clawql-mcp/).
+  const pkgPath = path.join(repoRoot, "package.json");
+  let pkg;
   try {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(repoRoot, "packages/clawql-mcp/package.json"), "utf8")
-    );
-    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
-  } catch {
-    return "0.0.0";
+    pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`generate-well-known: cannot read ${pkgPath}: ${msg}`);
   }
+  if (typeof pkg.version !== "string" || !pkg.version.trim()) {
+    throw new Error(`generate-well-known: root package.json missing version (${pkgPath})`);
+  }
+  return pkg.version.trim();
 }
 
 function getApiCatalogLinkset(origin) {

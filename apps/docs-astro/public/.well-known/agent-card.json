@@ -1,7 +1,7 @@
 {
   "name": "ClawQL",
   "description": "Agentic Gateway — Foundational Platform for Auditable Production AI. Search and execute across OpenAPI sources with audit, cache, optional vault memory, native Stripe + x402 + MPP + AP2 + ACP payments (plus PayPal Orders and Adyen Checkout), and defense-in-depth controls.",
-  "version": "0.0.0",
+  "version": "8.0.0",
   "url": "https://docs.clawql.com/a2a",
   "provider": {
     "organization": "ClawQL",

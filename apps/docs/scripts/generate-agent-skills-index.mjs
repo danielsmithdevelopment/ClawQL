@@ -162,13 +162,16 @@ function main() {
   fs.writeFileSync(outFile, body, 'utf8')
   console.log(`[agent-skills] Wrote ${skills.length} skill(s) to src/generated/agent-skills-index.json`)
 
-  // Static mirrors for Next public + Astro cutover (no route handler required).
-  for (const root of publicSkillsRoots) {
-    fs.mkdirSync(root, { recursive: true })
-    const indexPath = path.join(root, 'index.json')
-    fs.writeFileSync(indexPath, body, 'utf8')
-    console.log(`[agent-skills] Wrote ${path.relative(repoRoot, indexPath)}`)
-  }
+  // Astro cutover needs a static index.json (no App Router). Next still serves
+  // `/.well-known/agent-skills/index.json` from `app/.../route.ts` — do not also
+  // write into apps/docs/public or the public file clashes with that route.
+  const astroIndex = path.join(
+    repoRoot,
+    'apps/docs-astro/public/.well-known/agent-skills/index.json',
+  )
+  fs.mkdirSync(path.dirname(astroIndex), { recursive: true })
+  fs.writeFileSync(astroIndex, body, 'utf8')
+  console.log(`[agent-skills] Wrote ${path.relative(repoRoot, astroIndex)}`)
 }
 
 main()
