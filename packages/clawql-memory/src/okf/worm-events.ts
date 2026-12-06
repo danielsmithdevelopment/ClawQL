@@ -71,9 +71,7 @@ export function registerMemoryWormSink(sink: MemoryWormSink): () => void {
   };
 }
 
-function resolveVaultRoot(
-  opts?: EmitMemoryWormOptions
-): string | undefined {
+function resolveVaultRoot(opts?: EmitMemoryWormOptions): string | undefined {
   const fromOpts = opts?.vaultRoot?.trim();
   if (fromOpts) return fromOpts;
   const env = opts?.env ?? process.env;
@@ -109,9 +107,7 @@ export function sanitizeMemoryWormEventEffect(
       const mapped = yield* lookupPathMapByPathEffect(vault, readablePath);
       if (!mapped) {
         return yield* Effect.fail(
-          new Error(
-            `MEMORY_* path not in path-map (lookup-only; will not create): ${readablePath}`
-          )
+          new Error(`MEMORY_* path not in path-map (lookup-only; will not create): ${readablePath}`)
         );
       }
       pathId = mapped.pathId;
