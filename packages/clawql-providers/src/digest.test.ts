@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildProvidersLock,
   isDerivedGraphqlArtifact,
+  isDocumentationMarkdown,
   listProviderSymlinks,
   verifyProvidersLock,
   VENDORED_SCHEMA_SDL_PATHS,
@@ -24,6 +25,25 @@ describe("isDerivedGraphqlArtifact", () => {
 });
 
 describe("providers lock", () => {
+  it("skips documentation markdown from the lock", () => {
+    expect(isDocumentationMarkdown("README.md")).toBe(true);
+    expect(isDocumentationMarkdown("aws/apis/README.md")).toBe(true);
+    expect(isDocumentationMarkdown("demo/openapi.yaml")).toBe(false);
+
+    const root = mkdtempSync(join(tmpdir(), "clawql-providers-md-"));
+    const providers = join(root, "providers");
+    mkdirSync(join(providers, "demo"), { recursive: true });
+    writeFileSync(join(providers, "demo", "openapi.yaml"), "openapi: 3.0.3\n");
+    writeFileSync(join(providers, "README.md"), "# docs only\n");
+    writeFileSync(join(providers, "demo", "notes.md"), "not a pin\n");
+
+    const lock = buildProvidersLock(providers);
+    expect(lock.files["demo/openapi.yaml"]).toMatch(/^[a-f0-9]{64}$/);
+    expect(lock.files["README.md"]).toBeUndefined();
+    expect(lock.files["demo/notes.md"]).toBeUndefined();
+    expect(verifyProvidersLock(providers, lock).ok).toBe(true);
+  });
+
   it("round-trips and catches mutation", () => {
     const root = mkdtempSync(join(tmpdir(), "clawql-providers-"));
     const providers = join(root, "providers");

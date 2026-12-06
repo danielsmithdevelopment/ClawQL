@@ -1,6 +1,7 @@
 export {
   buildProvidersLock,
   isDerivedGraphqlArtifact,
+  isDocumentationMarkdown,
   listProviderSourceFiles,
   listProviderSymlinks,
   providersDirByteSize,
