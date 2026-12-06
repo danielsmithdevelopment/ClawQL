@@ -228,10 +228,17 @@ export function AuditPage() {
               Open incident
             </Button>
           ) : null}
-          <Button type="button" variant="outline">
-            Export
-          </Button>
-          <Button type="button">Verify chain now</Button>
+          {/* Fixture-only placeholders until export / verify are wired to the live API. */}
+          {source === "fixture" ? (
+            <>
+              <Button type="button" variant="outline" disabled title="Demo only">
+                Export
+              </Button>
+              <Button type="button" disabled title="Demo only">
+                Verify chain now
+              </Button>
+            </>
+          ) : null}
         </>
       }
     >
