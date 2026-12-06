@@ -28,6 +28,7 @@ import {
   isClawqlFirstPartyLabel,
   mayFlow,
   PUBLIC_LABEL,
+  type IfcFlowConfig,
   type Label,
 } from "./labels.js";
 import {
@@ -147,6 +148,37 @@ describe("P11 label growth and IFC family", () => {
         }
       }),
       { numRuns: 150 }
+    );
+  });
+
+  it("mayFlow is monotone under allowlist growth (A ⊆ A′)", () => {
+    // If dest has allow-list A and A ⊆ A′, any flow allowed under A stays
+    // allowed under A′. Shrinking the allow-list must never enable a flow.
+    const sourcePoolArb = fc.uniqueArray(agreementLabelArb, { minLength: 1, maxLength: 6 });
+    fc.assert(
+      fc.property(
+        agreementLabelArb,
+        labelBagArb,
+        sourcePoolArb,
+        fc.subarray([...AGREEMENT_POOL], { minLength: 0 }),
+        (dest, from, allowBase, allowExtra) => {
+          fc.pre(dest !== PUBLIC_LABEL);
+          const A = new Set<Label>(allowBase);
+          const APrime = new Set<Label>([...allowBase, ...allowExtra]);
+          expect(isSubset(A, APrime)).toBe(true);
+
+          const cfg = (allowed: ReadonlySet<Label>): IfcFlowConfig => ({
+            publicDestinations: new Set(),
+            allowedSourcesByDest: new Map([[dest, allowed]]),
+          });
+
+          const underA = mayFlow(new Set(from), new Set([dest]), cfg(A));
+          const underAPrime = mayFlow(new Set(from), new Set([dest]), cfg(APrime));
+          if (underA) expect(underAPrime).toBe(true);
+          if (!underAPrime) expect(underA).toBe(false);
+        }
+      ),
+      { numRuns: 200 }
     );
   });
 

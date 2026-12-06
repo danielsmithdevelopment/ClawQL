@@ -118,6 +118,64 @@ theorem non_family_blocked_into_family
 -- packages/clawql-api/src/ifc/label-growth.property.test.ts (P11) against
 -- this model's TS oracle (`leanOracleMayFlow`).
 
+/-- Explicit allow-list at a destination (mirrors TS `allowedSourcesByDest`). -/
+def labelAllowed (lbl : Label) (allowed : List Label) : Bool :=
+  decide (lbl = PUBLIC) || mem lbl allowed
+
+def mayFlowAllow (fromUnion : List Label) (dest : Label) (allowed : List Label) : Bool :=
+  match fromUnion with
+  | [] => true
+  | _ :: _ =>
+    if decide (dest = PUBLIC) then true
+    else if mem "*" allowed then true
+    else fromUnion.all (fun lbl => labelAllowed lbl allowed)
+
+/-- Allow-list membership is preserved under list append (growth). -/
+theorem mem_allow_grow (lbl : Label) (A extra : List Label)
+    (h : mem lbl A = true) : mem lbl (A ++ extra) = true := by
+  induction extra generalizing A with
+  | nil =>
+    simpa using h
+  | cons e es ih =>
+    have hAe : mem lbl (A ++ [e]) = true := mem_append_right lbl e A h
+    simpa [List.append_assoc] using ih (A ++ [e]) hAe
+
+theorem labelAllowed_grow (lbl : Label) (A extra : List Label)
+    (h : labelAllowed lbl A = true) :
+    labelAllowed lbl (A ++ extra) = true := by
+  simp [labelAllowed] at h ⊢
+  cases hPub : decide (lbl = PUBLIC) with
+  | true =>
+    simp [hPub]
+  | false =>
+    simp [hPub] at h ⊢
+    exact mem_allow_grow lbl A extra h
+
+/--
+  Singleton case of allow-list growth (core of `A ⊆ A′` monotonicity).
+  Full multi-label property is in
+  `packages/clawql-api/src/ifc/label-growth.property.test.ts`.
+-/
+theorem allowlist_singleton_grow
+    (lbl dest : Label) (A extra : List Label)
+    (hNotPub : decide (dest = PUBLIC) = false)
+    (hNotStar : mem "*" A = false)
+    (h : mayFlowAllow [lbl] dest A = true) :
+    mayFlowAllow [lbl] dest (A ++ extra) = true := by
+  simp [mayFlowAllow, hNotPub, hNotStar, labelAllowed] at h ⊢
+  cases hPubL : decide (lbl = PUBLIC) with
+  | true =>
+    simp [hPubL]
+  | false =>
+    simp [hPubL] at h ⊢
+    exact mem_allow_grow lbl A extra h
+
+theorem fixture_allow_grow :
+    mayFlowAllow ["source:github"] "source:slack" ["source:github"] = true ∧
+      mayFlowAllow ["source:github"] "source:slack"
+        (["source:github"] ++ ["source:jira"]) = true := by
+  native_decide
+
 /-- Fixture lemmas used by the TS differential suite (same inputs). -/
 theorem fixture_empty_flows : mayFlow [] "source:slack" = true := rfl
 
