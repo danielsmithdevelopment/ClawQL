@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,6 +16,7 @@ import {
   sha256Hex,
   upsertPathMapEntry,
   deletePathMapEntry,
+  lookupPathMapByPath,
 } from "./shred.js";
 
 describe("crypto-shred", () => {
@@ -91,5 +92,58 @@ describe("crypto-shred", () => {
     expect(removed?.pathId).toBe(entry.pathId);
     const gi = await readFile(join(vault, ".gitignore"), "utf8");
     expect(gi).toContain(".clawql/");
+  });
+
+  it("damaged path-map.json fails upsert instead of wiping existing entries", async () => {
+    const vault = await freshVault();
+    const keepRel = "Memory/keep.md";
+    const keep = await upsertPathMapEntry(vault, { path: keepRel });
+    const mapPath = join(vault, ".clawql", "path-map.json");
+    const before = await readFile(mapPath, "utf8");
+    expect(before).toContain(keep.pathId);
+
+    await writeFile(mapPath, '{"version":1,"entries":', "utf8");
+    await expect(upsertPathMapEntry(vault, { path: "Memory/other.md" })).rejects.toThrow(
+      /corrupt JSON object file|corrupt path-map/
+    );
+
+    // Damaged bytes must still be on disk — never replaced with a one-entry map.
+    expect(await readFile(mapPath, "utf8")).toBe('{"version":1,"entries":');
+
+    // Restore a valid multi-entry-shaped map and confirm keep survives a good write path.
+    await writeFile(
+      mapPath,
+      `${JSON.stringify(
+        {
+          version: 1,
+          entries: [
+            {
+              pathId: keep.pathId,
+              path: keepRel,
+              hmacKey: keep.hmacKey,
+              createdAt: keep.createdAt,
+            },
+          ],
+        },
+        null,
+        2
+      )}\n`,
+      "utf8"
+    );
+    const again = await lookupPathMapByPath(vault, keepRel);
+    expect(again?.pathId).toBe(keep.pathId);
+    expect(again?.hmacKey).toBe(keep.hmacKey);
+  });
+
+  it("wrong path-map version fails closed (does not reset to empty)", async () => {
+    const vault = await freshVault();
+    await mkdir(join(vault, ".clawql"), { recursive: true });
+    const mapPath = join(vault, ".clawql", "path-map.json");
+    const bogus = `${JSON.stringify({ version: 99, entries: [{ pathId: "x" }] }, null, 2)}\n`;
+    await writeFile(mapPath, bogus, "utf8");
+    await expect(upsertPathMapEntry(vault, { path: "Memory/a.md" })).rejects.toThrow(
+      /corrupt path-map\.json/
+    );
+    expect(await readFile(mapPath, "utf8")).toBe(bogus);
   });
 });

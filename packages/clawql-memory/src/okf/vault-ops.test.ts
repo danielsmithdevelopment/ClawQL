@@ -1,7 +1,9 @@
-import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, unlink, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { deletePathMapEntry, lookupPathMapByPath, upsertPathMapEntry } from "../crypto/shred.js";
+import { withVaultWriteLock } from "../vault/utils.js";
 import { lintVaultOkf, migrateVaultToOkfV02, queryVaultOkf } from "./vault-ops.js";
 
 describe("OKF vault-ops", () => {
@@ -43,6 +45,7 @@ worm_ref: sha256:abc
     const migrated = await migrateVaultToOkfV02({ vault: root });
     expect(migrated.migrated).toBeGreaterThanOrEqual(1);
     expect(migrated.skippedPolicy).toBe(0);
+    expect(migrated.skippedConcurrent).toBe(0);
     const legacy = await readFile(join(mem, "legacy.md"), "utf8");
     expect(legacy).toMatch(/okf_version/);
     expect(legacy).toMatch(/status:\s*"?current"?/);
@@ -57,6 +60,40 @@ worm_ref: sha256:abc
     });
     expect(q.count).toBe(1);
     expect(q.rows[0]?.path).toContain("decision.cqk");
+  });
+
+  it("skips notes erased between scan and locked write (no path-map resurrection)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-okf-race-"));
+    const mem = join(root, "Memory");
+    await mkdir(mem, { recursive: true });
+    const rel = "Memory/race-erase.md";
+    await writeFile(
+      join(root, rel),
+      `---
+title: Race erase
+---
+
+body
+`,
+      "utf8"
+    );
+    await upsertPathMapEntry(root, { path: rel });
+
+    // Hold the vault lock across migrate's scan → locked write gap. Migrate
+    // loads the note while the file still exists, then blocks on the lock;
+    // we delete note + path-map entry before releasing so the re-read skips.
+    const holder = withVaultWriteLock(root, async () => {
+      await new Promise((r) => setTimeout(r, 100));
+      await unlink(join(root, rel));
+      await deletePathMapEntry(root, rel);
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const migrated = await migrateVaultToOkfV02({ vault: root });
+    await holder;
+
+    expect(migrated.skippedConcurrent).toBeGreaterThanOrEqual(1);
+    expect(migrated.files).not.toContain(rel);
+    expect(await lookupPathMapByPath(root, rel)).toBeUndefined();
   });
 
   it("CC2: skips policy notes during migrate and continues the walk", async () => {

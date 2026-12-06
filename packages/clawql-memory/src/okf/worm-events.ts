@@ -11,7 +11,7 @@
  * The audit sink additionally refuses path-without-pathId.
  */
 
-import { Cause, Effect, Exit } from "effect";
+import { Effect, Exit } from "effect";
 import {
   keyedWormHashRef,
   loadOrCreateVaultWormHmacKeyEffect,
@@ -79,9 +79,10 @@ function resolveVaultRoot(opts?: EmitMemoryWormOptions): string | undefined {
   return v || undefined;
 }
 
-function warnSanitizeFailure(kind: string, err: unknown): void {
-  const msg = err instanceof Error ? err.message : String(err);
-  process.stderr.write(`[clawql-memory] MEMORY_* WORM sanitize dropped ${kind}: ${msg}\n`);
+/** Stderr only — never log readable vault paths (logs outlive the vault). */
+function warnSanitizeFailure(event: MemoryWormEvent): void {
+  const id = event.pathId?.trim() ? ` pathId=${event.pathId.trim().toLowerCase()}` : "";
+  process.stderr.write(`[clawql-memory] MEMORY_* WORM sanitize dropped ${event.kind}${id}\n`);
 }
 
 /**
@@ -107,7 +108,7 @@ export function sanitizeMemoryWormEventEffect(
       const mapped = yield* lookupPathMapByPathEffect(vault, readablePath);
       if (!mapped) {
         return yield* Effect.fail(
-          new Error(`MEMORY_* path not in path-map (lookup-only; will not create): ${readablePath}`)
+          new Error("MEMORY_* path not in path-map (lookup-only; will not create)")
         );
       }
       pathId = mapped.pathId;
@@ -177,7 +178,7 @@ export function emitMemoryWormEventEffect(
   return Effect.gen(function* () {
     const sealedExit = yield* Effect.exit(sanitizeMemoryWormEventEffect(event, opts));
     if (Exit.isFailure(sealedExit)) {
-      warnSanitizeFailure(event.kind, Cause.squash(sealedExit.cause));
+      warnSanitizeFailure(event);
       return;
     }
     const sealed = sealedExit.value;

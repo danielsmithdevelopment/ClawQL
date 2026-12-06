@@ -13,7 +13,7 @@ import {
   assertVaultWriteAllowed,
   PolicyVaultWriteRefusedError,
 } from "../vault/policy-protected-paths.js";
-import { writeVaultTextFileAtomic } from "../vault/utils.js";
+import { withVaultWriteLock, writeVaultTextFileAtomic } from "../vault/utils.js";
 import { migrateOkfFrontmatterToV02, parseVaultFrontmatter } from "./frontmatter.js";
 import { lintOkfMarkdown, type OkfLintIssue } from "./lint.js";
 import { upsertPathMapEntry } from "../crypto/shred.js";
@@ -79,6 +79,12 @@ export type MigrateResult = {
   unchanged: number;
   /** Notes skipped because the C19 policy write gate refused them (CC2). */
   skippedPolicy: number;
+  /**
+   * Notes that needed migration at scan time but were gone or changed under the
+   * vault lock (erase / concurrent edit raced the walk) — not rewritten, no
+   * path-map upsert.
+   */
+  skippedConcurrent: number;
   dryRun: boolean;
   files: string[];
   /** Paths that needed migration but were refused by the policy write gate. */
@@ -103,6 +109,7 @@ export function migrateVaultToOkfV02Effect(
     let migrated = 0;
     let unchanged = 0;
     let skippedPolicy = 0;
+    let skippedConcurrent = 0;
 
     for (const note of notes) {
       const titleFallback = basename(note.rel).replace(/\.(md|cqk)$/i, "");
@@ -120,28 +127,52 @@ export function migrateVaultToOkfV02Effect(
         continue;
       }
 
-      if (!opts.dryRun) {
-        try {
-          await writeVaultTextFileAtomic(vault, note.rel, next);
-        } catch (e) {
-          // Defense in depth if the shared write path refuses after the pre-check.
-          if (e instanceof PolicyVaultWriteRefusedError) {
-            skippedPolicy++;
-            skippedPolicyFiles.push(note.rel);
-            continue;
+      if (opts.dryRun) {
+        migrated++;
+        files.push(note.rel);
+        continue;
+      }
+
+      // Hold the vault lock across re-read → write → path-map upsert so an erase
+      // that lands mid-walk cannot resurrect a deleted note's pathId/key.
+      const outcome = await withVaultWriteLock(
+        vault,
+        async (): Promise<"ok" | "skip" | "policy"> => {
+          let current: string;
+          try {
+            current = await readFile(join(vault, note.rel), "utf8");
+          } catch {
+            return "skip";
           }
-          throw e;
+          if (current !== note.text) return "skip";
+          try {
+            await writeVaultTextFileAtomic(vault, note.rel, next);
+          } catch (e) {
+            if (e instanceof PolicyVaultWriteRefusedError) return "policy";
+            throw e;
+          }
+          const mapped = await upsertPathMapEntry(vault, { path: note.rel });
+          await emitMemoryWormEvent(
+            {
+              kind: "MEMORY_MIGRATED",
+              at: new Date().toISOString(),
+              pathId: mapped.pathId,
+              detail: { okf_version: OKF_FORMAT_VERSION },
+            },
+            { vaultRoot: vault }
+          );
+          return "ok";
         }
-        const mapped = await upsertPathMapEntry(vault, { path: note.rel });
-        await emitMemoryWormEvent(
-          {
-            kind: "MEMORY_MIGRATED",
-            at: new Date().toISOString(),
-            pathId: mapped.pathId,
-            detail: { okf_version: OKF_FORMAT_VERSION },
-          },
-          { vaultRoot: vault }
-        );
+      );
+
+      if (outcome === "skip") {
+        skippedConcurrent++;
+        continue;
+      }
+      if (outcome === "policy") {
+        skippedPolicy++;
+        skippedPolicyFiles.push(note.rel);
+        continue;
       }
       migrated++;
       files.push(note.rel);
@@ -154,6 +185,7 @@ export function migrateVaultToOkfV02Effect(
       migrated,
       unchanged,
       skippedPolicy,
+      skippedConcurrent,
       dryRun: Boolean(opts.dryRun),
       files,
       ...(skippedPolicyFiles.length ? { skippedPolicyFiles } : {}),

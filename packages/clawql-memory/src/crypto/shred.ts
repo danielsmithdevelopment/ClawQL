@@ -17,10 +17,10 @@ import {
   randomBytes,
   randomUUID,
 } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile, access } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Effect } from "effect";
-import { withWxFileLock } from "clawql-core";
+import { readJsonObjectFile, withWxFileLock, writeJsonObjectFileAtomic } from "clawql-core";
 
 export const CRYPTO_SHRED_MARKER = "CLAWQL_ENCRYPTED_V1:";
 export const CLAWQL_META_DIR = ".clawql";
@@ -359,25 +359,25 @@ function readJsonFileEffect<T>(path: string, fallback: T): Effect.Effect<T, Erro
   });
 }
 
+/**
+ * Read path-map.json via clawql-core atomic JSON helper.
+ * Missing file → empty map. Corrupt / wrong shape / IO errors → throw
+ * (never treat damage as empty — that would wipe every pathId/key on the next upsert).
+ */
 async function readPathMapFile(vaultRoot: string): Promise<PathMapFile> {
-  const fallback: PathMapFile = { version: 1, entries: [] };
-  try {
-    const parsed = JSON.parse(await readFile(pathMapPath(vaultRoot), "utf8")) as PathMapFile;
-    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) return fallback;
-    return parsed;
-  } catch {
-    return fallback;
+  const abs = pathMapPath(vaultRoot);
+  const parsed = await readJsonObjectFile(abs);
+  if (parsed === null) return { version: 1, entries: [] };
+  if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
+    throw new Error(`corrupt path-map.json (expected version 1 + entries[]): ${abs}`);
   }
+  return parsed as unknown as PathMapFile;
 }
 
-/** Locked temp+rename write for path-map.json (P4-style atomic JSON store). */
+/** Locked atomic write for path-map.json (fsync temp + rename + dir fsync). */
 async function writePathMapFileAtomic(vaultRoot: string, file: PathMapFile): Promise<void> {
-  const abs = pathMapPath(vaultRoot);
-  await mkdir(dirname(abs), { recursive: true });
   await ensureClawqlMetaGitignored(vaultRoot);
-  const tmp = `${abs}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`, "utf8");
-  await rename(tmp, abs);
+  await writeJsonObjectFileAtomic(pathMapPath(vaultRoot), file);
 }
 
 /**
