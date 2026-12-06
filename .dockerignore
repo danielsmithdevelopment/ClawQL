@@ -22,6 +22,9 @@ scripts/**
 !scripts/kubernetes/regulated-kind-row8-park.mjs
 !scripts/security/
 !scripts/security/**
+# D1 step 2b: Docker builder packs+verifies providers via these scripts.
+!scripts/providers/
+!scripts/providers/**
 coverage
 # Unit/integration tests stay out of the image; keep the regulated wire e2e.
 packages/**/*.test.ts
