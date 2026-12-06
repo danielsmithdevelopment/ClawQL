@@ -8,6 +8,7 @@ import { basename, dirname } from "node:path/posix";
 import { readVaultTextFile, writeVaultTextFileAtomic } from "./utils.js";
 import { listVaultMarkdownRelPaths } from "./slug-index.js";
 import { stripVaultFrontmatter } from "./markdown.js";
+import { indexHubFileRel, memoryRecallScanRoot, okfIndexFileRel } from "./recall-scan-root.js";
 import { Effect } from "effect";
 
 function envInt(key: string, def: number): number {
@@ -15,13 +16,6 @@ function envInt(key: string, def: number): number {
   if (!v) return def;
   const n = Number.parseInt(v, 10);
   return Number.isFinite(n) ? n : def;
-}
-
-function defaultScanRoot(): string {
-  const v = process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT;
-  if (v === undefined) return "Memory";
-  const t = v.trim();
-  return t === "" ? "" : t;
 }
 
 function isIndexPagePath(rel: string): boolean {
@@ -185,22 +179,6 @@ function fingerprintFromExisting(markdown: string): string | null {
   return m ? m[1]! : null;
 }
 
-function indexFileRel(scanRoot: string, providerLabel: string): string {
-  const t = providerLabel.trim() || "ClawQL";
-  const safe = t
-    .replace(/[^a-zA-Z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  const name = `_INDEX_${safe || "ClawQL"}.md`;
-  const root = scanRoot.replace(/\\/g, "/").replace(/^\/+/, "");
-  return root ? `${root}/${name}` : name;
-}
-
-function okfIndexFileRel(scanRoot: string): string {
-  const root = scanRoot.replace(/\\/g, "/").replace(/^\/+/, "");
-  return root ? `${root}/index.md` : "index.md";
-}
-
 function buildIndexMarkdown(opts: {
   providerLabel: string;
   scanRoot: string;
@@ -339,13 +317,13 @@ async function updateProviderIndexPageImpl(
     return;
   }
 
-  const scanRoot = defaultScanRoot();
+  const scanRoot = memoryRecallScanRoot();
   // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
   const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
   const rawLabel = process.env.CLAWQL_MEMORY_INDEX_PROVIDER?.trim();
   const providerLabel = rawLabel && rawLabel.length > 0 ? rawLabel : "ClawQL";
 
-  const indexRel = indexFileRel(scanRoot, providerLabel);
+  const indexRel = indexHubFileRel(scanRoot, providerLabel);
   const okfIndexRel = okfIndexFileRel(scanRoot);
   const hasMutations =
     (opts.lexicalUpserts?.length ?? 0) > 0 || (opts.lexicalDeletes?.length ?? 0) > 0;

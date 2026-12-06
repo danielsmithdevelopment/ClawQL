@@ -4,6 +4,7 @@
  */
 
 import { Effect } from "effect";
+import type { Database } from "sql.js";
 import { withOntologyWriteLock, openOntologyDb } from "./ontology-db.js";
 
 const TABLES_WITH_VAULT_PATH = [
@@ -14,21 +15,50 @@ const TABLES_WITH_VAULT_PATH = [
   "dynamic_records",
 ] as const;
 
+export type DeleteOntologyRowsResult = {
+  deleted: number;
+  /**
+   * False when DELETEs were persisted but VACUUM failed — free-page residue may
+   * remain; callers should mark erase incomplete while keeping the deletes.
+   */
+  vacuumed: boolean;
+};
+
+type VacuumHook = (db: Database) => void;
+let ontologyVacuumHookForTests: VacuumHook | null = null;
+
+/** @internal Inject VACUUM failure (or custom behavior) after deletes persist. */
+export function setOntologyVacuumHookForTests(hook: VacuumHook | null): void {
+  ontologyVacuumHookForTests = hook;
+}
+
+function runOntologyVacuum(db: Database): void {
+  if (ontologyVacuumHookForTests) {
+    ontologyVacuumHookForTests(db);
+    return;
+  }
+  db.exec("VACUUM;");
+}
+
 /**
  * Remove typed / dynamic ontology rows keyed by `vault_note_path`.
  * Best-effort when ontology.db is disabled or missing.
+ *
+ * Persist order (sql.js is in-memory until `persist()`):
+ * 1. `secure_delete` + DELETE + persist — rows gone on disk (overwritten).
+ * 2. VACUUM + persist — reclaim free pages; failure does not roll back step 1.
  */
 export function deleteOntologyRowsByVaultNotePathEffect(
   vaultRoot: string,
   vaultNotePath: string
-): Effect.Effect<{ deleted: number }, Error> {
+): Effect.Effect<DeleteOntologyRowsResult, Error> {
   return Effect.tryPromise({
     try: () =>
       withOntologyWriteLock(vaultRoot, async () => {
         const handle = await openOntologyDb(vaultRoot);
-        if (!handle) return { deleted: 0 };
+        if (!handle) return { deleted: 0, vacuumed: true };
         try {
-          // Overwrite free pages so sql.js export() does not retain title/path bytes.
+          // Overwrite free pages as rows are deleted (before first persist).
           handle.db.exec("PRAGMA secure_delete = ON;");
           let deleted = 0;
           for (const table of TABLES_WITH_VAULT_PATH) {
@@ -49,13 +79,18 @@ export function deleteOntologyRowsByVaultNotePathEffect(
           } catch {
             /* ignore */
           }
-          try {
-            handle.db.exec("VACUUM;");
-          } catch {
-            /* VACUUM optional on empty / locked DB */
-          }
+
+          // Persist deletes first — a later VACUUM failure must not discard them.
           await handle.persist();
-          return { deleted };
+
+          try {
+            runOntologyVacuum(handle.db);
+            await handle.persist();
+            return { deleted, vacuumed: true };
+          } catch {
+            // Deletes already on disk; report incomplete vacuum to the caller.
+            return { deleted, vacuumed: false };
+          }
         } finally {
           handle.close();
         }
@@ -68,6 +103,6 @@ export function deleteOntologyRowsByVaultNotePathEffect(
 export async function deleteOntologyRowsByVaultNotePath(
   vaultRoot: string,
   vaultNotePath: string
-): Promise<{ deleted: number }> {
+): Promise<DeleteOntologyRowsResult> {
   return Effect.runPromise(deleteOntologyRowsByVaultNotePathEffect(vaultRoot, vaultNotePath));
 }

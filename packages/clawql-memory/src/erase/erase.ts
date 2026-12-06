@@ -232,8 +232,10 @@ async function eraseUnderVaultLock(
     state.pgvectorErased = false;
   }
   try {
-    await deleteOntologyRowsByVaultNotePath(vault, rel);
-    state.ontologyErased = true;
+    const ontology = await deleteOntologyRowsByVaultNotePath(vault, rel);
+    // vacuumed=false means DELETEs are on disk but free-page scrub failed —
+    // treat as incomplete (not a full clean erase) without rolling back rows.
+    state.ontologyErased = ontology.vacuumed;
   } catch {
     state.ontologyErased = false;
   }
@@ -411,6 +413,11 @@ export function executeMemoryEraseCoreEffect(
     if (state.okfLogError) incompleteReasons.push(`okfLog: ${state.okfLogError}`);
     if (state.indexPageError) incompleteReasons.push(`indexPage: ${state.indexPageError}`);
     else if (!state.indexPageRebuilt) incompleteReasons.push("indexPage: rebuild skipped");
+    // Match memory.db resync: a failed ontology VACUUM leaves free-page residue —
+    // surface as incomplete so callers do not treat the erase as fully clean.
+    if (!state.ontologyErased) {
+      incompleteReasons.push("ontology: erase or VACUUM failed");
+    }
 
     return {
       ok: true,
