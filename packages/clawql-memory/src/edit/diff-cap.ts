@@ -22,10 +22,7 @@ export type WormTextDigest = {
  * Keyed digest of a replaced/inserted fragment for WORM (no plaintext).
  * `hmacKey` is the per-note path-map secret destroyed on erase.
  */
-export function hashWormTextEffect(
-  value: string,
-  hmacKey: string
-): Effect.Effect<WormTextDigest> {
+export function hashWormTextEffect(value: string, hmacKey: string): Effect.Effect<WormTextDigest> {
   return Effect.sync(() => ({
     length: value.length,
     hash: keyedWormHashRef(hmacKey, value),
