@@ -10,10 +10,11 @@ import { Effect } from "effect";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import { createRequire } from "node:module";
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
 import { getObsidianVaultPath } from "../vault/config.js";
+import { listCatalogMarkdownRelsForErase } from "../vault/recall-scan-root.js";
 import { resolveVaultPath, readVaultTextFile } from "../vault/utils.js";
 import { slugifyTitle } from "../ingest/slug.js";
 import {
@@ -277,17 +278,8 @@ export function resyncMemoryCatalogAfterEraseEffect(
     if (!memoryDbSyncEnabled()) return { synced: 0, vacuumed: false };
 
     const docs: Array<{ path: string; text: string; mtimeMs: number }> = [];
-    const candidates = ["Memory/log.md", "Memory/index.md"];
-    try {
-      const entries = await readdir(join(vaultRoot, "Memory"));
-      for (const name of entries) {
-        if (name.startsWith("_INDEX_") && name.toLowerCase().endsWith(".md")) {
-          candidates.push(`Memory/${name}`);
-        }
-      }
-    } catch {
-      /* no Memory/ */
-    }
+    // Same paths erase/OKF/index use — honor CLAWQL_MEMORY_RECALL_SCAN_ROOT.
+    const candidates = await listCatalogMarkdownRelsForErase(vaultRoot);
 
     for (const rel of candidates) {
       try {

@@ -5,19 +5,8 @@
 import { Effect } from "effect";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
+import { memoryRecallScanRoot, okfLogFileRel } from "../vault/recall-scan-root.js";
 import { readVaultTextFile, withVaultWriteLock, writeVaultTextFileAtomic } from "../vault/utils.js";
-
-function defaultScanRoot(): string {
-  const v = process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT;
-  if (v === undefined) return "Memory";
-  const t = v.trim();
-  return t === "" ? "" : t;
-}
-
-function logFileRel(scanRoot: string): string {
-  const root = scanRoot.replace(/\\/g, "/").replace(/^\/+/, "");
-  return root ? `${root}/log.md` : "log.md";
-}
 
 const LOG_HEADER = [
   "---",
@@ -50,7 +39,7 @@ export type OkfLogEntry = {
 async function appendOkfMemoryLogUnlocked(vaultRoot: string, entry: OkfLogEntry): Promise<void> {
   if (process.env.CLAWQL_MEMORY_OKF_LOG?.trim() === "0") return;
 
-  const rel = logFileRel(defaultScanRoot());
+  const rel = okfLogFileRel(memoryRecallScanRoot());
   let existing: string;
   try {
     existing = await readVaultTextFile(vaultRoot, rel);
@@ -111,7 +100,7 @@ export function redactOkfMemoryLogForPathEffect(
   pathId?: string
 ): Effect.Effect<{ changed: boolean; missing: boolean }, MemoryError> {
   return memoryFromPromise(async () => {
-    const rel = logFileRel(defaultScanRoot());
+    const rel = okfLogFileRel(memoryRecallScanRoot());
     let existing: string;
     try {
       existing = await readVaultTextFile(vaultRoot, rel);
