@@ -9,10 +9,18 @@
  * Domain APIs are Effect-primary; thin Promise façades remain for erase/MCP edges.
  */
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
 import { mkdir, readFile, unlink, writeFile, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Effect } from "effect";
+import { readJsonObjectFile, withWxFileLock, writeJsonObjectFileAtomic } from "clawql-core";
 
 export const CRYPTO_SHRED_MARKER = "CLAWQL_ENCRYPTED_V1:";
 export const CLAWQL_META_DIR = ".clawql";
@@ -51,6 +59,11 @@ export type PathMapEntry = {
   path: string;
   noteId?: string;
   contentHash?: string;
+  /**
+   * Per-note HMAC key (32-byte hex) for WORM digests. Destroyed with the path-map
+   * entry on erase so sealed digests cannot be reversed by guessing.
+   */
+  hmacKey?: string;
   createdAt: string;
 };
 
@@ -82,6 +95,49 @@ export function extractNoteIdFromEnvelope(text: string): string | undefined {
 
 export function sha256Hex(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/** HMAC-SHA-256 hex digest (keyed; not reversible after the key is destroyed). */
+export function hmacSha256Hex(key: Buffer | string, text: string): string {
+  const keyBuf = typeof key === "string" ? Buffer.from(key, "hex") : key;
+  return createHmac("sha256", keyBuf).update(text, "utf8").digest("hex");
+}
+
+/** Prefixed keyed digest for WORM metadata (`hmac-sha256:<hex>`). */
+export function keyedWormHashRef(key: Buffer | string, text: string): string {
+  return `hmac-sha256:${hmacSha256Hex(key, text)}`;
+}
+
+function vaultWormHmacKeyPath(vaultRoot: string): string {
+  return join(clawqlMetaDir(vaultRoot), "worm-hmac", "vault.key");
+}
+
+/**
+ * Vault-scoped HMAC key for seals that are not note-bound (e.g. MEMORY_RECALL
+ * query digests). Lives under `.clawql/` (gitignored); not destroyed by a
+ * single-note erase — WORM alone still cannot reverse without this file.
+ */
+export function loadOrCreateVaultWormHmacKeyEffect(
+  vaultRoot: string
+): Effect.Effect<Buffer, Error> {
+  return fromPromise(async () => {
+    await mkdir(dirname(vaultWormHmacKeyPath(vaultRoot)), { recursive: true });
+    await ensureClawqlMetaGitignored(vaultRoot);
+    const p = vaultWormHmacKeyPath(vaultRoot);
+    try {
+      const hex = (await readFile(p, "utf8")).trim();
+      if (/^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, "hex");
+    } catch {
+      /* create */
+    }
+    const key = randomBytes(32);
+    await writeFile(p, `${key.toString("hex")}\n`, { mode: 0o600 });
+    return key;
+  });
+}
+
+export async function loadOrCreateVaultWormHmacKey(vaultRoot: string): Promise<Buffer> {
+  return Effect.runPromise(loadOrCreateVaultWormHmacKeyEffect(vaultRoot));
 }
 
 function keyPath(vaultRoot: string, noteId: string): string {
@@ -303,33 +359,59 @@ function readJsonFileEffect<T>(path: string, fallback: T): Effect.Effect<T, Erro
   });
 }
 
+/**
+ * Read path-map.json via clawql-core atomic JSON helper.
+ * Missing file → empty map. Corrupt / wrong shape / IO errors → throw
+ * (never treat damage as empty — that would wipe every pathId/key on the next upsert).
+ */
+async function readPathMapFile(vaultRoot: string): Promise<PathMapFile> {
+  const abs = pathMapPath(vaultRoot);
+  const parsed = await readJsonObjectFile(abs);
+  if (parsed === null) return { version: 1, entries: [] };
+  if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
+    throw new Error(`corrupt path-map.json (expected version 1 + entries[]): ${abs}`);
+  }
+  return parsed as unknown as PathMapFile;
+}
+
+/** Locked atomic write for path-map.json (fsync temp + rename + dir fsync). */
+async function writePathMapFileAtomic(vaultRoot: string, file: PathMapFile): Promise<void> {
+  await ensureClawqlMetaGitignored(vaultRoot);
+  await writeJsonObjectFileAtomic(pathMapPath(vaultRoot), file);
+}
+
+/**
+ * Exclusive lock around path-map read-modify-write. Nested vault write locks
+ * are fine — this uses a dedicated `path-map.json.lock`, not the vault lock.
+ */
+async function withPathMapLock<A>(vaultRoot: string, fn: () => Promise<A>): Promise<A> {
+  return withWxFileLock(pathMapPath(vaultRoot), fn, {
+    label: `path-map:${vaultRoot}`,
+    timeoutMs: 10_000,
+  });
+}
+
 export function upsertPathMapEntryEffect(
   vaultRoot: string,
   input: { path: string; noteId?: string; contentHash?: string; pathId?: string }
 ): Effect.Effect<PathMapEntry, Error> {
-  return Effect.gen(function* () {
-    yield* fromPromise(() =>
-      mkdir(clawqlMetaDir(vaultRoot), { recursive: true }).then(() => undefined)
-    );
-    yield* ensureClawqlMetaGitignoredEffect(vaultRoot);
-    const file = yield* readJsonFileEffect<PathMapFile>(pathMapPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
-    const existing = file.entries.find((e) => e.path === input.path);
-    const entry: PathMapEntry = {
-      pathId: input.pathId ?? existing?.pathId ?? randomBytes(16).toString("hex"),
-      path: input.path,
-      noteId: input.noteId ?? existing?.noteId,
-      contentHash: input.contentHash ?? existing?.contentHash,
-      createdAt: existing?.createdAt ?? new Date().toISOString(),
-    };
-    file.entries = [...file.entries.filter((e) => e.path !== input.path), entry];
-    yield* fromPromise(() =>
-      writeFile(pathMapPath(vaultRoot), `${JSON.stringify(file, null, 2)}\n`, "utf8")
-    );
-    return entry;
-  });
+  return fromPromise(() =>
+    withPathMapLock(vaultRoot, async () => {
+      const file = await readPathMapFile(vaultRoot);
+      const existing = file.entries.find((e) => e.path === input.path);
+      const entry: PathMapEntry = {
+        pathId: input.pathId ?? existing?.pathId ?? randomBytes(16).toString("hex"),
+        path: input.path,
+        noteId: input.noteId ?? existing?.noteId,
+        contentHash: input.contentHash ?? existing?.contentHash,
+        hmacKey: existing?.hmacKey ?? randomBytes(32).toString("hex"),
+        createdAt: existing?.createdAt ?? new Date().toISOString(),
+      };
+      file.entries = [...file.entries.filter((e) => e.path !== input.path), entry];
+      await writePathMapFileAtomic(vaultRoot, file);
+      return entry;
+    })
+  );
 }
 
 /** Promise façade. */
@@ -344,11 +426,8 @@ export function lookupPathMapByPathEffect(
   vaultRoot: string,
   path: string
 ): Effect.Effect<PathMapEntry | undefined, Error> {
-  return Effect.gen(function* () {
-    const file = yield* readJsonFileEffect<PathMapFile>(pathMapPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
+  return fromPromise(async () => {
+    const file = await readPathMapFile(vaultRoot);
     return file.entries.find((e) => e.path === path);
   });
 }
@@ -361,26 +440,39 @@ export async function lookupPathMapByPath(
   return Effect.runPromise(lookupPathMapByPathEffect(vaultRoot, path));
 }
 
+export function lookupPathMapByPathIdEffect(
+  vaultRoot: string,
+  pathId: string
+): Effect.Effect<PathMapEntry | undefined, Error> {
+  return fromPromise(async () => {
+    const file = await readPathMapFile(vaultRoot);
+    const id = pathId.trim().toLowerCase();
+    return file.entries.find((e) => e.pathId.toLowerCase() === id);
+  });
+}
+
+/** Promise façade. */
+export async function lookupPathMapByPathId(
+  vaultRoot: string,
+  pathId: string
+): Promise<PathMapEntry | undefined> {
+  return Effect.runPromise(lookupPathMapByPathIdEffect(vaultRoot, pathId));
+}
+
 export function deletePathMapEntryEffect(
   vaultRoot: string,
   path: string
 ): Effect.Effect<PathMapEntry | undefined, Error> {
-  return Effect.gen(function* () {
-    const file = yield* readJsonFileEffect<PathMapFile>(pathMapPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
-    const found = file.entries.find((e) => e.path === path);
-    if (!found) return undefined;
-    file.entries = file.entries.filter((e) => e.path !== path);
-    yield* fromPromise(() =>
-      mkdir(dirname(pathMapPath(vaultRoot)), { recursive: true }).then(() => undefined)
-    );
-    yield* fromPromise(() =>
-      writeFile(pathMapPath(vaultRoot), `${JSON.stringify(file, null, 2)}\n`, "utf8")
-    );
-    return found;
-  });
+  return fromPromise(() =>
+    withPathMapLock(vaultRoot, async () => {
+      const file = await readPathMapFile(vaultRoot);
+      const found = file.entries.find((e) => e.path === path);
+      if (!found) return undefined;
+      file.entries = file.entries.filter((e) => e.path !== path);
+      await writePathMapFileAtomic(vaultRoot, file);
+      return found;
+    })
+  );
 }
 
 /** Promise façade. */

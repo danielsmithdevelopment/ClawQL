@@ -23,14 +23,14 @@ describe("createMemoryPlugin", () => {
     else process.env.CLAWQL_ENABLE_PAGEINDEX = prevPageIndex;
   });
 
-  it("registers memory_ingest, memory_recall, and read_around on install", () => {
+  it("registers memory_ingest, memory_edit, memory_recall, and read_around on install", () => {
     const registry = new McpToolRegistry();
     const api = registry.registrationApi();
     const plugin = createMemoryPlugin();
     expect(plugin.id).toBe(MEMORY_PLUGIN_ID);
     installPluginMcpTools(plugin, api);
     const names = registry.list().map((t) => t.name);
-    expect(names).toEqual(["memory_ingest", "memory_recall", "read_around"]);
+    expect(names).toEqual(["memory_ingest", "memory_edit", "memory_recall", "read_around"]);
   });
 
   it("never registers pageindex tools (purged in 8.0.0)", () => {
@@ -40,7 +40,7 @@ describe("createMemoryPlugin", () => {
     const api = registry.registrationApi();
     installPluginMcpTools(createMemoryPlugin(), api);
     const names = registry.list().map((t) => t.name);
-    expect(names).toEqual(["memory_ingest", "memory_recall", "read_around"]);
+    expect(names).toEqual(["memory_ingest", "memory_edit", "memory_recall", "read_around"]);
     expect(names.some((n) => n.startsWith("pageindex_"))).toBe(false);
   });
 
@@ -51,7 +51,7 @@ describe("createMemoryPlugin", () => {
     const api = registry.registrationApi();
     installPluginMcpTools(createMemoryPlugin(), api);
     const names = registry.list().map((t) => t.name);
-    expect(names).toEqual(["memory_ingest", "memory_recall", "read_around"]);
+    expect(names).toEqual(["memory_ingest", "memory_edit", "memory_recall", "read_around"]);
     expect(names.some((n) => n.startsWith("codegraph_"))).toBe(false);
   });
 });

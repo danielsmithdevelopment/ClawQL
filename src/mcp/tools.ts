@@ -4,7 +4,7 @@
  * Core tools: search, execute, then immediately cache + audit (non-negotiable; must not follow optional branches that could throw). audit = in-process ring buffer (#89); cache = in-process LRU KV (#75).
  * Optional: **`sandbox_exec`** via ClawQLInstance `sandbox.enabled` (Kata / Docker / Seatbelt / bridge).
  * Optional: **`data_query` / `data_ingest` / `data_status`** via instance `data.enabled` — Node DuckDB (`clawql-data`).
- * memory_ingest / memory_recall / memory_sync — Obsidian vault notes (`memory.enabled` in instance/tier config).
+ * memory_ingest / memory_edit / memory_recall / memory_sync — Obsidian vault notes (`memory.enabled` in instance/tier config).
  * Optional: ingest_external_knowledge — documents tier (`documents.enabled`).
  * Optional: knowledge_search_onyx — `documents.onyx.enabled`.
  * Optional: schedule / notify / workflow — `automation.*` in instance/tier config.

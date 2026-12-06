@@ -12,6 +12,7 @@ import {
 import { readToolOutputsFileForIngest } from "../ingest-file.js";
 import { slugifyTitle } from "./slug.js";
 import { extractIngestHashes } from "./hashes.js";
+import { PolicyVaultWriteRefusedError } from "../vault/policy-protected-paths.js";
 import { readVaultTextFile, withVaultWriteLock, writeVaultTextFileAtomic } from "../vault/utils.js";
 import { presidioRedactMemoryIngestInput } from "./presidio-ingest.js";
 import {
@@ -114,6 +115,8 @@ export type MemoryIngestResult = {
   skipped?: boolean;
   reason?: string;
   error?: string;
+  /** Stable refusal / failure code (e.g. `policy_path_refused` for C19). */
+  code?: string;
   /** Content-addressed worm_ref sealed at ingest (sha256:…) when sealing is on. */
   wormRef?: string | null;
   /** When **`CLAWQL_MERKLE_ENABLED=1`**: Merkle row before this ingest’s `memory.db` sync (`null` if no row yet). */
@@ -349,108 +352,152 @@ async function writeMemoryIngestPageImpl(
   const when = new Date().toISOString();
 
   return withVaultWriteLock(vault, async () => {
-    let existing = "";
     try {
-      existing = await readVaultTextFile(vault, rel);
-    } catch {
-      // missing file → keep existing as ""
-    }
-
-    if (existing && extractIngestHashes(existing).has(hash)) {
-      return {
-        ok: true,
-        path: rel,
-        skipped: true,
-        reason: "Identical ingest payload was already stored (content hash match).",
-      };
-    }
-
-    const section = buildSectionBody(effective, when, {
-      toolOutputsReadFromFile: fileProvenance,
-    });
-    const related = buildRelatedLinks(effective.wikilinks);
-
-    if (!existing || !append) {
-      const provisional = [
-        buildFrontmatter(title, effective, when),
-        `# ${title}`,
-        "",
-        related,
-        "---",
-        "",
-        section,
-        "",
-      ].join("\n");
-      const { resolveWormRefForIngest } = await import("../okf/worm-seal.js");
-      const sealedWormRef = resolveWormRefForIngest({
-        wormRef: effective.wormRef,
-        sealedContent: provisional,
-      });
-      const sealedEffective =
-        sealedWormRef !== (effective.wormRef ?? null)
-          ? { ...effective, wormRef: sealedWormRef }
-          : effective;
-      const body =
-        sealedWormRef && sealedWormRef !== (effective.wormRef?.trim() || null)
-          ? [
-              buildFrontmatter(title, sealedEffective, when),
-              `# ${title}`,
-              "",
-              related,
-              "---",
-              "",
-              section,
-              "",
-            ].join("\n")
-          : provisional;
-      await writeVaultTextFileAtomic(vault, rel, body);
-      try {
-        const { upsertOntologyFromVaultNote } = await import("../ontology/ontology-sync.js");
-        await upsertOntologyFromVaultNote(vault, rel, body);
-      } catch {
-        // Ontology index is best-effort; vault write already succeeded.
+      return await writeMemoryIngestPageUnderLock(
+        vault,
+        rel,
+        title,
+        effective,
+        append,
+        hash,
+        when,
+        fileProvenance
+      );
+    } catch (e) {
+      if (e instanceof PolicyVaultWriteRefusedError) {
+        return {
+          ok: false,
+          path: rel,
+          error: e.message,
+          code: e.code,
+        };
       }
-      const { emitMemoryWormEvent } = await import("../okf/worm-events.js");
-      await emitMemoryWormEvent({
-        kind: "MEMORY_INGESTED",
-        at: when,
-        path: rel,
-        correlationId: effective.correlationId,
-        wormRef: sealedWormRef,
-      });
-      return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
+      throw e;
     }
+  });
+}
 
-    // Upgrade legacy notes (missing OKF `type`) on append so the vault converges to OKF.
-    const upgraded = ensureOkfFrontmatter(existing, {
-      title,
-      type: resolveOkfType(effective.type) || DEFAULT_OKF_MEMORY_TYPE,
-      description: inferDescription(effective),
-    });
-    const nextProvisional = `${upgraded.trimEnd()}\n\n---\n\n${section}\n`;
+async function writeMemoryIngestPageUnderLock(
+  vault: string,
+  rel: string,
+  title: string,
+  effective: MemoryIngestInput,
+  append: boolean,
+  hash: string,
+  when: string,
+  fileProvenance?: string
+): Promise<MemoryIngestResult> {
+  let existing = "";
+  try {
+    existing = await readVaultTextFile(vault, rel);
+  } catch {
+    // missing file → keep existing as ""
+  }
+
+  if (existing && extractIngestHashes(existing).has(hash)) {
+    return {
+      ok: true,
+      path: rel,
+      skipped: true,
+      reason: "Identical ingest payload was already stored (content hash match).",
+    };
+  }
+
+  const section = buildSectionBody(effective, when, {
+    toolOutputsReadFromFile: fileProvenance,
+  });
+  const related = buildRelatedLinks(effective.wikilinks);
+
+  if (!existing || !append) {
+    const provisional = [
+      buildFrontmatter(title, effective, when),
+      `# ${title}`,
+      "",
+      related,
+      "---",
+      "",
+      section,
+      "",
+    ].join("\n");
     const { resolveWormRefForIngest } = await import("../okf/worm-seal.js");
     const sealedWormRef = resolveWormRefForIngest({
       wormRef: effective.wormRef,
-      sealedContent: nextProvisional,
+      sealedContent: provisional,
     });
-    await writeVaultTextFileAtomic(vault, rel, nextProvisional);
+    const sealedEffective =
+      sealedWormRef !== (effective.wormRef ?? null)
+        ? { ...effective, wormRef: sealedWormRef }
+        : effective;
+    const body =
+      sealedWormRef && sealedWormRef !== (effective.wormRef?.trim() || null)
+        ? [
+            buildFrontmatter(title, sealedEffective, when),
+            `# ${title}`,
+            "",
+            related,
+            "---",
+            "",
+            section,
+            "",
+          ].join("\n")
+        : provisional;
+    await writeVaultTextFileAtomic(vault, rel, body);
     try {
       const { upsertOntologyFromVaultNote } = await import("../ontology/ontology-sync.js");
-      await upsertOntologyFromVaultNote(vault, rel, nextProvisional);
+      await upsertOntologyFromVaultNote(vault, rel, body);
     } catch {
       // Ontology index is best-effort; vault write already succeeded.
     }
+    const { upsertPathMapEntry } = await import("../crypto/shred.js");
+    const mapped = await upsertPathMapEntry(vault, { path: rel });
     const { emitMemoryWormEvent } = await import("../okf/worm-events.js");
-    await emitMemoryWormEvent({
+    await emitMemoryWormEvent(
+      {
+        kind: "MEMORY_INGESTED",
+        at: when,
+        pathId: mapped.pathId,
+        correlationId: effective.correlationId,
+        wormRef: sealedWormRef,
+      },
+      { vaultRoot: vault }
+    );
+    return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
+  }
+
+  // Upgrade legacy notes (missing OKF `type`) on append so the vault converges to OKF.
+  const upgraded = ensureOkfFrontmatter(existing, {
+    title,
+    type: resolveOkfType(effective.type) || DEFAULT_OKF_MEMORY_TYPE,
+    description: inferDescription(effective),
+  });
+  const nextProvisional = `${upgraded.trimEnd()}\n\n---\n\n${section}\n`;
+  const { resolveWormRefForIngest } = await import("../okf/worm-seal.js");
+  const sealedWormRef = resolveWormRefForIngest({
+    wormRef: effective.wormRef,
+    sealedContent: nextProvisional,
+  });
+  await writeVaultTextFileAtomic(vault, rel, nextProvisional);
+  try {
+    const { upsertOntologyFromVaultNote } = await import("../ontology/ontology-sync.js");
+    await upsertOntologyFromVaultNote(vault, rel, nextProvisional);
+  } catch {
+    // Ontology index is best-effort; vault write already succeeded.
+  }
+  const { upsertPathMapEntry } = await import("../crypto/shred.js");
+  const mapped = await upsertPathMapEntry(vault, { path: rel });
+  const { emitMemoryWormEvent } = await import("../okf/worm-events.js");
+  await emitMemoryWormEvent(
+    {
       kind: "MEMORY_INGESTED",
       at: when,
-      path: rel,
+      pathId: mapped.pathId,
       correlationId: effective.correlationId,
       wormRef: sealedWormRef,
       detail: { append: true },
-    });
-    return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
-  });
+    },
+    { vaultRoot: vault }
+  );
+  return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
 }
 
 export function writeMemoryIngestPageEffect(

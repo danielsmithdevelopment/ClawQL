@@ -687,18 +687,22 @@ export function executeMemoryRecallCoreEffect(
     }
 
     // Best-effort MEMORY_RECALL WORM event (negative-proof / audit queries).
+    // Sanitize looks up hit paths only — never creates path-map rows (erase race).
     yield* memoryFromPromise(async () => {
       const { emitMemoryWormEvent } = await import("../okf/worm-events.js");
-      await emitMemoryWormEvent({
-        kind: "MEMORY_RECALL",
-        at: new Date().toISOString(),
-        detail: {
-          query,
-          paths: (result.results ?? []).map((r) => r.path),
-          hitCount: (result.hits ?? result.results ?? []).length,
-          sourcesUsed,
+      await emitMemoryWormEvent(
+        {
+          kind: "MEMORY_RECALL",
+          at: new Date().toISOString(),
+          detail: {
+            query,
+            paths: (result.results ?? []).map((r) => r.path),
+            hitCount: (result.hits ?? result.results ?? []).length,
+            sourcesUsed,
+          },
         },
-      });
+        { vaultRoot: vault }
+      );
     }).pipe(Effect.catch(() => Effect.void));
 
     return yield* memoryFromPromise(async () => {
