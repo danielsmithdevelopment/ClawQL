@@ -9,7 +9,8 @@
     "import:next": "node scripts/import-from-next.mjs",
     "generate:well-known": "node scripts/generate-well-known.mjs",
     "dev": "astro dev --port 4321",
-    "build": "astro build",
+    "build": "astro build && node scripts/postbuild-pages.mjs",
+    "assert:dist": "node scripts/assert-dist-discovery.mjs",
     "preview": "astro preview --port 4321",
     "check": "astro check"
   },

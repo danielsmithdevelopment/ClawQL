@@ -37,14 +37,7 @@ echo "==> Building apps/docs-astro (static + well-known + agent-markdown)"
 npm run build --prefix apps/docs-astro
 
 echo "==> Verifying Pages Functions + discovery assets"
-test -f apps/docs-astro/functions/'[[path]].ts'
-test -f apps/docs-astro/functions/_middleware.ts
-test -f apps/docs-astro/dist/agent-markdown.json
-test -f apps/docs-astro/dist/auth.md
-test -f apps/docs-astro/dist/openapi.json
-test -f apps/docs-astro/dist/api/health
-test -f apps/docs-astro/dist/.well-known/mcp/server-card.json
-test -f apps/docs-astro/dist/.well-known/oauth-protected-resource
+npm run assert:dist --prefix apps/docs-astro
 
 echo "==> Deploying dist/ + functions/ to Pages project ${PROJECT_NAME}"
 # Run from apps/docs-astro so sibling functions/ is bundled with dist/.

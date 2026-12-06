@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": [
+    "/_astro/*",
+    "/images/*",
+    "/brand/*",
+    "/favicon.ico",
+    "/og-image.png",
+    "/ClawQL-logo.jpeg",
+    "/site.webmanifest",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/sitemap-index.xml",
+    "/sitemap-*.xml",
+    "/llms.txt",
+    "/llms-full.txt",
+    "/AGENTS.md",
+    "/auth.md",
+    "/skill.md",
+    "/openapi.json",
+    "/agent-markdown.json",
+    "/security-scan-history.json",
+    "/.well-known/*",
+    "/api/health"
+  ]
+}

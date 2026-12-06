@@ -45,26 +45,7 @@ jobs:
         run: npm run build --prefix apps/docs-astro
 
       - name: Verify Pages Functions + discovery assets
-        run: |
-          set -euo pipefail
-          test -f apps/docs-astro/functions/'[[path]].ts'
-          test -f apps/docs-astro/functions/_middleware.ts
-          test -f apps/docs-astro/dist/agent-markdown.json
-          test -f apps/docs-astro/dist/auth.md
-          test -f apps/docs-astro/dist/openapi.json
-          test -f apps/docs-astro/dist/api/health
-          test -f apps/docs-astro/dist/.well-known/api-catalog
-          test -f apps/docs-astro/dist/.well-known/agent-card.json
-          test -f apps/docs-astro/dist/.well-known/mcp/server-card.json
-          test -f apps/docs-astro/dist/.well-known/oauth-protected-resource
-          test -f apps/docs-astro/dist/.well-known/oauth-authorization-server
-          test -f apps/docs-astro/dist/.well-known/openid-configuration
-          test -f apps/docs-astro/dist/.well-known/payments.json
-          test -f apps/docs-astro/dist/.well-known/ucp
-          test -f apps/docs-astro/dist/_headers
-          grep -q 'agent_auth' apps/docs-astro/dist/auth.md
-          node -e "const m=require('./apps/docs-astro/dist/agent-markdown.json'); if(!m['/']&&!m['/agent-setup']) process.exit(1)"
-          node -e "const c=require('./apps/docs-astro/dist/.well-known/agent-card.json'); if(!c.version||c.version==='0.0.0') process.exit(1)"
+        run: npm run assert:dist --prefix apps/docs-astro
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7

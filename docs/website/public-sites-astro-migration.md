@@ -34,9 +34,10 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
 3. ~~Sidebar nav generated from imported tree; Next redirects mirrored in `astro.config.mjs`.~~
 4. ~~Dual-write product skills (`/.well-known/agent-skills`) and `security-scan-history.json` into `apps/docs-astro/public`; CI `Docs Astro build` job.~~
    4b. ~~Static agent discovery on Astro: `/.well-known/agent-skills/index.json`, `agent-card.json`, `acp.json`, `api-catalog` (Next route handlers have no Astro equivalent until this lands). `scripts/generate-well-known.mjs` + CI asserts in `dist/`.~~
-   4c. ~~Extended static discovery + markdown map: `auth.md`, `openapi.json`, `api/health`, OAuth/OIDC well-knowns, `payments.json`, `ucp`, MCP `server-card.json`, and `agent-markdown.json` (copied from Next `public/`).~~
+   4c. ~~Extended static discovery + markdown map: `auth.md`, `openapi.json`, `api/health`, `oauth-protected-resource`, `payments.json`, MCP `server-card.json`, `skill.md`, and `agent-markdown.json` (copied from Next `public/`).~~
+   4d. **Discovery honesty (Pages):** do **not** ship `oauth-authorization-server` / `openid-configuration` with a Google issuer (RFC 8414 / OIDC issuer mismatch), and do **not** ship `ucp` advertising missing `/mcp` + shopping endpoints. Keep `oauth-protected-resource` only. `/api/analytics/pageview` stays Worker/Next-only (Astro has no pageview client).
 5. Re-home upstream `sync-*.mjs` to emit into Astro content directly (optional cleanup — importer reads `apps/docs` today).
-6. ~~Agent `Accept: text/markdown` negotiation on Pages Functions~~ (`apps/docs-astro/functions/[[path]].ts` + `_middleware.ts`; static `llms.txt` / `AGENTS.md` already in `public/`).
+6. ~~Agent `Accept: text/markdown` on Pages Functions~~ (`functions/[[path]].ts` only; `.md` paths pass through to ASSETS like production; `_routes.json` excludes static assets; Link/security/content-types in `_headers`; `/api/v1` Pages Function returns 402).
 7. ~~Preview deploy path~~ (`.github/workflows/deploy-docs-astro-pages.yml` + `scripts/deploy/deploy-docs-astro-to-pages.sh` → Pages project `clawql-docs-astro`, **no** `docs.clawql.com` attach). **Ops remaining:** cut over `docs.clawql.com` → retire `clawql-docs` OpenNext Worker.
 8. Keep zone Bot Fight + optional WAF; flight-query rules become belt-and-suspenders.
 9. Nice-to-have after cutover: FlexSearch UI, plugin registry explorer React island, richer Note/Button MDX components (hub JSX currently stripped to prose).

@@ -1,10 +1,19 @@
 /**
- * Static agent-discovery documents for Astro cutover (D2).
- * Next still serves many of these via App Router; Astro must ship them as static
- * files under public/ (plus Pages Functions for Accept: text/markdown) or agent
- * discovery breaks on DNS flip.
+ * Static agent-discovery documents + Pages edge headers for Astro (D2).
  *
- * Run from apps/docs-astro/: node scripts/generate-well-known.mjs
+ * Regenerates every prebuild — outputs under public/ are gitignored so they
+ * cannot drift from this script. functions/link-header.ts is also regenerated
+ * so Link targets stay identical between _headers and Accept:markdown responses.
+ *
+ * Intentionally NOT published on Astro (Worker leftovers that fail RFC checks
+ * or advertise missing services — track before DNS flip):
+ * - /.well-known/oauth-authorization-server (Google issuer ≠ docs origin)
+ * - /.well-known/openid-configuration (same)
+ * - /.well-known/ucp (advertises shopping + /mcp that do not exist here)
+ *
+ * Kept: oauth-protected-resource (resource = this origin).
+ *
+ * Run: node scripts/generate-well-known.mjs
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -15,58 +24,26 @@ const appRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(appRoot, "../..");
 const publicDir = path.join(appRoot, "public");
 const wellKnown = path.join(publicDir, ".well-known");
+const functionsDir = path.join(appRoot, "functions");
 
 const AP2_EXTENSION_URI =
   "https://github.com/google-agentic-commerce/ap2/tree/v0.1";
 
-const GOOGLE_OIDC_BASE = {
-  issuer: "https://accounts.google.com",
-  authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
-  device_authorization_endpoint: "https://oauth2.googleapis.com/device/code",
-  token_endpoint: "https://oauth2.googleapis.com/token",
-  userinfo_endpoint: "https://openidconnect.googleapis.com/v1/userinfo",
-  revocation_endpoint: "https://oauth2.googleapis.com/revoke",
-  jwks_uri: "https://www.googleapis.com/oauth2/v3/certs",
-  response_types_supported: [
-    "code",
-    "token",
-    "id_token",
-    "code token",
-    "code id_token",
-    "token id_token",
-    "code token id_token",
-    "none",
-  ],
-  response_modes_supported: ["query", "fragment", "form_post"],
-  subject_types_supported: ["public"],
-  id_token_signing_alg_values_supported: ["RS256"],
-  scopes_supported: ["openid", "email", "profile"],
-  token_endpoint_auth_methods_supported: [
-    "client_secret_post",
-    "client_secret_basic",
-  ],
-  claims_supported: [
-    "aud",
-    "email",
-    "email_verified",
-    "exp",
-    "family_name",
-    "given_name",
-    "iat",
-    "iss",
-    "name",
-    "picture",
-    "sub",
-  ],
-  code_challenge_methods_supported: ["plain", "S256"],
-  grant_types_supported: [
-    "authorization_code",
-    "refresh_token",
-    "urn:ietf:params:oauth:grant-type:device_code",
-    "urn:ietf:params:oauth:grant-type:jwt-bearer",
-  ],
-  authorization_response_iss_parameter_supported: true,
-};
+/** Relative Link targets — must resolve under dist/ after build. */
+const LINK_RELATIVE_TARGETS = [
+  "/sitemap.xml",
+  "/llms.txt",
+  "/AGENTS.md",
+  "/auth.md",
+  "/.well-known/api-catalog",
+  "/.well-known/agent-card.json",
+  "/.well-known/mcp/server-card.json",
+  "/.well-known/agent-skills/index.json",
+  "/openapi.json",
+  "/.well-known/acp.json",
+  "/.well-known/payments.json",
+  "/api/health",
+];
 
 function siteOrigin() {
   const raw =
@@ -82,7 +59,6 @@ function envString(key) {
 }
 
 function packageVersion() {
-  // clawql-mcp is the monorepo root package (not packages/clawql-mcp/).
   const pkgPath = path.join(repoRoot, "package.json");
   let pkg;
   try {
@@ -95,6 +71,33 @@ function packageVersion() {
     throw new Error(`generate-well-known: root package.json missing version (${pkgPath})`);
   }
   return pkg.version.trim();
+}
+
+/** Template fragments; `${origin}` is substituted for _headers / left for the TS module. */
+function linkHeaderTemplateLines() {
+  return [
+    "<${origin}/sitemap.xml>; rel=\"sitemap\"",
+    "</llms.txt>; rel=\"alternate\"; type=\"text/plain\"",
+    "</AGENTS.md>; rel=\"alternate\"; type=\"text/markdown\"",
+    "</auth.md>; rel=\"alternate\"; type=\"text/markdown\"",
+    "</.well-known/api-catalog>; rel=\"api-catalog\"",
+    "</.well-known/agent-card.json>; rel=\"agent-card\"; type=\"application/json\"",
+    "</.well-known/mcp/server-card.json>; rel=\"service-desc\"",
+    "</.well-known/agent-skills/index.json>; rel=\"related\"; type=\"application/json\"",
+    "</openapi.json>; rel=\"service-desc\"; type=\"application/openapi+json\"",
+    "</.well-known/acp.json>; rel=\"alternate\"; type=\"application/json\"",
+    "</.well-known/payments.json>; rel=\"payment-method\"",
+    "<${origin}>; rel=\"service-doc\"",
+    "</auth.md>; rel=\"describedby\"",
+    // Docs-site availability probe only — not the ClawQL gateway / MCP process.
+    "<${origin}/api/health>; rel=\"status\"",
+  ];
+}
+
+function linkHeaderConcrete(origin) {
+  return linkHeaderTemplateLines().map((line) =>
+    line.replaceAll("${origin}", origin),
+  );
 }
 
 function getApiCatalogLinkset(origin) {
@@ -278,86 +281,24 @@ function getMcpServerCard(origin, version) {
   return card;
 }
 
-function getOpenIdConfiguration() {
-  const doc = { ...GOOGLE_OIDC_BASE };
-  const issuer = envString("OIDC_DISCOVERY_ISSUER");
-  const authorization = envString("OIDC_DISCOVERY_AUTHORIZATION_ENDPOINT");
-  const token = envString("OIDC_DISCOVERY_TOKEN_ENDPOINT");
-  const jwks = envString("OIDC_DISCOVERY_JWKS_URI");
-  const userinfo = envString("OIDC_DISCOVERY_USERINFO_ENDPOINT");
-  const revocation = envString("OIDC_DISCOVERY_REVOCATION_ENDPOINT");
-  if (issuer) doc.issuer = issuer;
-  if (authorization) doc.authorization_endpoint = authorization;
-  if (token) doc.token_endpoint = token;
-  if (jwks) doc.jwks_uri = jwks;
-  if (userinfo) doc.userinfo_endpoint = userinfo;
-  if (revocation) doc.revocation_endpoint = revocation;
-  return doc;
-}
-
-function getOAuthAuthorizationServerMetadata(origin) {
-  const oidc = getOpenIdConfiguration();
-  const grantTypes = [
-    ...(oidc.grant_types_supported ?? []),
-    "urn:workos:agent-auth:grant-type:claim",
-  ].filter((g) => g !== "urn:ietf:params:oauth:grant-type:device_code");
-  const authBase = envString("AGENT_AUTH_BASE_URL") ?? origin;
-  const authOrigin = authBase.replace(/\/$/, "");
-
-  return {
-    issuer: oidc.issuer,
-    authorization_endpoint: oidc.authorization_endpoint,
-    token_endpoint: oidc.token_endpoint,
-    jwks_uri: oidc.jwks_uri,
-    revocation_endpoint: oidc.revocation_endpoint,
-    scopes_supported: oidc.scopes_supported,
-    response_types_supported: oidc.response_types_supported,
-    grant_types_supported: grantTypes,
-    token_endpoint_auth_methods_supported:
-      oidc.token_endpoint_auth_methods_supported,
-    code_challenge_methods_supported: oidc.code_challenge_methods_supported,
-    agent_auth: {
-      skill: `${origin}/auth.md`,
-      identity_endpoint: `${authOrigin}/agent/identity`,
-      claim_endpoint: `${authOrigin}/agent/identity/claim`,
-      events_endpoint: `${authOrigin}/agent/event/notify`,
-      identity_types_supported: [
-        "anonymous",
-        "identity_assertion",
-        "service_auth",
-      ],
-      identity_assertion: {
-        assertion_types_supported: ["urn:ietf:params:oauth:token-type:id-jag"],
-      },
-      events_supported: [
-        "https://schemas.workos.com/events/agent/auth/identity/assertion/revoked",
-      ],
-    },
-  };
-}
-
 function getOAuthProtectedResourceMetadata(origin) {
-  const oidc = getOpenIdConfiguration();
-  const issuer = String(oidc.issuer ?? "https://accounts.google.com");
-  const authServersRaw = envString("OAUTH_PR_AUTHORIZATION_SERVERS");
-  const scopesRaw = envString("OAUTH_PR_SCOPES_SUPPORTED");
-  const authorization_servers = authServersRaw
-    ? authServersRaw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : [issuer];
-  const scopes_supported = scopesRaw
-    ? scopesRaw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean)
-    : (oidc.scopes_supported ?? []);
-
   return {
     resource: origin,
-    authorization_servers,
-    scopes_supported,
+    authorization_servers: [
+      envString("OAUTH_PR_AUTHORIZATION_SERVERS")?.split(",")[0]?.trim() ||
+        origin,
+    ].filter(Boolean),
+    scopes_supported: (
+      envString("OAUTH_PR_SCOPES_SUPPORTED")?.split(",") ?? [
+        "openid",
+        "email",
+        "profile",
+        "mcp.tools",
+        "api.read",
+      ]
+    )
+      .map((s) => s.trim())
+      .filter(Boolean),
     bearer_methods_supported: ["header"],
     resource_name: envString("OAUTH_PR_RESOURCE_NAME") ?? "ClawQL",
     resource_documentation:
@@ -431,7 +372,7 @@ function getCommerceOpenApi(origin) {
       title: "ClawQL Commerce Discovery API",
       version: "1.0.0",
       description:
-        "MPP discovery surface for docs.clawql.com. Native settlement rails on self-hosted ClawQL are Stripe, x402, and MPP; ACP/UCP checkout stubs are discovery-only.",
+        "MPP discovery surface for docs.clawql.com. Native settlement rails on self-hosted ClawQL are Stripe, x402, and MPP; ACP checkout stubs are discovery-only. GET /api/v1 is a Pages Function that returns HTTP 402.",
       "x-commerce": true,
       "x-guidance":
         "Commerce discovery API for agent scanners. Runtime 402 challenges on /api/v1 are authoritative. Docs.clawql.com does not settle payments.",
@@ -464,7 +405,7 @@ function getCommerceOpenApi(origin) {
           operationId: "createCheckout",
           summary: "Create agentic checkout session (stub)",
           description:
-            "ACP/UCP-aligned checkout discovery stub. Live ACP checkout is planned; configure Stripe/x402/MPP settlement on self-hosted ClawQL today.",
+            "ACP-aligned checkout discovery stub. Live ACP checkout is planned; configure Stripe/x402/MPP settlement on self-hosted ClawQL today. This path is not implemented on the static Pages deploy.",
           "x-payment-info": {
             ...paymentInfo,
             offers: [
@@ -491,7 +432,6 @@ function getCommerceOpenApi(origin) {
       nativeRails: ["stripe", "x402", "mpp"],
       plannedProtocols: ["ap2", "acp"],
       paymentsDiscovery: `${origin}/.well-known/payments.json`,
-      ucp: `${origin}/.well-known/ucp`,
       acp: `${origin}/.well-known/acp.json`,
       mpp: `${origin}/openapi.json`,
     },
@@ -518,7 +458,8 @@ function getPaymentsWellKnown(origin) {
           {
             kind: "http",
             id: "/api/v1",
-            description: "x402 v2 commerce discovery probe",
+            description:
+              "x402 v2 commerce discovery probe (Pages Function returns 402)",
           },
           {
             kind: "mcp_tool",
@@ -549,57 +490,8 @@ function getPaymentsWellKnown(origin) {
     native_rails: ["stripe", "x402", "mpp", "ap2", "acp", "paypal", "adyen"],
     planned_protocols: ["ucp"],
     ap2_extension: AP2_EXTENSION_URI,
-    note: "Docs.clawql.com discovery only. Live AP2/ACP/PayPal/Adyen adapters run on self-hosted clawql-payments when CLAWQL_AP2_ENABLED / CLAWQL_ACP_ENABLED / CLAWQL_PAYPAL_ENABLED / CLAWQL_ADYEN_ENABLED (or credentials) are set.",
+    note: "Docs.clawql.com discovery only. Live AP2/ACP/PayPal/Adyen adapters run on self-hosted clawql-payments when CLAWQL_AP2_ENABLED / CLAWQL_ACP_ENABLED / CLAWQL_PAYPAL_ENABLED / CLAWQL_ADYEN_ENABLED (or credentials) are set. UCP profile is not published on the Astro/Pages deploy (advertised missing /mcp).",
     issue: "https://github.com/danielsmithdevelopment/ClawQL/issues/88",
-  };
-}
-
-function getUcpProfile(origin) {
-  return {
-    ucp: {
-      version: "2026-04-08",
-      spec: "https://ucp.dev/2026-04-08/specification/overview",
-      services: {
-        "dev.ucp.shopping": [
-          {
-            version: "2026-04-08",
-            spec: "https://ucp.dev/2026-04-08/specification/overview",
-            transport: "rest",
-            endpoint: origin,
-            schema:
-              "https://ucp.dev/2026-04-08/services/shopping/rest.openapi.json",
-          },
-          {
-            version: "2026-04-08",
-            spec: "https://ucp.dev/2026-04-08/specification/overview",
-            transport: "mcp",
-            endpoint: `${origin}/mcp`,
-            schema:
-              "https://ucp.dev/2026-04-08/services/shopping/mcp.openrpc.json",
-          },
-          {
-            version: "2026-04-08",
-            spec: "https://ucp.dev/2026-04-08/specification/overview",
-            transport: "a2a",
-            endpoint: `${origin}/.well-known/agent-card.json`,
-          },
-        ],
-      },
-      capabilities: {
-        "dev.ucp.shopping.checkout": [
-          {
-            version: "2026-04-08",
-            spec: "https://ucp.dev/2026-04-08/specification/checkout",
-            schema: "https://ucp.dev/2026-04-08/schemas/shopping/checkout.json",
-          },
-        ],
-      },
-      endpoints: {
-        rest: origin,
-        mcp: `${origin}/mcp`,
-        agentCard: `${origin}/.well-known/agent-card.json`,
-      },
-    },
   };
 }
 
@@ -609,7 +501,7 @@ function getAuthMdContent(origin) {
 You are an agent. **ClawQL** supports agentic registration for MCP and API access. Follow these steps in order.
 
 **Resource server:** \`${origin}/\`  
-**Authorization server:** \`${origin}/\` (discovery metadata; production tokens may be issued by your configured identity provider)
+**Authorization server:** configured identity provider (see protected-resource metadata). Docs.clawql.com publishes \`/.well-known/oauth-protected-resource\` only — it does **not** claim to be Google's authorization server.
 
 ## Step 1 — Discover
 
@@ -621,86 +513,27 @@ GET /.well-known/oauth-protected-resource
 
 Returns RFC 9728 metadata: \`resource\`, \`authorization_servers\`, \`scopes_supported\`, and \`resource_documentation\`.
 
-### 1b. Authorization Server metadata
+## Step 2 — Obtain a token
 
-\`\`\`http
-GET /.well-known/oauth-authorization-server
-\`\`\`
+Use your organization's identity provider / ClawQL deployment registration flow. Agent identity endpoints (\`/agent/identity\`, claim, notify) are **not** hosted on this static docs site — they belong on a self-hosted or managed ClawQL gateway.
 
-Includes standard OAuth 2.0 fields plus an \`agent_auth\` block with registration endpoints:
+## Step 3 — Call ClawQL
 
-- \`agent_auth.skill\` — this document (\`${origin}/auth.md\`)
-- \`agent_auth.identity_endpoint\` — \`POST ${origin}/agent/identity\`
-- \`agent_auth.claim_endpoint\` — \`POST ${origin}/agent/identity/claim\`
-- \`agent_auth.events_endpoint\` — \`POST ${origin}/agent/event/notify\`
-
-## Step 2 — Pick a method
-
-1. **identity_assertion + id-jag** — when your identity provider can mint an ID-JAG audience-bound to \`${origin}/\`.
-2. **service_auth** — when you have the user's email; claim ceremony required.
-3. **anonymous** — register without a user identity; optional claim later.
-
-Check \`agent_auth.identity_types_supported\` in the authorization server metadata.
-
-## Step 3 — Register
-
-\`\`\`http
-POST /agent/identity
-Content-Type: application/json
-
-{
-  "type": "anonymous",
-  "scopes": ["mcp.tools", "api.read"]
-}
-\`\`\`
-
-For \`identity_assertion\`, POST an ID-JAG instead. For \`service_auth\`, include \`email\`.
-
-## Step 4 — Claim (if required)
-
-For \`anonymous\` or \`service_auth\` flows, complete the claim ceremony:
-
-\`\`\`http
-POST /agent/identity/claim
-\`\`\`
-
-Poll \`GET /agent/identity/claim/view\` until the user confirms.
-
-## Step 5 — Exchange for access token
-
-\`\`\`http
-POST /.well-known/oauth-authorization-server/token
-Content-Type: application/x-www-form-urlencoded
-
-grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<identity_assertion>
-\`\`\`
-
-## Step 6 — Call ClawQL
-
-Send \`Authorization: Bearer <access_token>\` to the MCP Streamable HTTP endpoint or protected API routes.
+Send \`Authorization: Bearer <access_token>\` to the MCP Streamable HTTP endpoint or protected API routes on your gateway.
 
 - MCP server card: \`${origin}/.well-known/mcp/server-card.json\`
 - Agent card (A2A): \`${origin}/.well-known/agent-card.json\`
 - Commerce OpenAPI: \`${origin}/openapi.json\`
 - Payments discovery: \`${origin}/.well-known/payments.json\`
+- x402 probe: \`GET ${origin}/api/v1\` returns HTTP 402 with \`PAYMENT-REQUIRED\`
 
 ## Commerce
 
-ClawQL's **native** agentic payment rails on self-hosted deployments are **Stripe**, **x402**, and **MPP** (WORM-audited). Docs.clawql.com also publishes discovery stubs for **UCP**, **ACP**, and **AP2** (planned adapters):
+ClawQL's **native** agentic payment rails on self-hosted deployments are **Stripe**, **x402**, and **MPP** (WORM-audited). This docs site publishes discovery stubs for **ACP** and **AP2** (planned adapters).
 
 - Native rails guide: [ClawQL payments](${origin}/payments/clawql-payments)
-- x402 probe: \`GET ${origin}/api/v1\` returns HTTP 402 with \`PAYMENT-REQUIRED\` (v2)
-- MPP OpenAPI: \`${origin}/openapi.json\`
 - Payments discovery: \`${origin}/.well-known/payments.json\`
-- UCP profile (stub): \`${origin}/.well-known/ucp\`
 - ACP discovery (stub): \`${origin}/.well-known/acp.json\`
-- AP2 extension URI on the agent card (planned mandates)
-
-Live payment settlement requires a self-hosted ClawQL deployment with \`clawql-payments\` configured.
-
-## Revocation
-
-Revoke tokens at the \`revocation_endpoint\` from authorization server metadata (RFC 7009).
 
 ## Related docs
 
@@ -721,6 +554,13 @@ function writeText(absPath, body) {
   fs.writeFileSync(absPath, body.endsWith("\n") ? body : `${body}\n`, "utf8");
 }
 
+function removeIfExists(absPath) {
+  if (fs.existsSync(absPath)) {
+    fs.rmSync(absPath, { recursive: true, force: true });
+    console.log(`[well-known] Removed stale ${path.relative(publicDir, absPath)}`);
+  }
+}
+
 function copyAgentMarkdown() {
   const src = path.join(repoRoot, "apps/docs/public/agent-markdown.json");
   const dest = path.join(publicDir, "agent-markdown.json");
@@ -733,11 +573,134 @@ function copyAgentMarkdown() {
   console.log("[well-known] Copied agent-markdown.json from apps/docs/public");
 }
 
+function copySkillMd() {
+  const src = path.join(repoRoot, "apps/docs/public/skill.md");
+  const dest = path.join(publicDir, "skill.md");
+  if (!fs.existsSync(src)) {
+    throw new Error(`generate-well-known: missing ${src}`);
+  }
+  fs.copyFileSync(src, dest);
+  console.log("[well-known] Copied skill.md from apps/docs/public");
+}
+
+function writeLinkHeaderModule() {
+  const lines = linkHeaderTemplateLines();
+  const targetsLit = LINK_RELATIVE_TARGETS.map((t) => `  "${t}",`).join("\n");
+  const body = `/**
+ * Canonical Link header for docs.clawql.com agent discovery.
+ * Generated by scripts/generate-well-known.mjs — do not edit by hand.
+ */
+export function linkHeader(origin: string): string {
+  return [
+${lines.map((l) => `    \`${l}\``).join(",\n")},
+  ].join(", ");
+}
+
+/** Relative Link targets that must exist under dist/ (CI resolves these). */
+export const LINK_RELATIVE_TARGETS = [
+${targetsLit}
+] as const;
+`;
+  writeText(path.join(functionsDir, "link-header.ts"), body);
+  console.log("[well-known] Wrote functions/link-header.ts");
+}
+
+function writeHeadersFile(origin) {
+  const link = linkHeaderConcrete(origin).join(", ");
+  const body = `/*
+  Cache-Control: public, max-age=0, must-revalidate, s-maxage=300, stale-while-revalidate=86400
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Link: ${link}
+  Vary: Accept
+
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Agent discovery (static cutover of Next App Router handlers).
+# api-catalog has no file extension — without this, nosniff serves octet-stream.
+/.well-known/api-catalog
+  Content-Type: application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"
+  Link: </.well-known/api-catalog>; rel="api-catalog"
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/agent-card.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/acp.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/agent-skills/index.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/mcp/server-card.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/oauth-protected-resource
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/payments.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/openapi.json
+  Content-Type: application/openapi+json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/auth.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/AGENTS.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/skill.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/agent-markdown.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/api/health
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: no-store
+
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/sitemap-index.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+`;
+  writeText(path.join(publicDir, "_headers"), body);
+  console.log("[well-known] Wrote public/_headers (includes Link)");
+}
+
 function main() {
   const origin = siteOrigin();
   const version = packageVersion();
 
-  // Prefer skills index from the dual-write generator when present; else empty shell.
+  // Drop Worker leftovers that fail issuer checks or advertise missing services.
+  removeIfExists(path.join(wellKnown, "oauth-authorization-server"));
+  removeIfExists(path.join(wellKnown, "openid-configuration"));
+  removeIfExists(path.join(wellKnown, "ucp"));
+
   const skillsIndexSrc = path.join(
     repoRoot,
     "apps/docs/src/generated/agent-skills-index.json",
@@ -765,7 +728,6 @@ function main() {
   writeJson(path.join(wellKnown, "acp.json"), getAcpDiscovery(origin));
   console.log("[well-known] Wrote public/.well-known/acp.json");
 
-  // RFC 9727 path has no .json suffix.
   writeJson(path.join(wellKnown, "api-catalog"), getApiCatalogLinkset(origin));
   console.log("[well-known] Wrote public/.well-known/api-catalog");
 
@@ -781,25 +743,8 @@ function main() {
   );
   console.log("[well-known] Wrote public/.well-known/oauth-protected-resource");
 
-  writeJson(
-    path.join(wellKnown, "oauth-authorization-server"),
-    getOAuthAuthorizationServerMetadata(origin),
-  );
-  console.log(
-    "[well-known] Wrote public/.well-known/oauth-authorization-server",
-  );
-
-  writeJson(
-    path.join(wellKnown, "openid-configuration"),
-    getOpenIdConfiguration(),
-  );
-  console.log("[well-known] Wrote public/.well-known/openid-configuration");
-
   writeJson(path.join(wellKnown, "payments.json"), getPaymentsWellKnown(origin));
   console.log("[well-known] Wrote public/.well-known/payments.json");
-
-  writeJson(path.join(wellKnown, "ucp"), getUcpProfile(origin));
-  console.log("[well-known] Wrote public/.well-known/ucp");
 
   writeJson(path.join(publicDir, "openapi.json"), getCommerceOpenApi(origin));
   console.log("[well-known] Wrote public/openapi.json");
@@ -807,10 +752,23 @@ function main() {
   writeText(path.join(publicDir, "auth.md"), getAuthMdContent(origin));
   console.log("[well-known] Wrote public/auth.md");
 
-  writeJson(path.join(publicDir, "api", "health"), { status: "ok" });
+  writeJson(path.join(publicDir, "api", "health"), {
+    status: "ok",
+    service: "docs.clawql.com",
+    note: "Static docs-site availability probe — not a health check of the ClawQL gateway or MCP process.",
+  });
   console.log("[well-known] Wrote public/api/health");
 
   copyAgentMarkdown();
+  copySkillMd();
+  writeLinkHeaderModule();
+  writeHeadersFile(origin);
+
+  // Export targets for CI without importing TS.
+  writeJson(path.join(publicDir, ".well-known", "link-targets.json"), {
+    relative: LINK_RELATIVE_TARGETS,
+  });
+  console.log("[well-known] Wrote public/.well-known/link-targets.json");
 }
 
 main();

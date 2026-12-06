@@ -8,10 +8,13 @@ Until DNS cutover, production may still point at [`apps/docs`](../docs/) (Next W
 
 **D2 (Pages preview ready):**
 
-- Skills dual-write + `scripts/generate-well-known.mjs` emit agent discovery (`agent-card`, `api-catalog`, OAuth/OIDC, MCP server card, `auth.md`, `openapi.json`, `api/health`, …) and copy `agent-markdown.json` from Next `public/`.
-- Cloudflare Pages Functions (`functions/[[path]].ts`, `functions/_middleware.ts`) negotiate `Accept: text/markdown` and set Link / content-type headers (same pattern as `apps/www`).
-- Preview deploy: `.github/workflows/deploy-docs-astro-pages.yml` and `scripts/deploy/deploy-docs-astro-to-pages.sh` → project **`clawql-docs-astro`**. They do **not** attach `docs.clawql.com`; keep `deploy-docs.yml` / Worker `clawql-docs` until the ops flip.
-- CI `Docs Astro build` asserts Functions + discovery files in `dist/`.
+- `scripts/generate-well-known.mjs` regenerates discovery into `public/` on every prebuild (**gitignored** — no committed drift). Also regenerates `functions/link-header.ts` and `public/_headers` so Link targets stay identical.
+- Pages Functions: `functions/[[path]].ts` for `Accept: text/markdown` only (`.md` / static discovery pass through to ASSETS). `functions/api/v1.ts` returns the x402 **402** probe. No root `_middleware` — static assets are excluded via `public/_routes.json` so CSS/JS/images do not burn Functions quota.
+- Not published on Astro (Worker leftovers): `oauth-authorization-server`, `openid-configuration` (issuer ≠ docs origin), `ucp` (missing services). Kept: `oauth-protected-resource`.
+- Preview deploy: `.github/workflows/deploy-docs-astro-pages.yml` → project **`clawql-docs-astro`** (does **not** attach `docs.clawql.com`).
+- CI: `npm run assert:dist` resolves every Link target under `dist/` and checks markdown pass-through rules.
+
+`/api/health` is a **docs-site availability probe**, not a health check of the ClawQL gateway.
 
 ## Dev
 
@@ -28,7 +31,8 @@ Open [http://localhost:4321](http://localhost:4321).
 ## Build
 
 ```bash
-npm run build    # skills index + well-known + import-from-next + astro build → dist/
+npm run build         # prebuild + astro build + sitemap.xml alias → dist/
+npm run assert:dist   # CI discovery / Link / pass-through checks
 npm run preview
 ```
 
