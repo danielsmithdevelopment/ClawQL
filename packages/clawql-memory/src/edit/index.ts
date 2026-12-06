@@ -1,8 +1,10 @@
 export {
   MEMORY_EDIT_WORM_TEXT_CAP,
+  hashWormText,
+  hashWormTextEffect,
   capWormText,
   capWormTextEffect,
-  type WormTextPayload,
+  type WormTextDigest,
 } from "./diff-cap.js";
 export {
   resolveMemoryEditFormat,

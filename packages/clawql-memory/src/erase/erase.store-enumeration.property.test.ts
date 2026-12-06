@@ -1,6 +1,9 @@
 /**
  * CX6 — after erase, the note title is absent from every live store.
  * Carve-outs: DD6 git/bucket history of log/index; tombstone path retention.
+ *
+ * MEMORY_EDITED / MEMORY_RETRACTED WORM seals are in scope: sealed metadata
+ * must not hold title, vault path, or edit fragment plaintext.
  */
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,8 +11,16 @@ import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import { runMemoryIngest } from "../ingest/ingest.js";
+import { runMemoryEdit } from "../edit/memory-edit.js";
 import { openOntologyDb } from "../ontology/ontology-db.js";
-import { memoryTitleRecoverableFromStores } from "../testing/memory-title-recoverable.js";
+import {
+  memoryTitleRecoverableFromStores,
+  sealedMemoryWormMetadataJson,
+} from "../testing/memory-title-recoverable.js";
+import {
+  registerMemoryWormSink,
+  type MemoryWormEvent,
+} from "../okf/worm-events.js";
 import { runMemoryErase } from "./erase.js";
 
 describe("CX6 erase store enumeration", () => {
@@ -145,6 +156,88 @@ describe("CX6 erase store enumeration", () => {
     expect(after.pathMap).toBe(false);
     expect(after.erasureDenyHasPathOrTitle).toBe(false);
     expect(after.tombstoneHasTitle).toBe(false);
+    expect(after.wormSealedHasErasable).toBe(false);
+    expect(after.liveAny).toBe(false);
+  }
+
+  /**
+   * Ingest → edit → erase; prove MEMORY_EDITED / MEMORY_RETRACTED sealed WORM
+   * metadata never holds title, path, or edit fragment plaintext.
+   */
+  async function runEditEraseWormCase(
+    title: string,
+    bodyToken: string,
+    oldFrag: string,
+    newFrag: string
+  ): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-worm-"));
+    await applyVaultEnv(dir);
+
+    // Keep the replaceable span unique to the body section — ingest also
+    // copies insights into frontmatter `description`, so a bare fragment
+    // matches twice and memory_edit fails closed.
+    const body = `Marker ${bodyToken}.\n\nReplaceable span: ${oldFrag} stays unique.`;
+    const ingest = await runMemoryIngest({
+      title,
+      folder: "eng",
+      insights: body,
+      type: "context",
+    });
+    expect(ingest.ok).toBe(true);
+    expect(ingest.path).toBeTruthy();
+    await seedOntologyRow(dir, ingest.path!, title);
+
+    const wormEvents: MemoryWormEvent[] = [];
+    const unreg = registerMemoryWormSink((e) => {
+      wormEvents.push(e);
+    });
+
+    const oldExact = `Replaceable span: ${oldFrag} stays unique.`;
+    const newExact = `Replaceable span: ${newFrag} stays unique.`;
+    const edited = await runMemoryEdit({
+      path: ingest.path!,
+      old_string: oldExact,
+      new_string: newExact,
+    });
+    expect(edited.ok).toBe(true);
+
+    const erased = await runMemoryErase({ path: ingest.path! });
+    unreg();
+    expect(erased.ok).toBe(true);
+
+    const compliance = wormEvents.filter(
+      (e) => e.kind === "MEMORY_EDITED" || e.kind === "MEMORY_RETRACTED"
+    );
+    expect(compliance.some((e) => e.kind === "MEMORY_EDITED")).toBe(true);
+    expect(compliance.some((e) => e.kind === "MEMORY_RETRACTED")).toBe(true);
+
+    const sealedBlobs = compliance.map((e) => sealedMemoryWormMetadataJson(e));
+    const erasableNeedles = [oldFrag, newFrag, oldExact, newExact, bodyToken];
+
+    for (const blob of sealedBlobs) {
+      expect(blob).not.toContain(title);
+      expect(blob).not.toContain(ingest.path!);
+      expect(blob).not.toContain(oldFrag);
+      expect(blob).not.toContain(newFrag);
+      expect(blob).not.toContain(oldExact);
+      expect(blob).not.toContain(newExact);
+      expect(blob).not.toContain(bodyToken);
+    }
+
+    const after = await memoryTitleRecoverableFromStores({
+      vaultRoot: dir,
+      path: ingest.path!,
+      title,
+      wormSealedBlobs: sealedBlobs,
+      erasableNeedles,
+    });
+    expect(after.vaultNote).toBe(false);
+    expect(after.memoryDb).toBe(false);
+    expect(after.ontology).toBe(false);
+    expect(after.okfLog).toBe(false);
+    expect(after.indexPage).toBe(false);
+    expect(after.pathMap).toBe(false);
+    expect(after.wormSealedHasErasable).toBe(false);
     expect(after.liveAny).toBe(false);
   }
 
@@ -173,6 +266,21 @@ describe("CX6 erase store enumeration", () => {
             scanRoot: "Notes",
             requireIndexCatalog: false,
           });
+        }
+      ),
+      { numRuns: 6 }
+    );
+  }, 180_000);
+
+  it("after edit+erase, MEMORY_EDITED/RETRACTED WORM seals hold no erasable text", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        titleArb,
+        fc.stringMatching(/^tok-[a-z0-9]{8,12}$/),
+        fc.stringMatching(/^OLD-[A-Z0-9]{6,10}$/),
+        fc.stringMatching(/^NEW-[A-Z0-9]{6,10}$/),
+        async (title, bodyToken, oldFrag, newFrag) => {
+          await runEditEraseWormCase(title, bodyToken, oldFrag, newFrag);
         }
       ),
       { numRuns: 6 }

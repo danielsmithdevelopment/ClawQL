@@ -1,47 +1,35 @@
 /**
- * Cap WORM-recorded edit fragments. Past the cap store hash + length only.
+ * WORM-safe edit fragment digests.
+ *
+ * Erasure requires that WORM never hold erasable text (old/new strings,
+ * titles, paths, previews). Always seal length + content hash — never `text`.
  */
 
 import { Effect } from "effect";
 import { sha256Hex } from "../crypto/shred.js";
 
-/** Default max UTF-8 code units stored verbatim in WORM detail. */
+/** @deprecated Cap retained for tests that size-check fragments; text is never sealed. */
 export const MEMORY_EDIT_WORM_TEXT_CAP = 2048;
 
-export type WormTextPayload =
-  | {
-      readonly text: string;
-      readonly length: number;
-      readonly truncated: false;
-    }
-  | {
-      readonly text?: undefined;
-      readonly length: number;
-      readonly truncated: true;
-      readonly hash: string;
-    };
+export type WormTextDigest = {
+  readonly length: number;
+  readonly hash: string;
+};
 
-export function capWormTextEffect(
-  value: string,
-  cap: number = MEMORY_EDIT_WORM_TEXT_CAP
-): Effect.Effect<WormTextPayload> {
-  return Effect.sync(() => {
-    const length = value.length;
-    if (length <= cap) {
-      return { text: value, length, truncated: false as const };
-    }
-    return {
-      length,
-      truncated: true as const,
-      hash: `sha256:${sha256Hex(value)}`,
-    };
-  });
+/** Hash a replaced/inserted fragment for WORM (no plaintext). */
+export function hashWormTextEffect(value: string): Effect.Effect<WormTextDigest> {
+  return Effect.sync(() => ({
+    length: value.length,
+    hash: `sha256:${sha256Hex(value)}`,
+  }));
 }
 
 /** Promise façade. */
-export async function capWormText(
-  value: string,
-  cap: number = MEMORY_EDIT_WORM_TEXT_CAP
-): Promise<WormTextPayload> {
-  return Effect.runPromise(capWormTextEffect(value, cap));
+export async function hashWormText(value: string): Promise<WormTextDigest> {
+  return Effect.runPromise(hashWormTextEffect(value));
 }
+
+/** @deprecated Use {@link hashWormTextEffect}. Kept as an alias during cutover. */
+export const capWormTextEffect = hashWormTextEffect;
+/** @deprecated Use {@link hashWormText}. */
+export const capWormText = hashWormText;

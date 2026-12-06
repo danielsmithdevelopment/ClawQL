@@ -80,14 +80,13 @@ See [memory-obsidian.md § Erasure](./memory-obsidian.md#erasure-crypto-shreddin
 ### `memory_edit` (#1597, ADR 0019)
 
 - **Edit model.** An exact, unique string replace guarded by `expected_hash`, so the note must not have changed since it was read.
-- **Audit record.** WORM records `MEMORY_EDITED`. Regulated tiers refuse the edit when WORM is off, and roll it back if the WORM record fails.
+- **Audit record.** WORM records `MEMORY_EDITED` with opaque `pathId` and length+hash digests only (no readable path, title, or plaintext edit fragments). Regulated tiers refuse the edit when WORM is off, and roll it back if the WORM record fails. CX6 erase store-enumeration covers these seals.
 - **C19 policy-path protection.**
   - _Shared write gate:_ every vault write (`writeVaultTextFileAtomicEffect`) refuses notes under policy-feeding prefixes, with protected basenames, or with protected OKF `type` values. It reads `type` with the same parser as the note readers and refuses a repeated `type` key.
   - _Sync pull:_ skips protected notes.
   - _OKF migration:_ skips protected notes and reports them.
   - _CC1 closed:_ write natives with `requireMandatePark` (e.g. `clawql_settings_update`) park under risk enforce; ordinary writes like `memory_ingest` do not.
   - _Still open:_ CC3 (denylist spelling normalization), CC4 (fallback path checks paths only) and BB3–BB5. C19 stays "Partly assessed" in the claims ledger.
-- **Open conflict with erasure:** see §4.1.
 
 ### Optimization campaign (#1604)
 
@@ -241,14 +240,11 @@ Nothing from §3 becomes a product claim until this runs.
 
 ## 4. Open questions
 
-### 4.1 `MEMORY_EDITED` and erasure (blocking for #1597)
+### 4.1 `MEMORY_EDITED` and erasure — resolved (option A)
 
-- **What `memory_edit` writes.** The `MEMORY_EDITED` WORM event records the readable vault `path` and up to 2,048 characters each of `oldText` and `newText` in plaintext.
-- **Why that conflicts.** The erasure model says WORM never holds the readable path or the body, because WORM is hash-chained and cannot be erased.
-- **The consequence.** Once a note is erased, its edit history in WORM still shows the edited text. A secret pasted through `memory_edit` would also persist there.
-- **Options:**
-  - Record `pathId` plus before and after hashes only.
-  - Or encrypt the diff text under the note's key, so destroying the key on erase also shreds the diffs.
+- **Decision.** `MEMORY_EDITED` seals opaque `pathId` plus before/after note hashes and fragment digests (`length` + `sha256`) only. Readable vault path, title, plaintext `old_string` / `new_string`, previews, and diffs never enter WORM. `wormInputFromMemoryEvent` prefers `pathId` and drops `path` when `pathId` is set.
+- **Proof.** CX6 erase store-enumeration includes an edit→erase property over sealed compliance metadata (`MEMORY_EDITED` / `MEMORY_RETRACTED`); clawql-audit sink tests cover the mapper + process-WORM append.
+- **Out of scope here.** Sibling `MEMORY_INGESTED` / `MEMORY_RECALL` events may still carry readable paths until a follow-up scrub.
 
 ### 4.2 Other open questions
 

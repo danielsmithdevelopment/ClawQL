@@ -60,7 +60,7 @@ describe("memory_edit", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("replaces a unique string and emits MEMORY_EDITED with capped diff", async () => {
+  it("replaces a unique string and emits MEMORY_EDITED with hashes only", async () => {
     const before = await readFile(join(dir, "Memory", "handbook.md"), "utf8");
     const r = await runMemoryEdit({
       path: "Memory/handbook.md",
@@ -75,11 +75,24 @@ describe("memory_edit", () => {
     expect(wormEvents).toHaveLength(1);
     const ev = wormEvents[0] as {
       kind: string;
-      detail: { oldText: { text?: string }; newText: { text?: string }; beforeHash: string };
+      path?: string;
+      pathId?: string;
+      detail: {
+        oldText: { text?: string; hash: string; length: number };
+        newText: { text?: string; hash: string; length: number };
+        beforeHash: string;
+      };
     };
     expect(ev.kind).toBe("MEMORY_EDITED");
-    expect(ev.detail.oldText.text).toBe("Unique line ALPHA for edits.");
-    expect(ev.detail.newText.text).toBe("Unique line BETA for edits.");
+    expect(ev.path).toBeUndefined();
+    expect(ev.pathId).toMatch(/^[a-f0-9]{32}$/);
+    expect(ev.detail.oldText.text).toBeUndefined();
+    expect(ev.detail.newText.text).toBeUndefined();
+    expect(ev.detail.oldText.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.newText.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(JSON.stringify(ev)).not.toContain("Unique line ALPHA");
+    expect(JSON.stringify(ev)).not.toContain("Unique line BETA");
+    expect(JSON.stringify(ev)).not.toContain("handbook.md");
     expect(ev.detail.beforeHash).toBe(r.beforeHash);
   });
 
@@ -151,7 +164,7 @@ describe("memory_edit", () => {
     expect(after).toBe(before);
   });
 
-  it("caps oversized WORM text to hash + length", async () => {
+  it("always seals fragment digests (never plaintext), including oversized text", async () => {
     const big = "Z".repeat(MEMORY_EDIT_WORM_TEXT_CAP + 50);
     await writeFile(
       join(dir, "Memory", "big.md"),
@@ -165,10 +178,15 @@ describe("memory_edit", () => {
     });
     expect(r.ok).toBe(true);
     const ev = wormEvents[0] as {
-      detail: { oldText: { truncated: boolean; hash?: string; length: number; text?: string } };
+      path?: string;
+      pathId?: string;
+      detail: { oldText: { hash: string; length: number; text?: string } };
     };
-    expect(ev.detail.oldText.truncated).toBe(true);
+    expect(ev.path).toBeUndefined();
+    expect(ev.pathId).toMatch(/^[a-f0-9]{32}$/);
     expect(ev.detail.oldText.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.oldText.length).toBe(big.length);
     expect(ev.detail.oldText.text).toBeUndefined();
+    expect(JSON.stringify(ev)).not.toContain("ZZZZ");
   });
 });

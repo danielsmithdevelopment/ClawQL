@@ -4,7 +4,11 @@
  */
 
 import { Effect, Exit } from "effect";
-import { sha256Hex } from "../crypto/shred.js";
+import {
+  lookupPathMapByPath,
+  sha256Hex,
+  upsertPathMapEntry,
+} from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
 import { emitMemoryWormEventEffect, emitMemoryWormEventStrictEffect } from "../okf/worm-events.js";
 import {
@@ -13,7 +17,7 @@ import {
   writeVaultTextFileAtomicEffect,
 } from "../vault/utils.js";
 import { VaultConfigService } from "../effect/vault-config-service.js";
-import { capWormTextEffect } from "./diff-cap.js";
+import { hashWormTextEffect } from "./diff-cap.js";
 import {
   assertEditableVaultNoteEffect,
   assertVaultWriteAllowedEffect,
@@ -223,15 +227,30 @@ export function executeMemoryEditEffect(
 
         const afterHash = contentHashRef(nextBody);
         const when = new Date().toISOString();
-        const oldCap = yield* capWormTextEffect(input.old_string);
-        const newCap = yield* capWormTextEffect(input.new_string);
+        // Never seal plaintext diffs — length + hash only (erasure model).
+        const oldDigest = yield* hashWormTextEffect(input.old_string);
+        const newDigest = yield* hashWormTextEffect(input.new_string);
+
+        // Opaque path id for WORM (same map erase uses); never seal readable path.
+        const mapped = yield* Effect.tryPromise({
+          try: () => lookupPathMapByPath(vault, rel),
+          catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+        });
+        let pathId = mapped?.pathId;
+        if (!pathId) {
+          const created = yield* Effect.tryPromise({
+            try: () => upsertPathMapEntry(vault, { path: rel }),
+            catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+          });
+          pathId = created.pathId;
+        }
 
         const wormDetail = {
           format: "string_replace" as const,
           beforeHash,
           afterHash,
-          oldText: oldCap,
-          newText: newCap,
+          oldText: oldDigest,
+          newText: newDigest,
           ifcLabels: labels.length ? labels : undefined,
         };
 
@@ -242,7 +261,7 @@ export function executeMemoryEditEffect(
         const wormEvent = {
           kind: "MEMORY_EDITED" as const,
           at: when,
-          path: rel,
+          pathId,
           correlationId: input.correlationId ?? input.sessionId,
           wormRef: afterHash,
           detail: wormDetail,

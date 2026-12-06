@@ -26,6 +26,10 @@ import { readVaultTextFile, resolveVaultPath } from "../vault/utils.js";
  * CX6 store-enumeration probe: after erase, the note **title** (and readable
  * path in live catalog stores) must be gone. Tombstones may retain path by
  * design; git/bucket history of log/index is DD6 (not in `liveAny`).
+ *
+ * WORM: pass sealed compliance-event JSON (MEMORY_EDITED / MEMORY_RETRACTED
+ * after `wormInputFromMemoryEvent` or equivalent). Sibling MEMORY_INGESTED /
+ * MEMORY_RECALL path leaks are out of scope for this probe.
  */
 export type MemoryTitleRecoverableProbe = {
   vaultNote: boolean;
@@ -41,6 +45,11 @@ export type MemoryTitleRecoverableProbe = {
   pathMap: boolean;
   erasureDenyHasPathOrTitle: boolean;
   tombstoneHasTitle: boolean;
+  /**
+   * Title, vault path, or any extra erasable needles found in sealed WORM
+   * compliance blobs (edit / retract). False when no blobs were supplied.
+   */
+  wormSealedHasErasable: boolean;
   /** OR of live working-tree / DB / catalog stores (excludes DD6 history). */
   liveAny: boolean;
 };
@@ -95,12 +104,27 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
   vaultRoot: string;
   path: string;
   title: string;
+  /**
+   * Sealed WORM JSON for MEMORY_EDITED / MEMORY_RETRACTED (and any other
+   * compliance events that must not hold erasable text). Checked for title,
+   * path, and optional `erasableNeedles` (old/new edit fragments, previews).
+   */
+  wormSealedBlobs?: readonly string[];
+  /** Extra erasable plaintext that must not appear in WORM (edit fragments). */
+  erasableNeedles?: readonly string[];
 }): Promise<MemoryTitleRecoverableProbe> {
   const title = opts.title.trim();
   const pathNeedle = opts.path.trim();
   const containsTitleOrPath = (text: string): boolean =>
     (title.length > 0 && text.includes(title)) ||
     (pathNeedle.length > 0 && text.includes(pathNeedle));
+  const containsErasable = (text: string): boolean => {
+    if (containsTitleOrPath(text)) return true;
+    for (const n of opts.erasableNeedles ?? []) {
+      if (n.length > 0 && text.includes(n)) return true;
+    }
+    return false;
+  };
 
   let vaultNote = false;
   try {
@@ -259,6 +283,14 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
     /* no tombstones */
   }
 
+  let wormSealedHasErasable = false;
+  for (const blob of opts.wormSealedBlobs ?? []) {
+    if (containsErasable(blob)) {
+      wormSealedHasErasable = true;
+      break;
+    }
+  }
+
   const liveAny =
     vaultNote ||
     memoryDb ||
@@ -269,7 +301,8 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
     indexPage ||
     indexHubPages ||
     pathMap ||
-    erasureDenyHasPathOrTitle;
+    erasureDenyHasPathOrTitle ||
+    wormSealedHasErasable;
 
   return {
     vaultNote,
@@ -283,6 +316,7 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
     pathMap,
     erasureDenyHasPathOrTitle,
     tombstoneHasTitle,
+    wormSealedHasErasable,
     liveAny,
   };
 }
@@ -291,6 +325,8 @@ export function memoryTitleRecoverableFromStoresEffect(opts: {
   vaultRoot: string;
   path: string;
   title: string;
+  wormSealedBlobs?: readonly string[];
+  erasableNeedles?: readonly string[];
 }): Effect.Effect<MemoryTitleRecoverableProbe> {
   return Effect.promise(() => memoryTitleRecoverableFromStoresImpl(opts));
 }
@@ -299,6 +335,41 @@ export async function memoryTitleRecoverableFromStores(opts: {
   vaultRoot: string;
   path: string;
   title: string;
+  wormSealedBlobs?: readonly string[];
+  erasableNeedles?: readonly string[];
 }): Promise<MemoryTitleRecoverableProbe> {
   return Effect.runPromise(memoryTitleRecoverableFromStoresEffect(opts));
+}
+
+/**
+ * Mirror of `wormInputFromMemoryEvent` metadata shape (clawql-audit) so
+ * erase-enumeration properties can prove the sealed WORM payload without a
+ * hard dependency on clawql-audit. Keep in sync with sinks.ts.
+ */
+export function sealedMemoryWormMetadataJson(event: {
+  kind: string;
+  at: string;
+  path?: string;
+  pathId?: string;
+  correlationId?: string;
+  wormRef?: string | null;
+  detail?: Record<string, unknown>;
+}): string {
+  const metadata = {
+    source: "memory",
+    ...(event.pathId
+      ? { pathId: event.pathId }
+      : event.path
+        ? { path: event.path }
+        : {}),
+    correlationId: event.correlationId,
+    wormRef: event.wormRef ?? undefined,
+    detail: event.detail,
+  };
+  return JSON.stringify({
+    type: event.kind,
+    timestamp: event.at,
+    sessionId: "",
+    metadata,
+  });
 }

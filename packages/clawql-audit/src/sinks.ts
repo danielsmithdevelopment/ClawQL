@@ -18,6 +18,8 @@ export type MemoryWormEventLike = {
   kind: string;
   at: string;
   path?: string;
+  /** Opaque path-map id — preferred for erase/edit compliance events. */
+  pathId?: string;
   correlationId?: string;
   wormRef?: string | null;
   detail?: Record<string, unknown>;
@@ -95,6 +97,11 @@ export const wormInputFromAuthEvent = (event: AuthWormEvent): Effect.Effect<WORM
     };
   });
 
+/**
+ * Prefer opaque `pathId`; omit readable `path` when `pathId` is present
+ * (MEMORY_EDITED / MEMORY_RETRACTED must not seal vault paths).
+ * Keep in sync with `sealedMemoryWormMetadataJson` in clawql-memory testing.
+ */
 export const wormInputFromMemoryEvent = (
   event: MemoryWormEventLike
 ): Effect.Effect<WORMAppendInput> =>
@@ -104,7 +111,11 @@ export const wormInputFromMemoryEvent = (
     sessionId: "",
     metadata: {
       source: "memory",
-      path: event.path,
+      ...(event.pathId
+        ? { pathId: event.pathId }
+        : event.path
+          ? { path: event.path }
+          : {}),
       correlationId: event.correlationId,
       wormRef: event.wormRef ?? undefined,
       detail: event.detail,
