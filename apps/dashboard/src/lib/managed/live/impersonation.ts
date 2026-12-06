@@ -129,12 +129,14 @@ const appendDurableAuditEffect = (input: {
   readonly orgId: string;
   readonly body: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<void> =>
+}): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({
       orgId: input.orgId,
       env: input.env,
     });
+    // Fail closed: write errors propagate so start/stop cannot succeed without
+    // a durable record (do not swallow disk / permission failures).
     yield* Effect.tryPromise({
       try: async () => {
         await mkdir(path.dirname(jsonlPath), { recursive: true });
@@ -146,11 +148,11 @@ const appendDurableAuditEffect = (input: {
         });
         await appendFile(jsonlPath, `${line}\n`, { encoding: "utf8", flag: "a" });
       },
-      catch: () => undefined,
-    }).pipe(
-      Effect.asVoid,
-      Effect.catch(() => Effect.void)
-    );
+      catch: (e) =>
+        e instanceof Error
+          ? e
+          : new Error(`durable impersonation audit write failed: ${String(e)}`),
+    });
   });
 
 export const getActiveImpersonationEffect = (
@@ -170,7 +172,10 @@ export const startImpersonationEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   SupportImpersonation,
-  { readonly _tag: "Forbidden" | "BadRequest"; readonly message: string }
+  {
+    readonly _tag: "Forbidden" | "BadRequest" | "AuditWriteFailed";
+    readonly message: string;
+  }
 > =>
   Effect.gen(function* () {
     if (!canImpersonate(input.actor.role)) {
@@ -249,6 +254,27 @@ export const startImpersonationEffect = (input: {
       startedAt: new Date().toISOString(),
     };
 
+    // Durable audit before activating — refuse start if the write fails.
+    yield* appendDurableAuditEffect({
+      orgId: record.orgId,
+      env: input.env,
+      body: {
+        type: "SUPPORT_IMPERSONATION_START",
+        impersonationId: record.id,
+        orgId: record.orgId,
+        actorUserId: record.actorUserId,
+        actorEmail: record.actorEmail,
+        targetUserId: record.targetUserId,
+        targetEmail: record.targetEmail,
+        reason: record.reason,
+      },
+    }).pipe(
+      Effect.mapError((e) => ({
+        _tag: "AuditWriteFailed" as const,
+        message: e.message || "Durable impersonation audit write failed",
+      }))
+    );
+
     const map = new Map(yield* Ref.get(activeByActorRef));
     map.set(input.actor.userId, record);
     yield* Ref.set(activeByActorRef, map);
@@ -266,21 +292,6 @@ export const startImpersonationEffect = (input: {
       tone: "warn",
     });
 
-    yield* appendDurableAuditEffect({
-      orgId: record.orgId,
-      env: input.env,
-      body: {
-        type: "SUPPORT_IMPERSONATION_START",
-        impersonationId: record.id,
-        orgId: record.orgId,
-        actorUserId: record.actorUserId,
-        actorEmail: record.actorEmail,
-        targetUserId: record.targetUserId,
-        targetEmail: record.targetEmail,
-        reason: record.reason,
-      },
-    });
-
     return record;
   });
 
@@ -288,7 +299,10 @@ export const stopImpersonationEffect = (input: {
   readonly actorUserId: string;
   readonly actorEmail: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<SupportImpersonation | null> =>
+}): Effect.Effect<
+  SupportImpersonation | null,
+  { readonly _tag: "AuditWriteFailed"; readonly message: string }
+> =>
   Effect.gen(function* () {
     const map = new Map(yield* Ref.get(activeByActorRef));
     const active = map.get(input.actorUserId);
@@ -297,19 +311,8 @@ export const stopImpersonationEffect = (input: {
       ...active,
       endedAt: new Date().toISOString(),
     };
-    map.delete(input.actorUserId);
-    yield* Ref.set(activeByActorRef, map);
 
-    yield* pushAuditEffect({
-      id: newId("imp_end"),
-      orgId: active.orgId,
-      time: clockTime(),
-      actor: input.actorEmail,
-      action: `support.impersonation.stop → ${active.targetEmail}`,
-      outcome: `Ended after start ${active.startedAt}`,
-      tone: "ok",
-    });
-
+    // Durable stop record before clearing active — leave session up if write fails.
     yield* appendDurableAuditEffect({
       orgId: active.orgId,
       env: input.env,
@@ -323,6 +326,24 @@ export const stopImpersonationEffect = (input: {
         startedAt: active.startedAt,
         endedAt: ended.endedAt,
       },
+    }).pipe(
+      Effect.mapError((e) => ({
+        _tag: "AuditWriteFailed" as const,
+        message: e.message || "Durable impersonation audit write failed",
+      }))
+    );
+
+    map.delete(input.actorUserId);
+    yield* Ref.set(activeByActorRef, map);
+
+    yield* pushAuditEffect({
+      id: newId("imp_end"),
+      orgId: active.orgId,
+      time: clockTime(),
+      actor: input.actorEmail,
+      action: `support.impersonation.stop → ${active.targetEmail}`,
+      outcome: `Ended after start ${active.startedAt}`,
+      tone: "ok",
     });
 
     return ended;
