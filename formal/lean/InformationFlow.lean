@@ -122,13 +122,19 @@ theorem non_family_blocked_into_family
 def labelAllowed (lbl : Label) (allowed : List Label) : Bool :=
   decide (lbl = PUBLIC) || mem lbl allowed
 
+/-- Recursive `List.all` so multi-label growth is an induction. -/
+def allAllowed (fromUnion : List Label) (allowed : List Label) : Bool :=
+  match fromUnion with
+  | [] => true
+  | lbl :: rest => labelAllowed lbl allowed && allAllowed rest allowed
+
 def mayFlowAllow (fromUnion : List Label) (dest : Label) (allowed : List Label) : Bool :=
   match fromUnion with
   | [] => true
   | _ :: _ =>
     if decide (dest = PUBLIC) then true
     else if mem "*" allowed then true
-    else fromUnion.all (fun lbl => labelAllowed lbl allowed)
+    else allAllowed fromUnion allowed
 
 /-- Allow-list membership is preserved under list append (growth). -/
 theorem mem_allow_grow (lbl : Label) (A extra : List Label)
@@ -151,24 +157,60 @@ theorem labelAllowed_grow (lbl : Label) (A extra : List Label)
     simp [hPub] at h ⊢
     exact mem_allow_grow lbl A extra h
 
+theorem allAllowed_grow (fromUnion : List Label) (A extra : List Label)
+    (h : allAllowed fromUnion A = true) :
+    allAllowed fromUnion (A ++ extra) = true := by
+  induction fromUnion with
+  | nil =>
+    simp [allAllowed]
+  | cons lbl rest ih =>
+    cases hLbl : labelAllowed lbl A with
+    | false =>
+      simp [allAllowed, hLbl] at h
+    | true =>
+      cases hRest : allAllowed rest A with
+      | false =>
+        simp [allAllowed, hLbl, hRest] at h
+      | true =>
+        have hLbl' : labelAllowed lbl (A ++ extra) = true :=
+          labelAllowed_grow lbl A extra (by simp [hLbl])
+        have hRest' : allAllowed rest (A ++ extra) = true :=
+          ih (by simp [hRest])
+        simp [allAllowed, hLbl', hRest']
+
 /--
-  Singleton case of allow-list growth (core of `A ⊆ A′` monotonicity).
-  Full multi-label property is in
-  `packages/clawql-api/src/ifc/label-growth.property.test.ts`.
+  Allow-list growth is monotone for any from-set:
+  `A ⊆ A′` (as `A ++ extra`) never turns an allowed flow into a blocked one.
 -/
+theorem allowlist_grow_monotone
+    (fromUnion : List Label) (dest : Label) (A extra : List Label)
+    (h : mayFlowAllow fromUnion dest A = true) :
+    mayFlowAllow fromUnion dest (A ++ extra) = true := by
+  match fromUnion with
+  | [] =>
+    simp [mayFlowAllow]
+  | f :: fs =>
+    simp [mayFlowAllow] at h ⊢
+    cases hPub : decide (dest = PUBLIC) with
+    | true =>
+      simp [hPub]
+    | false =>
+      simp [hPub] at h ⊢
+      cases hStar : mem "*" A with
+      | true =>
+        have : mem "*" (A ++ extra) = true := mem_allow_grow "*" A extra hStar
+        simp [this]
+      | false =>
+        simp [hStar] at h ⊢
+        exact allAllowed_grow (f :: fs) A extra h
+
 theorem allowlist_singleton_grow
     (lbl dest : Label) (A extra : List Label)
     (hNotPub : decide (dest = PUBLIC) = false)
     (hNotStar : mem "*" A = false)
     (h : mayFlowAllow [lbl] dest A = true) :
-    mayFlowAllow [lbl] dest (A ++ extra) = true := by
-  simp [mayFlowAllow, hNotPub, hNotStar, labelAllowed] at h ⊢
-  cases hPubL : decide (lbl = PUBLIC) with
-  | true =>
-    simp [hPubL]
-  | false =>
-    simp [hPubL] at h ⊢
-    exact mem_allow_grow lbl A extra h
+    mayFlowAllow [lbl] dest (A ++ extra) = true :=
+  allowlist_grow_monotone [lbl] dest A extra h
 
 theorem fixture_allow_grow :
     mayFlowAllow ["source:github"] "source:slack" ["source:github"] = true ∧
