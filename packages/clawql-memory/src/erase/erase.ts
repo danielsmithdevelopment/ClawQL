@@ -232,8 +232,10 @@ async function eraseUnderVaultLock(
     state.pgvectorErased = false;
   }
   try {
-    await deleteOntologyRowsByVaultNotePath(vault, rel);
-    state.ontologyErased = true;
+    const ontology = await deleteOntologyRowsByVaultNotePath(vault, rel);
+    // vacuumed=false means DELETEs are on disk but free-page scrub failed —
+    // treat as incomplete (not a full clean erase) without rolling back rows.
+    state.ontologyErased = ontology.vacuumed;
   } catch {
     state.ontologyErased = false;
   }
