@@ -65,7 +65,11 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   return fn(dir);
 }
 
-function visibleState(path: string, oldRaw: string | null): "old" | "new" | "missing" | "corrupt" {
+function visibleState(
+  path: string,
+  oldRaw: string | null,
+  expectedNew: unknown
+): "old" | "new" | "missing" | "corrupt" {
   if (!existsSync(path)) return "missing";
   let raw: string;
   try {
@@ -74,9 +78,11 @@ function visibleState(path: string, oldRaw: string | null): "old" | "new" | "mis
     return "missing";
   }
   if (oldRaw !== null && raw === oldRaw) return "old";
+  const expectedRaw = `${JSON.stringify(expectedNew, null, 2)}\n`;
+  if (raw === expectedRaw) return "new";
   try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return "new";
+    // Wrong payload or non-object still counts as corrupt for the crash property.
+    JSON.parse(raw);
     return "corrupt";
   } catch {
     return "corrupt";
@@ -128,14 +134,14 @@ describe("P13 atomic JSON crash injection", () => {
 
             if (phase === "after_rename") {
               await writeJsonObjectFileAtomic(path, newVal);
-              expect(visibleState(path, oldRaw)).toBe("new");
+              expect(visibleState(path, oldRaw, newVal)).toBe("new");
               expect(await readJsonObjectFile(path)).toEqual(newVal);
               return;
             }
 
             await expect(writeJsonObjectFileAtomic(path, newVal)).rejects.toThrow(/injected crash/);
 
-            const state = visibleState(path, oldRaw);
+            const state = visibleState(path, oldRaw, newVal);
             expect(["old", "new", "missing"]).toContain(state);
             expect(state).not.toBe("corrupt");
             // Crash before rename: durable path still old (tmp may be left or unlinked).
