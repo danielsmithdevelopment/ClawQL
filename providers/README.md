@@ -73,8 +73,10 @@ Source OpenAPI/Discovery files are digest-pinned via **`clawql-providers`**
 job; optional `npm run providers:pack-artifact` verifies then packs; pin releases
 on **`treeSha256`**). Override the tree with **`CLAWQL_PROVIDERS_ROOT`** (when set,
 `resolveProvidersRoot` verify-on-loads against `providers.lock.json` — first
-resolve rehashes the locked tree; later resolves in-process are cached until
-the lock’s mtime/size change; see `packages/clawql-providers/README.md`).
+resolve rehashes ~92 MB of locked specs; later resolves in-process are cached
+until the lock’s mtime/size change, and do **not** notice tree edits alone;
+markdown under `providers/` is not locked; see
+`packages/clawql-providers/README.md`).
 Cold-start board: **`npm run benchmark:s4-providers-cold-start`**.
 
 ## Refresh bundled files

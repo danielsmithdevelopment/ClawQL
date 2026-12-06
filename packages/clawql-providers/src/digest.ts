@@ -32,6 +32,14 @@ export function isDerivedGraphqlArtifact(relPosix: string): boolean {
   return false;
 }
 
+/**
+ * Documentation under `providers/` (READMEs, etc.) — not digest-pinned so
+ * prose edits do not move `treeSha256` / release pins. Specs stay locked.
+ */
+export function isDocumentationMarkdown(relPosix: string): boolean {
+  return relPosix.toLowerCase().endsWith(".md");
+}
+
 function toPosix(p: string): string {
   return p.split(sep).join("/");
 }
@@ -80,6 +88,7 @@ export function listProviderSourceFiles(providersDir: string): string[] {
       if (!name.isFile()) continue;
       const rel = toPosix(relative(providersDir, abs));
       if (isDerivedGraphqlArtifact(rel)) continue;
+      if (isDocumentationMarkdown(rel)) continue;
       out.push(rel);
     }
   };

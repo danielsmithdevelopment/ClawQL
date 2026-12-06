@@ -5,8 +5,10 @@ Digest-pinned view of ClawQL’s bundled OpenAPI / Discovery / Linear SDL tree
 
 ## What this package owns
 
-- **`digests/providers.lock.json`** — SHA-256 for every _source_ file under
-  repo-root `providers/` (OpenAPI, Discovery, manifests, READMEs, Linear SDL).
+- **`digests/providers.lock.json`** — SHA-256 for every _spec source_ under
+  repo-root `providers/` (OpenAPI, Discovery, manifests, Linear SDL).
+  Markdown (`*.md` / READMEs) is **not** locked so prose edits do not move
+  `treeSha256`.
 - **Effect `ProvidersDigestService`** — resolve root, build/verify the lock.
 - **CLI scripts** (from the monorepo root):
   - `npm run providers:generate-lock`
@@ -50,12 +52,16 @@ When **`CLAWQL_PROVIDERS_ROOT`** is set, `resolveProvidersRoot()` defaults to
 `digests/providers.lock.json` before returning the root.
 
 - **Cost:** first resolve in a process re-hashes every locked source under
-  `providers/` (on the order of ~100+ files / tens of MB of OpenAPI + Discovery
-  content). Treat cold start as a one-time digest pass, not a free path lookup.
+  `providers/` (~126 files / **~92 MB** of OpenAPI + Discovery content;
+  see `totalBytes` in the lock — markdown is excluded). Treat cold start as a
+  one-time digest pass, not a free path lookup.
 - **Caching:** results are cached **in-process** keyed by
   `(providersRoot, lockPath)` and invalidated when the lock file’s **mtime or
   size** changes. Later resolves in the same process are cache hits (no rehash)
-  until the lock is replaced or rewritten.
+  until the lock is replaced or rewritten. The cache does **not** watch the
+  providers *tree*: edits to locked files after the first verify stay unnoticed
+  until the process restarts or the lock’s mtime/size changes (or
+  `clearProvidersVerifyOnLoadCache()` runs).
 - **Disable for path-only tests:** `resolveProvidersRoot({ verifyOnLoad: false })`
   or `resolveProvidersRoot(startDir, { verifyOnLoad: false })`. Production and
   pack/extract paths keep verification on.
