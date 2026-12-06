@@ -207,7 +207,7 @@ describe("CX6 erase store enumeration", () => {
       previousStatus: "current",
     });
     expect(stale).not.toBeNull();
-    await emitMemoryWormEvent(stale!);
+    await emitMemoryWormEvent(stale!, { vaultRoot: dir });
 
     const oldExact = `Replaceable span: ${oldFrag} stays unique.`;
     const newExact = `Replaceable span: ${newFrag} stays unique.`;
@@ -219,8 +219,20 @@ describe("CX6 erase store enumeration", () => {
     expect(edited.ok).toBe(true);
 
     const erased = await runMemoryErase({ path: ingest.path! });
-    unreg();
     expect(erased.ok).toBe(true);
+
+    // Post-erase recall must not resurrect the path-map row (lookup-only sanitize).
+    const postEraseRecall = await runMemoryRecall({ query: recallQuery, limit: 5 });
+    expect(postEraseRecall.ok).toBe(true);
+    await emitMemoryWormEvent(
+      {
+        kind: "MEMORY_RECALL",
+        at: new Date().toISOString(),
+        detail: { query: recallQuery, paths: [ingest.path!], hitCount: 0 },
+      },
+      { vaultRoot: dir }
+    );
+    unreg();
 
     const kinds = new Set(wormEvents.map((e) => e.kind));
     expect(kinds.has("MEMORY_INGESTED")).toBe(true);

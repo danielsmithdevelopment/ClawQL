@@ -364,40 +364,44 @@ export function executeMemoryEraseCoreEffect(
       !state.gitHistoryHadPlaintext;
 
     const wormExit = yield* Effect.exit(
-      emitMemoryWormEventEffect({
-        kind: "MEMORY_RETRACTED",
-        at: new Date().toISOString(),
-        pathId: state.pathId,
-        correlationId: input.correlationId,
-        wormRef: state.contentHash ? `sha256:${state.contentHash}` : null,
-        detail: {
-          erasedStores: {
-            vault: state.vaultErased,
-            memoryDb: state.memoryDbErased,
-            pgvector: state.pgvectorErased,
-            ontology: state.ontologyErased,
-            cryptoKey: state.cryptoKeyDestroyed,
-            pathMap: state.pathMapDeleted,
-            okfLog: state.okfLogRedacted,
-            indexPage: state.indexPageRebuilt,
+      emitMemoryWormEventEffect(
+        {
+          kind: "MEMORY_RETRACTED",
+          at: new Date().toISOString(),
+          pathId: state.pathId,
+          correlationId: input.correlationId,
+          // Plain sha256 contentHash — deny-list / wormRef linkage (not keyed).
+          wormRef: state.contentHash ? `sha256:${state.contentHash}` : null,
+          detail: {
+            erasedStores: {
+              vault: state.vaultErased,
+              memoryDb: state.memoryDbErased,
+              pgvector: state.pgvectorErased,
+              ontology: state.ontologyErased,
+              cryptoKey: state.cryptoKeyDestroyed,
+              pathMap: state.pathMapDeleted,
+              okfLog: state.okfLogRedacted,
+              indexPage: state.indexPageRebuilt,
+            },
+            incompleteCatalog: Boolean(state.okfLogError || state.indexPageError),
+            okfLogError: state.okfLogError ?? null,
+            indexPageError: state.indexPageError ?? null,
+            contentHash: state.contentHash ?? null,
+            noteId: state.noteId ?? null,
+            cryptoShred: state.cryptoKeyDestroyed,
+            gitHistoryRetainsCiphertextOnly,
+            /**
+             * DD6: crypto-shred covers note bodies only. Prior git/bucket revisions of
+             * `log.md` / `index.md` may still hold plaintext titles until rewritten.
+             */
+            okfCatalogHistoryMayRetainTitles: true,
+            gitBackend: memoryGitBackendEnabled(),
+            cryptoShredConfigured: memoryCryptoShredEnabled(),
+            teamSyncTombstone: true,
           },
-          incompleteCatalog: Boolean(state.okfLogError || state.indexPageError),
-          okfLogError: state.okfLogError ?? null,
-          indexPageError: state.indexPageError ?? null,
-          contentHash: state.contentHash ?? null,
-          noteId: state.noteId ?? null,
-          cryptoShred: state.cryptoKeyDestroyed,
-          gitHistoryRetainsCiphertextOnly,
-          /**
-           * DD6: crypto-shred covers note bodies only. Prior git/bucket revisions of
-           * `log.md` / `index.md` may still hold plaintext titles until rewritten.
-           */
-          okfCatalogHistoryMayRetainTitles: true,
-          gitBackend: memoryGitBackendEnabled(),
-          cryptoShredConfigured: memoryCryptoShredEnabled(),
-          teamSyncTombstone: true,
         },
-      })
+        { vaultRoot: vault }
+      )
     );
     if (Exit.isFailure(wormExit)) {
       return {

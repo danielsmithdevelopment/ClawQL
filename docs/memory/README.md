@@ -80,7 +80,7 @@ See [memory-obsidian.md § Erasure](./memory-obsidian.md#erasure-crypto-shreddin
 ### `memory_edit` (#1597, ADR 0019)
 
 - **Edit model.** An exact, unique string replace guarded by `expected_hash`, so the note must not have changed since it was read.
-- **Audit record.** WORM records `MEMORY_EDITED` with opaque `pathId` and **keyed** HMAC digests (per-note key destroyed on erase) — no readable path, title, plaintext fragments, or guessable plain SHA-256. Emit sanitize maps all `MEMORY_*` paths → `pathId` and recall queries → keyed digests; the audit sink refuses path-without-pathId. CX6 erase store-enumeration covers the full lifecycle seals.
+- **Audit record.** WORM records `MEMORY_EDITED` with opaque `pathId` and **keyed** HMAC digests (per-note key destroyed on erase) — no readable path, title, plaintext fragments, or guessable plain SHA-256 of short strings. `wormRef` stays plain whole-note `sha256:` for deny-list linkage. Emit sanitize is lookup-only (no path-map creates); emitters pass `vaultRoot`. CX6 erase store-enumeration covers the full lifecycle including post-erase recall.
 - **C19 policy-path protection.**
   - _Shared write gate:_ every vault write (`writeVaultTextFileAtomicEffect`) refuses notes under policy-feeding prefixes, with protected basenames, or with protected OKF `type` values. It reads `type` with the same parser as the note readers and refuses a repeated `type` key.
   - _Sync pull:_ skips protected notes.
@@ -242,8 +242,9 @@ Nothing from §3 becomes a product claim until this runs.
 
 ### 4.1 `MEMORY_*` WORM and erasure — resolved (option A + keyed digests)
 
-- **Decision.** `MEMORY_EDITED` seals opaque `pathId` plus **HMAC-SHA-256** digests keyed by a per-note secret in the erasable path-map (destroyed on erase) for before/after note bytes and edit fragments — never plaintext or plain SHA-256 of short strings. Emit sanitize resolves every `MEMORY_*` readable `path` → `pathId`, maps recall `query` → keyed digest + length, and hit paths → `pathId`s. `wormInputFromMemoryEvent` never writes `path` and **refuses** path-without-pathId or plaintext `detail.query`.
-- **Proof.** CX6 erase store-enumeration runs ingest → recall → status → edit → erase and asserts **no** sealed `MEMORY_*` metadata contains title, path, query, or edit fragments; clawql-audit sink tests cover refuse + process-WORM append.
+- **Decision.** `MEMORY_EDITED` seals opaque `pathId` plus **HMAC-SHA-256** digests keyed by a per-note secret in the erasable path-map (destroyed on erase) for before/after note bytes and edit fragments — never plaintext or plain SHA-256 of short strings. Emit sanitize is **lookup-only** (never creates path-map rows): readable `path` → existing `pathId`, recall `query` → keyed digest + length, hit paths → `pathId`s (unmapped hits dropped). Emitters that own the note (ingest/edit/migrate) upsert under their write lock and pass `vaultRoot` into emit. `wormInputFromMemoryEvent` never writes `path` and **refuses** path-without-pathId or plaintext `detail.query`.
+- **`wormRef` / deny-list `contentHash`.** These stay **plain** `sha256:` of whole-note bytes so they can link to the erasure deny list. Short edit fragments are keyed; whole-note seals are not guessable in practice.
+- **Proof.** CX6 erase store-enumeration runs ingest → recall → status → edit → erase → post-erase recall and asserts **no** sealed `MEMORY_*` metadata contains title, path, query, or edit fragments, and that post-erase recall does not resurrect the path-map row; clawql-audit sink tests cover refuse + process-WORM append.
 - **Remaining nuance.** Vault-scoped HMAC for recall queries is not destroyed by a single-note erase (queries are not note-bound); WORM alone still cannot reverse without the vault `.clawql/worm-hmac` key.
 
 ### 4.2 Other open questions

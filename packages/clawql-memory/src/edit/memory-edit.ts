@@ -269,8 +269,11 @@ export function executeMemoryEditEffect(
           detail: wormDetail,
         };
 
+        const emitOpts = { vaultRoot: vault, env };
         if (isRegulatedTier(env)) {
-          const strictExit = yield* Effect.exit(emitMemoryWormEventStrictEffect(wormEvent));
+          const strictExit = yield* Effect.exit(
+            emitMemoryWormEventStrictEffect(wormEvent, emitOpts)
+          );
           if (Exit.isFailure(strictExit)) {
             yield* writeVaultTextFileAtomicEffect(vault, rel, existing);
             return {
@@ -283,7 +286,7 @@ export function executeMemoryEditEffect(
             } satisfies MemoryEditResult;
           }
         } else {
-          yield* emitMemoryWormEventEffect(wormEvent);
+          yield* emitMemoryWormEventEffect(wormEvent, emitOpts);
         }
 
         try {

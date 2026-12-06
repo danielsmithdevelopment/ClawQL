@@ -16,6 +16,7 @@ import {
 import { writeVaultTextFileAtomic } from "../vault/utils.js";
 import { migrateOkfFrontmatterToV02, parseVaultFrontmatter } from "./frontmatter.js";
 import { lintOkfMarkdown, type OkfLintIssue } from "./lint.js";
+import { upsertPathMapEntry } from "../crypto/shred.js";
 import { emitMemoryWormEvent } from "./worm-events.js";
 import { OKF_FORMAT_VERSION, type OkfStatus } from "./types.js";
 
@@ -131,12 +132,16 @@ export function migrateVaultToOkfV02Effect(
           }
           throw e;
         }
-        await emitMemoryWormEvent({
-          kind: "MEMORY_MIGRATED",
-          at: new Date().toISOString(),
-          path: note.rel,
-          detail: { okf_version: OKF_FORMAT_VERSION },
-        });
+        const mapped = await upsertPathMapEntry(vault, { path: note.rel });
+        await emitMemoryWormEvent(
+          {
+            kind: "MEMORY_MIGRATED",
+            at: new Date().toISOString(),
+            pathId: mapped.pathId,
+            detail: { okf_version: OKF_FORMAT_VERSION },
+          },
+          { vaultRoot: vault }
+        );
       }
       migrated++;
       files.push(note.rel);

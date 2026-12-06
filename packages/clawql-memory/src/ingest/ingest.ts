@@ -448,14 +448,19 @@ async function writeMemoryIngestPageUnderLock(
     } catch {
       // Ontology index is best-effort; vault write already succeeded.
     }
+    const { upsertPathMapEntry } = await import("../crypto/shred.js");
+    const mapped = await upsertPathMapEntry(vault, { path: rel });
     const { emitMemoryWormEvent } = await import("../okf/worm-events.js");
-    await emitMemoryWormEvent({
-      kind: "MEMORY_INGESTED",
-      at: when,
-      path: rel,
-      correlationId: effective.correlationId,
-      wormRef: sealedWormRef,
-    });
+    await emitMemoryWormEvent(
+      {
+        kind: "MEMORY_INGESTED",
+        at: when,
+        pathId: mapped.pathId,
+        correlationId: effective.correlationId,
+        wormRef: sealedWormRef,
+      },
+      { vaultRoot: vault }
+    );
     return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
   }
 
@@ -478,15 +483,20 @@ async function writeMemoryIngestPageUnderLock(
   } catch {
     // Ontology index is best-effort; vault write already succeeded.
   }
+  const { upsertPathMapEntry } = await import("../crypto/shred.js");
+  const mapped = await upsertPathMapEntry(vault, { path: rel });
   const { emitMemoryWormEvent } = await import("../okf/worm-events.js");
-  await emitMemoryWormEvent({
-    kind: "MEMORY_INGESTED",
-    at: when,
-    path: rel,
-    correlationId: effective.correlationId,
-    wormRef: sealedWormRef,
-    detail: { append: true },
-  });
+  await emitMemoryWormEvent(
+    {
+      kind: "MEMORY_INGESTED",
+      at: when,
+      pathId: mapped.pathId,
+      correlationId: effective.correlationId,
+      wormRef: sealedWormRef,
+      detail: { append: true },
+    },
+    { vaultRoot: vault }
+  );
   return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
 }
 
