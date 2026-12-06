@@ -357,11 +357,7 @@ export function sealedMemoryWormMetadataJson(event: {
 }): string {
   const metadata = {
     source: "memory",
-    ...(event.pathId
-      ? { pathId: event.pathId }
-      : event.path
-        ? { path: event.path }
-        : {}),
+    ...(event.pathId ? { pathId: event.pathId } : event.path ? { path: event.path } : {}),
     correlationId: event.correlationId,
     wormRef: event.wormRef ?? undefined,
     detail: event.detail,

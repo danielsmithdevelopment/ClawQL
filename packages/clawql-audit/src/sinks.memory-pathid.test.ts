@@ -4,10 +4,7 @@
  */
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  appendMemoryEventToWormEffect,
-  wormInputFromMemoryEvent,
-} from "./sinks.js";
+import { appendMemoryEventToWormEffect, wormInputFromMemoryEvent } from "./sinks.js";
 import {
   bootProcessWormFromEnvEffect,
   processWormBootState,

@@ -17,10 +17,7 @@ import {
   memoryTitleRecoverableFromStores,
   sealedMemoryWormMetadataJson,
 } from "../testing/memory-title-recoverable.js";
-import {
-  registerMemoryWormSink,
-  type MemoryWormEvent,
-} from "../okf/worm-events.js";
+import { registerMemoryWormSink, type MemoryWormEvent } from "../okf/worm-events.js";
 import { runMemoryErase } from "./erase.js";
 
 describe("CX6 erase store enumeration", () => {

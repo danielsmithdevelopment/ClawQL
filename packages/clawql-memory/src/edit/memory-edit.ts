@@ -4,11 +4,7 @@
  */
 
 import { Effect, Exit } from "effect";
-import {
-  lookupPathMapByPath,
-  sha256Hex,
-  upsertPathMapEntry,
-} from "../crypto/shred.js";
+import { lookupPathMapByPath, sha256Hex, upsertPathMapEntry } from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
 import { emitMemoryWormEventEffect, emitMemoryWormEventStrictEffect } from "../okf/worm-events.js";
 import {
