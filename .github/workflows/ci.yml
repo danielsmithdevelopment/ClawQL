@@ -454,6 +454,9 @@ jobs:
       - name: Extract pack and re-verify
         run: npm run providers:extract-verify-pack
 
+      - name: Stage locked tree into clawql-providers (npm publish path)
+        run: npm run providers:stage-package
+
       - name: Upload providers pack artifact
         uses: actions/upload-artifact@v7
         with:

@@ -26,20 +26,26 @@ npm/Docker publish intentionally omit pregenerate — see `providers/README.md`.
 
 ## Layout today
 
-Specs still live at **repo-root `providers/`** (and ship inside `clawql-mcp` /
-Docker). This package is the **pin + verify** surface; a future release can
-extract the packed artifact to `CLAWQL_PROVIDERS_ROOT` without changing callers
-that already honor that env var via `resolveProvidersRoot()`.
+Specs still live at **repo-root `providers/`** (and still ship inside
+`clawql-mcp` until the D1 step 2b git delete). This package is the **pin +
+verify + publish** surface: `prepack` / `prepublishOnly` run
+`npm run providers:stage-package`, which copies the locked tree into
+`packages/clawql-providers/providers/` (gitignored) so `npm publish -w
+clawql-providers` ships the OpenAPI/Discovery sources next to the lock.
+Docker runtime stages copy from a pack extract (`treeSha256`), not a raw git
+tree that bypasses the lock.
 
-## Root resolution (D1 hardening)
+## Root resolution (D1 hardening + 2b consumer path)
 
 1. **`CLAWQL_PROVIDERS_ROOT`** — install/extract root (or the `providers/` dir
    itself). On resolve, the tree is verified against `digests/providers.lock.json`
    (result cached by lock file mtime+size). See **Verify-on-load** below.
-2. Else **`createRequire(…).resolve("clawql-mcp/package.json")`** — prefer the
-   clawql-mcp install root so a hoisted consumer `providers/` folder (common in
-   React/Next apps) does not win when `clawql-providers` is nested under that app.
-3. Else walk upward from this package looking for `providers/`.
+2. Else **`createRequire(…).resolve("clawql-mcp/package.json")`** when that
+   install still has `providers/` — prefer clawql-mcp so a hoisted consumer
+   `providers/` folder (common in React/Next apps) does not win.
+3. Else **`clawql-providers` package root** when it ships a staged `providers/`
+   tree (npm install of this package after publish).
+4. Else walk upward from this package looking for `providers/`.
 
 Lock / pack / verify scripts import walk and derived-file rules from this
 package only (`scripts/providers/load-digest-api.mjs` → dist or `src/digest.ts`).
@@ -59,7 +65,7 @@ When **`CLAWQL_PROVIDERS_ROOT`** is set, `resolveProvidersRoot()` defaults to
   `(providersRoot, lockPath)` and invalidated when the lock file’s **mtime or
   size** changes. Later resolves in the same process are cache hits (no rehash)
   until the lock is replaced or rewritten. The cache does **not** watch the
-  providers *tree*: edits to locked files after the first verify stay unnoticed
+  providers _tree_: edits to locked files after the first verify stay unnoticed
   until the process restarts or the lock’s mtime/size changes (or
   `clearProvidersVerifyOnLoadCache()` runs).
 - **Disable for path-only tests:** `resolveProvidersRoot({ verifyOnLoad: false })`

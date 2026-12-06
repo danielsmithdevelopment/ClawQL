@@ -17,11 +17,14 @@ import {
  * - the `providers/` directory itself (basename must be `providers`).
  *
  * Without the env var, prefer the `clawql-mcp` package root (via
- * `createRequire`) before walking upward from `startDir`. When clawql-mcp is
- * a dependency of another project, npm may hoist `clawql-providers` next to a
- * consumer `providers/` folder (common in React/Next apps); walking from
- * clawql-providers would stop there. Resolving `clawql-mcp/package.json` first
- * pins the install that actually ships the bundled specs.
+ * `createRequire`) when it still ships `providers/`. Else prefer the
+ * `clawql-providers` install root when that package ships the staged tree
+ * (D1 step 2b consumer path). Only then walk upward from `startDir`. When
+ * clawql-mcp is a dependency of another project, npm may hoist
+ * `clawql-providers` next to a consumer `providers/` folder (common in
+ * React/Next apps); walking from clawql-providers would stop there.
+ * Resolving `clawql-mcp/package.json` first pins the install that historically
+ * shipped the bundled specs; after git delete, `clawql-providers` is the pin.
  */
 export type ResolveProvidersRootOptions = {
   /**
@@ -59,6 +62,11 @@ export function resolveProvidersRoot(
   const mcpRoot = tryResolveClawqlMcpRoot(startDir);
   if (mcpRoot && existsSync(join(mcpRoot, "providers"))) {
     return mcpRoot;
+  }
+
+  const providersPkgRoot = tryResolveClawqlProvidersPackageRoot(startDir);
+  if (providersPkgRoot && existsSync(join(providersPkgRoot, "providers"))) {
+    return providersPkgRoot;
   }
 
   let dir = startDir;
@@ -108,6 +116,38 @@ export function tryResolveClawqlMcpRoot(
     const require = createRequire(fromPath);
     return dirname(require.resolve("clawql-mcp/package.json"));
   } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Install root of `clawql-providers` when resolvable (npm dependency or
+ * workspace link). Used when clawql-mcp no longer ships `providers/` and the
+ * digest-pinned tree lives in this package instead.
+ */
+export function tryResolveClawqlProvidersPackageRoot(
+  fromPath: string = fileURLToPath(import.meta.url)
+): string | undefined {
+  try {
+    const require = createRequire(fromPath);
+    return dirname(require.resolve("clawql-providers/package.json"));
+  } catch {
+    // Monorepo: this file already lives inside clawql-providers — walk to package root.
+    let dir = dirname(fromPath);
+    for (let i = 0; i < 8; i++) {
+      const pkg = join(dir, "package.json");
+      if (existsSync(pkg)) {
+        try {
+          const name = JSON.parse(readFileSync(pkg, "utf8")).name;
+          if (name === "clawql-providers") return dir;
+        } catch {
+          /* continue */
+        }
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
     return undefined;
   }
 }

@@ -87,6 +87,7 @@
     "providers:verify-lock": "node scripts/providers/verify-providers-lock.mjs",
     "providers:pack-artifact": "node scripts/providers/pack-providers-artifact.mjs",
     "providers:extract-verify-pack": "node scripts/providers/extract-and-verify-pack.mjs",
+    "providers:stage-package": "node scripts/providers/stage-providers-package.mjs",
     "benchmark:s4-providers-cold-start": "node scripts/benchmarks/s4-providers-cold-start.mjs",
     "import-dotenv-to-vault": "tsx scripts/kubernetes/import-dotenv-to-vault.ts --root .",
     "import-dotenv-to-vault:http": "tsx scripts/kubernetes/import-dotenv-to-vault.ts --root . --http",

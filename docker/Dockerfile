@@ -68,6 +68,13 @@ RUN npm run build \
 COPY providers ./providers
 COPY bin ./bin
 
+# D1 step 2b consumer path: pack + extract so runtime stages copy the
+# digest-pinned tree (treeSha256), not a raw git COPY that bypasses the lock.
+RUN npm run providers:pack-artifact \
+  && mkdir -p /opt/clawql-providers-extract \
+  && tar -xzf artifacts/clawql-providers-sources.tgz -C /opt/clawql-providers-extract \
+  && CLAWQL_PROVIDERS_ROOT=/opt/clawql-providers-extract npm run providers:verify-lock
+
 # Writable Obsidian vault mount (memory tools); nonroot must own the tree.
 RUN mkdir -p /vault && chown 65532:65532 /vault
 
@@ -130,7 +137,7 @@ COPY --from=builder-prod --chown=nonroot:nonroot /app/node_modules ./node_module
 COPY --from=builder-prod --chown=nonroot:nonroot /app/packages ./packages
 COPY --from=builder-prod --chown=nonroot:nonroot /app/dist ./dist
 COPY --from=builder-prod --chown=nonroot:nonroot /app/bin ./bin
-COPY --from=builder-prod --chown=nonroot:nonroot /app/providers ./providers
+COPY --from=builder-prod --chown=nonroot:nonroot /opt/clawql-providers-extract/providers ./providers
 COPY --from=builder-prod --chown=nonroot:nonroot /app/package.json ./package.json
 COPY --from=builder-prod --chown=nonroot:nonroot /vault /vault
 
@@ -159,7 +166,7 @@ COPY --from=builder-prod --chown=nonroot:nonroot /app/node_modules ./node_module
 COPY --from=builder-prod --chown=nonroot:nonroot /app/packages ./packages
 COPY --from=builder-prod --chown=nonroot:nonroot /app/dist ./dist
 COPY --from=builder-prod --chown=nonroot:nonroot /app/bin ./bin
-COPY --from=builder-prod --chown=nonroot:nonroot /app/providers ./providers
+COPY --from=builder-prod --chown=nonroot:nonroot /opt/clawql-providers-extract/providers ./providers
 COPY --from=builder-prod --chown=nonroot:nonroot /app/package.json ./package.json
 COPY --from=builder-prod --chown=nonroot:nonroot /vault /vault
 
@@ -203,7 +210,7 @@ COPY --from=builder-prod /app/node_modules ./node_modules
 COPY --from=builder-prod /app/packages ./packages
 COPY --from=builder-prod /app/dist ./dist
 COPY --from=builder-prod /app/bin ./bin
-COPY --from=builder-prod /app/providers ./providers
+COPY --from=builder-prod /opt/clawql-providers-extract/providers ./providers
 COPY --from=builder-prod /app/package.json ./package.json
 RUN mkdir -p /vault && chmod 1777 /vault
 USER root

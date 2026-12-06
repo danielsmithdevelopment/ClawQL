@@ -9,6 +9,7 @@ import {
   clearProvidersVerifyOnLoadCache,
   resolveProvidersRoot,
   tryResolveClawqlMcpRoot,
+  tryResolveClawqlProvidersPackageRoot,
 } from "./paths.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -87,6 +88,32 @@ describe("resolveProvidersRoot", () => {
     const resolved = resolveProvidersRoot(dirname(from), { verifyOnLoad: false });
     expect(resolved).toBe(mcpRoot);
     expect(tryResolveClawqlMcpRoot(from)).toBe(mcpRoot);
+  });
+
+  it("falls back to clawql-providers when clawql-mcp has no providers/", () => {
+    const consumer = tmp();
+    const nm = join(consumer, "node_modules");
+    const mcpRoot = join(nm, "clawql-mcp");
+    const providersRoot = join(nm, "clawql-providers");
+    const providersPkg = join(providersRoot, "dist");
+    mkdirSync(mcpRoot, { recursive: true });
+    mkdirSync(join(providersRoot, "providers", "bundled"), { recursive: true });
+    mkdirSync(providersPkg, { recursive: true });
+    mkdirSync(join(consumer, "providers", "react"), { recursive: true });
+    writeFileSync(join(mcpRoot, "package.json"), JSON.stringify({ name: "clawql-mcp" }));
+    writeFileSync(
+      join(providersRoot, "package.json"),
+      JSON.stringify({ name: "clawql-providers" })
+    );
+    writeFileSync(join(providersRoot, "providers", "bundled", "openapi.yaml"), "openapi: 3.0.3\n");
+    writeFileSync(join(consumer, "providers", "react", "x.tsx"), "export {}");
+
+    delete process.env.CLAWQL_PROVIDERS_ROOT;
+    const from = join(providersPkg, "index.js");
+    writeFileSync(from, "export {};");
+    const resolved = resolveProvidersRoot(dirname(from), { verifyOnLoad: false });
+    expect(resolved).toBe(providersRoot);
+    expect(tryResolveClawqlProvidersPackageRoot(from)).toBe(providersRoot);
   });
 
   it("verifies CLAWQL_PROVIDERS_ROOT against the lock on load", () => {
