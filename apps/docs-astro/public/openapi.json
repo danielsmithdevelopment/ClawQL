@@ -1,0 +1,169 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ClawQL Commerce Discovery API",
+    "version": "1.0.0",
+    "description": "MPP discovery surface for docs.clawql.com. Native settlement rails on self-hosted ClawQL are Stripe, x402, and MPP; ACP/UCP checkout stubs are discovery-only.",
+    "x-commerce": true,
+    "x-guidance": "Commerce discovery API for agent scanners. Runtime 402 challenges on /api/v1 are authoritative. Docs.clawql.com does not settle payments."
+  },
+  "servers": [
+    {
+      "url": "https://docs.clawql.com"
+    }
+  ],
+  "x-service-info": {
+    "categories": [
+      "developer-tools",
+      "ai",
+      "payments"
+    ],
+    "docs": {
+      "homepage": "https://docs.clawql.com",
+      "apiReference": "https://docs.clawql.com/tools",
+      "llms": "https://docs.clawql.com/llms.txt"
+    }
+  },
+  "paths": {
+    "/api/v1": {
+      "get": {
+        "operationId": "commerceProbe",
+        "summary": "MPP/x402 commerce discovery probe",
+        "description": "Returns HTTP 402 with MPP Payment challenge and x402 v2 PAYMENT-REQUIRED.",
+        "x-payment-info": {
+          "offers": [
+            {
+              "intent": "charge",
+              "method": "x402",
+              "amount": "1000",
+              "currency": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "description": "Low-cost x402 gateway probe priced at $0.001 USDC on Base Sepolia."
+            },
+            {
+              "intent": "charge",
+              "method": "stripe",
+              "amount": null,
+              "currency": "usd",
+              "description": "Stripe subscription or metered billing for ClawQL plans."
+            }
+          ],
+          "authMode": "paid",
+          "protocols": [
+            {
+              "x402": {
+                "scheme": "exact",
+                "network": "eip155:84532",
+                "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              }
+            },
+            {
+              "mpp": {
+                "method": "stripe",
+                "intent": "charge"
+              }
+            }
+          ],
+          "price": {
+            "mode": "fixed",
+            "currency": "USD",
+            "amount": "0.001",
+            "min": "0.001",
+            "max": "0.001"
+          },
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+          "retryHeader": "PAYMENT-SIGNATURE",
+          "recommendedClient": "@x402/fetch"
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "402": {
+            "description": "Payment Required"
+          }
+        }
+      }
+    },
+    "/api/commerce/checkout": {
+      "post": {
+        "operationId": "createCheckout",
+        "summary": "Create agentic checkout session (stub)",
+        "description": "ACP/UCP-aligned checkout discovery stub. Live ACP checkout is planned; configure Stripe/x402/MPP settlement on self-hosted ClawQL today.",
+        "x-payment-info": {
+          "offers": [
+            {
+              "intent": "charge",
+              "method": "x402",
+              "amount": "1000",
+              "currency": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "description": "Agentic checkout advertising for ClawQL plans via x402 or Stripe."
+            },
+            {
+              "intent": "charge",
+              "method": "stripe",
+              "amount": null,
+              "currency": "usd",
+              "description": "Stripe subscription or metered billing for ClawQL plans."
+            }
+          ],
+          "authMode": "paid",
+          "protocols": [
+            {
+              "x402": {
+                "scheme": "exact",
+                "network": "eip155:84532",
+                "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+                "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              }
+            },
+            {
+              "mpp": {
+                "method": "stripe",
+                "intent": "charge"
+              }
+            }
+          ],
+          "price": {
+            "mode": "fixed",
+            "currency": "USD",
+            "amount": "0.001",
+            "min": "0.001",
+            "max": "0.001"
+          },
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+          "retryHeader": "PAYMENT-SIGNATURE",
+          "recommendedClient": "@x402/fetch"
+        },
+        "responses": {
+          "200": {
+            "description": "Checkout session created"
+          },
+          "402": {
+            "description": "Payment Required"
+          }
+        }
+      }
+    }
+  },
+  "x-clawql-commerce": {
+    "documentation": "https://docs.clawql.com/payments/clawql-payments",
+    "nativeRails": [
+      "stripe",
+      "x402",
+      "mpp"
+    ],
+    "plannedProtocols": [
+      "ap2",
+      "acp"
+    ],
+    "paymentsDiscovery": "https://docs.clawql.com/.well-known/payments.json",
+    "ucp": "https://docs.clawql.com/.well-known/ucp",
+    "acp": "https://docs.clawql.com/.well-known/acp.json",
+    "mpp": "https://docs.clawql.com/openapi.json"
+  }
+}

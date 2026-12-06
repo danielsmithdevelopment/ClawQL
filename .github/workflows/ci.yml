@@ -564,16 +564,30 @@ jobs:
       - name: Assert skills mirror and agent discovery present in dist
         run: |
           set -euo pipefail
+          test -f apps/docs-astro/functions/'[[path]].ts'
+          test -f apps/docs-astro/functions/_middleware.ts
           test -d apps/docs-astro/dist/.well-known/agent-skills/clawql-vault-memory
           test -f apps/docs-astro/dist/.well-known/agent-skills/index.json
           test -f apps/docs-astro/dist/.well-known/agent-card.json
           test -f apps/docs-astro/dist/.well-known/acp.json
           test -f apps/docs-astro/dist/.well-known/api-catalog
+          test -f apps/docs-astro/dist/.well-known/mcp/server-card.json
+          test -f apps/docs-astro/dist/.well-known/oauth-protected-resource
+          test -f apps/docs-astro/dist/.well-known/oauth-authorization-server
+          test -f apps/docs-astro/dist/.well-known/openid-configuration
+          test -f apps/docs-astro/dist/.well-known/payments.json
+          test -f apps/docs-astro/dist/.well-known/ucp
+          test -f apps/docs-astro/dist/agent-markdown.json
+          test -f apps/docs-astro/dist/auth.md
+          test -f apps/docs-astro/dist/openapi.json
+          test -f apps/docs-astro/dist/api/health
           test -f apps/docs-astro/dist/_headers
           grep -F 'application/linkset+json' apps/docs-astro/dist/_headers
           grep -F 'rel="api-catalog"' apps/docs-astro/dist/_headers
+          grep -q 'agent_auth' apps/docs-astro/dist/auth.md
           node -e "const i=require('./apps/docs-astro/dist/.well-known/agent-skills/index.json'); if(!Array.isArray(i.skills)||!i.skills.length) process.exit(1)"
           node -e "const c=require('./apps/docs-astro/dist/.well-known/agent-card.json'); if(!c.name||!c.skillsUrl) process.exit(1); if(!c.version||c.version==='0.0.0') { console.error('bad version', c.version); process.exit(1) }"
+          node -e "const m=require('./apps/docs-astro/dist/agent-markdown.json'); if(typeof m!=='object'||!Object.keys(m).length) process.exit(1)"
           test ! -f apps/docs/public/.well-known/agent-skills/index.json
           test -f apps/docs-astro/public/security-scan-history.json
 

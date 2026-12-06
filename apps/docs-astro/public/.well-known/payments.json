@@ -1,0 +1,66 @@
+{
+  "version": "1",
+  "server_name": "ClawQL Docs Commerce Discovery",
+  "documentation": "https://docs.clawql.com/payments/clawql-payments",
+  "payment_methods": [
+    {
+      "type": "x402",
+      "enabled": true,
+      "x402_version": 2,
+      "scheme": "exact",
+      "network": "eip155:84532",
+      "asset": "USDC",
+      "asset_contract": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "pay_to": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+      "resources": [
+        {
+          "kind": "http",
+          "id": "/api/v1",
+          "description": "x402 v2 commerce discovery probe"
+        },
+        {
+          "kind": "mcp_tool",
+          "id": "execute",
+          "description": "Self-hosted ClawQL MCP execute (configure gates)"
+        }
+      ],
+      "facilitator": "https://x402.org/facilitator",
+      "note": "Discovery document for docs.clawql.com. Live x402 gates are served dynamically on self-hosted ClawQL deployments."
+    },
+    {
+      "type": "stripe",
+      "enabled": true,
+      "billing": "subscription",
+      "plans": [
+        "free",
+        "pro",
+        "team",
+        "enterprise"
+      ],
+      "documentation": "https://docs.clawql.com/payments/clawql-payments"
+    },
+    {
+      "type": "mpp",
+      "enabled": true,
+      "description": "Machine Payments Protocol — session micropayments with dual x402 + MPP challenges on self-hosted ClawQL when CLAWQL_MPP_ENABLED=1.",
+      "documentation": "https://docs.clawql.com/payments/clawql-payments",
+      "openapi": "https://docs.clawql.com/openapi.json"
+    }
+  ],
+  "default": "x402",
+  "native_rails": [
+    "stripe",
+    "x402",
+    "mpp",
+    "ap2",
+    "acp",
+    "paypal",
+    "adyen"
+  ],
+  "planned_protocols": [
+    "ucp"
+  ],
+  "ap2_extension": "https://github.com/google-agentic-commerce/ap2/tree/v0.1",
+  "note": "Docs.clawql.com discovery only. Live AP2/ACP/PayPal/Adyen adapters run on self-hosted clawql-payments when CLAWQL_AP2_ENABLED / CLAWQL_ACP_ENABLED / CLAWQL_PAYPAL_ENABLED / CLAWQL_ADYEN_ENABLED (or credentials) are set.",
+  "issue": "https://github.com/danielsmithdevelopment/ClawQL/issues/88"
+}
