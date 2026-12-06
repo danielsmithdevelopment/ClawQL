@@ -161,7 +161,7 @@ function dumpSqliteSortedRows(absPath: string): string {
       .all() as Array<{ name: string }>;
     const parts: string[] = [];
     for (const { name } of tables) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) continue;
+      // Always quote — do not skip odd table names (spaces / punctuation).
       const cols = db.prepare(`PRAGMA table_info(${quoteIdent(name)})`).all() as Array<{
         name: string;
         cid: number;
@@ -823,6 +823,30 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
     }
 
     expect(await hashOrgTree(homeB)).not.toBe(before);
+  });
+
+  it("hashOrgTree includes oddly named SQLite tables via quoteIdent", async () => {
+    const homeRoot = await mkdtemp(join(tmpdir(), "clawql-p10-sqlite-odd-"));
+    const dbPath = join(homeRoot, "odd.sqlite");
+    {
+      const db = new (loadDatabaseSync())(dbPath);
+      try {
+        db.exec(`CREATE TABLE "odd-name table" (id TEXT PRIMARY KEY, v TEXT);`);
+        db.prepare(`INSERT INTO "odd-name table" (id, v) VALUES (?, ?)`).run("1", "a");
+      } finally {
+        db.close();
+      }
+    }
+    const before = await hashOrgTree(homeRoot);
+    {
+      const db = new (loadDatabaseSync())(dbPath);
+      try {
+        db.prepare(`INSERT INTO "odd-name table" (id, v) VALUES (?, ?)`).run("2", "b");
+      } finally {
+        db.close();
+      }
+    }
+    expect(await hashOrgTree(homeRoot)).not.toBe(before);
   });
 
   it("client org spoof is rejected (resolveTrustedOrgId)", async () => {
