@@ -6,7 +6,16 @@ Static Astro rebuild of **[docs.clawql.com](https://docs.clawql.com)** per [ADR 
 
 Until DNS cutover, production may still point at [`apps/docs`](../docs/) (Next Worker). This package is the cutover target. **Pass 0 / pass 9:** do not grow long-lived duplicate prose in both trees — edit `apps/docs` (or `docs/`) and re-import; retire the Next Worker docs app after Astro cutover, not this package.
 
-**Cutover prep (D2):** `apps/docs/scripts/generate-agent-skills-index.mjs` dual-writes `skills/product` (and `index.json`) into this app’s `public/.well-known/agent-skills/`. `scripts/generate-well-known.mjs` also writes `agent-card.json`, `acp.json`, and `api-catalog` so DNS cutover does not drop agent discovery (those are Next route handlers today). Security scan history is dual-written by `scripts/ci/publish-security-scan-history.mjs`. CI runs `npm run build` here when `apps/docs-astro/**` (or Next docs) changes and asserts the discovery files in `dist/`.
+**D2 (Pages preview ready):**
+
+- Prebuild order: skills index → `import-from-next` → `generate-agent-markdown` (from Astro content; no dependency on Next’s gitignored `agent-markdown.json`) → `generate-well-known` (discovery + `_headers` + `link-header.ts`).
+- `scripts/generate-well-known.mjs` regenerates discovery into `public/` on every prebuild (**gitignored** — no committed drift). Also regenerates `functions/link-header.ts` and `public/_headers` so Link targets stay identical.
+- Pages Functions: `functions/[[path]].ts` for `Accept: text/markdown` only (`.md` / static discovery pass through to ASSETS). `functions/api/v1.ts` returns the x402 **402** probe. No root `_middleware` — static assets are excluded via `public/_routes.json` so CSS/JS/images do not burn Functions quota.
+- Not published on Astro (Worker leftovers): `oauth-authorization-server`, `openid-configuration` (issuer ≠ docs origin), `ucp` (missing services). Kept: `oauth-protected-resource`.
+- Preview deploy: `.github/workflows/deploy-docs-astro-pages.yml` → project **`clawql-docs-astro`** (does **not** attach `docs.clawql.com`).
+- CI: `npm run assert:dist` resolves every Link target under `dist/` and checks markdown pass-through rules.
+
+`/api/health` is a **docs-site availability probe**, not a health check of the ClawQL gateway.
 
 ## Dev
 
@@ -14,6 +23,7 @@ Until DNS cutover, production may still point at [`apps/docs`](../docs/) (Next W
 cd apps/docs-astro
 npm install
 npm run import:next   # refresh MDX from apps/docs (optional; also runs on prebuild)
+npm run generate:well-known
 npm run dev
 ```
 
@@ -22,11 +32,18 @@ Open [http://localhost:4321](http://localhost:4321).
 ## Build
 
 ```bash
-npm run build    # import-from-next + astro build → dist/
+npm run build         # prebuild + astro build + sitemap.xml alias → dist/
+npm run assert:dist   # CI discovery / Link / pass-through checks
 npm run preview
 ```
 
-Cloudflare Pages: root `apps/docs-astro`, build `npm run build`, output `dist`.
+Cloudflare Pages: root `apps/docs-astro`, build `npm run build`, output `dist`, Functions from sibling `functions/`.
+
+Manual preview deploy (requires Cloudflare credentials):
+
+```bash
+bash scripts/deploy/deploy-docs-astro-to-pages.sh
+```
 
 ## Content pipeline
 

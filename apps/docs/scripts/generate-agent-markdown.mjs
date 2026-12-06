@@ -225,6 +225,25 @@ function main() {
   console.log(
     `Wrote ${Object.keys(map).length} routes to ${path.relative(process.cwd(), outFile)}`,
   )
+
+  // Dual-write for Astro Pages Accept: text/markdown (D2). Astro also regenerates
+  // from imported content on its own prebuild when this file is absent in CI.
+  const astroOut = path.join(
+    websiteRoot,
+    '../docs-astro/public/agent-markdown.json',
+  )
+  try {
+    fs.mkdirSync(path.dirname(astroOut), { recursive: true })
+    fs.writeFileSync(astroOut, JSON.stringify(map, null, 0), 'utf8')
+    console.log(
+      `Dual-wrote ${Object.keys(map).length} routes to ${path.relative(process.cwd(), astroOut)}`,
+    )
+  } catch (e) {
+    console.warn(
+      'Could not dual-write agent-markdown.json to docs-astro:',
+      e instanceof Error ? e.message : e,
+    )
+  }
 }
 
 main()

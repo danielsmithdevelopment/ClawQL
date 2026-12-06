@@ -1,9 +1,19 @@
 /**
- * Static agent-discovery documents for Astro cutover (D2 follow-up).
- * Next still serves these via App Router; Astro must ship them as static files
- * under public/.well-known/ or agent discovery breaks on DNS flip.
+ * Static agent-discovery documents + Pages edge headers for Astro (D2).
  *
- * Run from apps/docs-astro/: node scripts/generate-well-known.mjs
+ * Regenerates every prebuild — outputs under public/ are gitignored so they
+ * cannot drift from this script. functions/link-header.ts is also regenerated
+ * so Link targets stay identical between _headers and Accept:markdown responses.
+ *
+ * Intentionally NOT published on Astro (Worker leftovers that fail RFC checks
+ * or advertise missing services — track before DNS flip):
+ * - /.well-known/oauth-authorization-server (Google issuer ≠ docs origin)
+ * - /.well-known/openid-configuration (same)
+ * - /.well-known/ucp (advertises shopping + /mcp that do not exist here)
+ *
+ * Kept: oauth-protected-resource (resource = this origin).
+ *
+ * Run: node scripts/generate-well-known.mjs
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +22,28 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(appRoot, "../..");
-const wellKnown = path.join(appRoot, "public", ".well-known");
+const publicDir = path.join(appRoot, "public");
+const wellKnown = path.join(publicDir, ".well-known");
+const functionsDir = path.join(appRoot, "functions");
+
+const AP2_EXTENSION_URI =
+  "https://github.com/google-agentic-commerce/ap2/tree/v0.1";
+
+/** Relative Link targets — must resolve under dist/ after build. */
+const LINK_RELATIVE_TARGETS = [
+  "/sitemap.xml",
+  "/llms.txt",
+  "/AGENTS.md",
+  "/auth.md",
+  "/.well-known/api-catalog",
+  "/.well-known/agent-card.json",
+  "/.well-known/mcp/server-card.json",
+  "/.well-known/agent-skills/index.json",
+  "/openapi.json",
+  "/.well-known/acp.json",
+  "/.well-known/payments.json",
+  "/api/health",
+];
 
 function siteOrigin() {
   const raw =
@@ -22,8 +53,12 @@ function siteOrigin() {
   return raw.replace(/\/$/, "");
 }
 
+function envString(key) {
+  const v = process.env[key];
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
+}
+
 function packageVersion() {
-  // clawql-mcp is the monorepo root package (not packages/clawql-mcp/).
   const pkgPath = path.join(repoRoot, "package.json");
   let pkg;
   try {
@@ -36,6 +71,33 @@ function packageVersion() {
     throw new Error(`generate-well-known: root package.json missing version (${pkgPath})`);
   }
   return pkg.version.trim();
+}
+
+/** Template fragments; `${origin}` is substituted for _headers / left for the TS module. */
+function linkHeaderTemplateLines() {
+  return [
+    "<${origin}/sitemap.xml>; rel=\"sitemap\"",
+    "</llms.txt>; rel=\"alternate\"; type=\"text/plain\"",
+    "</AGENTS.md>; rel=\"alternate\"; type=\"text/markdown\"",
+    "</auth.md>; rel=\"alternate\"; type=\"text/markdown\"",
+    "</.well-known/api-catalog>; rel=\"api-catalog\"",
+    "</.well-known/agent-card.json>; rel=\"agent-card\"; type=\"application/json\"",
+    "</.well-known/mcp/server-card.json>; rel=\"service-desc\"",
+    "</.well-known/agent-skills/index.json>; rel=\"related\"; type=\"application/json\"",
+    "</openapi.json>; rel=\"service-desc\"; type=\"application/openapi+json\"",
+    "</.well-known/acp.json>; rel=\"alternate\"; type=\"application/json\"",
+    "</.well-known/payments.json>; rel=\"payment-method\"",
+    "<${origin}>; rel=\"service-doc\"",
+    "</auth.md>; rel=\"describedby\"",
+    // Docs-site availability probe only — not the ClawQL gateway / MCP process.
+    "<${origin}/api/health>; rel=\"status\"",
+  ];
+}
+
+function linkHeaderConcrete(origin) {
+  return linkHeaderTemplateLines().map((line) =>
+    line.replaceAll("${origin}", origin),
+  );
 }
 
 function getApiCatalogLinkset(origin) {
@@ -166,37 +228,555 @@ function getAgentCard(origin, version) {
   };
 }
 
-function writeJson(relPath, value) {
-  const abs = path.join(wellKnown, relPath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  console.log(`[well-known] Wrote public/.well-known/${relPath}`);
+function getMcpServerCard(origin, version) {
+  const cardName =
+    envString("MCP_SERVER_CARD_NAME") ??
+    "io.github.danielsmithdevelopment/clawql-mcp";
+  const remoteUrl =
+    envString("NEXT_PUBLIC_MCP_STREAMABLE_HTTP_URL") ??
+    envString("MCP_SERVER_CARD_STREAMABLE_HTTP_URL") ??
+    envString("PUBLIC_MCP_STREAMABLE_HTTP_URL");
+  const description =
+    envString("CLAWQL_PACKAGE_DESCRIPTION") ??
+    "MCP server: search + execute any OpenAPI 3 API with an internal GraphQL optimization layer";
+
+  const card = {
+    $schema:
+      "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+    name: cardName,
+    version,
+    description,
+    title: envString("MCP_SERVER_CARD_TITLE") ?? "ClawQL",
+    websiteUrl: envString("MCP_SERVER_CARD_WEBSITE_URL") ?? origin,
+    repository: {
+      type: "git",
+      url: "https://github.com/danielsmithdevelopment/ClawQL.git",
+    },
+    serverInfo: {
+      name: "clawql-mcp",
+      version,
+    },
+    capabilities: {
+      tools: { listChanged: true },
+      resources: {},
+      prompts: {},
+    },
+  };
+
+  if (remoteUrl) {
+    card.remotes = [
+      {
+        type: "streamable-http",
+        url: remoteUrl,
+        supportedProtocolVersions: [
+          "2025-03-12",
+          "2025-06-18",
+          "2025-11-25",
+          "2026-07-28",
+        ],
+      },
+    ];
+  }
+
+  return card;
+}
+
+function getOAuthProtectedResourceMetadata(origin) {
+  return {
+    resource: origin,
+    authorization_servers: [
+      envString("OAUTH_PR_AUTHORIZATION_SERVERS")?.split(",")[0]?.trim() ||
+        origin,
+    ].filter(Boolean),
+    scopes_supported: (
+      envString("OAUTH_PR_SCOPES_SUPPORTED")?.split(",") ?? [
+        "openid",
+        "email",
+        "profile",
+        "mcp.tools",
+        "api.read",
+      ]
+    )
+      .map((s) => s.trim())
+      .filter(Boolean),
+    bearer_methods_supported: ["header"],
+    resource_name: envString("OAUTH_PR_RESOURCE_NAME") ?? "ClawQL",
+    resource_documentation:
+      envString("OAUTH_PR_RESOURCE_DOCUMENTATION") ??
+      `${origin}/spec-configuration`,
+  };
+}
+
+function x402Defaults() {
+  return {
+    network: envString("DOCS_X402_NETWORK") ?? "eip155:84532",
+    asset:
+      envString("DOCS_X402_ASSET") ??
+      "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    payTo:
+      envString("DOCS_X402_PAY_TO") ??
+      "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+    amount: envString("DOCS_X402_PROBE_AMOUNT") ?? "1000",
+  };
+}
+
+function getCommerceOpenApi(origin) {
+  const x402 = x402Defaults();
+  const paymentInfo = {
+    offers: [
+      {
+        intent: "charge",
+        method: "x402",
+        amount: x402.amount,
+        currency: x402.asset,
+        description:
+          "Low-cost x402 gateway probe priced at $0.001 USDC on Base Sepolia.",
+      },
+      {
+        intent: "charge",
+        method: "stripe",
+        amount: null,
+        currency: "usd",
+        description: "Stripe subscription or metered billing for ClawQL plans.",
+      },
+    ],
+    authMode: "paid",
+    protocols: [
+      {
+        x402: {
+          scheme: "exact",
+          network: x402.network,
+          asset: x402.asset,
+          payTo: x402.payTo,
+        },
+      },
+      { mpp: { method: "stripe", intent: "charge" } },
+    ],
+    price: {
+      mode: "fixed",
+      currency: "USD",
+      amount: "0.001",
+      min: "0.001",
+      max: "0.001",
+    },
+    network: x402.network,
+    asset: x402.asset,
+    payTo: x402.payTo,
+    retryHeader: "PAYMENT-SIGNATURE",
+    recommendedClient: "@x402/fetch",
+  };
+
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "ClawQL Commerce Discovery API",
+      version: "1.0.0",
+      description:
+        "MPP discovery surface for docs.clawql.com. Native settlement rails on self-hosted ClawQL are Stripe, x402, and MPP; ACP checkout stubs are discovery-only. GET /api/v1 is a Pages Function that returns HTTP 402.",
+      "x-commerce": true,
+      "x-guidance":
+        "Commerce discovery API for agent scanners. Runtime 402 challenges on /api/v1 are authoritative. Docs.clawql.com does not settle payments.",
+    },
+    servers: [{ url: origin }],
+    "x-service-info": {
+      categories: ["developer-tools", "ai", "payments"],
+      docs: {
+        homepage: origin,
+        apiReference: `${origin}/tools`,
+        llms: `${origin}/llms.txt`,
+      },
+    },
+    paths: {
+      "/api/v1": {
+        get: {
+          operationId: "commerceProbe",
+          summary: "MPP/x402 commerce discovery probe",
+          description:
+            "Returns HTTP 402 with MPP Payment challenge and x402 v2 PAYMENT-REQUIRED.",
+          "x-payment-info": paymentInfo,
+          responses: {
+            "200": { description: "Successful response" },
+            "402": { description: "Payment Required" },
+          },
+        },
+      },
+      "/api/commerce/checkout": {
+        post: {
+          operationId: "createCheckout",
+          summary: "Create agentic checkout session (stub)",
+          description:
+            "ACP-aligned checkout discovery stub. Live ACP checkout is planned; configure Stripe/x402/MPP settlement on self-hosted ClawQL today. This path is not implemented on the static Pages deploy.",
+          "x-payment-info": {
+            ...paymentInfo,
+            offers: [
+              {
+                intent: "charge",
+                method: "x402",
+                amount: x402.amount,
+                currency: x402.asset,
+                description:
+                  "Agentic checkout advertising for ClawQL plans via x402 or Stripe.",
+              },
+              paymentInfo.offers[1],
+            ],
+          },
+          responses: {
+            "402": { description: "Payment Required" },
+            "200": { description: "Checkout session created" },
+          },
+        },
+      },
+    },
+    "x-clawql-commerce": {
+      documentation: `${origin}/payments/clawql-payments`,
+      nativeRails: ["stripe", "x402", "mpp"],
+      plannedProtocols: ["ap2", "acp"],
+      paymentsDiscovery: `${origin}/.well-known/payments.json`,
+      acp: `${origin}/.well-known/acp.json`,
+      mpp: `${origin}/openapi.json`,
+    },
+  };
+}
+
+function getPaymentsWellKnown(origin) {
+  const x402 = x402Defaults();
+  return {
+    version: "1",
+    server_name: "ClawQL Docs Commerce Discovery",
+    documentation: `${origin}/payments/clawql-payments`,
+    payment_methods: [
+      {
+        type: "x402",
+        enabled: true,
+        x402_version: 2,
+        scheme: "exact",
+        network: x402.network,
+        asset: "USDC",
+        asset_contract: x402.asset,
+        pay_to: x402.payTo,
+        resources: [
+          {
+            kind: "http",
+            id: "/api/v1",
+            description:
+              "x402 v2 commerce discovery probe (Pages Function returns 402)",
+          },
+          {
+            kind: "mcp_tool",
+            id: "execute",
+            description: "Self-hosted ClawQL MCP execute (configure gates)",
+          },
+        ],
+        facilitator: "https://x402.org/facilitator",
+        note: "Discovery document for docs.clawql.com. Live x402 gates are served dynamically on self-hosted ClawQL deployments.",
+      },
+      {
+        type: "stripe",
+        enabled: true,
+        billing: "subscription",
+        plans: ["free", "pro", "team", "enterprise"],
+        documentation: `${origin}/payments/clawql-payments`,
+      },
+      {
+        type: "mpp",
+        enabled: true,
+        description:
+          "Machine Payments Protocol — session micropayments with dual x402 + MPP challenges on self-hosted ClawQL when CLAWQL_MPP_ENABLED=1.",
+        documentation: `${origin}/payments/clawql-payments`,
+        openapi: `${origin}/openapi.json`,
+      },
+    ],
+    default: "x402",
+    native_rails: ["stripe", "x402", "mpp", "ap2", "acp", "paypal", "adyen"],
+    planned_protocols: ["ucp"],
+    ap2_extension: AP2_EXTENSION_URI,
+    note: "Docs.clawql.com discovery only. Live AP2/ACP/PayPal/Adyen adapters run on self-hosted clawql-payments when CLAWQL_AP2_ENABLED / CLAWQL_ACP_ENABLED / CLAWQL_PAYPAL_ENABLED / CLAWQL_ADYEN_ENABLED (or credentials) are set. UCP profile is not published on the Astro/Pages deploy (advertised missing /mcp).",
+    issue: "https://github.com/danielsmithdevelopment/ClawQL/issues/88",
+  };
+}
+
+function getAuthMdContent(origin) {
+  return `# auth.md
+
+You are an agent. **ClawQL** supports agentic registration for MCP and API access. Follow these steps in order.
+
+**Resource server:** \`${origin}/\`  
+**Authorization server:** configured identity provider (see protected-resource metadata). Docs.clawql.com publishes \`/.well-known/oauth-protected-resource\` only — it does **not** claim to be Google's authorization server.
+
+## Step 1 — Discover
+
+### 1a. Protected Resource Metadata
+
+\`\`\`http
+GET /.well-known/oauth-protected-resource
+\`\`\`
+
+Returns RFC 9728 metadata: \`resource\`, \`authorization_servers\`, \`scopes_supported\`, and \`resource_documentation\`.
+
+## Step 2 — Obtain a token
+
+Use your organization's identity provider / ClawQL deployment registration flow. Agent identity endpoints (\`/agent/identity\`, claim, notify) are **not** hosted on this static docs site — they belong on a self-hosted or managed ClawQL gateway.
+
+## Step 3 — Call ClawQL
+
+Send \`Authorization: Bearer <access_token>\` to the MCP Streamable HTTP endpoint or protected API routes on your gateway.
+
+- MCP server card: \`${origin}/.well-known/mcp/server-card.json\`
+- Agent card (A2A): \`${origin}/.well-known/agent-card.json\`
+- Commerce OpenAPI: \`${origin}/openapi.json\`
+- Payments discovery: \`${origin}/.well-known/payments.json\`
+- x402 probe: \`GET ${origin}/api/v1\` returns HTTP 402 with \`PAYMENT-REQUIRED\`
+
+## Commerce
+
+ClawQL's **native** agentic payment rails on self-hosted deployments are **Stripe**, **x402**, and **MPP** (WORM-audited). This docs site publishes discovery stubs for **ACP** and **AP2** (planned adapters).
+
+- Native rails guide: [ClawQL payments](${origin}/payments/clawql-payments)
+- Payments discovery: \`${origin}/.well-known/payments.json\`
+- ACP discovery (stub): \`${origin}/.well-known/acp.json\`
+
+## Related docs
+
+- [Authentication (human guide)](${origin}/auth) — inbound vs outbound OAuth, EMA / ID-JAG
+- [Agent setup](${origin}/agent-setup)
+- [MCP tools](${origin}/tools)
+- [Spec configuration](${origin}/spec-configuration)
+`;
+}
+
+function writeJson(absPath, value) {
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  fs.writeFileSync(absPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+function writeText(absPath, body) {
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  fs.writeFileSync(absPath, body.endsWith("\n") ? body : `${body}\n`, "utf8");
+}
+
+function removeIfExists(absPath) {
+  if (fs.existsSync(absPath)) {
+    fs.rmSync(absPath, { recursive: true, force: true });
+    console.log(`[well-known] Removed stale ${path.relative(publicDir, absPath)}`);
+  }
+}
+
+function ensureAgentMarkdown() {
+  const dest = path.join(publicDir, "agent-markdown.json");
+  if (fs.existsSync(dest)) {
+    console.log(
+      "[well-known] Using existing public/agent-markdown.json (from generate-agent-markdown)",
+    );
+    return;
+  }
+  // Fallback for local workflows that still have a Next-generated map.
+  const src = path.join(repoRoot, "apps/docs/public/agent-markdown.json");
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, dest);
+    console.log("[well-known] Copied agent-markdown.json from apps/docs/public");
+    return;
+  }
+  throw new Error(
+    "generate-well-known: missing public/agent-markdown.json — run `node scripts/generate-agent-markdown.mjs` after import-from-next (docs-astro prebuild order)",
+  );
+}
+
+function copySkillMd() {
+  const src = path.join(repoRoot, "apps/docs/public/skill.md");
+  const dest = path.join(publicDir, "skill.md");
+  if (!fs.existsSync(src)) {
+    throw new Error(`generate-well-known: missing ${src}`);
+  }
+  fs.copyFileSync(src, dest);
+  console.log("[well-known] Copied skill.md from apps/docs/public");
+}
+
+function writeLinkHeaderModule() {
+  const lines = linkHeaderTemplateLines();
+  const targetsLit = LINK_RELATIVE_TARGETS.map((t) => `  "${t}",`).join("\n");
+  const body = `/**
+ * Canonical Link header for docs.clawql.com agent discovery.
+ * Generated by scripts/generate-well-known.mjs — do not edit by hand.
+ */
+export function linkHeader(origin: string): string {
+  return [
+${lines.map((l) => `    \`${l}\``).join(",\n")},
+  ].join(", ");
+}
+
+/** Relative Link targets that must exist under dist/ (CI resolves these). */
+export const LINK_RELATIVE_TARGETS = [
+${targetsLit}
+] as const;
+`;
+  writeText(path.join(functionsDir, "link-header.ts"), body);
+  console.log("[well-known] Wrote functions/link-header.ts");
+}
+
+function writeHeadersFile(origin) {
+  const link = linkHeaderConcrete(origin).join(", ");
+  const body = `/*
+  Cache-Control: public, max-age=0, must-revalidate, s-maxage=300, stale-while-revalidate=86400
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Link: ${link}
+  Vary: Accept
+
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Agent discovery (static cutover of Next App Router handlers).
+# api-catalog has no file extension — without this, nosniff serves octet-stream.
+/.well-known/api-catalog
+  Content-Type: application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"
+  Link: </.well-known/api-catalog>; rel="api-catalog"
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/agent-card.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/acp.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/agent-skills/index.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/mcp/server-card.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/oauth-protected-resource
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/.well-known/payments.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/openapi.json
+  Content-Type: application/openapi+json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/auth.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/AGENTS.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/skill.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/llms.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/llms-full.txt
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/agent-markdown.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/api/health
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: no-store
+
+/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+
+/sitemap-index.xml
+  Content-Type: application/xml; charset=utf-8
+  Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
+`;
+  writeText(path.join(publicDir, "_headers"), body);
+  console.log("[well-known] Wrote public/_headers (includes Link)");
 }
 
 function main() {
   const origin = siteOrigin();
   const version = packageVersion();
 
-  // Prefer skills index from the dual-write generator when present; else empty shell.
+  // Drop Worker leftovers that fail issuer checks or advertise missing services.
+  removeIfExists(path.join(wellKnown, "oauth-authorization-server"));
+  removeIfExists(path.join(wellKnown, "openid-configuration"));
+  removeIfExists(path.join(wellKnown, "ucp"));
+
   const skillsIndexSrc = path.join(
     repoRoot,
-    "apps/docs/src/generated/agent-skills-index.json"
+    "apps/docs/src/generated/agent-skills-index.json",
   );
   if (fs.existsSync(skillsIndexSrc)) {
     fs.mkdirSync(path.join(wellKnown, "agent-skills"), { recursive: true });
-    fs.copyFileSync(skillsIndexSrc, path.join(wellKnown, "agent-skills", "index.json"));
-    console.log("[well-known] Copied agent-skills/index.json from Next generated index");
+    fs.copyFileSync(
+      skillsIndexSrc,
+      path.join(wellKnown, "agent-skills", "index.json"),
+    );
+    console.log(
+      "[well-known] Copied agent-skills/index.json from Next generated index",
+    );
   } else {
-    writeJson("agent-skills/index.json", {
+    writeJson(path.join(wellKnown, "agent-skills", "index.json"), {
       $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
       skills: [],
     });
+    console.log("[well-known] Wrote empty agent-skills/index.json shell");
   }
 
-  writeJson("agent-card.json", getAgentCard(origin, version));
-  writeJson("acp.json", getAcpDiscovery(origin));
-  // RFC 9727 path has no .json suffix.
-  writeJson("api-catalog", getApiCatalogLinkset(origin));
+  writeJson(path.join(wellKnown, "agent-card.json"), getAgentCard(origin, version));
+  console.log("[well-known] Wrote public/.well-known/agent-card.json");
+
+  writeJson(path.join(wellKnown, "acp.json"), getAcpDiscovery(origin));
+  console.log("[well-known] Wrote public/.well-known/acp.json");
+
+  writeJson(path.join(wellKnown, "api-catalog"), getApiCatalogLinkset(origin));
+  console.log("[well-known] Wrote public/.well-known/api-catalog");
+
+  writeJson(
+    path.join(wellKnown, "mcp", "server-card.json"),
+    getMcpServerCard(origin, version),
+  );
+  console.log("[well-known] Wrote public/.well-known/mcp/server-card.json");
+
+  writeJson(
+    path.join(wellKnown, "oauth-protected-resource"),
+    getOAuthProtectedResourceMetadata(origin),
+  );
+  console.log("[well-known] Wrote public/.well-known/oauth-protected-resource");
+
+  writeJson(path.join(wellKnown, "payments.json"), getPaymentsWellKnown(origin));
+  console.log("[well-known] Wrote public/.well-known/payments.json");
+
+  writeJson(path.join(publicDir, "openapi.json"), getCommerceOpenApi(origin));
+  console.log("[well-known] Wrote public/openapi.json");
+
+  writeText(path.join(publicDir, "auth.md"), getAuthMdContent(origin));
+  console.log("[well-known] Wrote public/auth.md");
+
+  writeJson(path.join(publicDir, "api", "health"), {
+    status: "ok",
+    service: "docs.clawql.com",
+    note: "Static docs-site availability probe — not a health check of the ClawQL gateway or MCP process.",
+  });
+  console.log("[well-known] Wrote public/api/health");
+
+  ensureAgentMarkdown();
+  copySkillMd();
+  writeLinkHeaderModule();
+  writeHeadersFile(origin);
+
+  // Export targets for CI without importing TS.
+  writeJson(path.join(publicDir, ".well-known", "link-targets.json"), {
+    relative: LINK_RELATIVE_TARGETS,
+  });
+  console.log("[well-known] Wrote public/.well-known/link-targets.json");
 }
 
 main();
