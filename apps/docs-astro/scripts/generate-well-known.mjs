@@ -561,16 +561,24 @@ function removeIfExists(absPath) {
   }
 }
 
-function copyAgentMarkdown() {
-  const src = path.join(repoRoot, "apps/docs/public/agent-markdown.json");
+function ensureAgentMarkdown() {
   const dest = path.join(publicDir, "agent-markdown.json");
-  if (!fs.existsSync(src)) {
-    throw new Error(
-      `generate-well-known: missing ${src} (Next prebuild / committed map required for Accept: text/markdown)`,
+  if (fs.existsSync(dest)) {
+    console.log(
+      "[well-known] Using existing public/agent-markdown.json (from generate-agent-markdown)",
     );
+    return;
   }
-  fs.copyFileSync(src, dest);
-  console.log("[well-known] Copied agent-markdown.json from apps/docs/public");
+  // Fallback for local workflows that still have a Next-generated map.
+  const src = path.join(repoRoot, "apps/docs/public/agent-markdown.json");
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, dest);
+    console.log("[well-known] Copied agent-markdown.json from apps/docs/public");
+    return;
+  }
+  throw new Error(
+    "generate-well-known: missing public/agent-markdown.json — run `node scripts/generate-agent-markdown.mjs` after import-from-next (docs-astro prebuild order)",
+  );
 }
 
 function copySkillMd() {
@@ -759,7 +767,7 @@ function main() {
   });
   console.log("[well-known] Wrote public/api/health");
 
-  copyAgentMarkdown();
+  ensureAgentMarkdown();
   copySkillMd();
   writeLinkHeaderModule();
   writeHeadersFile(origin);

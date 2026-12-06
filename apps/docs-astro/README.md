@@ -8,6 +8,7 @@ Until DNS cutover, production may still point at [`apps/docs`](../docs/) (Next W
 
 **D2 (Pages preview ready):**
 
+- Prebuild order: skills index → `import-from-next` → `generate-agent-markdown` (from Astro content; no dependency on Next’s gitignored `agent-markdown.json`) → `generate-well-known` (discovery + `_headers` + `link-header.ts`).
 - `scripts/generate-well-known.mjs` regenerates discovery into `public/` on every prebuild (**gitignored** — no committed drift). Also regenerates `functions/link-header.ts` and `public/_headers` so Link targets stay identical.
 - Pages Functions: `functions/[[path]].ts` for `Accept: text/markdown` only (`.md` / static discovery pass through to ASSETS). `functions/api/v1.ts` returns the x402 **402** probe. No root `_middleware` — static assets are excluded via `public/_routes.json` so CSS/JS/images do not burn Functions quota.
 - Not published on Astro (Worker leftovers): `oauth-authorization-server`, `openid-configuration` (issuer ≠ docs origin), `ucp` (missing services). Kept: `oauth-protected-resource`.
