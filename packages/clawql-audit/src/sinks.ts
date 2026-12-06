@@ -17,13 +17,52 @@ export type AuthWormEvent = {
 export type MemoryWormEventLike = {
   kind: string;
   at: string;
+  /** Readable vault path — refused unless `pathId` is also set (then dropped). */
   path?: string;
-  /** Opaque path-map id — preferred for erase/edit compliance events. */
+  /** Opaque path-map id — required when a vault path would otherwise be sealed. */
   pathId?: string;
   correlationId?: string;
   wormRef?: string | null;
   detail?: Record<string, unknown>;
 };
+
+function looksLikeVaultPath(value: string): boolean {
+  const v = value.replace(/\\/g, "/");
+  return v.includes("/") || /\.(md|cqk)$/i.test(v) || /^Memory\b/i.test(v);
+}
+
+/**
+ * Defense in depth: emit-side sanitize should already keyed-hash queries and
+ * map paths → pathIds. Refuse plaintext that slipped through.
+ */
+function scrubMemoryDetail(
+  detail: Record<string, unknown> | undefined
+): Effect.Effect<Record<string, unknown> | undefined, Error> {
+  if (!detail) return Effect.succeed(undefined);
+  return Effect.gen(function* () {
+    const out: Record<string, unknown> = { ...detail };
+    if (typeof out.query === "string") {
+      return yield* Effect.fail(
+        new Error("MEMORY_* detail.query must be a keyed digest, not plaintext")
+      );
+    }
+    for (const key of ["paths", "pathIds"] as const) {
+      const arr = out[key];
+      if (!Array.isArray(arr)) continue;
+      for (const p of arr) {
+        if (typeof p === "string" && looksLikeVaultPath(p)) {
+          return yield* Effect.fail(
+            new Error(`MEMORY_* detail.${key} must be opaque pathIds, not vault paths`)
+          );
+        }
+      }
+    }
+    if (Array.isArray(out.pathIds) && "paths" in out) {
+      delete out.paths;
+    }
+    return out;
+  });
+}
 
 export type WebWormEventLike = {
   type: string;
@@ -98,25 +137,35 @@ export const wormInputFromAuthEvent = (event: AuthWormEvent): Effect.Effect<WORM
   });
 
 /**
- * Prefer opaque `pathId`; omit readable `path` when `pathId` is present
- * (MEMORY_EDITED / MEMORY_RETRACTED must not seal vault paths).
+ * Never seal readable `path`. Refuse events that still carry `path` without
+ * `pathId` (emit-side sanitize must resolve path → pathId first).
  * Keep in sync with `sealedMemoryWormMetadataJson` in clawql-memory testing.
  */
 export const wormInputFromMemoryEvent = (
   event: MemoryWormEventLike
-): Effect.Effect<WORMAppendInput> =>
-  Effect.sync(() => ({
-    type: event.kind as WORMEntryType,
-    timestamp: event.at,
-    sessionId: "",
-    metadata: {
-      source: "memory",
-      ...(event.pathId ? { pathId: event.pathId } : event.path ? { path: event.path } : {}),
-      correlationId: event.correlationId,
-      wormRef: event.wormRef ?? undefined,
-      detail: event.detail,
-    },
-  }));
+): Effect.Effect<WORMAppendInput, Error> =>
+  Effect.gen(function* () {
+    if (event.path && !event.pathId) {
+      return yield* Effect.fail(
+        new Error(
+          "MEMORY_* WORM event has readable path without pathId — refuse to seal erasable path"
+        )
+      );
+    }
+    const detail = yield* scrubMemoryDetail(event.detail);
+    return {
+      type: event.kind as WORMEntryType,
+      timestamp: event.at,
+      sessionId: "",
+      metadata: {
+        source: "memory",
+        ...(event.pathId ? { pathId: event.pathId } : {}),
+        correlationId: event.correlationId,
+        wormRef: event.wormRef ?? undefined,
+        detail,
+      },
+    } satisfies WORMAppendInput;
+  });
 
 export const wormInputFromWebEvent = (event: WebWormEventLike): Effect.Effect<WORMAppendInput> =>
   Effect.sync(() => ({
@@ -292,7 +341,7 @@ export const appendAuthEventToWormEffect = (
 
 export const appendMemoryEventToWormEffect = (
   event: MemoryWormEventLike
-): Effect.Effect<WORMEntry | null, AuditError> =>
+): Effect.Effect<WORMEntry | null, AuditError | Error> =>
   Effect.gen(function* () {
     const input = yield* wormInputFromMemoryEvent(event);
     return yield* appendProcessWormEffect(input);

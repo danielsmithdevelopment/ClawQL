@@ -1,6 +1,6 @@
 /**
- * MEMORY_EDITED / MEMORY_RETRACTED must seal pathId only — never readable
- * vault paths or plaintext edit fragments (erasure model / ADR 0019).
+ * MEMORY_* seals must use pathId only — never readable vault paths or
+ * plaintext edit fragments / recall queries (erasure model / ADR 0019).
  */
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,8 +29,8 @@ describe("wormInputFromMemoryEvent pathId scrub", () => {
         path: "Memory/eng/secret-note.md",
         pathId: "a".repeat(32),
         detail: {
-          oldText: { length: 3, hash: "sha256:" + "b".repeat(64) },
-          newText: { length: 3, hash: "sha256:" + "c".repeat(64) },
+          oldText: { length: 3, hash: "hmac-sha256:" + "b".repeat(64) },
+          newText: { length: 3, hash: "hmac-sha256:" + "c".repeat(64) },
         },
       })
     );
@@ -40,6 +40,28 @@ describe("wormInputFromMemoryEvent pathId scrub", () => {
     const sealed = JSON.stringify(input);
     expect(sealed).not.toContain("Memory/eng/secret-note.md");
     expect(sealed).not.toContain("secret-note");
+  });
+
+  it("refuses path without pathId", async () => {
+    const exit = await Effect.runPromiseExit(
+      wormInputFromMemoryEvent({
+        kind: "MEMORY_INGESTED",
+        at: "2026-12-06T00:00:00.000Z",
+        path: "Memory/eng/secret-note.md",
+      })
+    );
+    expect(exit._tag).toBe("Failure");
+  });
+
+  it("refuses plaintext detail.query", async () => {
+    const exit = await Effect.runPromiseExit(
+      wormInputFromMemoryEvent({
+        kind: "MEMORY_RECALL",
+        at: "2026-12-06T00:00:00.000Z",
+        detail: { query: "find Alpha River Brief", hitCount: 1 },
+      })
+    );
+    expect(exit._tag).toBe("Failure");
   });
 
   it("seals MEMORY_EDITED digests without plaintext fragments into process WORM", async () => {
@@ -65,8 +87,8 @@ describe("wormInputFromMemoryEvent pathId scrub", () => {
         path: vaultPath,
         detail: {
           format: "string_replace",
-          oldText: { length: oldPlain.length, hash: "sha256:" + "e".repeat(64) },
-          newText: { length: newPlain.length, hash: "sha256:" + "f".repeat(64) },
+          oldText: { length: oldPlain.length, hash: "hmac-sha256:" + "e".repeat(64) },
+          newText: { length: newPlain.length, hash: "hmac-sha256:" + "f".repeat(64) },
         },
       })
     );

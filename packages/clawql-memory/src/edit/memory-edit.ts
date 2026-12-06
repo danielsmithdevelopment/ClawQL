@@ -4,7 +4,7 @@
  */
 
 import { Effect, Exit } from "effect";
-import { lookupPathMapByPath, sha256Hex, upsertPathMapEntry } from "../crypto/shred.js";
+import { keyedWormHashRef, sha256Hex, upsertPathMapEntryEffect } from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
 import { emitMemoryWormEventEffect, emitMemoryWormEventStrictEffect } from "../okf/worm-events.js";
 import {
@@ -223,30 +223,35 @@ export function executeMemoryEditEffect(
 
         const afterHash = contentHashRef(nextBody);
         const when = new Date().toISOString();
-        // Never seal plaintext diffs — length + hash only (erasure model).
-        const oldDigest = yield* hashWormTextEffect(input.old_string);
-        const newDigest = yield* hashWormTextEffect(input.new_string);
 
-        // Opaque path id for WORM (same map erase uses); never seal readable path.
-        const mapped = yield* Effect.tryPromise({
-          try: () => lookupPathMapByPath(vault, rel),
-          catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-        });
-        let pathId = mapped?.pathId;
-        if (!pathId) {
-          const created = yield* Effect.tryPromise({
-            try: () => upsertPathMapEntry(vault, { path: rel }),
-            catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-          });
-          pathId = created.pathId;
+        // Opaque path id + per-note HMAC key (destroyed on erase with path-map).
+        const mapped = yield* upsertPathMapEntryEffect(vault, { path: rel });
+        const pathId = mapped.pathId;
+        const hmacKey = mapped.hmacKey;
+        if (!hmacKey) {
+          return {
+            ok: false,
+            path: rel,
+            beforeHash,
+            error: "path-map entry missing hmacKey for keyed WORM digests",
+            code: "worm_required",
+          } satisfies MemoryEditResult;
         }
+
+        // Keyed digests only — plain SHA-256 of short fragments is guessable post-erase.
+        const oldDigest = yield* hashWormTextEffect(input.old_string, hmacKey);
+        const newDigest = yield* hashWormTextEffect(input.new_string, hmacKey);
+        const wormBeforeHash = keyedWormHashRef(hmacKey, existing);
+        const wormAfterHash = keyedWormHashRef(hmacKey, nextBody);
 
         const wormDetail = {
           format: "string_replace" as const,
-          beforeHash,
-          afterHash,
+          beforeHash: wormBeforeHash,
+          afterHash: wormAfterHash,
           oldText: oldDigest,
           newText: newDigest,
+          // IFC labels must stay as source ids (e.g. source:untrusted-email),
+          // never user-chosen display names or other personal data.
           ifcLabels: labels.length ? labels : undefined,
         };
 
@@ -259,6 +264,7 @@ export function executeMemoryEditEffect(
           at: when,
           pathId,
           correlationId: input.correlationId ?? input.sessionId,
+          // Client-facing content seal stays plain sha256; WORM detail uses keyed hashes.
           wormRef: afterHash,
           detail: wormDetail,
         };

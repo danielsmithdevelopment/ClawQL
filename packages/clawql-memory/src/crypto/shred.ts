@@ -9,7 +9,14 @@
  * Domain APIs are Effect-primary; thin Promise façades remain for erase/MCP edges.
  */
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
 import { mkdir, readFile, unlink, writeFile, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Effect } from "effect";
@@ -51,6 +58,11 @@ export type PathMapEntry = {
   path: string;
   noteId?: string;
   contentHash?: string;
+  /**
+   * Per-note HMAC key (32-byte hex) for WORM digests. Destroyed with the path-map
+   * entry on erase so sealed digests cannot be reversed by guessing.
+   */
+  hmacKey?: string;
   createdAt: string;
 };
 
@@ -82,6 +94,49 @@ export function extractNoteIdFromEnvelope(text: string): string | undefined {
 
 export function sha256Hex(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/** HMAC-SHA-256 hex digest (keyed; not reversible after the key is destroyed). */
+export function hmacSha256Hex(key: Buffer | string, text: string): string {
+  const keyBuf = typeof key === "string" ? Buffer.from(key, "hex") : key;
+  return createHmac("sha256", keyBuf).update(text, "utf8").digest("hex");
+}
+
+/** Prefixed keyed digest for WORM metadata (`hmac-sha256:<hex>`). */
+export function keyedWormHashRef(key: Buffer | string, text: string): string {
+  return `hmac-sha256:${hmacSha256Hex(key, text)}`;
+}
+
+function vaultWormHmacKeyPath(vaultRoot: string): string {
+  return join(clawqlMetaDir(vaultRoot), "worm-hmac", "vault.key");
+}
+
+/**
+ * Vault-scoped HMAC key for seals that are not note-bound (e.g. MEMORY_RECALL
+ * query digests). Lives under `.clawql/` (gitignored); not destroyed by a
+ * single-note erase — WORM alone still cannot reverse without this file.
+ */
+export function loadOrCreateVaultWormHmacKeyEffect(
+  vaultRoot: string
+): Effect.Effect<Buffer, Error> {
+  return fromPromise(async () => {
+    await mkdir(dirname(vaultWormHmacKeyPath(vaultRoot)), { recursive: true });
+    await ensureClawqlMetaGitignored(vaultRoot);
+    const p = vaultWormHmacKeyPath(vaultRoot);
+    try {
+      const hex = (await readFile(p, "utf8")).trim();
+      if (/^[a-f0-9]{64}$/i.test(hex)) return Buffer.from(hex, "hex");
+    } catch {
+      /* create */
+    }
+    const key = randomBytes(32);
+    await writeFile(p, `${key.toString("hex")}\n`, { mode: 0o600 });
+    return key;
+  });
+}
+
+export async function loadOrCreateVaultWormHmacKey(vaultRoot: string): Promise<Buffer> {
+  return Effect.runPromise(loadOrCreateVaultWormHmacKeyEffect(vaultRoot));
 }
 
 function keyPath(vaultRoot: string, noteId: string): string {
@@ -322,6 +377,7 @@ export function upsertPathMapEntryEffect(
       path: input.path,
       noteId: input.noteId ?? existing?.noteId,
       contentHash: input.contentHash ?? existing?.contentHash,
+      hmacKey: existing?.hmacKey ?? randomBytes(32).toString("hex"),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
     };
     file.entries = [...file.entries.filter((e) => e.path !== input.path), entry];

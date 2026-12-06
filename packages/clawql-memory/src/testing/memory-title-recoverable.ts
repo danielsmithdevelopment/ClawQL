@@ -27,9 +27,8 @@ import { readVaultTextFile, resolveVaultPath } from "../vault/utils.js";
  * path in live catalog stores) must be gone. Tombstones may retain path by
  * design; git/bucket history of log/index is DD6 (not in `liveAny`).
  *
- * WORM: pass sealed compliance-event JSON (MEMORY_EDITED / MEMORY_RETRACTED
- * after `wormInputFromMemoryEvent` or equivalent). Sibling MEMORY_INGESTED /
- * MEMORY_RECALL path leaks are out of scope for this probe.
+ * WORM: pass sealed MEMORY_* event JSON (after emit sanitize /
+ * `wormInputFromMemoryEvent`). Must not contain title, path, or query text.
  */
 export type MemoryTitleRecoverableProbe = {
   vaultNote: boolean;
@@ -355,9 +354,12 @@ export function sealedMemoryWormMetadataJson(event: {
   wormRef?: string | null;
   detail?: Record<string, unknown>;
 }): string {
+  if (event.path && !event.pathId) {
+    throw new Error("sealedMemoryWormMetadataJson: path without pathId");
+  }
   const metadata = {
     source: "memory",
-    ...(event.pathId ? { pathId: event.pathId } : event.path ? { path: event.path } : {}),
+    ...(event.pathId ? { pathId: event.pathId } : {}),
     correlationId: event.correlationId,
     wormRef: event.wormRef ?? undefined,
     detail: event.detail,

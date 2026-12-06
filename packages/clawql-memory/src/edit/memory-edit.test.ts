@@ -88,12 +88,15 @@ describe("memory_edit", () => {
     expect(ev.pathId).toMatch(/^[a-f0-9]{32}$/);
     expect(ev.detail.oldText.text).toBeUndefined();
     expect(ev.detail.newText.text).toBeUndefined();
-    expect(ev.detail.oldText.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
-    expect(ev.detail.newText.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.oldText.hash).toMatch(/^hmac-sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.newText.hash).toMatch(/^hmac-sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.beforeHash).toMatch(/^hmac-sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.afterHash).toMatch(/^hmac-sha256:[a-f0-9]{64}$/);
+    // Client-facing hashes stay plain sha256 for expected_hash; WORM uses keyed.
+    expect(ev.detail.beforeHash).not.toBe(r.beforeHash);
     expect(JSON.stringify(ev)).not.toContain("Unique line ALPHA");
     expect(JSON.stringify(ev)).not.toContain("Unique line BETA");
     expect(JSON.stringify(ev)).not.toContain("handbook.md");
-    expect(ev.detail.beforeHash).toBe(r.beforeHash);
   });
 
   it("fails closed on expected_hash mismatch", async () => {
@@ -184,7 +187,7 @@ describe("memory_edit", () => {
     };
     expect(ev.path).toBeUndefined();
     expect(ev.pathId).toMatch(/^[a-f0-9]{32}$/);
-    expect(ev.detail.oldText.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(ev.detail.oldText.hash).toMatch(/^hmac-sha256:[a-f0-9]{64}$/);
     expect(ev.detail.oldText.length).toBe(big.length);
     expect(ev.detail.oldText.text).toBeUndefined();
     expect(JSON.stringify(ev)).not.toContain("ZZZZ");
