@@ -151,8 +151,8 @@ Evidence:
 
 **Still to do:**
 
-- **D1 step 2b:** the locked OpenAPI/Discovery tree under `providers/` is about 92 MB and still most of the repo's lines. See pickup item 2.
-- **D2 and D3:** the Next docs app is about 134k lines, and the committed mirrors are 32.7k lines (`apps/docs/src/generated`) and 34.1k lines (`apps/docs-astro/src/content`). Since 1 November the two docs apps have had 97 and 10 commits. See pickup item 3.
+- **D1 step 2b:** the locked OpenAPI/Discovery tree under `providers/` is about 92 MB and still most of the repo's lines. See pickup item 1 (consumer path this PR; git delete follows).
+- **D2 and D3:** the Next docs app is about 134k lines, and the committed mirrors are 32.7k lines (`apps/docs/src/generated`) and 34.1k lines (`apps/docs-astro/src/content`). Since 1 November the two docs apps have had 97 and 10 commits. See pickup item 2.
 
 **Keep:**
 
