@@ -56,6 +56,11 @@
       "import": "./dist/ingest/ingest.js",
       "require": "./dist/ingest/ingest.cjs"
     },
+    "./edit/memory-edit": {
+      "types": "./dist/edit/memory-edit.d.ts",
+      "import": "./dist/edit/memory-edit.js",
+      "require": "./dist/edit/memory-edit.cjs"
+    },
     "./erase/erase": {
       "types": "./dist/erase/erase.d.ts",
       "import": "./dist/erase/erase.js",

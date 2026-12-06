@@ -21,7 +21,7 @@ Operators already compose providers via `providers.pack` / `providers.enabled` /
 | `read-only`        | `pack: "default"`              | `search`, `memory_recall`, `skills_*`                         | `search`, `memory`                     |
 | `ops-github-slack` | `enabled: ["github", "slack"]` | same core tools as `default-saas`                             | `search`, `execute`, `memory`, `audit` |
 
-`skills_*` expands to `skills_list` + `skills_get`. `memory_*` expands to `memory_ingest` + `memory_recall`.
+`skills_*` expands to `skills_list` + `skills_get`. `memory_*` expands to `memory_ingest` + `memory_edit` + `memory_recall`.
 
 ## Resolution
 

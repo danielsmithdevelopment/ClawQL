@@ -341,6 +341,11 @@ export function createAuthEventWormSink(): (event: AuthWormEvent) => Promise<voi
 /** Host MemoryWormSink — pass to registerMemoryWormSink. */
 export function createMemoryWormSink(): (event: MemoryWormEventLike) => Promise<void> {
   return async (event) => {
-    await appendProcessWorm(await Effect.runPromise(wormInputFromMemoryEvent(event)));
+    const entry = await appendProcessWorm(await Effect.runPromise(wormInputFromMemoryEvent(event)));
+    // Strict memory_edit (regulated) needs a thrown error when the trail is
+    // disabled / not booted; best-effort ingest emit ignores sink failures.
+    if (!entry) {
+      throw new Error("WORM append returned null (trail disabled or not ready)");
+    }
   };
 }

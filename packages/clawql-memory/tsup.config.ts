@@ -13,6 +13,7 @@ const library = defineConfig({
     "ingest/hashes": "src/ingest/hashes.ts",
     "ingest/enterprise-citations": "src/ingest/enterprise-citations.ts",
     "ingest/ingest": "src/ingest/ingest.ts",
+    "edit/memory-edit": "src/edit/memory-edit.ts",
     "erase/erase": "src/erase/erase.ts",
     "crypto/shred": "src/crypto/shred.ts",
     "recall/onyx-recall": "src/recall/onyx-recall.ts",

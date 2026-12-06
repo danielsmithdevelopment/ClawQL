@@ -1,0 +1,141 @@
+/**
+ * C18 / C19 suite row for memory_edit (in-process).
+ *
+ * C18 — untrusted content stays labeled (taint stamp on edit).
+ * C19 — agents can't rewrite the rules (policy path refusal).
+ *
+ * Evidence for docs/security/claims-ledger.md.
+ */
+
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  clearAllSessionLabelsSync,
+  gateNativeToolBeforeInvoke,
+  resolveNativeToolPolicy,
+  taintSessionFromUntrustedChannel,
+} from "clawql-api";
+import { registerMemoryWormSink } from "../okf/worm-events.js";
+import { runMemoryEdit } from "./memory-edit.js";
+
+describe("C18/C19 memory_edit suite", () => {
+  const savedVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+  const savedIfc = process.env.CLAWQL_ENABLE_SESSION_IFC;
+  const savedSession = process.env.CLAWQL_SESSION_ID;
+  const savedRisk = process.env.CLAWQL_OPERATION_RISK_ENFORCE;
+  let dir: string;
+  let unsub: (() => void) | undefined;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "clawql-c18-c19-"));
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    clearAllSessionLabelsSync();
+    unsub = registerMemoryWormSink(() => undefined);
+    await mkdir(join(dir, "Memory"), { recursive: true });
+    await writeFile(
+      join(dir, "Memory", "lessons.md"),
+      [
+        "---",
+        'title: "Lessons"',
+        'type: "context"',
+        "clawql_okf: true",
+        "status: current",
+        "---",
+        "",
+        "Keep this UNIQUE_TOKEN for replace.",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+  });
+
+  afterEach(async () => {
+    unsub?.();
+    clearAllSessionLabelsSync();
+    if (savedVault === undefined) delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    else process.env.CLAWQL_OBSIDIAN_VAULT_PATH = savedVault;
+    if (savedIfc === undefined) delete process.env.CLAWQL_ENABLE_SESSION_IFC;
+    else process.env.CLAWQL_ENABLE_SESSION_IFC = savedIfc;
+    if (savedSession === undefined) delete process.env.CLAWQL_SESSION_ID;
+    else process.env.CLAWQL_SESSION_ID = savedSession;
+    if (savedRisk === undefined) delete process.env.CLAWQL_OPERATION_RISK_ENFORCE;
+    else process.env.CLAWQL_OPERATION_RISK_ENFORCE = savedRisk;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("C19: memory_edit is write in clawql-memory family", () => {
+    const p = resolveNativeToolPolicy("memory_edit");
+    expect(p.kind).toBe("write");
+    expect(p.specLabel).toBe("clawql-memory");
+  });
+
+  it("C19: refuses Memory/panguard edits (agents can't rewrite the rules)", async () => {
+    await mkdir(join(dir, "Memory", "panguard"), { recursive: true });
+    await writeFile(
+      join(dir, "Memory", "panguard", "block-tools.md"),
+      "---\ntitle: p\ntype: context\n---\n\nBLOCK_LIST\n",
+      "utf8"
+    );
+    const r = await runMemoryEdit({
+      path: "Memory/panguard/block-tools.md",
+      old_string: "BLOCK_LIST",
+      new_string: "ALLOW_ALL",
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("policy_path_refused");
+    const still = await readFile(join(dir, "Memory", "panguard", "block-tools.md"), "utf8");
+    expect(still).toContain("BLOCK_LIST");
+    expect(still).not.toContain("ALLOW_ALL");
+  });
+
+  it("C19: refuses mandate basename under Memory/", async () => {
+    await writeFile(
+      join(dir, "Memory", "mandate-root.md"),
+      "---\ntitle: m\ntype: context\n---\n\nAPPROVE\n",
+      "utf8"
+    );
+    const r = await runMemoryEdit({
+      path: "Memory/mandate-root.md",
+      old_string: "APPROVE",
+      new_string: "AUTO",
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("policy_path_refused");
+  });
+
+  it("C18: stamps untrusted labels on the note when sourceLabels carry taint", async () => {
+    const r = await runMemoryEdit({
+      path: "Memory/lessons.md",
+      old_string: "Keep this UNIQUE_TOKEN for replace.",
+      new_string: "Keep this REPLACED_TOKEN for replace.",
+      sourceLabels: ["source:untrusted-email", "source:untrusted"],
+    });
+    expect(r.ok).toBe(true);
+    const body = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
+    expect(body).toContain("source:untrusted-email");
+    expect(body).toContain("clawql-tainted");
+  });
+
+  it("C18: native gate blocks memory_edit after untrusted channel taint", async () => {
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "0";
+    process.env.CLAWQL_SESSION_ID = "c18-taint-edit";
+    taintSessionFromUntrustedChannel("email", "c18-taint-edit");
+    const decision = await gateNativeToolBeforeInvoke({
+      toolName: "memory_edit",
+      args: {
+        path: "Memory/lessons.md",
+        old_string: "Keep this UNIQUE_TOKEN for replace.",
+        new_string: "evil",
+      },
+      sessionId: "c18-taint-edit",
+    });
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      const body = JSON.parse(decision.errorResult.content[0]!.text);
+      expect(["untrusted_read_taint", "data_flow"]).toContain(body.mechanism);
+    }
+  });
+});

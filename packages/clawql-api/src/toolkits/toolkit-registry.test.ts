@@ -38,6 +38,7 @@ describe("toolkit registry", () => {
         "skills_list",
         "skills_get",
         "memory_ingest",
+        "memory_edit",
         "memory_recall",
       ])
     );

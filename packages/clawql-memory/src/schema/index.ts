@@ -10,6 +10,13 @@ export {
   MEMORY_INGEST_TOOL_OUTPUTS_DESCRIPTION,
   MEMORY_INGEST_TOOL_OUTPUTS_FILE_DESCRIPTION,
   MEMORY_INGEST_WIKILINKS_DESCRIPTION,
+  MEMORY_EDIT_PATH_DESCRIPTION,
+  MEMORY_EDIT_OLD_STRING_DESCRIPTION,
+  MEMORY_EDIT_NEW_STRING_DESCRIPTION,
+  MEMORY_EDIT_EXPECTED_HASH_DESCRIPTION,
+  MEMORY_EDIT_SOURCE_LABELS_DESCRIPTION,
+  MEMORY_EDIT_SESSION_ID_DESCRIPTION,
+  MEMORY_EDIT_CORRELATION_ID_DESCRIPTION,
   MEMORY_RECALL_LIMIT_DESCRIPTION,
   MEMORY_RECALL_MAX_DEPTH_DESCRIPTION,
   MEMORY_RECALL_MIN_SCORE_DESCRIPTION,
@@ -20,9 +27,16 @@ export {
   MEMORY_RECALL_CONFIDENCE_MINIMUM_DESCRIPTION,
   MemoryIngestInputSchema,
   MemoryRecallInputSchema,
+  MemoryEditInputSchema,
   decodeMemoryIngestInput,
   decodeMemoryRecallInput,
+  decodeMemoryEditInput,
   type MemoryIngestInputDecoded,
   type MemoryRecallInputDecoded,
+  type MemoryEditInputDecoded,
 } from "./memory-input-schema.js";
-export { memoryIngestToolZodShape, memoryRecallToolZodShape } from "./memory-zod-edge.js";
+export {
+  memoryIngestToolZodShape,
+  memoryRecallToolZodShape,
+  memoryEditToolZodShape,
+} from "./memory-zod-edge.js";

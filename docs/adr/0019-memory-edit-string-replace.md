@@ -1,0 +1,30 @@
+# ADR 0019: Explicit vault note edit (`memory_edit`) — string replace
+
+- Status: Accepted
+- Date: 2026-12-01
+- Related: [ADR 0015 program mode](./0015-program-mode-alongside-search-execute.md), [`docs/mcp/mcp-tools.md`](../mcp/mcp-tools.md), [`docs/security/claims-ledger.md`](../security/claims-ledger.md) (C18 / C19)
+
+## Context
+
+Kenton Varda’s “code mode” guidance keeps **file read/edit as explicit tools** so models avoid nested string escaping. ClawQL already follows that split for APIs (`search` / `execute` / Program Mode) and for reads (`memory_recall` / `read_around`). Writes used only `memory_ingest` (append section or full rewrite). In-place one-line edits forced a whole-note rewrite — worse as notes grow, and nested escaping inside Program Mode.
+
+Models are also trained on specific edit formats (Claude: string replace; GPT-family: apply-patch). Presenting the wrong format makes the model dumber.
+
+## Decision
+
+Ship an MCP tool **`memory_edit`** that edits an existing vault note **in place** via **string replace** (Claude-trained contract). **apply-patch** is a follow-up PR that only adds a presentation format.
+
+| Topic            | Rule                                                                                                                                                                                                                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Matching         | `old_string` must match **exactly once**. Clear errors for zero or several matches. Optional `expected_hash` (sha256 of current note bytes) fails closed on concurrent edit instead of overwriting.                                           |
+| WORM             | Record note path, hash before/after, and the replaced / inserted text — **not** the whole body. Cap stored text; past the cap store hash + length only. Kind: `MEMORY_EDITED`.                                                                |
+| Scope / taint    | Kind **`write`**, `specLabel: clawql-memory` (same family as `memory_ingest`). If replacement text carries untrusted / session IFC labels, stamp them on the note (`ifc_labels` + `clawql-tainted` tag). C18 depends on the label surviving.  |
+| Policy paths     | Refuse edits under policy-feeding vault paths (Panguard rules, mandate templates, agent instructions, and notes typed as such). Do not silently park as a soft allow — C19: agents can't rewrite the rules. Covered by the C18/C19 suite row. |
+| Format selection | `clientInfo` at initialize may pick **presentation only**. Never authorization. Default (and this PR): string replace. apply-patch later.                                                                                                     |
+| Regulated        | Same behavior; WORM diff is **required**. If the diff cannot be recorded, the edit fails (rollback).                                                                                                                                          |
+
+## Consequences
+
+- Agents can surgically update durable notes without full rewrites.
+- Policy-feeding notes stay out of the agent write path via `memory_edit` (ingest into those paths remains a separate control surface to harden).
+- apply-patch reuses the same matching guards, WORM shape, policy refuse, and taint stamp — only the argument schema changes.
