@@ -57,8 +57,14 @@ describe("P5 dashboard AA1 — user_metadata elevation never allows approve", ()
           expect(claims).not.toBeNull();
           if (!claims) return;
           // AA1: forged user_metadata must not be copied into role/org.
-          expect(claims.role).not.toBe(forgedRole);
-          expect(claims.orgId).not.toBe(forgedOrg);
+          // Skip when app_metadata happens to carry the same string — that is a
+          // legitimate source, not elevation from user_metadata.
+          if (appRole !== forgedRole) {
+            expect(claims.role).not.toBe(forgedRole);
+          }
+          if (appOrg !== forgedOrg) {
+            expect(claims.orgId).not.toBe(forgedOrg);
+          }
           const session = {
             mode: "supabase" as const,
             userId: claims.userId,
