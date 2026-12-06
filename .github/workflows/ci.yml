@@ -170,6 +170,15 @@ jobs:
       - name: Skills mirror (.cursor/skills ↔ apps/docs)
         run: npm run check:skills-mirror
 
+      - name: Astro agent-skills index freshness
+        run: |
+          set -euo pipefail
+          # Regenerate discovery index; fail if committed copies are stale.
+          node apps/docs/scripts/generate-agent-skills-index.mjs
+          git diff --exit-code -- \
+            apps/docs-astro/public/.well-known/agent-skills/index.json \
+            apps/docs/src/generated/agent-skills-index.json
+
   # Same-repo PRs only: applies Prettier and pushes one commit when the lint job failed.
   # Loop prevention: (1) runs only when `lint` failed; after a successful fix the next run passes lint.
   # (2) Skips if the PR head is already an autofix commit (`[prettier-autofix]`).
