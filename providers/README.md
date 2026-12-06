@@ -71,7 +71,10 @@ until S4 / first-execute measurements justify baking Omnigraph into the image.
 Source OpenAPI/Discovery files are digest-pinned via **`clawql-providers`**
 (`npm run providers:generate-lock` / `npm run providers:verify-lock` — also a CI
 job; optional `npm run providers:pack-artifact` verifies then packs; pin releases
-on **`treeSha256`**). Override the tree with **`CLAWQL_PROVIDERS_ROOT`**.
+on **`treeSha256`**). Override the tree with **`CLAWQL_PROVIDERS_ROOT`** (when set,
+`resolveProvidersRoot` verify-on-loads against `providers.lock.json` — first
+resolve rehashes the locked tree; later resolves in-process are cached until
+the lock’s mtime/size change; see `packages/clawql-providers/README.md`).
 Cold-start board: **`npm run benchmark:s4-providers-cold-start`**.
 
 ## Refresh bundled files

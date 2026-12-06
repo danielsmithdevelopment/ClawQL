@@ -33,7 +33,7 @@ that already honor that env var via `resolveProvidersRoot()`.
 
 1. **`CLAWQL_PROVIDERS_ROOT`** — install/extract root (or the `providers/` dir
    itself). On resolve, the tree is verified against `digests/providers.lock.json`
-   (result cached by lock file mtime+size).
+   (result cached by lock file mtime+size). See **Verify-on-load** below.
 2. Else **`createRequire(…).resolve("clawql-mcp/package.json")`** — prefer the
    clawql-mcp install root so a hoisted consumer `providers/` folder (common in
    React/Next apps) does not win when `clawql-providers` is nested under that app.
@@ -42,6 +42,25 @@ that already honor that env var via `resolveProvidersRoot()`.
 Lock / pack / verify scripts import walk and derived-file rules from this
 package only (`scripts/providers/load-digest-api.mjs` → dist or `src/digest.ts`).
 Symlinks under `providers/` are verify failures (`kind: "symlink"`).
+
+## Verify-on-load (`CLAWQL_PROVIDERS_ROOT`)
+
+When **`CLAWQL_PROVIDERS_ROOT`** is set, `resolveProvidersRoot()` defaults to
+**`verifyOnLoad: true`**: it runs a full `verifyProvidersLock` against the shipped
+`digests/providers.lock.json` before returning the root.
+
+- **Cost:** first resolve in a process re-hashes every locked source under
+  `providers/` (on the order of ~100+ files / tens of MB of OpenAPI + Discovery
+  content). Treat cold start as a one-time digest pass, not a free path lookup.
+- **Caching:** results are cached **in-process** keyed by
+  `(providersRoot, lockPath)` and invalidated when the lock file’s **mtime or
+  size** changes. Later resolves in the same process are cache hits (no rehash)
+  until the lock is replaced or rewritten.
+- **Disable for path-only tests:** `resolveProvidersRoot({ verifyOnLoad: false })`
+  or `resolveProvidersRoot(startDir, { verifyOnLoad: false })`. Production and
+  pack/extract paths keep verification on.
+- **Mismatch:** throws; clear the cache in tests with
+  `clearProvidersVerifyOnLoadCache()`.
 
 ## Verify
 
