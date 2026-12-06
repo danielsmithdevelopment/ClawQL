@@ -38,7 +38,7 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
    4d. **Discovery honesty (Pages):** do **not** ship `oauth-authorization-server` / `openid-configuration` with a Google issuer (RFC 8414 / OIDC issuer mismatch), and do **not** ship `ucp` advertising missing `/mcp` + shopping endpoints. Keep `oauth-protected-resource` only. `/api/analytics/pageview` stays Worker/Next-only (Astro has no pageview client).
 5. Re-home upstream `sync-*.mjs` to emit into Astro content directly (optional cleanup — importer reads `apps/docs` today).
 6. ~~Agent `Accept: text/markdown` on Pages Functions~~ (`functions/[[path]].ts` only; `.md` paths pass through to ASSETS like production; `_routes.json` excludes static assets; Link/security/content-types in `_headers`; `/api/v1` Pages Function returns 402).
-7. ~~Preview deploy path~~ (`.github/workflows/deploy-docs-astro-pages.yml` + `scripts/deploy/deploy-docs-astro-to-pages.sh` → Pages project `clawql-docs-astro`, **no** `docs.clawql.com` attach). **Ops remaining:** cut over `docs.clawql.com` → retire `clawql-docs` OpenNext Worker.
+7. ~~Preview deploy path~~ (`.github/workflows/deploy-docs-astro-pages.yml` + `scripts/deploy/deploy-docs-astro-to-pages.sh` → Pages project `clawql-docs-astro`). ~~Production hostname~~: `docs.clawql.com` serves Astro Pages Functions via Workers custom domain + edge proxy [`workers/clawql-docs-pages-proxy`](../../workers/clawql-docs-pages-proxy) (`scripts/deploy/deploy-docs-pages-proxy.sh`) because the deploy token lacks Zone DNS Edit for a native Pages CNAME. Prefer `scripts/deploy/ensure-docs-clawql-pages-domain.sh` once DNS Edit is available, then retire the proxy and the OpenNext `clawql-docs` Worker (D3).
 8. Keep zone Bot Fight + optional WAF; flight-query rules become belt-and-suspenders.
 9. Nice-to-have after cutover: FlexSearch UI, plugin registry explorer React island, richer Note/Button MDX components (hub JSX currently stripped to prose).
 
@@ -59,7 +59,8 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
 
 ## Success criteria
 
-- [ ] No production HTML for `clawql.com` / `docs.clawql.com` served by Next App Router / OpenNext RSC.
+- [x] No production HTML for `docs.clawql.com` served by Next App Router / OpenNext RSC (Astro Pages via proxy Worker; native Pages domain still preferred).
+- [ ] No production HTML for `clawql.com` served by Next App Router / OpenNext RSC.
 - [ ] Signup still reaches managed console session on `cloud.clawql.com`.
 - [ ] Docs SEO (sitemap, canonicals) and agent discovery files still published.
 - [ ] Observability: no return of `_rsc`-dominated public traffic cliffs on Free plan.

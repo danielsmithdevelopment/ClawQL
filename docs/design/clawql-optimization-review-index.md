@@ -2,16 +2,15 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-06 (main after #1663):**
+**Status as of 2026-12-06 (docs hostname cutover + #1664):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), the **#1629–#1639 review follow-ups** (#1638–#1659), **MEMORY_EDITED** erasable-safe WORM (#1661), **D1 step 2b consumer path** (#1662), and **D2 Pages preview** (#1663: Accept:markdown, discovery, `clawql-docs-astro` deploy; no `docs.clawql.com` attach).
-- **Next:** D3 (delete Next docs) after ops DNS flip; clear the pre-flip blockers below first. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), the **#1629–#1639 review follow-ups** (#1638–#1659), **MEMORY_EDITED** erasable-safe WORM (#1661), **D1 step 2b consumer path** (#1662), **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), and **docs.clawql.com → Astro Pages** via `clawql-docs-pages-proxy` (native Pages CNAME needs Zone DNS Edit).
+- **Next:** D3 (stop Astro reading `apps/docs`, then delete Next docs from the repo; keep the OpenNext Worker deployed for rollback until Astro has been live a while). Optionally replace the proxy with `ensure-docs-clawql-pages-domain.sh` once DNS Edit exists. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **D3 (after DNS flip):** retarget deploy scripts off the OpenNext Worker; delete `apps/docs` and committed mirrors. **Ops gate:** attach `docs.clawql.com` to Pages `clawql-docs-astro` (or flip DNS) only after the pre-flip blockers are green on preview.
-   - **Pre-flip blockers (this PR):** `PAYMENT-REQUIRED` must not collide with `Payment-Required` (case-insensitive Headers merge); confirm `_headers` Link/Vary/nosniff on Function `next()` HTML responses (Function re-applies them); `_headers` `! Cache-Control` so specific rules do not comma-merge with `/*`; assert imports real `markdown-negotiate.ts`.
+1. **D3 (hostname already on Astro Pages):** stop Astro build reading from `apps/docs`; then delete `apps/docs` from the repo. Keep OpenNext Worker `clawql-docs` deployed for rollback. Production uses `clawql-docs-pages-proxy` until a native Pages domain CNAME is possible (`ensure-docs-clawql-pages-domain.sh`).
 2. **Small follow-ups:**
    - **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
    - **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
@@ -195,16 +194,17 @@ Evidence:
 - [x] P12 pattern anchoring (#1632): full-string `toolPattern`; seeds `89a1719db` / `e43fd09eb`.
 - [x] P13 resource caps / atomic writes (#1633): MemoryBackend + audit ring caps; atomic JSON crash injection. Seeds `55bc9d868` / `211d5ae2e` / `e8e6a1cc5`.
 - [x] P14 catalog round-trip (#1634): `clawql-catalog-json` encode/parse; comment stays closed. Seeds `a458655ec` / `5e45fe01f`.
-- [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
+- [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build.
 - [x] D2 follow-up (#1644, #1650): Astro static `/.well-known/agent-skills/index.json`, `agent-card.json` (version from root `package.json`), `acp.json`, `api-catalog` (`_headers` for linkset content type + RFC 9727 `Link`) + CI asserts; CI regenerates the skills index and fails on drift.
 - [x] D1 step 2a (#1636): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
 - [x] D1 step 2b consumer path (#1662): stage → Docker pack extract → resolve fallback; `.dockerignore` whitelists `scripts/providers/`.
 - [ ] D1 step 2b git delete (small follow-up after npm release): remove locked OpenAPI/Discovery from git; keep Markdown; drop clawql-mcp `files` providers once publish is live.
 - [x] MEMORY_EDITED erasable-safe WORM (#1661).
 - [x] D1 hardening (#1637): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`. Verify-on-load cost/cache docs and `*.md` lock exclusion (#1655).
-- [x] D2 Pages preview (#1663): Functions `Accept: text/markdown`, extended static discovery + `agent-markdown.json`, deploy workflow to `clawql-docs-astro` (no custom domain).
-- [ ] D2 pre-flip blockers (this PR): PAYMENT-REQUIRED header collision, Function `next()` agent headers, `_headers` `! Cache-Control`, assert imports real negotiate module.
-- [ ] D3: drop the Next docs app and the committed mirrors after the DNS flip.
+- [x] D2 Pages preview (#1663): Functions `Accept: text/markdown`, extended static discovery + `agent-markdown.json`, deploy workflow to `clawql-docs-astro`.
+- [x] D2 pre-flip blockers (#1664): PAYMENT-REQUIRED header collision, Function `next()` agent headers, `_headers` `! Cache-Control`, assert imports real negotiate module.
+- [x] D2 hostname cutover (#1665): `docs.clawql.com` → Astro Pages via `clawql-docs-pages-proxy` (native Pages CNAME deferred until Zone DNS Edit).
+- [ ] D3: stop Astro reading `apps/docs`, then drop the Next docs app from the repo; keep OpenNext Worker deployed for rollback.
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
 - [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.
