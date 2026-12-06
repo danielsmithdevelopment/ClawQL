@@ -48,13 +48,25 @@ export async function POST(req: Request) {
   };
 
   if (body.action === "stop") {
-    const ended = await Effect.runPromise(
+    const stopResult = await Effect.runPromise(
       stopImpersonationEffect({
         actorUserId: session.userId,
         actorEmail: session.email,
-      }),
+      }).pipe(
+        Effect.map((ended) => ({ ok: true as const, ended })),
+        Effect.catch((err: { _tag: string; message: string }) =>
+          Effect.succeed({
+            ok: false as const,
+            status: err._tag === "AuditWriteFailed" ? 503 : 400,
+            error: err.message,
+          })
+        )
+      )
     );
-    const res = NextResponse.json({ ok: true, ended });
+    if (!stopResult.ok) {
+      return NextResponse.json({ error: stopResult.error }, { status: stopResult.status });
+    }
+    const res = NextResponse.json({ ok: true, ended: stopResult.ended });
     res.cookies.set(COOKIE, "", { path: "/", maxAge: 0 });
     return res;
   }
@@ -75,11 +87,11 @@ export async function POST(req: Request) {
       Effect.catch((err: { _tag: string; message: string }) =>
         Effect.succeed({
           ok: false as const,
-          status: err._tag === "Forbidden" ? 403 : 400,
+          status: err._tag === "Forbidden" ? 403 : err._tag === "AuditWriteFailed" ? 503 : 400,
           error: err.message,
-        }),
-      ),
-    ),
+        })
+      )
+    )
   );
 
   if (!result.ok) {

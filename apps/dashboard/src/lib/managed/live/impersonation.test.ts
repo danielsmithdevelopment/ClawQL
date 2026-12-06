@@ -173,4 +173,41 @@ describe("support impersonation", () => {
     expect(raw).toContain(MOCK_MANAGED_SESSION.orgId);
     expect(raw).toContain("priya@acme.example");
   });
+
+  it("fails closed when durable audit append fails (no active session)", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-impersonation-fail-"));
+    temps.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...fixtureEnv,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+
+    // Make the JSONL path a directory so appendFile fails without ESM spies.
+    const jsonlPath = await Effect.runPromise(
+      resolveImpersonationAuditJsonlPathEffect({
+        orgId: MOCK_MANAGED_SESSION.orgId,
+        env,
+      })
+    );
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(jsonlPath, { recursive: true });
+
+    const failed = await Effect.runPromise(
+      startImpersonationEffect({
+        actor: MOCK_MANAGED_SESSION,
+        targetUserId: "priya",
+        targetEmail: "priya@acme.example",
+        targetDisplayName: "Priya Shah",
+        reason: "Must refuse when durable audit cannot be written",
+        env,
+      }).pipe(Effect.flip)
+    );
+    expect(failed._tag).toBe("AuditWriteFailed");
+
+    const active = await Effect.runPromise(
+      getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId)
+    );
+    expect(active).toBeNull();
+  });
 });
