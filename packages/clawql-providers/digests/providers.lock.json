@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-04T07:58:06.820Z",
-  "treeSha256": "32fc9e94fc041adef866c0487e9dc3d1e10a0191be27286929cfe44820318a74",
-  "totalBytes": 96465326,
+  "generatedAt": "2026-12-06T04:51:35.242Z",
+  "treeSha256": "875d757d062d916d244b91f7fb1f5600298bd2c6488dbb6c5fccf1cce71908fb",
+  "totalBytes": 96465568,
   "files": {
-    "README.md": "44416d46c03a486b9ef4c83017e5e1ae82c2b6974d9bd718d861d8700793830f",
+    "README.md": "cbef4084841ecd8c113f0a4a82bc8f67b6fea36db0645d4bcfbb7b3ba014d99e",
     "atlassian/bitbucket/openapi.yaml": "7a9a7b2296362ffab3b3aa17bcf45726e8a620bab48854bed7c1a58920fda0e5",
     "atlassian/jira/openapi.yaml": "bea00cf77a5a12df16989db3d308cc6856ee7423391794049aff0b0e8e6a1e5c",
     "aws/apis/README.md": "2595510d7bcfd0074df5e6a567b0920e5b370227bfd062df991d3ae094d85d63",
