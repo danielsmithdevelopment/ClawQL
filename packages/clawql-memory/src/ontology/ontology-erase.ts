@@ -49,10 +49,13 @@ export function deleteOntologyRowsByVaultNotePathEffect(
           } catch {
             /* ignore */
           }
+          // VACUUM must succeed — otherwise sql.js export can retain free-page
+          // residue of the erased title and callers would report a false clean erase.
           try {
             handle.db.exec("VACUUM;");
-          } catch {
-            /* VACUUM optional on empty / locked DB */
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            throw new Error(`ontology VACUUM failed after erase: ${msg}`);
           }
           await handle.persist();
           return { deleted };

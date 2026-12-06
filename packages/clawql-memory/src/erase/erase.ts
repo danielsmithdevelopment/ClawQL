@@ -411,6 +411,11 @@ export function executeMemoryEraseCoreEffect(
     if (state.okfLogError) incompleteReasons.push(`okfLog: ${state.okfLogError}`);
     if (state.indexPageError) incompleteReasons.push(`indexPage: ${state.indexPageError}`);
     else if (!state.indexPageRebuilt) incompleteReasons.push("indexPage: rebuild skipped");
+    // Match memory.db resync: a failed ontology VACUUM leaves free-page residue —
+    // surface as incomplete so callers do not treat the erase as fully clean.
+    if (!state.ontologyErased) {
+      incompleteReasons.push("ontology: erase or VACUUM failed");
+    }
 
     return {
       ok: true,
