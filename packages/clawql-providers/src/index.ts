@@ -18,6 +18,7 @@ export {
   resolveProvidersLockPath,
   resolveProvidersRoot,
   tryResolveClawqlMcpRoot,
+  tryResolveClawqlProvidersPackageRoot,
   type ResolveProvidersRootOptions,
 } from "./paths.js";
 export {

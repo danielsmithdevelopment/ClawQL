@@ -2,22 +2,20 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-06 (main `a0487cf7`, after #1659):**
+**Status as of 2026-12-06 (main after #1661):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), and the **#1629–#1639 review follow-ups** (#1638–#1659; see "Review follow-ups" below). That review has no open items.
-- **Next:** `MEMORY_EDITED` (no erasable content in WORM; blocks #1597), then D1 step 2b (delete `providers/` from git), then D2 DNS/Pages flip and D3 delete Next docs.
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), the **#1629–#1639 review follow-ups** (#1638–#1659), and **MEMORY_EDITED** erasable-safe WORM (#1661).
+- **Next:** D1 step 2b (consumer path in this PR; git delete of locked `providers/` specs once npm/Docker consumers fetch the pack), then D2 DNS/Pages flip and D3 delete Next docs.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **`MEMORY_EDITED` (blocks #1597):** stop keeping erasable content in WORM `MEMORY_EDITED` metadata. Alongside it: ledger C19 items **CC3**, **CC4**, and **BB3–BB5** (`docs/memory/README.md` §C19).
-2. **D1 step 2b:** after 2a consumers can fetch the pack, delete `providers/` from git (~92 MB of locked specs; Markdown under `providers/` is still in git but not in the lock) and point installs at the artifact / `CLAWQL_PROVIDERS_ROOT`.
-   - Publish the `providers:pack-artifact` tarball, pinned on `treeSha256`.
-   - Point installs at it through `CLAWQL_PROVIDERS_ROOT` or a dependency.
-   - Delete `providers/` from the repo.
-   - **Acceptance:** the installed tree passes `verifyProvidersLock`, and S4 shows no regression.
-3. **D2 then D3:** Cloudflare Pages preview → DNS cutover for `docs.clawql.com`; agent `Accept: text/markdown` on Pages; retarget deploy scripts. Then delete `apps/docs` and committed mirrors.
-4. **Small follow-ups:**
+1. **D1 step 2b:** after 2a, consumers must fetch the pack before git delete (~92 MB of locked specs; Markdown under `providers/` stays).
+   - **This PR (consumer path):** stage locked sources into `clawql-providers` for npm publish; Docker runtime copies the pack extract (`treeSha256`); `resolveProvidersRoot` falls back to the `clawql-providers` install when clawql-mcp has no `providers/`.
+   - **Follow-up (git delete):** remove locked OpenAPI/Discovery from git; drop `"providers"` from clawql-mcp `files`; keep `providers/**/*.md`.
+   - **Acceptance:** the installed/extracted tree passes `verifyProvidersLock`, and S4 shows no regression.
+2. **D2 then D3:** Cloudflare Pages preview → DNS cutover for `docs.clawql.com`; agent `Accept: text/markdown` on Pages; retarget deploy scripts. Then delete `apps/docs` and committed mirrors.
+3. **Small follow-ups:**
    - [x] C6 model: TLA+ `MemoryErase` in `formal/tla/deletion/` + `memoryTitleRecoverableFromStores` property (#1639).
    - [x] CX6 follow-up: strengthen title probe (per-store before asserts, raw `.db`/`-wal` + `_INDEX_*`); move helper to `src/testing/`; erase re-syncs catalog into memory.db + VACUUM (#1643). This found a real bug: scrubbed `log.md` left titled chunks in `memory.db`.
    - [x] CX6 follow-up 2: resync via `CLAWQL_MEMORY_RECALL_SCAN_ROOT` helpers; ontology seed + `secure_delete`/`VACUUM` on ontology erase (#1646).
@@ -32,7 +30,7 @@
 
 | Id  | Severity             | Issue                                                                                                                                              | Landed                            | Residual                                                                                                                                                                 |
 | --- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`)                                                                                        | #1607                             | Operator-path labels only (see pickup item 4 small follow-ups).                                                                                                          |
+| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`)                                                                                        | #1607                             | Operator-path labels only (see pickup item 3 small follow-ups).                                                                                                          |
 | C2  | high (claims ledger) | Lean IFC model lacked the first-party family rule                                                                                                  | #1607                             | None. Lean models the _prefix_ family and the code uses the registry, which is a subset of it, so Lean's "never flows" theorems still hold for the code.                 |
 | C3  | medium, latent       | Seals collapse `Date`, `Error`, `Map` and `Set` to `{}`; a `Date` reload re-seals differently; a `Uint8Array` collides with the index-keyed object | #1613, #1618                      | None. Non-plain objects are rejected at append, and the error names the field.                                                                                           |
 | C4  | low                  | Lone surrogates collide with U+FFFD                                                                                                                | #1613, #1618                      | None. Ill-formed strings are rejected at append. Verify still re-hashes legacy rows without throwing (#1618).                                                            |
@@ -199,7 +197,9 @@ Evidence:
 - [x] D2 cutover prep (#1635): dual-write skills + security-scan history to `apps/docs-astro`; CI Astro static build. DNS/Pages flip and D3 delete still open.
 - [x] D2 follow-up (#1644, #1650): Astro static `/.well-known/agent-skills/index.json`, `agent-card.json` (version from root `package.json`), `acp.json`, `api-catalog` (`_headers` for linkset content type + RFC 9727 `Link`) + CI asserts; CI regenerates the skills index and fails on drift.
 - [x] D1 step 2a (#1636): CI `providers:pack-artifact` + extract-verify + upload `clawql-providers-sources` artifact; `CLAWQL_PROVIDERS_ROOT` on verify. Specs remain in git until 2b.
-- [ ] D1 step 2b: move the OpenAPI specs out of git into the pinned artifact / published package.
+- [ ] D1 step 2b consumer path (this PR): stage → npm `clawql-providers`; Docker from pack extract; resolve fallback.
+- [ ] D1 step 2b git delete: remove locked OpenAPI/Discovery from git; keep Markdown; drop clawql-mcp `files` providers once publish is live.
+- [x] MEMORY_EDITED erasable-safe WORM (#1661).
 - [x] D1 hardening (#1637): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`. Verify-on-load cost/cache docs and `*.md` lock exclusion (#1655).
 - [ ] D2 and D3: Astro cutover, then drop the Next docs app and the mirrors.
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.

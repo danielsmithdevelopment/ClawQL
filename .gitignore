@@ -66,6 +66,9 @@ artifacts/clawql-providers-sources.tgz
 artifacts/clawql-providers-sources.tgz.sha256.json
 artifacts/.providers-pack-*/
 
+# Staged locked specs for clawql-providers npm pack (D1 step 2b consumer path)
+packages/clawql-providers/providers/
+
 # Kustomize local overlay: generated when CLAWQL_LOCAL_K8S_INSTALLER=kustomize
 manifests/kustomize/overlays/local/patch-mcp-vault-hostpath.json
 
