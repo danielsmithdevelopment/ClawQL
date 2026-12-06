@@ -623,76 +623,95 @@ function writeHeadersFile(origin) {
   Vary: Accept
 
 /_astro/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 # Agent discovery (static cutover of Next App Router handlers).
 # api-catalog has no file extension — without this, nosniff serves octet-stream.
+# Bang Cache-Control clears the /* rule so values are not comma-merged.
 /.well-known/api-catalog
+  ! Cache-Control
   Content-Type: application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"
   Link: </.well-known/api-catalog>; rel="api-catalog"
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /.well-known/agent-card.json
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /.well-known/acp.json
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /.well-known/agent-skills/index.json
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /.well-known/mcp/server-card.json
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /.well-known/oauth-protected-resource
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /.well-known/payments.json
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /openapi.json
+  ! Cache-Control
   Content-Type: application/openapi+json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /auth.md
+  ! Cache-Control
   Content-Type: text/markdown; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /AGENTS.md
+  ! Cache-Control
   Content-Type: text/markdown; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /skill.md
+  ! Cache-Control
   Content-Type: text/markdown; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /llms.txt
+  ! Cache-Control
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /llms-full.txt
+  ! Cache-Control
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /agent-markdown.json
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /api/health
+  ! Cache-Control
   Content-Type: application/json; charset=utf-8
   Cache-Control: no-store
 
 /sitemap.xml
+  ! Cache-Control
   Content-Type: application/xml; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 
 /sitemap-index.xml
+  ! Cache-Control
   Content-Type: application/xml; charset=utf-8
   Cache-Control: public, max-age=0, s-maxage=3600, stale-while-revalidate=86400
 `;

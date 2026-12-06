@@ -77,26 +77,15 @@ function commerce402Headers(requestUrl: string, origin: string): HeadersInit {
     resource: "/api/v1",
     description: offer.description,
   }));
-  const mppBody = {
-    error: "payment_required",
-    message: "Payment required (MPP)",
-    resource: "/api/v1",
-    payment: challenges.map((challenge) => ({
-      protocol: challenge.method,
-      challenge,
-    })),
-    x402: required,
-    x402Version: required.x402Version,
-  };
-
+  // MPP challenge: WWW-Authenticate + JSON body only (not Payment-Required —
+  // that name collides with PAYMENT-REQUIRED under case-insensitive Headers).
   return {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "WWW-Authenticate": `Payment challenge="${b64url(JSON.stringify({ challenges }))}", x402`,
     "PAYMENT-REQUIRED": b64(JSON.stringify(required)),
-    "Payment-Required": b64(JSON.stringify(mppBody)),
     "Access-Control-Expose-Headers":
-      "PAYMENT-REQUIRED, PAYMENT-RESPONSE, Payment-Required, Payment-Receipt, WWW-Authenticate, Authorization",
+      "PAYMENT-REQUIRED, PAYMENT-RESPONSE, Payment-Receipt, WWW-Authenticate, Authorization",
     "X-ClawQL-Docs-Origin": origin,
   };
 }
@@ -104,6 +93,27 @@ function commerce402Headers(requestUrl: string, origin: string): HeadersInit {
 function paymentRequiredBody(origin: string, requestUrl: string) {
   const required = paymentRequired(requestUrl);
   const first = required.accepts[0];
+  const challenges = [
+    {
+      id: "docs-chal-0",
+      intent: "charge",
+      method: "x402",
+      amount: DEFAULTS.amount,
+      currency: DEFAULTS.asset,
+      resource: "/api/v1",
+      description:
+        "Low-cost x402 gateway probe priced at $0.001 USDC on Base Sepolia.",
+    },
+    {
+      id: "docs-chal-1",
+      intent: "charge",
+      method: "stripe",
+      amount: null,
+      currency: "usd",
+      resource: "/api/v1",
+      description: "Stripe subscription or metered billing for ClawQL plans.",
+    },
+  ];
   return {
     type: "https://paymentauth.org/problems/payment-required",
     title: "Payment Required",
@@ -121,6 +131,10 @@ function paymentRequiredBody(origin: string, requestUrl: string) {
       documentation: `${origin}/payments/clawql-payments`,
     },
     x402: required,
+    payment: challenges.map((challenge) => ({
+      protocol: challenge.method,
+      challenge,
+    })),
   };
 }
 

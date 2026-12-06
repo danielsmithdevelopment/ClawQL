@@ -32,6 +32,32 @@ export function GET(request: NextRequest) {
         documentation: `${request.nextUrl.origin}/payments/clawql-payments`,
       },
       x402: paymentRequired,
+      // MPP offers also advertised via WWW-Authenticate (not Payment-Required header —
+      // that name collides with PAYMENT-REQUIRED under case-insensitive Headers).
+      payment: [
+        {
+          protocol: 'x402',
+          challenge: {
+            id: 'docs-chal-0',
+            intent: 'charge',
+            method: 'x402',
+            amount: firstAccept?.amount ?? '1000',
+            network: firstAccept?.network,
+            resource: '/api/v1',
+          },
+        },
+        {
+          protocol: 'stripe',
+          challenge: {
+            id: 'docs-chal-1',
+            intent: 'charge',
+            method: 'stripe',
+            amount: null,
+            currency: 'usd',
+            resource: '/api/v1',
+          },
+        },
+      ],
     }),
     {
       status: 402,

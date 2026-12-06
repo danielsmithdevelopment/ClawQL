@@ -4,7 +4,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -46,6 +46,12 @@ if (fs.existsSync(path.join(functionsDir, "_middleware.ts"))) {
 }
 mustExist("_routes.json");
 mustExist("_headers");
+{
+  const headers = fs.readFileSync(path.join(dist, "_headers"), "utf8");
+  if (!headers.includes("! Cache-Control")) {
+    fail("_headers missing ! Cache-Control clears (prevents comma-merged Cache-Control)");
+  }
+}
 
 // --- Core discovery ---
 for (const rel of [
@@ -122,20 +128,11 @@ for (const t of targets) {
   mustExist(rel);
 }
 
-// --- Markdown pass-through unit check (mirrors functions/markdown-negotiate.ts) ---
-function normalizePath(pathname) {
-  if (pathname === "" || pathname === "/") return "/";
-  const trimmed = pathname.replace(/\/+$/, "");
-  return trimmed === "" ? "/" : trimmed;
-}
-function shouldPassThroughForMarkdown(p) {
-  if (p.startsWith("/.well-known") || p.startsWith("/api/")) return true;
-  if (p.includes(".") && !p.endsWith(".mdx")) {
-    const base = p.split("/").pop() ?? "";
-    if (base.includes(".")) return true;
-  }
-  return false;
-}
+// --- Markdown pass-through: import the real Function module (no duplicated rules) ---
+const negotiatePath = path.join(functionsDir, "markdown-negotiate.ts");
+const { normalizePath, shouldPassThroughForMarkdown } = await import(
+  pathToFileURL(negotiatePath).href
+);
 
 const cases = [
   ["/", false],

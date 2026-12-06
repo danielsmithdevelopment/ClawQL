@@ -2,15 +2,16 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-06 (main after #1662):**
+**Status as of 2026-12-06 (main after #1663):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), the **#1629–#1639 review follow-ups** (#1638–#1659), **MEMORY_EDITED** erasable-safe WORM (#1661), and **D1 step 2b consumer path** (#1662: stage → Docker pack extract → resolve fallback; `.dockerignore` allows `scripts/providers/`).
-- **Next:** D2 Pages preview → DNS cutover, then D3 delete Next docs; small follow-ups hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
+- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), the **#1629–#1639 review follow-ups** (#1638–#1659), **MEMORY_EDITED** erasable-safe WORM (#1661), **D1 step 2b consumer path** (#1662), and **D2 Pages preview** (#1663: Accept:markdown, discovery, `clawql-docs-astro` deploy; no `docs.clawql.com` attach).
+- **Next:** D3 (delete Next docs) after ops DNS flip; clear the pre-flip blockers below first. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **D2, then D3:** Cloudflare Pages preview → DNS cutover for `docs.clawql.com`; agent `Accept: text/markdown` on Pages; retarget deploy scripts. Then delete `apps/docs` and committed mirrors.
+1. **D3 (after DNS flip):** retarget deploy scripts off the OpenNext Worker; delete `apps/docs` and committed mirrors. **Ops gate:** attach `docs.clawql.com` to Pages `clawql-docs-astro` (or flip DNS) only after the pre-flip blockers are green on preview.
+   - **Pre-flip blockers (this PR):** `PAYMENT-REQUIRED` must not collide with `Payment-Required` (case-insensitive Headers merge); confirm `_headers` Link/Vary/nosniff on Function `next()` HTML responses (Function re-applies them); `_headers` `! Cache-Control` so specific rules do not comma-merge with `/*`; assert imports real `markdown-negotiate.ts`.
 2. **Small follow-ups:**
    - **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
    - **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
@@ -201,7 +202,8 @@ Evidence:
 - [ ] D1 step 2b git delete (small follow-up after npm release): remove locked OpenAPI/Discovery from git; keep Markdown; drop clawql-mcp `files` providers once publish is live.
 - [x] MEMORY_EDITED erasable-safe WORM (#1661).
 - [x] D1 hardening (#1637): `createRequire` root resolution, lock check on load, symlink issues, vendored-SDL list, one source for the walk rules, S4 `spawnToExitMs` + committed `results-all-providers.json`. Verify-on-load cost/cache docs and `*.md` lock exclusion (#1655).
-- [ ] D2 Pages preview ready (this PR): Functions `Accept: text/markdown`, extended static discovery + `agent-markdown.json`, deploy workflow to `clawql-docs-astro` (no custom domain). DNS flip + D3 delete still open.
+- [x] D2 Pages preview (#1663): Functions `Accept: text/markdown`, extended static discovery + `agent-markdown.json`, deploy workflow to `clawql-docs-astro` (no custom domain).
+- [ ] D2 pre-flip blockers (this PR): PAYMENT-REQUIRED header collision, Function `next()` agent headers, `_headers` `! Cache-Control`, assert imports real negotiate module.
 - [ ] D3: drop the Next docs app and the committed mirrors after the DNS flip.
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
 - [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.

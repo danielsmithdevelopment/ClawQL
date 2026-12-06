@@ -363,17 +363,10 @@ export function buildCommerce402Headers(input: {
     resource: '/api/v1',
     description: offer.description,
   }))
-  const mppBody = {
-    error: 'payment_required',
-    message: 'Payment required (MPP)',
-    resource: '/api/v1',
-    payment: challenges.map((challenge) => ({
-      protocol: challenge.method,
-      challenge,
-    })),
-    x402: paymentRequired,
-    x402Version: paymentRequired.x402Version,
-  }
+  // MPP challenge lives in WWW-Authenticate + JSON body only.
+  // Do NOT also set `Payment-Required`: HTTP header names are case-insensitive,
+  // so pairing it with `PAYMENT-REQUIRED` merges into one invalid value under
+  // Fetch/Headers (and breaks x402 clients that base64-decode that header).
   const mppChallengePayload = Buffer.from(
     JSON.stringify({ challenges }),
     'utf8',
@@ -384,10 +377,7 @@ export function buildCommerce402Headers(input: {
     'Cache-Control': 'no-store',
     'WWW-Authenticate': `Payment challenge="${mppChallengePayload}", x402`,
     'PAYMENT-REQUIRED': paymentHeader,
-    'Payment-Required': Buffer.from(JSON.stringify(mppBody), 'utf8').toString(
-      'base64',
-    ),
     'Access-Control-Expose-Headers':
-      'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Payment-Required, Payment-Receipt, WWW-Authenticate, Authorization',
+      'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Payment-Receipt, WWW-Authenticate, Authorization',
   }
 }
