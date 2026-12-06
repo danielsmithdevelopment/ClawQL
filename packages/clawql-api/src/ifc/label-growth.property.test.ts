@@ -219,6 +219,11 @@ describe("P11 label growth and IFC family", () => {
   });
 
   it("production ≡ Lean mayFlowAllow under random allowlists", () => {
+    // Lean mayFlowAllow has no first-party family rule. Agreement holds only
+    // because we always put `dest` in allowedSourcesByDest, so production
+    // takes the allow-list branch and never the family fallback. Do not drop
+    // that map entry or compare against empty-config mayFlow — native labels
+    // like source:clawql-memory would then diverge and look like a flake.
     const allowArb = fc.uniqueArray(agreementLabelArb, { minLength: 0, maxLength: 6 });
     fc.assert(
       fc.property(labelBagArb, agreementLabelArb, allowArb, (from, dest, allow) => {

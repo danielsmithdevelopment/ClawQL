@@ -118,7 +118,13 @@ theorem non_family_blocked_into_family
 -- packages/clawql-api/src/ifc/label-growth.property.test.ts (P11) against
 -- this model's TS oracle (`leanOracleMayFlow`).
 
-/-- Explicit allow-list at a destination (mirrors TS `allowedSourcesByDest`). -/
+/--
+  Explicit allow-list at a destination (mirrors TS `allowedSourcesByDest`).
+
+  Allow-list only — no first-party family rule. The TS differential
+  (`leanOracleMayFlowAllow`) keeps a map entry for `dest` so production
+  takes the same branch; empty-config / family flows use `mayFlow` instead.
+-/
 def labelAllowed (lbl : Label) (allowed : List Label) : Bool :=
   decide (lbl = PUBLIC) || mem lbl allowed
 

@@ -43,7 +43,15 @@ export function leanOracleMayFlow(fromUnion: readonly Label[], dest: Label): boo
   );
 }
 
-/** Lean `labelAllowed` / `mayFlowAllow` — explicit allow-list at one destination. */
+/**
+ * Lean `labelAllowed` / `mayFlowAllow` — explicit allow-list at one destination.
+ *
+ * Allow-list only: no first-party family fallback (unlike empty-config
+ * `leanOracleMayFlow` / production `mayFlow` when `allowedSourcesByDest` is
+ * unset). Differential tests must keep a map entry for `dest` so production
+ * takes the same branch; widening to empty-config will diverge on
+ * `source:clawql-*` family labels.
+ */
 export function leanOracleMayFlowAllow(
   fromUnion: readonly Label[],
   dest: Label,
