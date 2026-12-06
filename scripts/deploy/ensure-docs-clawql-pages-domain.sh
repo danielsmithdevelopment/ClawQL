@@ -45,17 +45,19 @@ if [[ -z "$ZONE_ID" ]]; then
 fi
 
 if [[ "$REMOVE_PROXY" == "1" ]]; then
-  echo "==> Detach Workers custom domain / routes for ${HOST} (proxy → Pages)"
+  echo "==> Detach Workers custom domain / routes for ${HOST} (proxy ${PROXY} → Pages)"
   DOMAINS="$(cf "${API}/accounts/${ACCOUNT_ID}/workers/domains")"
-  echo "$DOMAINS" | jq -c --arg h "$HOST" '.result[]? | select(.hostname == $h)' | while IFS= read -r row; do
+  echo "$DOMAINS" | jq -c --arg h "$HOST" --arg s "$PROXY" \
+    '.result[]? | select(.hostname == $h and .service == $s)' | while IFS= read -r row; do
     did="$(echo "$row" | jq -r .id)"
-    echo "    deleting workers domain ${did}"
+    echo "    deleting workers domain ${did} (${PROXY})"
     cf -X DELETE "${API}/accounts/${ACCOUNT_ID}/workers/domains/${did}" >/dev/null || true
   done
   ROUTES="$(cf "${API}/zones/${ZONE_ID}/workers/routes")"
-  echo "$ROUTES" | jq -c --arg h "$HOST" '.result[]? | select(.pattern == ($h + "/*"))' | while IFS= read -r row; do
+  echo "$ROUTES" | jq -c --arg h "$HOST" --arg s "$PROXY" \
+    '.result[]? | select(.pattern == ($h + "/*") and .script == $s)' | while IFS= read -r row; do
     rid="$(echo "$row" | jq -r .id)"
-    echo "    deleting workers route ${rid}"
+    echo "    deleting workers route ${rid} (${PROXY})"
     cf -X DELETE "${API}/zones/${ZONE_ID}/workers/routes/${rid}" >/dev/null || true
   done
 fi
