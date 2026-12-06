@@ -14,6 +14,12 @@ import {
   loadErasureTombstonePaths,
   lookupPathMapByPath,
 } from "../crypto/shred.js";
+import {
+  memoryRecallScanRoot,
+  okfIndexFileRel,
+  okfLogFileRel,
+  recallScanRootAbs,
+} from "../vault/recall-scan-root.js";
 import { readVaultTextFile, resolveVaultPath } from "../vault/utils.js";
 
 /**
@@ -195,9 +201,11 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
     /* no ontology.db */
   }
 
+  const scan = memoryRecallScanRoot();
+
   let okfLog = false;
   try {
-    const log = await readFile(join(opts.vaultRoot, "Memory", "log.md"), "utf8");
+    const log = await readFile(resolveVaultPath(opts.vaultRoot, okfLogFileRel(scan)), "utf8");
     okfLog = containsTitleOrPath(log);
   } catch {
     /* no log */
@@ -206,19 +214,23 @@ async function memoryTitleRecoverableFromStoresImpl(opts: {
   let indexPage = false;
   let indexHubPages = false;
   try {
-    const memoryDir = join(opts.vaultRoot, "Memory");
-    const entries = await readdir(memoryDir);
+    const indexRel = okfIndexFileRel(scan);
+    const index = await readFile(resolveVaultPath(opts.vaultRoot, indexRel), "utf8");
+    if (containsTitleOrPath(index)) indexPage = true;
+  } catch {
+    /* no index */
+  }
+  try {
+    const scanDir = recallScanRootAbs(opts.vaultRoot);
+    const entries = await readdir(scanDir);
     for (const name of entries) {
-      if (name === "index.md") {
-        const index = await readFile(join(memoryDir, name), "utf8");
-        if (containsTitleOrPath(index)) indexPage = true;
-      } else if (name.startsWith("_INDEX_") && name.toLowerCase().endsWith(".md")) {
-        const hub = await readFile(join(memoryDir, name), "utf8");
+      if (name.startsWith("_INDEX_") && name.toLowerCase().endsWith(".md")) {
+        const hub = await readFile(join(scanDir, name), "utf8");
         if (containsTitleOrPath(hub)) indexHubPages = true;
       }
     }
   } catch {
-    /* no Memory/ */
+    /* no scan root */
   }
 
   let pathMap = false;

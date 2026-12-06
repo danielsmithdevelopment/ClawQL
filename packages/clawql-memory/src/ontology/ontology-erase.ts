@@ -28,6 +28,8 @@ export function deleteOntologyRowsByVaultNotePathEffect(
         const handle = await openOntologyDb(vaultRoot);
         if (!handle) return { deleted: 0 };
         try {
+          // Overwrite free pages so sql.js export() does not retain title/path bytes.
+          handle.db.exec("PRAGMA secure_delete = ON;");
           let deleted = 0;
           for (const table of TABLES_WITH_VAULT_PATH) {
             try {
@@ -46,6 +48,11 @@ export function deleteOntologyRowsByVaultNotePathEffect(
             );
           } catch {
             /* ignore */
+          }
+          try {
+            handle.db.exec("VACUUM;");
+          } catch {
+            /* VACUUM optional on empty / locked DB */
           }
           await handle.persist();
           return { deleted };
