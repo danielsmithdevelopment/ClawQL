@@ -59,6 +59,9 @@ for (const mirrorRoot of mirrorRoots) {
     if (!mirSet.has(f)) failures.push(`${label}: missing in mirror: ${f}`);
   }
   for (const f of mirFiles) {
+    // Astro cutover ships a static discovery index next to the skill trees;
+    // Next still serves index.json from App Router (not a public mirror file).
+    if (f === "index.json") continue;
     if (!srcSet.has(f)) failures.push(`${label}: extra in mirror (not in skills/product): ${f}`);
   }
   for (const f of srcFiles) {
@@ -75,7 +78,7 @@ if (failures.length) {
   console.error("check:skills-mirror failed:\n");
   for (const f of failures) console.error(`  - ${f}`);
   console.error(
-    "\nKeep skills/product authoritative; run apps/docs `generate-agent-skills-index` (writes both mirrors)."
+    "\nKeep skills/product authoritative; run apps/docs `generate-agent-skills-index` (writes skill trees to both mirrors + Astro index.json)."
   );
   process.exit(1);
 }

@@ -33,6 +33,7 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
 2. ~~Bulk-import MDX / generated bodies / plugins / security training via `apps/docs-astro/scripts/import-from-next.mjs` (`prebuild`).~~ (~157 content pages + `/archive` + `/security/status`)
 3. ~~Sidebar nav generated from imported tree; Next redirects mirrored in `astro.config.mjs`.~~
 4. ~~Dual-write product skills (`/.well-known/agent-skills`) and `security-scan-history.json` into `apps/docs-astro/public`; CI `Docs Astro build` job.~~
+   4b. ~~Static agent discovery on Astro: `/.well-known/agent-skills/index.json`, `agent-card.json`, `acp.json`, `api-catalog` (Next route handlers have no Astro equivalent until this lands). `scripts/generate-well-known.mjs` + CI asserts in `dist/`.~~
 5. Re-home upstream `sync-*.mjs` to emit into Astro content directly (optional cleanup — importer reads `apps/docs` today).
 6. Agent `Accept: text/markdown` negotiation on Pages Functions (static `llms.txt` / `AGENTS.md` already in `public/`).
 7. Preview on Cloudflare Pages → cut over `docs.clawql.com` → retire `clawql-docs` OpenNext Worker.

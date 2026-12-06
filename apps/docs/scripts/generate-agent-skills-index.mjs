@@ -157,9 +157,21 @@ function main() {
     skills,
   }
 
+  const body = `${JSON.stringify(index, null, 2)}\n`
   fs.mkdirSync(path.dirname(outFile), { recursive: true })
-  fs.writeFileSync(outFile, `${JSON.stringify(index, null, 2)}\n`, 'utf8')
+  fs.writeFileSync(outFile, body, 'utf8')
   console.log(`[agent-skills] Wrote ${skills.length} skill(s) to src/generated/agent-skills-index.json`)
+
+  // Astro cutover needs a static index.json (no App Router). Next still serves
+  // `/.well-known/agent-skills/index.json` from `app/.../route.ts` — do not also
+  // write into apps/docs/public or the public file clashes with that route.
+  const astroIndex = path.join(
+    repoRoot,
+    'apps/docs-astro/public/.well-known/agent-skills/index.json',
+  )
+  fs.mkdirSync(path.dirname(astroIndex), { recursive: true })
+  fs.writeFileSync(astroIndex, body, 'utf8')
+  console.log(`[agent-skills] Wrote ${path.relative(repoRoot, astroIndex)}`)
 }
 
 main()
