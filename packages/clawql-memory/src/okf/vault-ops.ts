@@ -38,11 +38,7 @@ export type VaultOpsOptions = {
    * write lock is acquired. Lets tests erase or change the note deterministically
    * in the scan → locked-write gap (no wall-clock races).
    */
-  beforeMigrateLock?: (ctx: {
-    vault: string;
-    rel: string;
-    scannedText: string;
-  }) => Promise<void>;
+  beforeMigrateLock?: (ctx: { vault: string; rel: string; scannedText: string }) => Promise<void>;
 };
 
 function resolveVault(opts: VaultOpsOptions): string {
