@@ -206,7 +206,8 @@ deploy-k8s:
 	@if [ -z "$$IMAGE" ] || [ -z "$$TAG" ]; then echo "IMAGE and TAG are required"; echo "Example: ENV=dev IMAGE=us-central1-docker.pkg.dev/<project>/<repo>/clawql-mcp TAG=abc123 make deploy-k8s"; exit 1; fi
 	@ENV="$${ENV:-dev}" DRY_RUN="$${DRY_RUN:-false}" IMAGE="$$IMAGE" TAG="$$TAG" bash scripts/deploy/deploy-k8s.sh
 
-# Docs site (apps/docs/) → Cloudflare Worker clawql-docs, docs.clawql.com — requires jq and
-# CLAWQL_CLOUDFLARE_API_TOKEN or CLOUDFLARE_API_TOKEN. Loads ./.env when present (same pattern as local dev).
+# Docs site (apps/docs-astro/) → Cloudflare Pages project clawql-docs-astro.
+# Production hostname uses Pages + clawql-docs-pages-proxy; OpenNext Worker clawql-docs stays deployed for rollback.
+# Requires CLAWQL_CLOUDFLARE_API_TOKEN or CLOUDFLARE_API_TOKEN. Loads ./.env when present.
 deploy-docs:
-	@bash -c 'set -a; [ -f .env ] && . ./.env; set +a; exec bash scripts/deploy/deploy-docs-to-cloudflare.sh'
+	@bash -c 'set -a; [ -f .env ] && . ./.env; set +a; exec bash scripts/deploy/deploy-docs-astro-to-pages.sh'

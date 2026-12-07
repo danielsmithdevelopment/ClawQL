@@ -1,4 +1,4 @@
-# Build and push ClawQL container images (MCP, website, dashboard, Panguard bridge) to GitHub Container Registry (GHCR).
+# Build and push ClawQL container images (MCP, dashboard, Panguard bridge) to GitHub Container Registry (GHCR).
 # Daily schedule keeps `latest` / `nightly` fresh; manual runs via workflow_dispatch; path-filtered
 # pushes to `main` (Docker/Helm packaging) also publish so Kyverno verifyImages can pull without waiting on cron.
 # D3 signed kind refuses :nightly older than ~26h — a missed/failed publish breaks the regulated streak.
@@ -6,7 +6,7 @@
 # Golden-image pipeline (this workflow): same **repo** supply-chain gates as CI (**OSV-Scanner**, **Trivy** fs,
 # **Syft** SBOM artifact); **one BuildKit build** exports a **local OCI image layout** → **Trivy** scans it → **skopeo copy**
 # pushes **that same layout** to GHCR (**no second build / no drift**); **Cosign** signing (**`--recursive`** for multi-arch index + per-arch manifests) + **`imagetools`** promotion of
-# **`latest`** / **`nightly`** / **`nightly-YYYYMMDD`** only after **`cosign verify`** succeeds on the pushed digest (same identity / issuer policy as Kyverno **`verifyImages`**). GitHub’s **published** Packages REST/OpenAPI defines **no** **`PATCH`** to flip container visibility — **`public`** is set in **Package settings → Danger zone** ([docs](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)); orgs can default **new** packages public under **Organization settings → Packages**. Each job **fails** if **anonymous `skopeo inspect`** on **`:latest`** still does not work (Kyverno + **`docker pull`**). Images: **clawql-mcp**, **clawql-panguard-mcp-bridge**, **clawql-website**, **clawql-dashboard** (parallel jobs after **`repo-supply-chain`**).
+# **`latest`** / **`nightly`** / **`nightly-YYYYMMDD`** only after **`cosign verify`** succeeds on the pushed digest (same identity / issuer policy as Kyverno **`verifyImages`**). GitHub’s **published** Packages REST/OpenAPI defines **no** **`PATCH`** to flip container visibility — **`public`** is set in **Package settings → Danger zone** ([docs](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)); orgs can default **new** packages public under **Organization settings → Packages**. Each job **fails** if **anonymous `skopeo inspect`** on **`:latest`** still does not work (Kyverno + **`docker pull`**). Images: **clawql-mcp**, **clawql-panguard-mcp-bridge**, **clawql-dashboard** (parallel jobs after **`repo-supply-chain`**).
 #
 # Cosign pin (**v2.x** via **`cosign-release`**): Kyverno **`verifyImages`** on typical installs expects **legacy Sigstore bundle**
 # payloads; **Cosign v2** emits those by default (**no** **`--new-bundle-format`** flag — that exists only in **v3**).
@@ -22,7 +22,6 @@ on:
     branches: [main]
     paths:
       - "docker/**"
-      - "apps/docs/Dockerfile"
       - "apps/dashboard/Dockerfile"
       - "docker/panguard-mcp-bridge/Dockerfile"
       - "deploy/helm/clawql-mcp/**"
@@ -43,7 +42,6 @@ env:
   # GHCR requires lowercase; package name matches npm `clawql-mcp`.
   IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-mcp
   PANGUARD_BRIDGE_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-panguard-mcp-bridge
-  WEBSITE_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-website
   DASHBOARD_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-dashboard
   # Pin scanner image (public GHCR; avoids Docker Hub rate limits in CI).
   TRIVY_SCAN_IMAGE: ghcr.io/aquasecurity/trivy:0.59.1
@@ -72,7 +70,7 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "1"
           trivyignores: .trivyignore
-          skip-dirs: node_modules,apps/docs/node_modules,apps/dashboard/node_modules,dist,packages/mcp-grpc-transport/dist,packages/clawql-ouroboros/dist,packages/panguard-mcp-bridge/dist,.git
+          skip-dirs: node_modules,apps/dashboard/node_modules,dist,packages/mcp-grpc-transport/dist,packages/clawql-ouroboros/dist,packages/panguard-mcp-bridge/dist,.git
 
       - name: CycloneDX SBOM (Syft)
         run: |
@@ -456,132 +454,3 @@ jobs:
         if: ${{ steps.oci_push.outputs.digest != '' }}
         continue-on-error: true
         run: bash "${GITHUB_WORKSPACE}/scripts/ci/verify-ghcr-image-anonymous-pull.sh" "${{ env.PANGUARD_BRIDGE_IMAGE_NAME }}:latest"
-
-  build-push-website:
-    name: Build and push website
-    needs: [repo-supply-chain]
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      # actions/checkout@v7.0.0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      # docker/setup-buildx-action@v4.2.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-
-      # Retry GHCR login — login-action fails hard on registry EOF (46941997094 dashboard).
-      - name: Login to GHCR
-        env:
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
-
-      - name: Read package metadata
-        id: pkg
-        run: |
-          echo "version=$(node -e 'console.log(require(\"./apps/docs/package.json\").version)')" >> "$GITHUB_OUTPUT"
-          echo "description=$(node -e 'console.log(require(\"./apps/docs/package.json\").description)')" >> "$GITHUB_OUTPUT"
-
-      # docker/metadata-action@v6.1.0 — immutable **`sha-*`** only until promotion (same as MCP image).
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
-        with:
-          images: ${{ env.WEBSITE_IMAGE_NAME }}
-          tags: |
-            type=sha,prefix=sha-,format=short
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-
-      - name: Install skopeo
-        run: sudo apt-get update && sudo apt-get install -y skopeo
-
-      - name: Build OCI layout (single artifact — scanned and pushed)
-        run: |
-          set -euo pipefail
-          DEST="${RUNNER_TEMP}/clawql-website-oci"
-          rm -rf "${DEST}"
-          mkdir -p "${DEST}"
-          docker buildx build \
-            --file apps/docs/Dockerfile \
-            --platform linux/amd64,linux/arm64 \
-            --output "type=oci,tar=false,dest=${DEST}" \
-            --cache-from type=gha,scope=docker-publish-website \
-            --cache-to type=gha,mode=max,scope=docker-publish-website \
-            --provenance=mode=max \
-            --sbom=true \
-            --build-arg "CLAWQL_PACKAGE_VERSION=${{ steps.pkg.outputs.version }}" \
-            --build-arg "CLAWQL_PACKAGE_DESCRIPTION=${{ steps.pkg.outputs.description }}" \
-            .
-
-      - name: Trivy scan OCI layout (HIGH / CRITICAL — before registry push)
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "${GITHUB_WORKSPACE}:/repo:ro" \
-            -v "${RUNNER_TEMP}/clawql-website-oci:/work/oci:ro" \
-            "${{ env.TRIVY_SCAN_IMAGE }}" \
-            image \
-            --scanners vuln \
-            --severity HIGH,CRITICAL \
-            --ignore-unfixed \
-            --exit-code 1 \
-            --ignorefile /repo/.trivyignore \
-            --input /work/oci
-
-      - name: Push OCI layout to GHCR (skopeo — same bytes Trivy scanned)
-        id: oci_push
-        env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          AUTH=(--authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json")
-          SRC="oci:${RUNNER_TEMP}/clawql-website-oci"
-          if [ -z "${IMAGE_TAGS//[$'\t\r\n ']}" ]; then
-            echo "No image tags from metadata-action" >&2
-            exit 1
-          fi
-          while IFS= read -r dest; do
-            [ -z "${dest// }" ] && continue
-            # Outer script retries cover tags/list EOF after blobs; inner --retry-times for mid-PUT.
-            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
-          done <<< "${IMAGE_TAGS}"
-          FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
-          DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-
-      # Pin Cosign v2 — see workflow header (Kyverno verifyImages + legacy bundle format).
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
-        with:
-          cosign-release: v2.4.3
-
-      - name: Cosign sign (keyless, recursive — Kyverno-compatible legacy bundles)
-        if: ${{ steps.oci_push.outputs.digest != '' }}
-        run: cosign sign --yes --recursive "${{ env.WEBSITE_IMAGE_NAME }}@${{ steps.oci_push.outputs.digest }}"
-
-      - name: Cosign verify (publish gate — before tag promotion)
-        if: ${{ steps.oci_push.outputs.digest != '' }}
-        run: |
-          cosign verify "${{ env.WEBSITE_IMAGE_NAME }}@${{ steps.oci_push.outputs.digest }}" \
-            --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
-            --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
-
-      - name: Promote rolling tags (latest / nightly / nightly-YYYYMMDD)
-        if: ${{ steps.oci_push.outputs.digest != '' }}
-        run: |
-          set -euo pipefail
-          SRC="${{ env.WEBSITE_IMAGE_NAME }}@${{ steps.oci_push.outputs.digest }}"
-          TAGS=(--tag "${{ env.WEBSITE_IMAGE_NAME }}:latest" --tag "${{ env.WEBSITE_IMAGE_NAME }}:nightly")
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            TAGS+=(--tag "${{ env.WEBSITE_IMAGE_NAME }}:nightly-$(date -u +%Y%m%d)")
-          fi
-          docker buildx imagetools create "${TAGS[@]}" "$SRC"
-
-      # Private GHCR manifests break Kyverno verifyImages — GitHub exposes no REST PATCH for container visibility (see workflow header).
-
-      - name: Verify anonymous GHCR read (Kyverno + end-user pulls)
-        if: ${{ steps.oci_push.outputs.digest != '' }}
-        continue-on-error: true
-        run: bash "${GITHUB_WORKSPACE}/scripts/ci/verify-ghcr-image-anonymous-pull.sh" "${{ env.WEBSITE_IMAGE_NAME }}:latest"

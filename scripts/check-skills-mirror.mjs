@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 /**
- * CI guard: published agent-skills mirrors must match skills/product/
+ * CI guard: published agent-skills mirror must match skills/product/
  * (authoritative for user-facing MCP skills). Dev-only Cursor skills under
  * .cursor/skills/ are out of scope so coding-agent prune cannot wipe product.
  *
- * Mirrors (D2 cutover prep — both until Next docs is retired):
- * - apps/docs/public/.well-known/agent-skills
- * - apps/docs-astro/public/.well-known/agent-skills
+ * Mirror: apps/docs-astro/public/.well-known/agent-skills
  *
  * Run: npm run check:skills-mirror
  */
@@ -16,10 +14,7 @@ import { createHash } from "node:crypto";
 
 const root = join(import.meta.dirname, "..");
 const srcRoot = join(root, "skills/product");
-const mirrorRoots = [
-  join(root, "apps/docs/public/.well-known/agent-skills"),
-  join(root, "apps/docs-astro/public/.well-known/agent-skills"),
-];
+const mirrorRoots = [join(root, "apps/docs-astro/public/.well-known/agent-skills")];
 
 function walkFiles(dir, out = []) {
   if (!existsSync(dir)) return out;
@@ -59,8 +54,7 @@ for (const mirrorRoot of mirrorRoots) {
     if (!mirSet.has(f)) failures.push(`${label}: missing in mirror: ${f}`);
   }
   for (const f of mirFiles) {
-    // Astro cutover ships a static discovery index next to the skill trees;
-    // Next still serves index.json from App Router (not a public mirror file).
+    // Astro ships a static discovery index next to the skill trees.
     if (f === "index.json") continue;
     if (!srcSet.has(f)) failures.push(`${label}: extra in mirror (not in skills/product): ${f}`);
   }
@@ -78,7 +72,7 @@ if (failures.length) {
   console.error("check:skills-mirror failed:\n");
   for (const f of failures) console.error(`  - ${f}`);
   console.error(
-    "\nKeep skills/product authoritative; run apps/docs `generate-agent-skills-index` (writes skill trees to both mirrors + Astro index.json)."
+    "\nKeep skills/product authoritative; run apps/docs-astro/scripts/generate-agent-skills-index.mjs (writes skill trees + Astro index.json)."
   );
   process.exit(1);
 }

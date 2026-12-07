@@ -12,8 +12,8 @@ dist
 !.env.example
 *.log
 .DS_Store
-# Do not ignore `docs` or `/docs/**` here. A basename `docs` pattern also excludes
-# `apps/docs` (docs.clawql.com), which the website image COPYs from the repo-root context.
+# Do not ignore `docs` or `/docs/**` here with a bare basename `docs` pattern —
+# that also excludes any `apps/*/docs` path if one is added later.
 # Exclude scripts, but keep the catalog re-export and the D5 wire suite.
 # (Bare `scripts` blocks negation of children — use `scripts/**` + `!` exceptions.)
 scripts/**
