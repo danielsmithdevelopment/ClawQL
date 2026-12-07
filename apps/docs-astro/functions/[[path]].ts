@@ -29,24 +29,46 @@ async function loadMarkdownMap(env: Env): Promise<MarkdownMap> {
   return cachedMap;
 }
 
+/** _headers may not apply to responses returned through Functions next()/ASSETS. */
+function withAgentHeaders(
+  response: Response,
+  origin: string,
+  opts?: { contentType?: string },
+): Response {
+  const headers = new Headers(response.headers);
+  if (!headers.has("Link")) headers.set("Link", linkHeader(origin));
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("X-Content-Type-Options", "nosniff");
+  const vary = headers.get("Vary");
+  if (!vary) headers.set("Vary", "Accept");
+  else if (!/\bAccept\b/i.test(vary)) headers.set("Vary", `${vary}, Accept`);
+  if (opts?.contentType) headers.set("Content-Type", opts.contentType);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export async function onRequestGet(context: {
   request: Request;
   next: () => Promise<Response>;
   env: Env;
 }) {
+  const url = new URL(context.request.url);
+  const origin = url.origin;
   const accept = context.request.headers.get("accept") ?? "";
   if (!/\btext\/markdown\b/i.test(accept)) {
-    // HTML (and other) requests: let ASSETS serve. _headers supplies Link /
-    // security headers without a middleware Function on every asset.
-    return context.next();
+    // HTML (and other) requests: ASSETS via next(), then ensure agent headers
+    // (Cloudflare may skip _headers for Function-handled responses).
+    return withAgentHeaders(await context.next(), origin);
   }
 
-  const url = new URL(context.request.url);
   const path = normalizePath(url.pathname);
 
   // Match production Next middleware: .md / .txt / images / etc. pass through.
   if (shouldPassThroughForMarkdown(path)) {
-    return context.next();
+    return withAgentHeaders(await context.next(), origin);
   }
 
   const map = await loadMarkdownMap(context.env);

@@ -11,7 +11,7 @@
     "generate:well-known": "node scripts/generate-well-known.mjs",
     "dev": "astro dev --port 4321",
     "build": "astro build && node scripts/postbuild-pages.mjs",
-    "assert:dist": "node scripts/assert-dist-discovery.mjs",
+    "assert:dist": "node --experimental-strip-types scripts/assert-dist-discovery.mjs && node --experimental-strip-types scripts/assert-api-v1-payment-header.mjs",
     "preview": "astro preview --port 4321",
     "check": "astro check"
   },

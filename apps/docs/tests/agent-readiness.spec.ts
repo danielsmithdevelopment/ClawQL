@@ -78,6 +78,9 @@ test.describe('agent readiness discovery', () => {
     expect(res.status()).toBe(402)
     const paymentRequired = res.headers()['payment-required']
     expect(paymentRequired).toBeTruthy()
+    // Case-insensitive header merge of PAYMENT-REQUIRED + Payment-Required
+    // produces a comma-joined value that is not valid base64 JSON.
+    expect(paymentRequired!.includes(',')).toBe(false)
     const wwwAuth = res.headers()['www-authenticate'] ?? ''
     expect(wwwAuth.toLowerCase()).toContain('payment')
     const decoded = JSON.parse(
