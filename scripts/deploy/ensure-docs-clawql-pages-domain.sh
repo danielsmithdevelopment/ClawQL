@@ -4,6 +4,13 @@
 # CLOUDFLARE_API_TOKEN. Until that permission exists, use
 # deploy-docs-pages-proxy.sh instead.
 #
+# After this script succeeds, traffic hits Pages with Host=docs.clawql.com, so
+# the host-specific `_headers` rule `https://:project.pages.dev/*` no longer
+# matches production. The clawql-docs-pages-proxy Worker (and its
+# X-Robots-Tag delete) is then unused — leave CLAWQL_REMOVE_DOCS_PROXY=1
+# (default) so the proxy domain/route is detached; do not keep the strip
+# around “just in case.”
+#
 # Env:
 #   CLOUDFLARE_API_TOKEN (required) — needs Pages Write + Zone DNS Edit
 #   CLOUDFLARE_ACCOUNT_ID (required)
