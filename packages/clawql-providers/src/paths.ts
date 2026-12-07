@@ -71,7 +71,8 @@ export function resolveProvidersRoot(
     return providersPkgRoot;
   }
 
-  // Step 4: monorepo walk-up only. Never walk out of an installed package tree.
+  // Step 4: monorepo walk-up only. Never walk out of an installed package tree
+  // (consumer React/Next providers/ must not win when the install lacks a staged tree).
   const startAbs = resolve(startDir);
   if (startAbs.split(sep).includes("node_modules")) {
     throw new Error(
