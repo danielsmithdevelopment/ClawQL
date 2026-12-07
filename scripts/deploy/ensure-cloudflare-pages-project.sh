@@ -7,12 +7,16 @@
 # Optional:
 #   CLAWQL_LANDING_PAGES_PROJECT   (default: clawql-website)
 #   CLAWQL_LANDING_PAGES_BRANCH    (default: main)
+#
+# Prefers a single-project GET over `wrangler pages project list` (which is
+# easy to rate-limit and then falsely treats an existing project as missing).
 set -euo pipefail
 
 PROJECT_NAME="${CLAWQL_LANDING_PAGES_PROJECT:-clawql-website}"
 PRODUCTION_BRANCH="${CLAWQL_LANDING_PAGES_BRANCH:-main}"
 TOKEN="${CLOUDFLARE_API_TOKEN:-}"
 ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-}"
+API="https://api.cloudflare.com/client/v4"
 
 if [[ -z "${TOKEN// }" || -z "${ACCOUNT_ID// }" ]]; then
   echo "ERROR: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are required."
@@ -24,25 +28,48 @@ export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID"
 
 WRANGLER="${WRANGLER_CMD:-npx --yes wrangler@4}"
 
-project_exists() {
-  local json
-  json="$($WRANGLER pages project list --json 2>/dev/null || true)"
-  if [[ -z "${json// }" ]]; then
-    return 1
-  fi
-  if command -v jq >/dev/null 2>&1; then
-    if echo "$json" | jq -e --arg n "$PROJECT_NAME" '
-      if type == "array" then .[]
-      elif (.result? | type) == "array" then .result[]
-      else empty end | select(.name == $n)
-    ' >/dev/null 2>&1; then
-      return 0
-    fi
-  fi
-  echo "$json" | grep -Fq "\"name\":\"${PROJECT_NAME}\"" || echo "$json" | grep -Fq "\"name\": \"${PROJECT_NAME}\""
+# GET /accounts/:id/pages/projects/:name — 200 exists, 404 missing, 429 retry.
+project_get_status() {
+  local code
+  code="$(
+    curl -sS -o /tmp/cf-pages-project.json -w '%{http_code}' \
+      -H "Authorization: Bearer ${TOKEN}" \
+      -H "Content-Type: application/json" \
+      "${API}/accounts/${ACCOUNT_ID}/pages/projects/${PROJECT_NAME}"
+  )" || code="000"
+  printf '%s' "$code"
 }
 
-if project_exists; then
+project_exists_with_retry() {
+  local attempt code delay
+  delay=2
+  for attempt in 1 2 3 4 5; do
+    code="$(project_get_status)"
+    case "$code" in
+      200)
+        return 0
+        ;;
+      404)
+        return 1
+        ;;
+      429|000)
+        echo "Pages project GET rate-limited or failed (HTTP ${code}); retry ${attempt}/5 in ${delay}s…"
+        sleep "$delay"
+        delay=$((delay * 2))
+        ;;
+      *)
+        echo "WARN: unexpected Pages project GET status ${code}; treating as missing."
+        return 1
+        ;;
+    esac
+  done
+  # Exhausted retries under rate limit: do not create (project likely exists).
+  echo "ERROR: could not confirm Pages project ${PROJECT_NAME} (repeated rate limits)."
+  echo "  Re-run after a short wait, or deploy with wrangler if the project already exists."
+  exit 1
+}
+
+if project_exists_with_retry; then
   echo "Cloudflare Pages project already exists: ${PROJECT_NAME}"
   exit 0
 fi
@@ -65,7 +92,17 @@ if printf '%s' "$create_output" | grep -Eiq 'already exists|code: 8000002'; then
   exit 0
 fi
 
-if project_exists; then
+# Rate limit on create — re-check existence; do not fail hard if GET succeeds.
+if printf '%s' "$create_output" | grep -Eiq 'rate limited|code: 10429'; then
+  echo "Create hit rate limit; re-checking project existence…"
+  sleep 5
+  if project_exists_with_retry; then
+    echo "Cloudflare Pages project already exists after rate-limited create: ${PROJECT_NAME}"
+    exit 0
+  fi
+fi
+
+if project_exists_with_retry; then
   echo "Create reported an error but project ${PROJECT_NAME} is present — continuing."
   exit 0
 fi
