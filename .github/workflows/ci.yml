@@ -91,6 +91,8 @@ jobs:
           code=false
 
           if match '^apps/docs-astro/'; then docs_astro=true; fi
+          # Canonical Markdown under docs/ syncs into Astro content on prebuild.
+          if match '^docs/'; then docs_astro=true; fi
           if match '^(apps/dashboard/|\.dockerignore$|scripts/kubernetes/provider-vault|src/provider-vault/)'; then dashboard=true; fi
           if match '^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/)'; then panguard=true; fi
           if match '^(docker/|Dockerfile|bin/|src/|packages/|package\.json$|package-lock\.json$|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
@@ -546,8 +548,15 @@ jobs:
       - name: Install docs-astro deps
         run: npm ci --prefix apps/docs-astro
 
+      - name: docs/ → Astro content sync parity
+        # Committed src/content/docs must match sync-docs-sources output.
+        run: |
+          set -euo pipefail
+          npm run sync:docs --prefix apps/docs-astro
+          git diff --exit-code -- apps/docs-astro/src/content/docs
+
       - name: Build static docs-astro
-        # Prebuild reads src/content/docs + skills/product only.
+        # Prebuild: sync docs/ → content, then skills/agent-markdown/well-known.
         run: npm run build --prefix apps/docs-astro
 
       - name: Assert skills mirror and agent discovery present in dist

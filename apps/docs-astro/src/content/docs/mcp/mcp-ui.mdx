@@ -70,10 +70,10 @@ What nobody ships today:
 | Method / path                                    | Role                                                             |
 | ------------------------------------------------ | ---------------------------------------------------------------- |
 | `GET /mcp-ui`                                    | Full tool catalog playground (HTML)                              |
-| `GET /mcp-ui/tools/\{toolName\}`                 | Optional deep-link to one tool card                              |
-| `POST /mcp-ui/execute/\{toolName\}`              | HTMX form post → tool invoke → HTML fragment result              |
+| `GET /mcp-ui/tools/\{toolName\}`                   | Optional deep-link to one tool card                              |
+| `POST /mcp-ui/execute/\{toolName\}`                | HTMX form post → tool invoke → HTML fragment result              |
 | `GET /mcp-ui/partials/catalog`                   | Optional HTMX refresh of the card list after `ListTools` refresh |
-| `GET /mcp-ui/trace/\{sessionId\}`                | Context-accumulation flamegraph (HTML; `?format=json` for data)  |
+| `GET /mcp-ui/trace/\{sessionId\}`                  | Context-accumulation flamegraph (HTML; `?format=json` for data)  |
 | `GET /mcp-ui/trace/demo-compressed` / `demo-fat` | Built-in demos for search/execute vs fat tool dumps              |
 
 Disable with `--no-mcp-ui`. Override path with `--mcp-ui-path` / `MCP_API_ADAPTER_MCP_UI_PATH` (default `/mcp-ui`).
@@ -123,7 +123,22 @@ GET /mcp-ui → renders the tool catalog as a page
 Example result fragment (illustrative):
 
 ```html
-
+<div id="result-memory_recall">
+  <p>Found 3 notes matching "escrow non-compete"</p>
+  <ul>
+    <li>
+      MAT-2401 — Escrow 12%, NC 24mo
+      <button
+        hx-post="/mcp-ui/execute/memory_ingest"
+        hx-vals='{"title":"MAT-2401 follow-up"}'
+        hx-target="#result-memory_ingest"
+      >
+        Ingest finding
+      </button>
+    </li>
+  </ul>
+  <a hx-get="/mcp-ui/tools/memory_recall" hx-target="#card-memory_recall"> Search again </a>
+</div>
 ```
 
 HATEOAS here means **next actions travel with the response** — not a separate schema the human must memorize. MCP tool discovery is already hypermedia for agents; `/mcp-ui` expresses the same idea in HTML browsers already understand.
@@ -197,11 +212,17 @@ When `clawql-inference` records calls with tokenization enabled (default), per-m
 Programmatic wiring:
 
 ```typescript
-const listTraceCalls =
-  (await resolveListTraceCallsFromEnv()) ??
-  createListTraceCallsFromStore(createInferenceStore()!)
+import {
+  createListTraceCallsFromStore,
+  resolveListTraceCallsFromEnv,
+  startMcpApiAdapter,
+} from "mcp-api-adapter";
+import { createInferenceStore } from "clawql-inference";
 
-await startMcpApiAdapter({ upstream, listTraceCalls /* … */ })
+const listTraceCalls =
+  (await resolveListTraceCallsFromEnv()) ?? createListTraceCallsFromStore(createInferenceStore()!);
+
+await startMcpApiAdapter({ upstream, listTraceCalls /* … */ });
 ```
 
 ---
@@ -253,7 +274,3 @@ await startMcpApiAdapter({ upstream, listTraceCalls /* … */ })
 ---
 
 _/mcp-ui · August 2026 · mcp-api-adapter 7th surface_
-
-export function wrapper({ children }) {
-  return children
-}

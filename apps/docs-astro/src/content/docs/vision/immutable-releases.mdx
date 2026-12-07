@@ -125,21 +125,21 @@ For more complex access conditions — "decrypt after payment," for example — 
 **What this looks like for an AI agent consuming a paid release:**
 
 ```javascript
-const manifest = await clawql.verify(txId)
+const manifest = await clawql.verify(txId);
 
 if (manifest.access.paymentRequired) {
   const payment = await x402.pay({
     amount: manifest.access.price,
     recipient: manifest.access.wallet,
     resource: txId,
-  })
+  });
 
   const decryptionKey = await lit.requestKey({
     condition: manifest.access.decryptCondition,
     proof: payment.receipt,
-  })
+  });
 
-  const bundle = await clawql.decrypt(txId, decryptionKey)
+  const bundle = await clawql.decrypt(txId, decryptionKey);
 }
 ```
 
@@ -209,7 +209,3 @@ The only required step is publishing your first release. Everything else is opti
 _For package boundaries and Layer 0 in the platform architecture, see [Modularization v2.1](/vision/modularization). For platform vision and roadmap, see [Vision & Roadmap](/vision/roadmap)._
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)
-
-export function wrapper({ children }) {
-  return children
-}

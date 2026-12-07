@@ -27,7 +27,7 @@ Operator-focused tier docs and natural-language ops tables are in **[Operator ta
 | **Dashboard + docs UI**                                      | ✅ Shipped         | [agent-chat.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/dashboard/agent-chat.md), chart `dashboard` / `docs`                                                                                                                       |
 | **`clawql-mcp` MCP server**                                  | ✅ Shipped         | npm `clawql-mcp`, Streamable HTTP `/mcp`                                                                                                                                                                                                                   |
 | **`ingest_external_knowledge` + `DEFAULT_IDP_PIPELINE`**     | ✅ Shipped         | [idp-pipeline.md](/learn/document-pipeline) — agent-composed `search`/`execute`; automated runner [#307](https://github.com/danielsmithdevelopment/ClawQL/issues/307)                                                               |
-| **Presidio / sparse-MoE agent I/O redaction**                | 📋 Partial         | [#245](https://github.com/danielsmithdevelopment/ClawQL/issues/245)                                                                                                                                                                                        |
+| **Presidio / sparse-MoE agent I/O redaction**                | ✅ Shipped         | Presidio + local Privacy Filter backup ([#245](https://github.com/danielsmithdevelopment/ClawQL/issues/245)); [`privacy-filter-local.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/privacy-filter-local.md)                |
 | **Tier 1 four-stack Docker Compose**                         | 📋 Planned         | [#251](https://github.com/danielsmithdevelopment/ClawQL/issues/251) — use Helm today                                                                                                                                                                       |
 | **Kubernetes Operator + `ClawQLInstance` CRD**               | 🚧 Opt-in scaffold | [clawql-operator-helm.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/clawql-operator-helm.md), [operator-target-architecture.md](/design/operator-target-architecture)                              |
 | **Goose / Printing Press / vertical packages**               | 📋 Planned         | —                                                                                                                                                                                                                                                          |
@@ -138,7 +138,7 @@ cp .env.example .env   # set TIKA_BASE_URL, PAPERLESS_API_TOKEN, etc.
 npm run start:http
 ```
 
-When no spec env is set, the opinionated default stack loads (Cloudflare, GitHub, Slack, Linear, Notion, Onyx). Helm `provider: default` matches npm. Use `CLAWQL_PROVIDER=all-providers` or `helm --set provider=all-providers` for every bundled vendor plus Google top-50 and AWS top-50.
+When no provider env is set, the catalog is **empty**. Set `CLAWQL_PROVIDER=default` (or Helm `providers.pack=default`; chart default `none`) for the curated stack (Cloudflare, GitHub, Slack, Linear, Notion, Onyx). Use `CLAWQL_PROVIDER=all-providers` or `helm --set providers.pack=all-providers` for every bundled vendor plus Google top-50 and AWS top-50.
 
 ---
 
@@ -170,7 +170,3 @@ Full tier/vertical/auth reconciliation and NL ops are in **[Operator target arch
 _ClawQL Deployment & Operations Guide · June 2026 · Apache 2.0 / MIT_
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)
-
-export function wrapper({ children }) {
-  return children
-}

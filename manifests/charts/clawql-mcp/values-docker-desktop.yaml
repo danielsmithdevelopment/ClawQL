@@ -266,12 +266,14 @@ vault:
     path: ""
     type: DirectoryOrCreate
 
+# Deprecated: clawql-website (Next docs) image is no longer built after D3.
+# Use https://docs.clawql.com (Astro Pages) or a local `npm run dev --prefix apps/docs-astro`.
 ui:
-  enabled: true
+  enabled: false
   image:
     repository: ghcr.io/danielsmithdevelopment/clawql-website
     tag: latest
-    pullPolicy: Always
+    pullPolicy: IfNotPresent
   resources:
     requests:
       cpu: 25m
@@ -280,7 +282,7 @@ ui:
       cpu: 500m
       memory: 512Mi
   ingress:
-    enabled: true
+    enabled: false
     className: nginx
     hosts:
       - host: docs.localhost

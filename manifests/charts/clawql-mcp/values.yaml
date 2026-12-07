@@ -1371,6 +1371,8 @@ ingress:
           pathType: Prefix
   tls: []
 
+# Deprecated after D3: clawql-website image is no longer published. Keep disabled;
+# production docs are Astro on Cloudflare Pages (docs.clawql.com).
 ui:
   enabled: false
   replicaCount: 1

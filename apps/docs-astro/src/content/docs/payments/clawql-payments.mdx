@@ -19,46 +19,49 @@ It powers ClawQL's own managed tiers (Developer / Teams / Shared / Dedicated / E
 
 ## What ships today
 
-| Capability                                                      | Status | Notes                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed plan tiers + entitlements                               | ✅     | Local `usage.json` counters; limit enforcement in inference                                                                                                                                                                                                                                                                                 |
-| Stripe customers, subscriptions, invoices                       | ✅     | Live SDK when `STRIPE_SECRET_KEY` is set                                                                                                                                                                                                                                                                                                    |
-| Stripe webhook signature verification                           | ✅     | CLI verify/process; audit on `invoice.paid`                                                                                                                                                                                                                                                                                                 |
-| Stripe Billing Meters (`meterEvents.create`)                    | ✅     | API + inference hook when `CLAWQL_PAYMENTS_REPORT_STRIPE_METER=1`                                                                                                                                                                                                                                                                           |
-| x402 gate config + facilitator HTTP verify                      | ✅     | `POST /verify` against x402.org or CDP                                                                                                                                                                                                                                                                                                      |
-| x402 Express middleware (402 + PAYMENT-REQUIRED)                | ✅     | Wired into `clawql-inference` HTTP                                                                                                                                                                                                                                                                                                          |
-| x402 MCP in-process enforcement                                 | ✅     | `CLAWQL_X402_ENFORCE=1` on stdio / Streamable HTTP / gRPC MCP tool calls                                                                                                                                                                                                                                                                    |
-| Payment WORM audit (hash-chained JSONL)                         | ✅     | `$CLAWQL_HOME/Payments/audit.jsonl` + `audit verify`                                                                                                                                                                                                                                                                                        |
-| Payment WORM audit (Postgres)                                   | ✅     | `CLAWQL_PAYMENTS_AUDIT_STORE=postgres` for multi-node deployments                                                                                                                                                                                                                                                                           |
-| Payment audit → Loki/SIEM export                                | ✅     | Fire-and-forget push on append when `CLAWQL_LOKI_PUSH_URL` is set                                                                                                                                                                                                                                                                           |
-| `.well-known/payments.json` discovery                           | ✅     | Dynamic on MCP + inference HTTP; static route on docs site                                                                                                                                                                                                                                                                                  |
-| MPP `/openapi.json` discovery                                   | ✅     | Dynamic on MCP + inference HTTP; canonical `x-payment-info.offers[]`                                                                                                                                                                                                                                                                        |
-| MPP HTTP 402 + MCP -32042 runtime                               | ✅     | Dual x402 + MPP challenges when `CLAWQL_MPP_ENABLED=1`                                                                                                                                                                                                                                                                                      |
-| MPP credential verification + receipts                          | ✅     | `MppVerificationService` — x402 facilitator + Stripe SPT (`STRIPE_PROFILE_ID`)                                                                                                                                                                                                                                                              |
-| MPP optional `mppx` adapter                                     | ✅     | `MppxAdapterService` when `CLAWQL_MPPX_ENABLED=1` + optional `mppx` dep                                                                                                                                                                                                                                                                     |
-| MCP JSON-RPC payment errors                                     | ✅     | `-32042`/`-32043` when `CLAWQL_MPP_MCP_JSONRPC=1` (default: tool-result `_meta`)                                                                                                                                                                                                                                                            |
-| Extended finance provider **adverts** in `offers[]`             | ✅     | `CLAWQL_MPP_FINANCE_PROVIDERS` — discovery labels; PayPal live via Orders below                                                                                                                                                                                                                                                             |
-| **AP2** Payment Mandates                                        | ✅     | `Ap2MandateService` — parse/verify VCs, optional HS256, bridge into x402 gates                                                                                                                                                                                                                                                              |
-| **ACP** checkout sessions                                       | ✅     | `AcpCheckoutService` — create/complete + Stripe SPT (dry-run without key)                                                                                                                                                                                                                                                                   |
-| **PayPal** Orders v2                                            | ✅     | `PaypalOrdersService` — OAuth, create order, capture                                                                                                                                                                                                                                                                                        |
-| **Adyen** Checkout                                              | ✅     | `AdyenCheckoutService` — sessions, payments, HMAC webhooks (enterprise)                                                                                                                                                                                                                                                                     |
-| **Creator payouts** (Stripe Connect + Base USDC)                | ✅     | `PayoutService` — bank transfers + live USDC with receipt confirmation                                                                                                                                                                                                                                                                      |
-| **Ramp** agent virtual / agentic cards                          | ✅     | `RampService` — vault path + native `cards:read_agentic` when enabled                                                                                                                                                                                                                                                                       |
-| **Cloudflare Wallets** (identity + Virtual Wallets)             | 🚧     | `CloudflareWalletService` — dry-run prep; handle `clawql.cloudflare.pay` reserved — [cloudflare-wallets.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/cloudflare-wallets.md)                                                                                                                                 |
-| **Consumer off-ramp** (Moonpay / Transak)                       | ✅     | Sessions + `OfframpWebhookService` completion settle                                                                                                                                                                                                                                                                                        |
-| **Payments MCP tools** (payout / ramp / offramp / compensation) | ✅     | `CLAWQL_PAYMENTS_MCP_TOOLS=1`; optional AP2 gate; includes `agent_compensation_*`                                                                                                                                                                                                                                                           |
-| **Prepaid credits + bank top-up + P2P transfer**                | ✅\*   | Grant ledger + FC/ACH top-up; **P2P transfer self-hosted opt-in** (`CLAWQL_CREDITS_P2P_ENABLED=1`) — [credits-ach.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/credits-ach.md) / [compliance](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/hosted-vs-self-hosted-compliance.md) |
-| **Agent compensation** (credits + 2PC cash-out)                 | ✅\*   | `AgentCompensationService` — **self-hosted opt-in** (`CLAWQL_COMPENSATION_ENABLED=1`); off on managed                                                                                                                                                                                                                                       |
-| **Accounting export + tax evidence**                            | ✅     | Subledger CSV/JSON/QB/Xero; `TaxProfileService` gate; year-end pack — [accounting-and-tax.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/accounting-and-tax.md)                                                                                                                                               |
+| Capability                                                      | Status | Notes                                                                                                                                                                                         |
+| --------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Managed plan tiers + entitlements                               | ✅     | Local `usage.json` counters; limit enforcement in inference                                                                                                                                   |
+| Stripe customers, subscriptions, invoices                       | ✅     | Live SDK when `STRIPE_SECRET_KEY` is set                                                                                                                                                      |
+| Stripe webhook signature verification                           | ✅     | CLI verify/process; audit on `invoice.paid`                                                                                                                                                   |
+| Stripe Billing Meters (`meterEvents.create`)                    | ✅     | API + inference hook when `CLAWQL_PAYMENTS_REPORT_STRIPE_METER=1`                                                                                                                             |
+| x402 gate config + facilitator HTTP verify                      | ✅     | `POST /verify` against x402.org or CDP                                                                                                                                                        |
+| x402 Express middleware (402 + PAYMENT-REQUIRED)                | ✅     | Wired into `clawql-inference` HTTP                                                                                                                                                            |
+| x402 MCP in-process enforcement                                 | ✅     | `CLAWQL_X402_ENFORCE=1` on stdio / Streamable HTTP / gRPC MCP tool calls                                                                                                                      |
+| Payment WORM audit (hash-chained JSONL)                         | ✅     | `$CLAWQL_HOME/Payments/audit.jsonl` + `audit verify`                                                                                                                                          |
+| Payment WORM audit (Postgres)                                   | ✅     | `CLAWQL_PAYMENTS_AUDIT_STORE=postgres` for multi-node deployments                                                                                                                             |
+| Payment audit → Loki/SIEM export                                | ✅     | Fire-and-forget push on append when `CLAWQL_LOKI_PUSH_URL` is set                                                                                                                             |
+| `.well-known/payments.json` discovery                           | ✅     | Dynamic on MCP + inference HTTP; static route on docs site                                                                                                                                    |
+| MPP `/openapi.json` discovery                                   | ✅     | Dynamic on MCP + inference HTTP; canonical `x-payment-info.offers[]`                                                                                                                          |
+| MPP HTTP 402 + MCP -32042 runtime                               | ✅     | Dual x402 + MPP challenges when `CLAWQL_MPP_ENABLED=1`                                                                                                                                        |
+| MPP credential verification + receipts                          | ✅     | `MppVerificationService` — x402 facilitator + Stripe SPT (`STRIPE_PROFILE_ID`)                                                                                                                |
+| MPP optional `mppx` adapter                                     | ✅     | `MppxAdapterService` when `CLAWQL_MPPX_ENABLED=1` + optional `mppx` dep                                                                                                                       |
+| MCP JSON-RPC payment errors                                     | ✅     | `-32042`/`-32043` when `CLAWQL_MPP_MCP_JSONRPC=1` (default: tool-result `_meta`)                                                                                                              |
+| Extended finance provider **adverts** in `offers[]`             | ✅     | `CLAWQL_MPP_FINANCE_PROVIDERS` — discovery labels; PayPal live via Orders below                                                                                                               |
+| **AP2** Payment Mandates                                        | ✅     | `Ap2MandateService` — parse/verify VCs, optional HS256, bridge into x402 gates                                                                                                                |
+| **ACP** checkout sessions                                       | ✅     | `AcpCheckoutService` — create/complete + Stripe SPT (dry-run without key)                                                                                                                     |
+| **PayPal** Orders v2                                            | ✅     | `PaypalOrdersService` — OAuth, create order, capture                                                                                                                                          |
+| **Adyen** Checkout                                              | ✅     | `AdyenCheckoutService` — sessions, payments, HMAC webhooks (enterprise)                                                                                                                       |
+| **Creator payouts** (Stripe Connect + Base USDC)                | ✅     | `PayoutService` — bank transfers + live USDC with receipt confirmation                                                                                                                        |
+| **Ramp** agent virtual / agentic cards                          | ✅     | `RampService` — vault path + native `cards:read_agentic` when enabled                                                                                                                         |
+| **Cloudflare Wallets** (identity + Virtual Wallets)             | 🚧     | `CloudflareWalletService` — dry-run prep; handle `clawql.cloudflare.pay` reserved — [cloudflare-wallets.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/cloudflare-wallets.md)                                                          |
+| **Consumer off-ramp** (Moonpay / Transak)                       | ✅     | Sessions + `OfframpWebhookService` completion settle                                                                                                                                          |
+| **Payments MCP tools** (payout / ramp / offramp / compensation) | ✅     | `CLAWQL_PAYMENTS_MCP_TOOLS=1`; optional AP2 gate; includes `agent_compensation_*`                                                                                                             |
+| **Prepaid credits + bank top-up + P2P transfer**                | ✅*    | Grant ledger + FC/ACH top-up; **P2P transfer self-hosted opt-in** (`CLAWQL_CREDITS_P2P_ENABLED=1`) — [credits-ach.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/credits-ach.md) / [compliance](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/hosted-vs-self-hosted-compliance.md) |
+| **Agent compensation** (credits + 2PC cash-out)                 | ✅*    | `AgentCompensationService` — **self-hosted opt-in** (`CLAWQL_COMPENSATION_ENABLED=1`); off on managed                                                                                         |
+| **Accounting export + tax evidence**                            | ✅     | Subledger CSV/JSON/QB/Xero; `TaxProfileService` gate; year-end pack — [accounting-and-tax.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/accounting-and-tax.md)                                                                        |
 
 ### Roadmap
 
-| Tier  | Item                                | Role                                        | Notes                                                                                                                                |
-| ----- | ----------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| ~~1~~ | ~~**Accounting export**~~           | Period CSV/JSON subledger from payment WORM | ✅ Shipped — [accounting-and-tax.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/accounting-and-tax.md) |
-| ~~2~~ | ~~**Tax profile gate + year-end**~~ | Tags + export; Stripe Connect Tax for 1099s | ✅ Gate + evidence pack; no in-process IRS e-file                                                                                    |
-| **1** | **Cloudflare Wallets live**         | Identity + capped Virtual Wallet HTTP API   | Scaffold shipped; wire client when CF API is public                                                                                  |
-| **3** | **Mollie / Razorpay**               | Regional processors                         | Add when regional traction requires them                                                                                             |
+| Tier  | Item                                | Role                                        | Notes                                                                                                                                                                                                            |
+| ----- | ----------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ~~1~~ | ~~**Accounting export**~~           | Period CSV/JSON subledger from payment WORM | ✅ Shipped — [accounting-and-tax.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/accounting-and-tax.md)                                                                                                                                                    |
+| ~~2~~ | ~~**Tax profile gate + year-end**~~ | Tags + export; Stripe Connect Tax for 1099s | ✅ Gate + evidence pack; no in-process IRS e-file                                                                                                                                                                |
+| **0** | **Outbound x402/MPP payer**         | Agent completes third-party `402`           | Spec’d — [execute batching](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/execute/execute-batching-v0.1.md#outbound-402-payer) + [spend governance](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/spend/spend-governance-v0.1.md#outbound-payment-hook); not a bare-`execute` special case |
+| **1** | **Cloudflare Wallets live**         | Identity + capped Virtual Wallet HTTP API   | Scaffold shipped; wire client when CF API is public                                                                                                                                                              |
+| **3** | **Mollie / Razorpay**               | Regional processors                         | Add when regional traction requires them                                                                                                                                                                         |
+
+**Positioning reminder:** `clawql-payments` is a billing and enforcement layer on the Agentic Gateway — not a general agent wallet that pays any vendor. Agents pay third parties only when that party already speaks a supported rail (x402/MPP) **and** outbound is enabled under spend governance. Inbound gates (Stripe, x402 middleware, virtual keys) ship today; the **payer client** (batch + `SecretStore` signer + allowlist/HITL) is the gap above.
 
 **Already covered (do not duplicate):** Shopify Payments (Stripe-powered), ACH Direct Debit via Stripe's APIs, card/subscription/invoice flows via Stripe, **bank ACH top-ups via Stripe Financial Connections** (Plaid-backed Link UI — no separate Plaid SDK), **Stripe Connect payouts**, **live Base USDC payouts with receipt confirmation**, **consumer off-ramp + webhooks (Moonpay/Transak)**, **Ramp vault + native agentic cards**. **Not planned:** Zelle (no merchant API), Square POS-first adapters, raw Plaid SDK unless non-payment bank data is required, **full GL / tax e-file product** (subledger export + Stripe Connect Tax / CPA handoff — [accounting-and-tax.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/accounting-and-tax.md)), **full KYC product surface** (identity docs / watchlists belong in Documents + a banking vertical — see [`docs/design/clawql-banking-vertical.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/design/clawql-banking-vertical.md); payments may later expose only a thin `KycGatePort` before payouts).
 
@@ -226,14 +229,15 @@ Implementation: [`packages/clawql-inference/src/entitlements/`](../../packages/c
 
 ### Environment variables
 
-| Variable                              | Required        | Purpose                                                    |
-| ------------------------------------- | --------------- | ---------------------------------------------------------- |
-| `STRIPE_SECRET_KEY`                   | Yes (live API)  | Stripe SDK authentication                                  |
-| `STRIPE_PRO_PRICE_ID`                 | For Pro subs    | Flat subscription price id                                 |
-| `STRIPE_TEAM_PRICE_ID`                | For Team subs   | Flat subscription price id                                 |
-| `STRIPE_CUSTOMER_ID`                  | Meter reporting | Override when not in `payments.json`                       |
-| `STRIPE_METER_EVENT_NAME`             | Meter reporting | Dashboard meter event name (e.g. `clawql_inference_calls`) |
-| `CLAWQL_PAYMENTS_REPORT_STRIPE_METER` | Meter reporting | Set to `1` to emit meter events after each inference call  |
+| Variable                              | Required        | Purpose                                                       |
+| ------------------------------------- | --------------- | ------------------------------------------------------------- |
+| `STRIPE_SECRET_KEY`                   | Yes (live API)  | Stripe SDK authentication                                     |
+| `STRIPE_PRO_PRICE_ID`                 | For Pro subs    | Flat subscription price id                                    |
+| `STRIPE_TEAM_PRICE_ID`                | For Team subs   | Flat subscription price id                                    |
+| `STRIPE_CUSTOMER_ID`                  | Meter reporting | Override when not in `payments.json`                          |
+| `STRIPE_METER_EVENT_NAME`             | Meter reporting | Dashboard meter event name (e.g. `clawql_inference_calls`)    |
+| `CLAWQL_PAYMENTS_REPORT_STRIPE_METER` | Meter reporting | Set to `1` to emit meter events after each inference call     |
+| `CLAWQL_SELF_SERVE_CHECKOUT`          | Self-serve CTA  | Set to `1` to enable public `POST /payments/checkout/session` |
 
 ### Setup flow
 
@@ -388,7 +392,7 @@ See [agent-compensation.md](https://github.com/danielsmithdevelopment/ClawQL/blo
 | Variable                              | Default | Purpose                                                                 |
 | ------------------------------------- | ------- | ----------------------------------------------------------------------- |
 | `CLAWQL_CREDITS_ENABLED`              | off     | Enable prepaid credit ledger                                            |
-| `CLAWQL_CREDITS_ENFORCE_INFERENCE`    | on\\\*  | Sync `DeductionService.hold` on inference (\\\*when credits enabled)    |
+| `CLAWQL_CREDITS_ENFORCE_INFERENCE`    | on\\*    | Sync `DeductionService.hold` on inference (\\*when credits enabled)      |
 | `CLAWQL_CREDITS_INFERENCE_COST_CENTS` | `1`     | Hold amount (USD cents) per inference completion                        |
 | `CLAWQL_ACH_TOPUP_ENABLED`            | auto    | FC + ACH top-up; defaults on when credits + `STRIPE_SECRET_KEY` are set |
 | `CLAWQL_ACH_TOPUP_DRY_RUN`            | off     | Link/top-up without live Stripe ACH (tests/demos)                       |
@@ -445,12 +449,12 @@ sequenceDiagram
 
 **Headers:**
 
-| Header                            | Direction      | Purpose                                                  |
-| --------------------------------- | -------------- | -------------------------------------------------------- |
-| `PAYMENT-REQUIRED`                | Response (402) | Base64-encoded `PaymentRequired` JSON                    |
-| `PAYMENT-SIGNATURE` / `X-PAYMENT` | Request        | Client payment proof (JSON or base64)                    |
+| Header                            | Direction      | Purpose                                                |
+| --------------------------------- | -------------- | ------------------------------------------------------ |
+| `PAYMENT-REQUIRED`                | Response (402) | Base64-encoded `PaymentRequired` JSON                  |
+| `PAYMENT-SIGNATURE` / `X-PAYMENT` | Request        | Client payment proof (JSON or base64)                  |
 | `X-Clawql-Tool`                   | Request        | Gate MCP tools as `tool:\{name\}` (HTTP middleware path) |
-| `X-Correlation-Id`                | Request        | Audit correlation (optional)                             |
+| `X-Correlation-Id`                | Request        | Audit correlation (optional)                           |
 
 ### MCP in-process enforcement
 
@@ -536,6 +540,12 @@ clawql payments x402 reconcile --date 2026-07-11
 ### Programmatic usage
 
 ```typescript
+import {
+  createX402Gate,
+  createX402PaymentMiddleware,
+  enforceX402Gate,
+  verifyViaFacilitator,
+} from "clawql-payments/x402";
 ```
 
 Middleware mounts **before** auth in [`packages/clawql-inference/src/api/server.ts`](../../packages/clawql-inference/src/api/server.ts).
@@ -652,9 +662,11 @@ clawql payments spend report --group-by provider
 ### Programmatic verify
 
 ```typescript
-const result = await verifyPaymentAuditLog()
+import { verifyPaymentAuditLog } from "clawql-payments";
+
+const result = await verifyPaymentAuditLog();
 if (!result.ok) {
-  console.error(result.issues)
+  console.error(result.issues);
 }
 ```
 
@@ -749,12 +761,14 @@ export CLAWQL_TAX_PROFILE_ENFORCE=1
 ### Programmatic export
 
 ```typescript
+import { buildAccountingExport, buildTaxEvidencePack } from "clawql-payments";
+
 const books = await buildAccountingExport({
-  from: '2026-01-01',
-  to: '2026-12-31',
-  format: 'csv',
-})
-const evidence = await buildTaxEvidencePack({ taxYear: 2026 })
+  from: "2026-01-01",
+  to: "2026-12-31",
+  format: "csv",
+});
+const evidence = await buildTaxEvidencePack({ taxYear: 2026 });
 ```
 
 ---
@@ -771,6 +785,7 @@ clawql payments stripe setup --webhook-secret whsec_...
 clawql payments stripe customer create --email user@acme.com
 clawql payments stripe subscription create --customer cus_xxx --plan pro
 clawql payments stripe invoice create --customer cus_xxx --amount 500
+clawql payments stripe checkout create --plan pro --org-name Acme --email user@acme.com --success-url https://example/ok --cancel-url https://example/cancel
 clawql payments stripe meter report --value 1 --customer cus_xxx
 clawql payments stripe webhook verify --payload ./event.json --signature "..." --process
 
@@ -795,6 +810,11 @@ clawql payments credits directory claim --handle bob --tenant-id other-tenant
 clawql payments credits pay --to @bob --amount 10
 clawql payments credits transfer --confirm --action-id UUID --code HEX [--totp NNNNNN]
 clawql payments credits step-up enroll|show
+
+# Customer Provisioning Core (org-of-1 / enterprise)
+clawql payments org provision --email owner@acme.com --name Acme [--org-id acme] [--plan team] [--billing-mode stripe_invoice]
+clawql payments org report-usage --org-id acme [--month YYYY-MM] [--overage N]
+clawql payments org create|show|sso|invite|members|spend|allocate|distribute|suspend|remove --org-id …
 ```
 
 ---
@@ -868,17 +888,20 @@ See also: [`packages/clawql-inference/README.md`](https://github.com/danielsmith
 
 ## Follow-up work
 
-| Item                         | Tracking     |
-| ---------------------------- | ------------ |
-| Hosted webhook HTTP endpoint | not CLI-only |
+| Item                                                  | Tracking                                                                                                                       |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Hosted webhook HTTP endpoint                          | Node CPC routes + CF forward — [customer-provisioning-core.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/customer-provisioning-core.md)                                |
+| Customer provisioning core (`provisionOrg`, org-of-1) | [customer-provisioning-core.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/customer-provisioning-core.md) · [spec](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/billing/customer-provisioning-core-v0.1.md) |
+| Hybrid subscription + prepaid credits                 | [stripe-products-ops.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/stripe-products-ops.md) · [hybrid-billing](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/billing/hybrid-billing-v0.1.md)                 |
+| Self-serve billing dashboard UI                       | ✅ `/credits/org` — [customer-provisioning-core.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/customer-provisioning-core.md)                                           |
 
 ## Related
 
 - Accounting & tax: [`docs/payments/accounting-and-tax.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/accounting-and-tax.md)
+- Org credits: [`docs/payments/org-credits.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/org-credits.md)
+- CPC: [`docs/payments/customer-provisioning-core.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/customer-provisioning-core.md)
+- Stripe ops: [`docs/payments/stripe-products-ops.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/stripe-products-ops.md)
+- Billing specs: [`docs/specs/billing/README.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/billing/README.md)
 - Package README: [`packages/clawql-payments/README.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-payments/README.md)
 - Inference doc: [`docs/inference/clawql-inference.md`](/inference/clawql-inference)
 - x402 protocol: [x402.org](https://www.x402.org/)
-
-export function wrapper({ children }) {
-  return children
-}

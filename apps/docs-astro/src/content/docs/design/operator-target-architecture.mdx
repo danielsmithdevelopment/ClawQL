@@ -142,7 +142,7 @@ memory:
     tokenBudget: 16000 # reduced from production default of 32000
   pruning:
     enabled: true
-    schedule: '0 4 * * *'
+    schedule: "0 4 * * *"
     maxNodes: 50000 # reduced from production default of 250000
 
 documents:
@@ -225,14 +225,14 @@ services:
   presidio-analyzer:
     image: mcr.microsoft.com/presidio-analyzer:latest
     ports:
-      - '5001:3000'
+      - "5001:3000"
     environment:
       - GRPC_PORT=5001
 
   presidio-anonymizer:
     image: mcr.microsoft.com/presidio-anonymizer:latest
     ports:
-      - '5002:3000'
+      - "5002:3000"
 ```
 
 Then update `clawql.local.yaml`:
@@ -796,13 +796,13 @@ memory:
     tokenBudget: 32000 # Maximum tokens in synthesised recall result
   pruning:
     enabled: true
-    schedule: '0 4 * * *' # Cron schedule; runs daily at 4am by default
+    schedule: "0 4 * * *" # Cron schedule; runs daily at 4am by default
     maxGraphNodes: 250000 # Trigger pruning when graph exceeds this size
 ```
 
 **`confidenceThreshold`:** Entities extracted with confidence below this value are not written to the graph. Lower values create more nodes (higher recall, lower precision). Higher values create fewer, more reliable nodes. 0.78 is the recommended starting point; tune based on your domain's extraction quality.
 
-**`tokenBudget`:** The memory recall system uses PageIndex to synthesise a response within this token budget before returning it to the caller. This prevents context window overflow when a recall matches many nodes. Increase for models with large context windows; decrease for cost-sensitive deployments.
+**`tokenBudget`:** Cap tokens returned from memory recall (vault / vector / optional Onyx) before the response goes back to the caller. This prevents context window overflow when a recall matches many nodes. Increase for models with large context windows; decrease for cost-sensitive deployments. (PageIndex was removed in 8.0.)
 
 ### 4.6 `spec.sandbox`
 
@@ -820,7 +820,7 @@ sandbox:
       storageClass: standard
       size: 50Gi
   resourceQuotas:
-    cpu: '4'
+    cpu: "4"
     memory: 8Gi
     maxPods: 20
 ```
@@ -862,7 +862,7 @@ automation:
   hitl:
     enabled: true
     approvalTimeoutHours: 24 # Tasks awaiting human approval expire after this
-    notificationWebhook: '' # Optional: POST approval requests to this URL
+    notificationWebhook: "" # Optional: POST approval requests to this URL
 ```
 
 ### 4.10 Vertical Toggles
@@ -952,9 +952,9 @@ auth:
     scopes: [openid, profile, email, groups]
     groupsClaim: groups # The JWT claim containing the user's groups
     roleMapping: # Map OIDC groups to ClawQL roles
-      'clawql-admins': admin
-      'clawql-underwriters': underwriter
-      'clawql-viewers': viewer
+      "clawql-admins": admin
+      "clawql-underwriters": underwriter
+      "clawql-viewers": viewer
 ```
 
 ClawQL validates the OIDC issuer's discovery document at startup. If the issuer is unreachable, the API will not start. Ensure the issuer URL is reachable from inside the cluster (not just from outside).
@@ -1853,7 +1853,3 @@ Open an issue with the migration job logs attached before attempting the upgrade
 _ClawQL Operator target architecture · June 2026 · Apache 2.0 / MIT_  
 _Shipped installs: [Operations Guide](/deployment/operations-guide) · [Helm](/helm)_  
 _Platform vision: [Vision & Roadmap](/vision/roadmap) · Contracts: [Contributor Technical Specification](/contributing/technical-specification)_
-
-export function wrapper({ children }) {
-  return children
-}

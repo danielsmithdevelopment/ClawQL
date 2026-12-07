@@ -1,6 +1,6 @@
 ---
 title: "Authentication and Session Management: Per-Request Scoped Tokens, OAuth/OIDC, Rotation, and Replay Prevention"
-description: "Per-Request Scoped Tokens, OAuth/OIDC, Rotation, and Replay Prevention"
+description: "Tool-scoped tokens, OAuth for external APIs, nonce replay prevention, and device pairing."
 ---
 
 # Authentication and Session Management: Per-Request Scoped Tokens, OAuth/OIDC, Rotation, and Replay Prevention
@@ -15,6 +15,8 @@ Agent sessions are not like traditional web sessions. They can run for minutes o
 
 In this module we replace long-lived tokens with per-request scoped tokens, nonce-based replay protection, short TTLs, and proper second-factor patterns. By the end you will have an authentication system where stealing a token is irrelevant — because the token expires before the attacker can use it.
 
+
+
 ## Why Long-Lived Tokens Are an Agentic Risk
 
 Traditional web apps assume human users who interact every few seconds. Agentic platforms are different:
@@ -26,6 +28,8 @@ Traditional web apps assume human users who interact every few seconds. Agentic 
 - A stolen token grants the attacker the full capability of that session for its entire remaining lifetime.
 
 The correct mental model is this: every tool call is a separate authentication decision, not a continuation of a prior one. Long-lived session tokens create exactly the kind of static credential we eliminated with Vault in Module 8. We must treat authentication the same way.
+
+
 
 ## JWT + ATR Token Exchange at the Gateway
 
@@ -56,6 +60,8 @@ Session JWT → Gateway → Vault token exchange → Tool handler
 
 Every exchange creates a signed audit log entry with the tool name, claims used, and exact timestamp. This pattern turns credential theft from catastrophic to irrelevant — the stolen token expires before it can be operationalized.
 
+
+
 ## OAuth2/OIDC for External Tool Calls
 
 Never embed static API keys in agent context or memory.
@@ -66,13 +72,15 @@ For every external API call we use proper OAuth2/OIDC flows:
 
 - Tokens are fetched on demand, used for that single call, then discarded.
 
-- Each external token is scoped to the absolute minimum permissions required (e.g., repo:read instead of repo:\\\*).
+- Each external token is scoped to the absolute minimum permissions required (e.g., repo:read instead of repo:\\*).
 
 - TTL for external tokens is 5–10 minutes (shorter than internal tokens because external tokens cannot be revoked as quickly).
 
 For user-delegated authorization we use the OIDC device flow. The HITL approval gate (Module 12) handles the user experience so the agent never sees the full authorization code.
 
 This eliminates static service-account credentials from the agent’s context entirely.
+
+
 
 ## Nonce-Based Replay Prevention
 
@@ -88,6 +96,8 @@ Every MCP request includes a unique nonce in the JWT payload. The gateway:
 
 This reduces the replay window to zero even inside the 5-minute token TTL. In multi-tenant deployments the Redis store is partitioned per tenant.
 
+
+
 ## Automatic Rotation and Revocation
 
 Rotation and revocation are fully automated:
@@ -101,6 +111,8 @@ Rotation and revocation are fully automated:
 - Revocation invalidates all in-flight calls using the revoked token synchronously.
 
 - Every revocation event is written to the WORM audit trail with cause, timestamp, and the revoking principal.
+
+
 
 ## Multi-Factor and Device Pairing for Local Access
 
@@ -119,6 +131,8 @@ For CI runners we use OIDC workload identity federation instead of device pairin
 - Workflow-scoped sessions receive only the minimum ATR claims required for CI operations.
 
 These two patterns (device pairing for humans + OIDC for CI) cover every access scenario without any static credentials.
+
+
 
 ## Audit Logging of Every Authenticated Action
 
@@ -148,7 +162,7 @@ Each event is a structured record containing:
 
 The full token lifecycle for any session can be reconstructed from the audit trail. Because only the accessor is logged, the audit trail itself cannot be used to replay calls.
 
----
+
 
 ## Addendum: Nonce Store Availability
 
@@ -186,6 +200,8 @@ ATR claim validation, Panguard enforcement, and token expiry checking all contin
 - Nonce store outages must be paged and tracked against the gateway's RTO — they are gateway outages from the user's perspective
 - Fail-closed scope should be limited to the nonce check itself — other authentication layers (ATR validation, token expiry, Panguard) continue operating independently and should not be taken down by the same dependency
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - Per-request token scoping is the control that turns credential theft from catastrophic to irrelevant — the token is expired before it can be operationalized.
@@ -197,7 +213,3 @@ ATR claim validation, Panguard enforcement, and token expiry checking all contin
 - Device pairing for local access and OIDC workload identity for CI are the two second-factor patterns that cover all access scenarios without requiring static credentials.
 
 You now have an authentication and session management system designed specifically for autonomous agents. Long-lived tokens are gone. Every action is individually authenticated, scoped, replay-protected, and permanently audited. Credential theft is no longer a meaningful attack.
-
-export function wrapper({ children }) {
-  return children
-}

@@ -1,6 +1,6 @@
 ---
 title: "Development and Deployment Security: Workstation Hardening, Local Dev, and Secure Production Deployment"
-description: "Workstation Hardening, Local Dev, and Secure Production Deployment"
+description: Harden developer laptops and enforce secure-by-default production deploys with staging parity.
 ---
 
 # Development and Deployment Security: Workstation Hardening, Local Dev, and Secure Production Deployment
@@ -13,6 +13,8 @@ Modules 1–20 have built a production-grade security stack that protects agents
 
 A long-lived credential in a shell profile or an unhardened local environment is one phishing email away from a production breach. Security that relies on manual steps at deploy time will eventually be skipped under pressure. In this module we harden both ends of the pipeline: the developer workstation (where everything begins) and the production deployment process (where everything lands). By the end you will have a secure-by-default development-to-production flow where the safe path is also the easiest path.
 
+
+
 ## The Development-to-Production Security Pipeline
 
 The developer workstation is part of the production security perimeter. Its posture directly affects what runs in production.
@@ -24,6 +26,8 @@ Key principles:
 - Any security control that requires manual configuration at deploy time will eventually be bypassed under deadline pressure — the default must be secure.
 
 - Weakness on either end of the pipeline undermines the entire system. We harden the workstation structurally and the deployment process automatically.
+
+
 
 ## Workstation Tooling Layer
 
@@ -41,6 +45,8 @@ Every developer laptop runs a standardized, verified tooling stack as part of on
 
 All tooling is installed, verified, and kept up-to-date as part of developer onboarding — it is never optional.
 
+
+
 ## Workstation Structural Layer
 
 Beyond tools, we enforce structural controls that limit blast radius even if tooling is bypassed:
@@ -57,6 +63,8 @@ Beyond tools, we enforce structural controls that limit blast radius even if too
 
 - External API keys for development: Stored only in the Vault dev server with a 4-hour TTL — never in shell profiles or dotfiles.
 
+
+
 ## Preventing Credential Leakage into Git and Logs
 
 We actively block common leakage paths:
@@ -69,9 +77,11 @@ We actively block common leakage paths:
 
 - Developer offboarding checklist: Immediately revoke the developer’s mTLS certificate and rotate any shared credentials they had access to.
 
+
+
 ## Production Deployment: Secure-by-Default Architecture
 
-Production deployments are one-command and fully secure by default:
+Production-oriented deployments can follow one-command install paths; security defaults still require the hardening steps in this curriculum:
 
 - clawql deploy --env production applies every security control without any manual flags.
 
@@ -83,6 +93,8 @@ Production deployments are one-command and fully secure by default:
 
 - Rollback criteria are defined before every deploy: >20 % increase in Panguard block rate, any unhandled 500 error, or any Falco CRITICAL alert in the observation window.
 
+
+
 ## Environment Parity
 
 Staging must be an exact mirror of production security configuration — same Panguard rules, same ATR roles, same NetworkPolicy, same Vault policies.
@@ -92,6 +104,8 @@ Staging must be an exact mirror of production security configuration — same Pa
 - Monthly automated drift detection compares staging vs production security configuration and alerts on any divergence.
 
 A staging environment that is more permissive than production is not a staging environment — it is a security gap.
+
+
 
 ## Key Takeaways (Memorize These!)
 
@@ -103,8 +117,4 @@ A staging environment that is more permissive than production is not a staging e
 
 - Staging must enforce the same security controls as production; a staging environment that is more permissive is not a staging environment, it is a gap.
 
-You now have a development and deployment pipeline where security is the path of least resistance. The workstation is hardened, leakage is prevented, and production deployments are secure by default and fully automated. This closes the loop between developer intent and production reality — the entire platform is only as secure as the code and configuration that reaches it.
-
-export function wrapper({ children }) {
-  return children
-}
+You now have a development and deployment pipeline where security is the path of least resistance. The workstation is hardened, leakage is prevented, and production-oriented deployments can be made secure by default when operators apply the hardening defaults in this curriculum. This closes the loop between developer intent and production reality — the entire platform is only as secure as the code and configuration that reaches it.

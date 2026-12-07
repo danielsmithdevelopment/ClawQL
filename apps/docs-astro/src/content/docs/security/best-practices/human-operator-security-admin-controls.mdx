@@ -1,6 +1,6 @@
 ---
 title: "Human Operator Security: Admin Controls, Separation of Duties, Break-Glass Access, and External API Hygiene"
-description: "Admin Controls, Separation of Duties, Break-Glass Access, and External API Hygiene"
+description: "Mutually exclusive admin roles, 4-eyes changes, break-glass with audit, and webhook hardening."
 ---
 
 # Human Operator Security: Admin Controls, Separation of Duties, Break-Glass Access, and External API Hygiene
@@ -12,6 +12,8 @@ Hello and welcome to Module 30!
 Modules 1–29 have secured the entire technical stack — from supply chain to runtime enforcement, memory integrity, multi-tenancy, disaster recovery, and compliance. But the highest-value target in any system is not the code or the agents. It is the human operator who can modify Panguard rules, define ATR roles, approve skills, and control the WORM audit pipeline.
 
 A single compromised operator account gives an attacker the power to change the rules themselves, not just bypass them. The insider threat is usually the compromised employee (phishing, credential theft, or social engineering), not the malicious insider. In this final module we apply the same zero-trust principles we built for agents to the humans who operate the platform: least privilege, continuous verification, separation of duties, and audited emergency access. By the end you will have operator security that matches the rigor of every other layer in the curriculum.
+
+
 
 ## The Human Operator as the Highest-Value Target
 
@@ -28,6 +30,8 @@ They can:
 - Control the WORM audit pipeline
 
 Compromise of one operator account lets an attacker modify controls rather than merely circumvent them. Zero trust must therefore apply to humans: the same least-privilege and continuous verification principles that govern agents must govern operators. Phishing and credential theft are the primary attack paths.
+
+
 
 ## Admin Access Controls: Who Can Modify What
 
@@ -49,6 +53,8 @@ Enforcement is structural:
 
 - On operator termination, the mTLS certificate is immediately revoked and all derived tokens are invalidated within one TTL cycle.
 
+
+
 ## Separation of Duties
 
 We enforce SoD at both role and action levels:
@@ -60,6 +66,8 @@ We enforce SoD at both role and action levels:
 Monthly automated SoD report flags any individual who performed two mutually exclusive actions in the same week.
 
 In small teams where role overlap is unavoidable, mandatory 4-eyes review compensates. SoD violations are reviewed by the security team lead within 5 business days and escalated to the compliance officer if unresolved.
+
+
 
 ## 4-Eyes Controls for High-Risk Configuration Changes
 
@@ -89,6 +97,8 @@ Enforcement:
 
 - Both approver identities are permanently recorded in the WORM audit trail as part of the deployment record.
 
+
+
 ## Break-Glass Emergency Access
 
 For true emergencies we maintain a sealed break-glass credential:
@@ -101,6 +111,8 @@ For true emergencies we maintain a sealed break-glass credential:
     - Opens a mandatory post-incident review ticket (48-hour deadline)
 
 Break-glass provides expedited access to the configuration plane only — it does not disable Panguard enforcement or ATR validation. A full post-incident review is required for every use; failure to complete the review is itself a finding.
+
+
 
 ## Operator Session Auditing and Insider Threat Detection
 
@@ -117,6 +129,8 @@ SIEM correlation rules specifically target insider threats:
 - Operator creating an ATR role and assigning it to an agent they own (SoD violation)
 
 Weekly automated peer-review report of all operator actions is sent to the security team lead.
+
+
 
 ## Emergency Secret Rotation Runbooks
 
@@ -144,6 +158,8 @@ Runbook B (Vault root token compromised)
 
 Both runbooks are stored offline (not only in the production cluster) so they remain available precisely when the cluster is compromised.
 
+
+
 ## External API Security
 
 Many operator tasks involve configuring external integrations. We secure these at the operator layer:
@@ -157,6 +173,8 @@ Many operator tasks involve configuring external integrations. We secure these a
 - Certificate pinning for critical integrations (payment processors, identity providers): pin the expected certificate chain, alert on mismatch, and include pinned certs in the certificate inventory (Module 26) with 60-day expiry alerts.
 
 External API security is treated as an operator security concern because these integrations are configured by humans, and agent-layer controls cannot validate them.
+
+
 
 ## Key Takeaways (Memorize These!)
 
@@ -173,7 +191,3 @@ External API security is treated as an operator security concern because these i
 You have now completed the full 30-module security curriculum. Every layer — from supply chain to human operators — is secured with defense-in-depth, zero-trust principles, and continuous verification. The platform is ready for production use in the most demanding environments.
 
 Thank you for completing the course. You now possess a complete, production-grade security architecture for agentic AI platforms.
-
-export function wrapper({ children }) {
-  return children
-}

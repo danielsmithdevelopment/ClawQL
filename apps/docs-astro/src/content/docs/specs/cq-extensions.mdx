@@ -10,12 +10,14 @@ description: "Open, one-page specifications for ClawQL-owned file types. Base co
 
 Open, one-page specifications for ClawQL-owned file types. Base content remains human-readable YAML or OKF Markdown. The extension is a **tooling signal**, not a binary container.
 
-| Spec                               | Extension | Role                                   |
-| ---------------------------------- | --------- | -------------------------------------- |
+| Spec               | Extension | Role                                   |
+| ------------------ | --------- | -------------------------------------- |
 | [cqm.md](/specs/cq-extensions/cqm) | `.cqm`    | Manifest (governance, release, policy) |
 | [cqe.md](/specs/cq-extensions/cqe) | `.cqe`    | Ontology entity                        |
 | [cqw.md](/specs/cq-extensions/cqw) | `.cqw`    | Kinetic-aware workflow                 |
 | [cqk.md](/specs/cq-extensions/cqk) | `.cqk`    | Provenanced knowledge entry            |
+
+Related domain specs (not file-extension specs): [ontology/legal-domain-v0.1.md](/specs/ontology/legal-domain), [memory/memory-recall-structured-filter-v0.1.md](/specs/memory/memory-recall-structured-filter).
 
 ## Sequencing
 
@@ -27,7 +29,3 @@ Open, one-page specifications for ClawQL-owned file types. Base content remains 
 ## Design rule
 
 A new extension is justified only when ClawQL-specific tooling must treat the file differently from generic YAML/Markdown. Configuration and plain OKF notes stay in existing formats.
-
-export function wrapper({ children }) {
-  return children
-}

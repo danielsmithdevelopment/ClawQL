@@ -1,6 +1,6 @@
 ---
 title: "Security Monitoring and Observability Architecture: Falco, Wazuh, SIEM Integration, and Telemetry Design"
-description: "Falco, Wazuh, SIEM Integration, and Telemetry Design"
+description: "Canonical security event schema, SIEM correlation, cardinality-safe metrics, and NOC dashboards."
 ---
 
 # Security Monitoring and Observability Architecture: Falco, Wazuh, SIEM Integration, and Telemetry Design
@@ -13,6 +13,8 @@ Modules 1–18 have given us trusted images, admission control, vetted skills, z
 
 Security observability is not just “monitoring.” Poorly designed telemetry creates three failure modes that are as dangerous as missing controls: alert fatigue, coverage gaps, and telemetry itself becoming an exfiltration channel. In this module we design a complete observability stack that turns every component into a reliable security sensor. By the end you will have a canonical event schema, smart correlation rules, cardinality-safe metrics, tail-based tracing, and a NOC dashboard that tells you exactly what matters.
 
+
+
 ## The Three Failure Modes of Security Observability
 
 Most teams deploy tools and hope for the best. That produces noise instead of signal. The three classic failures are:
@@ -24,6 +26,8 @@ Most teams deploy tools and hope for the best. That produces noise instead of si
 - Telemetry as exfiltration channel: Sensitive data leaks through metric labels or logs that have weaker access controls than the WORM audit trail.
 
 We solve all three by design, not by accident.
+
+
 
 ## Canonical Security Event Schema
 
@@ -67,6 +71,8 @@ Seven event types (used for routing and correlation):
 
 Schema version is pinned in SIEM correlation rules. Any schema drift is detected and blocked before deployment.
 
+
+
 ## Falco Rules for Agentic Platforms
 
 Falco provides runtime syscall monitoring inside every container and Kata VM.
@@ -81,9 +87,11 @@ Key rules we ship out of the box:
 
 - Sensitive file read outside declared paths
 
-- Any process other than approved model-serving binaries accessing /dev/nvidia\\\* (Module 17)
+- Any process other than approved model-serving binaries accessing /dev/nvidia\\* (Module 17)
 
 Falco output is shipped via Fluent Bit to both the WORM audit trail and the SIEM in parallel.
+
+
 
 ## Wazuh SIEM Correlation
 
@@ -97,6 +105,8 @@ Wazuh correlates events across the entire platform. Three critical rules every d
 
 All correlation rules are pinned to a specific schema version. Any schema upgrade requires the rules to be updated first.
 
+
+
 ## Metric Cardinality and Sensitive Data in Labels
 
 Prometheus is excellent for operational metrics but dangerous for security data.
@@ -108,6 +118,8 @@ Rules we enforce:
 - Allowed labels only: component, decision, ruleCategory, deploymentTier, region, atrRole.
 
 Per-session and per-agent security metrics are emitted as log events to the WORM pipeline (restricted access) instead of Prometheus metrics. Prometheus scrape endpoints are restricted to the monitoring namespace via NetworkPolicy.
+
+
 
 ## Distributed Tracing for Security Call Graphs
 
@@ -130,6 +142,8 @@ Tail-based sampling policy:
 - 100 % retention for any trace containing a Panguard block, WORM write, memory integrity failure, or AUTH denial.
 
 - Security traces (with ATR claims and session IDs) are accessible only to the security team role.
+
+
 
 ## NOC Dashboard: Three Views
 
@@ -159,6 +173,8 @@ Investigation (on-demand):
 
 - Session timeline linking SIEM events → WORM audit entries → distributed traces for any sessionId
 
+
+
 ## Alert Tuning Methodology
 
 We treat alert quality as a measurable engineering metric:
@@ -173,6 +189,8 @@ We treat alert quality as a measurable engineering metric:
 
 Never route INFO or WARNING to the same channel as CRITICAL.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - A canonical event schema is the prerequisite for SIEM correlation — schema drift silently breaks detection rules.
@@ -184,7 +202,3 @@ Never route INFO or WARNING to the same channel as CRITICAL.
 - Alert fatigue is a security failure with the same practical outcome as having no alerts — precision measurement and tiered routing are not optional.
 
 You now have observability that is designed for agentic platforms: high-signal, low-noise, tamper-evident, and cardinality-safe. When something goes wrong, the right people know within minutes, with full forensic context already available in the WORM trail. This turns detection from a hope into a reliable, measurable capability.
-
-export function wrapper({ children }) {
-  return children
-}

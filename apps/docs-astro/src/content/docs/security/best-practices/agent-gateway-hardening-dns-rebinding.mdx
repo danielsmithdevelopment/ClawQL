@@ -1,6 +1,6 @@
 ---
 title: "Agent Gateway Hardening: Binding, Firewall Rules, DNS Rebinding Defense, and Safe Remote Access"
-description: "Binding, Firewall Rules, DNS Rebinding Defense, and Safe Remote Access"
+description: "Localhost binding, VPN-only access, Host/Origin validation, and listening-port drift detection."
 ---
 
 # Agent Gateway Hardening: Binding, Firewall Rules, DNS Rebinding Defense, and Safe Remote Access
@@ -14,6 +14,8 @@ Modules 1–4 have given us trusted images, a cluster that blocks unsigned workl
 The gateway is not a static web server. It executes tools, dispatches real-world actions, reads secrets from Vault, and sits at the boundary between untrusted MCP clients and the protected agent runtime. A misconfigured gateway bypasses every downstream control in one stroke.
 
 In this module we close both attack vectors that matter: direct network exposure and DNS rebinding. We make the gateway reachable only in the ways we explicitly allow — and impossible to reach in any other way.
+
+
 
 ## Why the Gateway Is the Highest-Value Target
 
@@ -32,6 +34,8 @@ Two completely separate threat vectors exist here:
 2. DNS rebinding — an application-layer attack that bypasses firewalls entirely by making the browser treat an external hostname as [localhost](http://localhost) (the firewall never sees the danger).
 
 Each vector is invisible to controls that protect the other. Both must be addressed simultaneously.
+
+
 
 ## Default Binding: 127.0.0.1 and Unix Sockets
 
@@ -52,6 +56,8 @@ Why Unix sockets are ideal:
 - MCP clients that support stdio transport can reach the socket via a thin wrapper — no TCP port is ever exposed.
 
 Unix socket transport is the only transport that is immune to DNS rebinding by construction. Use it wherever your MCP client supports stdio.
+
+
 
 ## Host Firewall Rules
 
@@ -81,7 +87,9 @@ Tailscale ACL example:
 
 \}
 
-Scope access to the specific Tailscale IP of the client machine — never \\\*:8080.
+Scope access to the specific Tailscale IP of the client machine — never \\*:8080.
+
+
 
 ## VPN-Only Remote Access
 
@@ -96,6 +104,8 @@ Recommended options:
 - WireGuard: Manual key distribution with full routing control; gateway binds exclusively to the wg0 interface IP.
 
 In every VPN model, no inbound port forwarding is required. The gateway host has zero public attack surface.
+
+
 
 ## Cloudflare Tunnel and Access (Outbound-Only Option)
 
@@ -113,6 +123,8 @@ For environments that need occasional HTTP access without a persistent VPN (e.g.
 
 This is an outbound-only pattern that keeps the gateway host invisible from the public internet.
 
+
+
 ## DNS Rebinding: The Attack the Firewall Cannot Stop
 
 DNS rebinding is the attack that laughs at firewalls.
@@ -128,6 +140,8 @@ Attack mechanism:
 4. The firewall never sees an external connection; the [localhost](http://localhost) binding is satisfied; the attack succeeds.
 
 The MCP specification makes Host and Origin header validation a MUST requirement for HTTP and SSE transports.
+
+
 
 ## Host and Origin Header Validation Middleware
 
@@ -147,6 +161,8 @@ allowedHosts is configurable via Helm values for Tailscale or internal-domain de
 
 This middleware cannot be disabled on HTTP or SSE transports. Only Unix socket transport makes it redundant.
 
+
+
 ## Monitoring for Unexpected Listening Ports
 
 Configuration drift is the silent killer. We monitor continuously:
@@ -159,6 +175,8 @@ Configuration drift is the silent killer. We monitor continuously:
 
 Drift detection is as important as initial configuration. Upgrades and environment-variable changes can silently rebind the gateway.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - [Localhost](http://Localhost) binding + firewall stops direct external access; Host/Origin validation stops DNS rebinding — both are required.
@@ -170,7 +188,3 @@ Drift detection is as important as initial configuration. Upgrades and environme
 - Every gateway configuration change must be followed by a port audit — silent drift is the operational risk.
 
 The gateway is now hardened end-to-end. It can only be reached in the exact ways we explicitly allow, and the most dangerous browser-based bypass is structurally impossible. This completes the perimeter around the single highest-value component in the entire platform.
-
-export function wrapper({ children }) {
-  return children
-}

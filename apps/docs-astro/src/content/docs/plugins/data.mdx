@@ -1,6 +1,6 @@
 ---
 title: Data
-description: "Structured SQL via pluggable data engine plugins (CLAWQLDATAENGINE, default duckdb)."
+description: "Node DuckDB structured SQL — data_query, data_ingest, data_status. CLAWQL_ENABLE_DATA=1."
 ---
 
 # Data
@@ -29,7 +29,3 @@ Structured SQL via **pluggable data engine plugins** (`CLAWQL_DATA_ENGINE`, defa
 | **`CLAWQL_DATA_ENGINE`**   | `duckdb`                                 | Registered engine plugin id (`registerDataEngine`) |
 
 Helm: `enableData: true`.
-
-export function wrapper({ children }) {
-  return children
-}

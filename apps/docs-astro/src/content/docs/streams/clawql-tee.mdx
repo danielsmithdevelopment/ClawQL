@@ -135,7 +135,7 @@ Six links — each removes one trust assumption:
 2. **WASM capability sandbox** — tools cannot exceed granted WIT imports at instantiation
 3. **Per-call capability accounting (planned)** — WORM records `capabilitiesExercised[]`; success via undeclared ambient host power is a Gate 3 failure ([security-ontology knowledge loop](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/security-ontology-knowledge-loop.md) §2.3)
 4. **Attestation-gated virtual keys** — model access only after hardware verification
-5. **WORM audit** (LTX, RPO=0) — every action recorded before ack
+5. **WORM audit** (LTX; disk quorum ack, bucket follows) — every action recorded before ack
 6. **QR air-gap transport** — audit reaches verifier on a channel the operator cannot influence ([spec](/streams/clawql-tee-airgap-audit))
 7. **GPU CC** — weights and inputs never exposed to the host
 
@@ -145,14 +145,14 @@ The attestation is only as interesting as what it attests. Attesting an agentic 
 
 ## 5. `cellrt-attestation` crate
 
-| Module              | Role                                                 |
-| ------------------- | ---------------------------------------------------- | --- | ----------------- | --- | -------------------------- |
-| `sev.rs` / `tdx.rs` | Firmware guest report APIs (`sev` crate / TDX quote) |
-| `kds.rs`            | Fetch VCEK / PCS cert chain                          |
-| `bind.rs`           | Pack `cell_id \\                                     | \\  | virtual_key_id \\ | \\  | event_hash` into user_data |
-| `jwt.rs`            | Encode attestation JWT for Vault / clients           |
-| `endpoint.rs`       | `GET /attestation` on fleet HTTP                     |
-| `airgap.rs`         | Frame binding for QR export (see air-gap spec)       |
+| Module              | Role                                                              |
+| ------------------- | ----------------------------------------------------------------- |
+| `sev.rs` / `tdx.rs` | Firmware guest report APIs (`sev` crate / TDX quote)              |
+| `kds.rs`            | Fetch VCEK / PCS cert chain                                       |
+| `bind.rs`           | Pack `cell_id \\|\\| virtual_key_id \\|\\| event_hash` into user_data |
+| `jwt.rs`            | Encode attestation JWT for Vault / clients                        |
+| `endpoint.rs`       | `GET /attestation` on fleet HTTP                                  |
+| `airgap.rs`         | Frame binding for QR export (see air-gap spec)                    |
 
 ---
 
@@ -176,7 +176,7 @@ cellrt:
     enabled: false
     substrate: sev-snp # sev-snp | tdx | nitro
     attestationGatedVault: false
-    expectedMeasurement: '' # pinned release measurement
+    expectedMeasurement: "" # pinned release measurement
     gpuCc:
       enabled: false
     airgapAudit:
@@ -219,7 +219,3 @@ cellrt:
 
 _clawql-tee · Specification v0.1 · August 2026 · Draft_  
 _Companion: clawql-cellrt · clawql-tee Air-Gap Audit Transport_
-
-export function wrapper({ children }) {
-  return children
-}

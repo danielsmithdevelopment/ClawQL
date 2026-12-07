@@ -7,9 +7,11 @@ on:
     branches: [main]
     paths:
       - "apps/docs-astro/**"
+      - "docs/**"
       - "skills/product/**"
       - "scripts/deploy/deploy-docs-astro-to-pages.sh"
       - "scripts/deploy/ensure-cloudflare-pages-project.sh"
+      - "scripts/ci/assert-docs-production-indexable.sh"
       - ".github/workflows/deploy-docs-astro-pages.yml"
   workflow_dispatch:
 

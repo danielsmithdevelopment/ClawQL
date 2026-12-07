@@ -1,6 +1,6 @@
 ---
 title: "Least Privilege and Scoped Kubernetes Identities: ServiceAccounts, IRSA, and Workload Identity"
-description: "ServiceAccounts, IRSA, and Workload Identity"
+description: "One ServiceAccount per workload, scoped RBAC, and cloud workload identity federation."
 ---
 
 # Least Privilege and Scoped Kubernetes Identities: ServiceAccounts, IRSA, and Workload Identity
@@ -15,6 +15,8 @@ The default ServiceAccount in every namespace is far more powerful than most tea
 
 In this module we replace convenience with precision: one scoped ServiceAccount per workload, explicit RBAC, and cloud-native workload identity federation that eliminates long-lived credentials entirely. By the end you’ll have the structural foundation that makes least privilege the default — not an aspiration.
 
+
+
 ## The Over-Permissioned ServiceAccount Problem
 
 Kubernetes makes it easy to be lazy with identities:
@@ -28,6 +30,8 @@ Kubernetes makes it easy to be lazy with identities:
 - Overly broad RBAC bindings let a compromised pod read secrets, modify other pods, or escalate privileges cluster-wide.
 
 The result: a single pod breach can become a cluster-wide incident. We fix this by treating every ServiceAccount as a long-lived security principal that must be justified.
+
+
 
 ## ServiceAccount Best Practices
 
@@ -44,7 +48,7 @@ Audit exact permissions with:
 kubectl auth can-i --list --as system:serviceaccount:agents:summarizer
 
 -
-- Remove all wildcards (\\\*) from production RBAC rules.
+- Remove all wildcards (\\*) from production RBAC rules.
 
 - Run regular audits with tools like kubectl-who-can or rbac-tool to surface over-permissioned accounts.
 
@@ -69,6 +73,8 @@ spec:
   - name: agent
 
     image: harbor.example.com/golden/node@sha256:...
+
+
 
 ## IRSA (IAM Roles for Service Accounts) on AWS
 
@@ -136,6 +142,8 @@ IAM role trust policy (minimum scope):
 
 Scope the attached IAM policy to the exact S3 prefixes, DynamoDB tables, or Secrets Manager paths the workload actually needs.
 
+
+
 ## Workload Identity on GCP
 
 GCP uses the same principle with a workload identity pool.
@@ -153,6 +161,8 @@ metadata:
 
 - Scope the GCP service account to only the specific Cloud Storage buckets, Pub/Sub topics, or other resources required.
 
+
+
 ## Azure Workload Identity
 
 Azure federates via Azure AD:
@@ -162,6 +172,8 @@ Azure federates via Azure AD:
 - The workload uses the MSAL library and the pod’s projected volume token to request short-lived tokens from Azure AD.
 
 - No client secrets or certificates are stored anywhere in the cluster.
+
+
 
 ## Auditing and Continuous Enforcement
 
@@ -175,6 +187,8 @@ Least privilege is only as good as its ongoing maintenance:
 
 - Monthly automated diff: compare current RBAC bindings against the approved baseline stored in git.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - One ServiceAccount per workload is not pedantic — it is the structural requirement that makes RBAC meaningful.
@@ -186,7 +200,3 @@ Least privilege is only as good as its ongoing maintenance:
 - RBAC is only as good as its ongoing auditing — permissions that were appropriate at launch accumulate over time.
 
 You now have the identity and permission model that ensures a compromised pod can only do the exact minimum it was designed to do. This is the foundation that makes every other control in the curriculum effective. Least privilege is no longer a checkbox — it is the default operating mode of your entire platform.
-
-export function wrapper({ children }) {
-  return children
-}

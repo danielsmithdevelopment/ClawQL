@@ -1,6 +1,6 @@
 ---
-title: Payments (clawql-payments)
-description: "ClawQL’s Agentic Gateway includes native Stripe + x402 + MPP + AP2 + ACP surfaces, PayPal, Adyen, Connect payouts / Ramp / off-ramp, Cloudflare Wallets (dry-run prep), closed-loop prepaid credits, optional self-hosted P2"
+title: Payments
+description: "Native Stripe + x402 + MPP + AP2 + ACP + PayPal + Adyen rails, plan entitlements, WORM payment audit, accounting export and tax evidence."
 ---
 
 # Payments (`clawql-payments`)
@@ -31,7 +31,7 @@ ClawQL’s Agentic Gateway includes native **Stripe + x402 + MPP + AP2 + ACP** s
 | **Compensation**       | Agent deposit / cash-out — `CLAWQL_COMPENSATION_ENABLED=1` (self-hosted)                                            |
 | **Accounting**         | Period subledger CSV/JSON/QB/Xero; tax profile gate; year-end evidence pack                                         |
 
-Operator guide: [clawql-payments](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/clawql-payments.md) → `/payments/clawql-payments` (includes [Accounting & tax](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/clawql-payments.md#accounting--tax)). **Learn walkthrough:** [Payments & entitlements](/learn/payments-and-entitlements). Cloudflare prep: [cloudflare-wallets](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/cloudflare-wallets.md).
+Operator guide: [clawql-payments](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/clawql-payments.md) → `/payments/clawql-payments` (includes [Accounting & tax](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/clawql-payments.md#accounting--tax)). **Learn walkthrough:** [Payments & entitlements](https://docs.clawql.com/learn/payments-and-entitlements). Cloudflare prep: [cloudflare-wallets](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/cloudflare-wallets.md).
 
 ### Accounting & tax (operator quick start)
 
@@ -56,7 +56,3 @@ Docs-site UCP discovery remains a stub. Adyen/AP2/ACP/PayPal live when env flags
 - [Accounting & tax](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/accounting-and-tax.md)
 - [Inference payments integration](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/inference/clawql-inference.md#plan-entitlements-and-payments-clawql-payments)
 - [Plugin registry](/plugins#registry)
-
-export function wrapper({ children }) {
-  return children
-}

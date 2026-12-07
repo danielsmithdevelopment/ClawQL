@@ -99,34 +99,28 @@ Encoding matches air-gap audit: CBOR → zstd → ~2 KB chunks → QR v40 ECC M;
 
 ```typescript
 interface QrStreamProvider {
-  streamOutput(
-    toolResult: McpToolResult,
-    options: QrOutputOptions,
-  ): AsyncIterable<QrFrame>
-  scanInput(
-    camera: CameraDevice,
-    options: QrInputOptions,
-  ): AsyncIterable<McpToolCall>
+  streamOutput(toolResult: McpToolResult, options: QrOutputOptions): AsyncIterable<QrFrame>;
+  scanInput(camera: CameraDevice, options: QrInputOptions): AsyncIterable<McpToolCall>;
   streamEvents(
     events: AsyncIterable<StreamEvent>,
-    options: QrOutputOptions,
-  ): AsyncIterable<QrFrame>
+    options: QrOutputOptions
+  ): AsyncIterable<QrFrame>;
 }
 
 interface QrOutputOptions {
-  output: 'hdmi' | 'serial' | 'eink' | 'thermal' | 'stdout'
-  frameIntervalMs: number // default 500
-  ecLevel: 'L' | 'M' | 'Q' | 'H'
-  encrypt: boolean
-  includeAttestation: boolean
-  thermalPrinter?: { device: string }
+  output: "hdmi" | "serial" | "eink" | "thermal" | "stdout";
+  frameIntervalMs: number; // default 500
+  ecLevel: "L" | "M" | "Q" | "H";
+  encrypt: boolean;
+  includeAttestation: boolean;
+  thermalPrinter?: { device: string };
 }
 
 interface QrInputOptions {
-  camera: string // camera:/dev/video0 | rtsp://... | v4l2://...
-  verifyMerkleChain: boolean
-  expectedMeasurement?: string
-  timeoutMs: number
+  camera: string; // camera:/dev/video0 | rtsp://... | v4l2://...
+  verifyMerkleChain: boolean;
+  expectedMeasurement?: string;
+  timeoutMs: number;
 }
 ```
 
@@ -180,21 +174,21 @@ Camera → clawql-streams QrStreamSourceProvider
 
 ```typescript
 stream_subscribe({
-  sourceType: 'qr',
-  device: 'camera:/dev/video0',
-  topic: 'airgap.financial.audit',
+  sourceType: "qr",
+  device: "camera:/dev/video0",
+  topic: "airgap.financial.audit",
   verifyMerkleChain: true,
-  expectedMeasurement: 'sha256:abc...', // optional TEE verify
+  expectedMeasurement: "sha256:abc...", // optional TEE verify
   significance: {
-    type: 'pattern',
-    path: '$.frameType',
-    pattern: 'AuditChunk|ElectionBallot|StreamEvent',
+    type: "pattern",
+    path: "$.frameType",
+    pattern: "AuditChunk|ElectionBallot|StreamEvent",
   },
   prompt: `Process air-gapped QR stream data. Verify Merkle integrity.
 Ingest structured payloads; flag gaps / invalid proofs; notify #security-ops on failure.`,
-  allowedTools: ['memory_ingest', 'memory_recall', 'notify', 'audit'],
-  auditLevel: 'WORM',
-})
+  allowedTools: ["memory_ingest", "memory_recall", "notify", "audit"],
+  auditLevel: "WORM",
+});
 ```
 
 ### 5.2 Continuous stream batching
@@ -307,24 +301,24 @@ mcpApiAdapter:
       encrypt: true
       includeAttestation: false
     input:
-      device: ''
+      device: ""
       verifyMerkleChain: true
-      expectedMeasurement: ''
+      expectedMeasurement: ""
 
 streams:
   sources:
     qr:
       enabled: false
-      defaultDevice: ''
+      defaultDevice: ""
       verifyMerkleChain: true
       batchFrames: 50
       batchWindowMs: 30000
 
 election:
   enabled: false # explicit opt-in
-  electionPublicKeyPath: ''
-  certifiedMeasurement: ''
-  precinctId: ''
+  electionPublicKeyPath: ""
+  certifiedMeasurement: ""
+  precinctId: ""
 ```
 
 ---
@@ -361,7 +355,3 @@ Seven surfaces connect over a network today (including [`/mcp-ui`](/mcp/mcp-ui))
 
 _ClawQL QR Stream Transport · Spec v0.1 · August 2026 · Draft_  
 _Companion: clawql-tee Air-Gap Audit · Streams v0.2 · mcp-api-adapter_
-
-export function wrapper({ children }) {
-  return children
-}

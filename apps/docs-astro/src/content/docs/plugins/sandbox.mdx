@@ -1,6 +1,6 @@
 ---
 title: Sandbox
-description: 1. sandboxexec MCP — isolated code snippets inside the MCP server pipeline
+description: "sandbox_exec — isolated code snippets via Kata, Docker, Seatbelt, or bridge. Local agent containment via clawql sandbox init."
 ---
 
 # Sandbox
@@ -46,7 +46,7 @@ See [Local agent sandbox](/agent-setup#local-agent-sandbox-mac-os-seatbelt) and 
 | **`kata`**           | Kubernetes Jobs with Kata Containers (production)               |
 | **`docker`**         | Docker socket backend (single-node dev)                         |
 | **`macos-seatbelt`** | macOS Seatbelt sandbox                                          |
-| **`bridge`**         | Cloudflare sandbox bridge (default off-cluster)                 |
+| **`bridge`**         | Cloudflare sandbox bridge (pin explicitly; last in auto)        |
 | **`auto`**           | Seatbelt → Docker → bridge (or Kata in-cluster when configured) |
 
 Helm: `enableSandbox: true` plus optional `sandboxKata` / `sandboxDocker` blocks.
@@ -56,7 +56,3 @@ Helm: `enableSandbox: true` plus optional `sandboxKata` / `sandboxDocker` blocks
 - [Local agent sandbox](/agent-setup#local-agent-sandbox-mac-os-seatbelt)
 - [Sandbox exec walkthrough](/learn/sandbox-exec)
 - [MCP tools § sandbox_exec](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/mcp/mcp-tools.md#sandbox_exec)
-
-export function wrapper({ children }) {
-  return children
-}
