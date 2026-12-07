@@ -103,7 +103,7 @@ async function main(argv: string[]): Promise<number> {
       console.log(JSON.stringify(result, null, 2));
     } else {
       console.log(
-        `memory migrate okf ${opts.okfVersion ?? "0.2"}: scanned ${result.scanned}, migrated ${result.migrated}, unchanged ${result.unchanged}, skippedPolicy ${result.skippedPolicy}${result.dryRun ? " (dry-run)" : ""}`
+        `memory migrate okf ${opts.okfVersion ?? "0.2"}: scanned ${result.scanned}, migrated ${result.migrated}, unchanged ${result.unchanged}, skippedPolicy ${result.skippedPolicy}, skippedConcurrent ${result.skippedConcurrent}, skippedEncrypted ${result.skippedEncrypted}${result.dryRun ? " (dry-run)" : ""}`
       );
       for (const f of result.files.slice(0, 50)) console.log(`  ${f}`);
       if (result.files.length > 50) console.log(`  … +${result.files.length - 50} more`);
