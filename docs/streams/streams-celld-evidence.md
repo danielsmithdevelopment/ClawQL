@@ -151,10 +151,7 @@ Workflow: [`.github/workflows/streams-celld.yml`](../../.github/workflows/stream
 After editing `docs/streams/clawql-*.md`, regenerate site pages:
 
 ```bash
-node apps/docs/scripts/sync-clawql-streams-doc.mjs
-node apps/docs/scripts/sync-clawql-celld-doc.mjs
-node apps/docs/scripts/sync-clawql-durable-objects-doc.mjs
-node apps/docs/scripts/sync-streams-celld-evidence-doc.mjs
+npm run sync:docs --prefix apps/docs-astro
 ```
 
 ---

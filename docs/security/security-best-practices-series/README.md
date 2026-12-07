@@ -115,7 +115,7 @@ Thirty-two **vendor-neutral** Markdown modules for security architects, platform
 
 ## Source monolith
 
-The long-form monolith export (historical) lives at [`../archive/security-guide-series.md`](../archive/security-guide-series.md). **Prefer this 32-module series** for all new edits; regenerate site MDX with `apps/docs/scripts/sync-security-training-modules.mjs` (do not hand-edit `apps/docs/src/generated/security-training/`).
+The long-form monolith export (historical) lives at [`../archive/security-guide-series.md`](../archive/security-guide-series.md). **Prefer this 32-module series** for all new edits; regenerate site MDX with `npm run sync:docs --prefix apps/docs-astro` (do not hand-edit `apps/docs-astro/src/content/docs/security/best-practices/`).
 
 ## Maintenance
 

@@ -2,11 +2,13 @@
 
 Canonical markdown for per-plugin pages under the top-level **Plugins** section on [docs.clawql.com/plugins](https://docs.clawql.com/plugins) (site header + sidebar). The hub page hosts a searchable registry (horizontal plugins **and** domain verticals).
 
-Each `*.md` file (except this README) syncs to `apps/docs/src/generated/clawql-plugins/` via:
+Each `*.md` file (except this README) syncs into Astro content via:
 
 ```bash
-cd apps/docs && node scripts/sync-clawql-plugin-pages.mjs
+npm run sync:docs --prefix apps/docs-astro
 ```
+
+(Also runs in Astro prebuild.)
 
 ## Pages
 

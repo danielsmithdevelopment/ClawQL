@@ -150,4 +150,4 @@ This directory is organized by purpose so operational guides, product docs, and 
 - GTM: [`gtm/clawql-gtm-playbook.md`](gtm/clawql-gtm-playbook.md) (bootstrap playbook); [`gtm/pragmaticvectors/`](gtm/pragmaticvectors/) (PV essay drafts); **MCP OpenAPI on-ramp positioning:** [`gtm/mcp-api-adapter-positioning.md`](gtm/mcp-api-adapter-positioning.md); **Protocol Fabric:** [`gtm/protocol-fabric.md`](gtm/protocol-fabric.md)
 - Backlog notes: `backlog/` (active); satisfied test mirrors: [`backlog/archive/`](backlog/archive/)
 - Workflows: `workflows/`
-- Docs-site operations runbooks: [`docs/website/`](website) (includes [Astro migration plan](website/public-sites-astro-migration.md); app lives at `apps/docs/` — Next today, Astro per ADR 0018)
+- Docs-site operations runbooks: [`docs/website/`](website) (includes [Astro migration plan](website/public-sites-astro-migration.md); site package is [`apps/docs-astro/`](../apps/docs-astro/) — sync with `npm run sync:docs --prefix apps/docs-astro`, preview with `npm run dev --prefix apps/docs-astro`)

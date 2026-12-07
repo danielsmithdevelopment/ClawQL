@@ -5,7 +5,7 @@
 - Related:
   - [ADR 0012](./0012-console-typescript-shadcn.md) (product console kit — unchanged)
   - [`apps/www/`](../../apps/www/) (`clawql.com` marketing + signup)
-  - [`apps/docs/`](../../apps/docs/) (`docs.clawql.com`)
+  - [`apps/docs-astro/`](../../apps/docs-astro/) (`docs.clawql.com`)
   - [`apps/dashboard/`](../../apps/dashboard/) (`cloud.clawql.com` + self-host console)
   - [Public sites Astro migration plan](../website/public-sites-astro-migration.md)
   - [Workers / RSC guardrails](../website/website-performance-workers-guardrails.md)
