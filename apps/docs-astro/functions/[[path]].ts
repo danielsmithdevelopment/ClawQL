@@ -10,6 +10,7 @@ import {
   normalizePath,
   shouldPassThroughForMarkdown,
 } from "./markdown-negotiate";
+import { applyDirectHostRobots, publicOrigin } from "./request-origin.ts";
 
 interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
@@ -33,6 +34,7 @@ async function loadMarkdownMap(env: Env): Promise<MarkdownMap> {
 function withAgentHeaders(
   response: Response,
   origin: string,
+  viaProxy: boolean,
   opts?: { contentType?: string },
 ): Response {
   const headers = new Headers(response.headers);
@@ -43,6 +45,7 @@ function withAgentHeaders(
   if (!vary) headers.set("Vary", "Accept");
   else if (!/\bAccept\b/i.test(vary)) headers.set("Vary", `${vary}, Accept`);
   if (opts?.contentType) headers.set("Content-Type", opts.contentType);
+  applyDirectHostRobots(headers, viaProxy);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -55,20 +58,20 @@ export async function onRequestGet(context: {
   next: () => Promise<Response>;
   env: Env;
 }) {
-  const url = new URL(context.request.url);
-  const origin = url.origin;
+  const { origin, viaProxy } = publicOrigin(context.request);
   const accept = context.request.headers.get("accept") ?? "";
   if (!/\btext\/markdown\b/i.test(accept)) {
     // HTML (and other) requests: ASSETS via next(), then ensure agent headers
     // (Cloudflare may skip _headers for Function-handled responses).
-    return withAgentHeaders(await context.next(), origin);
+    return withAgentHeaders(await context.next(), origin, viaProxy);
   }
 
+  const url = new URL(context.request.url);
   const path = normalizePath(url.pathname);
 
   // Match production Next middleware: .md / .txt / images / etc. pass through.
   if (shouldPassThroughForMarkdown(path)) {
-    return withAgentHeaders(await context.next(), origin);
+    return withAgentHeaders(await context.next(), origin, viaProxy);
   }
 
   const map = await loadMarkdownMap(context.env);
@@ -78,19 +81,19 @@ export async function onRequestGet(context: {
   if (body === undefined) {
     body =
       map["/404"] ??
-      `# Not found\n\nThe path \`${path}\` was not found on ${url.origin}.\n\nTry [home](${url.origin}/), [llms.txt](${url.origin}/llms.txt), [AGENTS.md](${url.origin}/AGENTS.md), [auth.md](${url.origin}/auth.md), or [sitemap](${url.origin}/sitemap.xml).\n`;
+      `# Not found\n\nThe path \`${path}\` was not found on ${origin}.\n\nTry [home](${origin}/), [llms.txt](${origin}/llms.txt), [AGENTS.md](${origin}/AGENTS.md), [auth.md](${origin}/auth.md), or [sitemap](${origin}/sitemap.xml).\n`;
     status = 404;
   }
 
-  return new Response(body, {
-    status,
-    headers: {
-      "Content-Type": "text/markdown; charset=utf-8",
-      "x-markdown-tokens": String(Math.ceil(body.length / 4)),
-      Vary: "Accept",
-      Link: linkHeader(url.origin),
-      "Referrer-Policy": "strict-origin-when-cross-origin",
-      "X-Content-Type-Options": "nosniff",
-    },
+  const headers = new Headers({
+    "Content-Type": "text/markdown; charset=utf-8",
+    "x-markdown-tokens": String(Math.ceil(body.length / 4)),
+    Vary: "Accept",
+    Link: linkHeader(origin),
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Content-Type-Options": "nosniff",
   });
+  applyDirectHostRobots(headers, viaProxy);
+
+  return new Response(body, { status, headers });
 }

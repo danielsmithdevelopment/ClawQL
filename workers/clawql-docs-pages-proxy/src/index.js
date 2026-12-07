@@ -1,50 +1,16 @@
 /**
- * Reverse-proxy docs.clawql.com onto the Astro Cloudflare Pages project so
- * Pages Functions run under the production hostname without a Zone DNS Edit
- * token. Rewrites absolute pages.dev hosts in hop-by-hop headers and in
- * PAYMENT-REQUIRED / JSON bodies so scanners see docs.clawql.com.
+ * Pass-through edge proxy: docs.clawql.com → clawql-docs-astro.pages.dev.
+ *
+ * Pages Functions trust `X-Forwarded-Host` (allowlisted to docs.clawql.com) for
+ * Link / PAYMENT-REQUIRED / discovery origins — this Worker must not buffer or
+ * rewrite response bodies. Location is rewritten only when Pages emits an
+ * absolute pages.dev redirect (relative Locations pass unchanged).
+ *
+ * Prefer a native Pages custom domain (`ensure-docs-clawql-pages-domain.sh`)
+ * once Zone DNS Edit is available; every request here counts against Workers
+ * quota (including static assets).
  */
 const PAGES_HOST = "clawql-docs-astro.pages.dev";
-
-function rewriteHost(value, fromHost, toHost) {
-  if (!value || !value.includes(fromHost)) return value;
-  return value.split(fromHost).join(toHost);
-}
-
-function rewriteBase64JsonHost(value, fromHost, toHost) {
-  if (!value) return value;
-  try {
-    const decoded = atob(value.trim());
-    if (!decoded.includes(fromHost)) return value;
-    return btoa(rewriteHost(decoded, fromHost, toHost));
-  } catch {
-    return rewriteHost(value, fromHost, toHost);
-  }
-}
-
-function rewriteHeaders(headers, fromHost, toHost) {
-  const out = new Headers(headers);
-  for (const key of ["Location", "Link", "Content-Location", "Refresh"]) {
-    const cur = out.get(key);
-    if (cur && cur.includes(fromHost)) {
-      out.set(key, rewriteHost(cur, fromHost, toHost));
-    }
-  }
-  // Case-insensitive lookup for payment challenge headers.
-  for (const [key, cur] of out.entries()) {
-    const lower = key.toLowerCase();
-    if (lower === "payment-required" || lower === "www-authenticate") {
-      if (cur.includes(fromHost) || /^[A-Za-z0-9+/=]+$/.test(cur.trim())) {
-        const next =
-          lower === "payment-required"
-            ? rewriteBase64JsonHost(cur, fromHost, toHost)
-            : rewriteHost(cur, fromHost, toHost);
-        if (next !== cur) out.set(key, next);
-      }
-    }
-  }
-  return out;
-}
 
 export default {
   async fetch(request) {
@@ -65,24 +31,16 @@ export default {
       }),
     );
 
-    const outHeaders = rewriteHeaders(upstream.headers, PAGES_HOST, incoming.host);
-    const contentType = (outHeaders.get("content-type") || "").toLowerCase();
-    const rewriteBody =
-      contentType.includes("application/json") ||
-      contentType.includes("text/") ||
-      contentType.includes("application/problem+json");
-
-    if (!rewriteBody) {
-      return new Response(upstream.body, {
-        status: upstream.status,
-        statusText: upstream.statusText,
-        headers: outHeaders,
-      });
+    const outHeaders = new Headers(upstream.headers);
+    const location = outHeaders.get("Location");
+    if (location && location.includes(PAGES_HOST)) {
+      outHeaders.set(
+        "Location",
+        location.split(PAGES_HOST).join(incoming.host),
+      );
     }
 
-    const text = await upstream.text();
-    const rewritten = rewriteHost(text, PAGES_HOST, incoming.host);
-    return new Response(rewritten, {
+    return new Response(upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers: outHeaders,

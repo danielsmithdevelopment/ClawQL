@@ -66,7 +66,8 @@ echo "    domain: $(echo "$RESP" | jq -r '.result.hostname') → $(echo "$RESP" 
 
 echo "==> Ensure zone route ${HOST}/* → ${WORKER}"
 ROUTES="$(cf "${API}/zones/${ZONE_ID}/workers/routes")"
-echo "$ROUTES" | jq -c --arg h "$HOST" '.result[]? | select(.pattern == ($h + "/*"))' | while IFS= read -r row; do
+while IFS= read -r row; do
+  [[ -z "$row" ]] && continue
   rid="$(echo "$row" | jq -r .id)"
   script="$(echo "$row" | jq -r .script)"
   if [[ "$script" == "$WORKER" ]]; then
@@ -74,13 +75,24 @@ echo "$ROUTES" | jq -c --arg h "$HOST" '.result[]? | select(.pattern == ($h + "/
     continue
   fi
   echo "    replacing route ${rid} (${script})"
-  cf -X DELETE "${API}/zones/${ZONE_ID}/workers/routes/${rid}" >/dev/null || true
-done
+  DEL="$(cf -X DELETE "${API}/zones/${ZONE_ID}/workers/routes/${rid}")"
+  if [[ "$(echo "$DEL" | jq -r '.success')" != "true" ]]; then
+    echo "$DEL" | jq .
+    echo "ERROR: failed to delete workers route ${rid} — refusing to POST a duplicate pattern"
+    exit 1
+  fi
+done < <(echo "$ROUTES" | jq -c --arg h "$HOST" '.result[]? | select(.pattern == ($h + "/*"))')
 HAS="$(cf "${API}/zones/${ZONE_ID}/workers/routes" | jq -r --arg h "$HOST" --arg s "$WORKER" \
   '[.result[]? | select(.pattern == ($h + "/*") and .script == $s)] | length')"
 if [[ "$HAS" == "0" ]]; then
-  cf -X POST "${API}/zones/${ZONE_ID}/workers/routes" \
-    -d "$(jq -n --arg p "${HOST}/*" --arg s "$WORKER" '{pattern:$p, script:$s}')" | jq -r '"    created route " + (.result.id // "?")'
+  POST="$(cf -X POST "${API}/zones/${ZONE_ID}/workers/routes" \
+    -d "$(jq -n --arg p "${HOST}/*" --arg s "$WORKER" '{pattern:$p, script:$s}')")"
+  if [[ "$(echo "$POST" | jq -r '.success')" != "true" ]]; then
+    echo "$POST" | jq .
+    echo "ERROR: failed to create workers route ${HOST}/* → ${WORKER}"
+    exit 1
+  fi
+  echo "    created route $(echo "$POST" | jq -r '.result.id // "?"')"
 fi
 
 echo "Done. ${HOST} serves Astro Pages (${PAGES_PROJECT}) via ${WORKER}."

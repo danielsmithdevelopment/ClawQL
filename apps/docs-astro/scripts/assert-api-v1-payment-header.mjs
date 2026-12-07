@@ -11,10 +11,19 @@ const mod = await import(
   pathToFileURL(path.join(__dirname, "../functions/api/v1.ts")).href
 );
 
-const req = new Request("https://docs.clawql.com/api/v1");
+const req = new Request("https://clawql-docs-astro.pages.dev/api/v1", {
+  headers: {
+    "X-Forwarded-Host": "docs.clawql.com",
+    "X-Forwarded-Proto": "https",
+  },
+});
 const res = await mod.onRequestGet({ request: req });
 if (res.status !== 402) {
   console.error(`expected 402 got ${res.status}`);
+  process.exit(1);
+}
+if (res.headers.get("X-Robots-Tag")) {
+  console.error("proxy path must not set X-Robots-Tag noindex");
   process.exit(1);
 }
 
@@ -52,6 +61,48 @@ if (!/payment/i.test(www)) {
 const body = await res.json();
 if (!Array.isArray(body.payment) || !body.payment.length) {
   console.error("JSON body should carry MPP payment[] (header no longer does)");
+  process.exit(1);
+}
+if (decoded.resource?.url !== "https://docs.clawql.com/api/v1") {
+  console.error(
+    "PAYMENT-REQUIRED resource.url must use allowlisted X-Forwarded-Host origin",
+    decoded.resource?.url,
+  );
+  process.exit(1);
+}
+if (!String(body.x402Probe?.documentation ?? "").startsWith("https://docs.clawql.com/")) {
+  console.error("JSON documentation URL must use forwarded origin", body.x402Probe);
+  process.exit(1);
+}
+
+// Direct pages.dev (no trusted forwarded host) → noindex + pages.dev origin
+const direct = await mod.onRequestGet({
+  request: new Request("https://clawql-docs-astro.pages.dev/api/v1"),
+});
+const directPr = direct.headers.get("PAYMENT-REQUIRED");
+const directDecoded = JSON.parse(
+  Buffer.from(directPr, "base64").toString("utf8"),
+);
+if (!String(directDecoded.resource?.url ?? "").includes("clawql-docs-astro.pages.dev")) {
+  console.error("direct pages.dev should keep pages.dev resource url");
+  process.exit(1);
+}
+if (!/noindex/i.test(direct.headers.get("X-Robots-Tag") ?? "")) {
+  console.error("direct pages.dev must set X-Robots-Tag: noindex");
+  process.exit(1);
+}
+
+// Injected / untrusted forwarded host must be ignored
+const injected = await mod.onRequestGet({
+  request: new Request("https://clawql-docs-astro.pages.dev/api/v1", {
+    headers: { "X-Forwarded-Host": "evil.example" },
+  }),
+});
+const injPr = JSON.parse(
+  Buffer.from(injected.headers.get("PAYMENT-REQUIRED"), "base64").toString("utf8"),
+);
+if (String(injPr.resource?.url ?? "").includes("evil.example")) {
+  console.error("untrusted X-Forwarded-Host must not become origin");
   process.exit(1);
 }
 

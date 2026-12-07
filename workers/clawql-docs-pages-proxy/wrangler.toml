@@ -1,11 +1,9 @@
-# Edge proxy: docs.clawql.com → clawql-docs-astro.pages.dev
+# Pass-through edge proxy: docs.clawql.com → clawql-docs-astro.pages.dev
 #
-# Cloudflare API token used by this environment has Pages + Workers write but
-# lacks Zone DNS Edit, so a native Pages custom-domain CNAME cannot be created
-# via API. This Worker keeps the existing Workers custom domain / zone route
-# while forwarding to the Pages project so Functions (Accept: markdown, /api/*)
-# run. When a token with Zone DNS Edit is available, attach docs.clawql.com as a
-# Pages domain (CNAME → clawql-docs-astro.pages.dev) and retire this proxy.
+# Token has Pages + Workers write but lacks Zone DNS Edit (no native Pages
+# CNAME). Sets X-Forwarded-Host for Pages Functions; does not rewrite bodies.
+# Prefer ensure-docs-clawql-pages-domain.sh when DNS Edit exists — this path
+# burns Workers quota on every request including static assets.
 name = "clawql-docs-pages-proxy"
 main = "src/index.js"
 compatibility_date = "2025-10-01"
