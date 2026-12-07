@@ -5,8 +5,9 @@
  * ships the digest-pinned tree (not only the lock).
  *
  * Sources (first that works):
- * 1. Repo-root `providers/` (monorepo checkout)
- * 2. `PACK` / `artifacts/clawql-providers-sources.tgz` extract
+ * 1. `PACK` when `process.env.PACK` is set and that file exists
+ * 2. Repo-root `providers/` (monorepo checkout)
+ * 3. Default `artifacts/clawql-providers-sources.tgz` extract
  *
  * The staged directory is gitignored; do not commit it.
  *
@@ -31,7 +32,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const destProviders = join(root, "packages/clawql-providers/providers");
 const repoProviders = join(root, "providers");
 const packDefault = join(root, "artifacts", "clawql-providers-sources.tgz");
-const pack = process.env.PACK?.trim() || packDefault;
+const packEnv = process.env.PACK?.trim() || "";
+const packFallback = packDefault;
 
 const { listProviderSourceFiles } = await loadDigestApi(root);
 
@@ -53,26 +55,34 @@ function stageFromDir(providersDir) {
   return { files, totalBytes, source: providersDir };
 }
 
-let result;
-if (existsSync(repoProviders) && listProviderSourceFiles(repoProviders).length > 0) {
-  result = stageFromDir(repoProviders);
-} else if (existsSync(pack)) {
+function stageFromPack(packPath) {
   const staging = mkdtempSync(join(tmpdir(), "clawql-providers-stage-"));
   try {
-    const tar = spawnSync("tar", ["-xzf", pack, "-C", staging], { encoding: "utf8" });
+    const tar = spawnSync("tar", ["-xzf", packPath, "-C", staging], { encoding: "utf8" });
     if (tar.status !== 0) {
       console.error(tar.stderr || tar.stdout || "tar extract failed");
       process.exit(tar.status ?? 1);
     }
-    result = stageFromDir(join(staging, "providers"));
-    result.source = pack;
+    const result = stageFromDir(join(staging, "providers"));
+    result.source = packPath;
+    return result;
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
+}
+
+let result;
+if (packEnv && existsSync(packEnv)) {
+  // Explicit PACK wins over repo-root providers/ (CI / extract-verify path).
+  result = stageFromPack(packEnv);
+} else if (existsSync(repoProviders) && listProviderSourceFiles(repoProviders).length > 0) {
+  result = stageFromDir(repoProviders);
+} else if (existsSync(packFallback)) {
+  result = stageFromPack(packFallback);
 } else {
   console.error(
-    "stage-providers-package: need repo-root providers/ or a pack at",
-    pack,
+    "stage-providers-package: need repo-root providers/, PACK=…, or a pack at",
+    packFallback,
   );
   process.exit(1);
 }
@@ -91,6 +101,7 @@ process.stdout.write(verify.stdout || "");
 process.stderr.write(verify.stderr || "");
 if (verify.status !== 0) {
   console.error("stage-providers-package: staged tree failed lock verify — refusing");
+  rmSync(destProviders, { recursive: true, force: true });
   process.exit(verify.status ?? 1);
 }
 

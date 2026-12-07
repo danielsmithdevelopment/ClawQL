@@ -10,7 +10,7 @@ This complements the **container** golden-image flow in [`.github/workflows/dock
 ## Recommended release pipeline
 
 1. **Same repo gates as containers (already in CI):** OSV-Scanner + Trivy filesystem + Syft SBOM on the workspace (see [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) **`supply-chain`**). The **`npm-publish`** workflow **`needs`** those jobs.
-2. **Publish workspace packages in order:** [`scripts/release/npm-publish-order.json`](../../scripts/release/npm-publish-order.json) — `clawql-core` → … → `clawql-mcp` last. Script: [`scripts/release/npm-publish-workspace.mjs`](../../scripts/release/npm-publish-workspace.mjs).
+2. **Publish workspace packages in order:** [`scripts/release/npm-publish-order.json`](../../scripts/release/npm-publish-order.json) — `clawql-merkle` → `clawql-providers` → … → `clawql-mcp` last. Script: [`scripts/release/npm-publish-workspace.mjs`](../../scripts/release/npm-publish-workspace.mjs). **`clawql-providers@0.2.0`** (staged `providers/` tree) must hit the registry **before** any `clawql-api` / `clawql-mcp` that pin that version and no longer ship `providers` in the mcp tarball.
 3. **One tarball per package:** `npm pack -w <workspace>` (or root `npm pack` for `clawql-mcp`) produces **one `.tgz`**. Treat each file as the artifact npm clients fetch.
 4. **Scan the tarball (or its unpacked root)** with **Trivy** (`vuln`, **HIGH/CRITICAL**, same **`.trivyignore`** policy as the repo) **before** `npm publish`. The workflow scans **`clawql-mcp`** after pack; extend to other packages if policy requires.
 5. **Publish once:** `npm publish -w <pkg> --provenance` (workspace packages) or `npm publish clawql-mcp-*.tgz --provenance` (root) — no rebuild between scan and upload.

@@ -273,6 +273,26 @@ function rewritePluginLinks(body) {
   );
 }
 
+/**
+ * Remove .mdx files in a scanned directory whose slugs are not in keepSlugs.
+ * Does not touch the hub page outside the directory (e.g. plugins.mdx).
+ */
+function pruneOrphanMdx(relDir, keepSlugs) {
+  const dir = path.join(contentRoot, relDir);
+  if (!fs.existsSync(dir)) return 0;
+  const keep = new Set(keepSlugs);
+  let removed = 0;
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith(".mdx")) continue;
+    const slug = name.replace(/\.mdx$/, "");
+    if (keep.has(slug)) continue;
+    fs.unlinkSync(path.join(dir, name));
+    removed += 1;
+    console.warn(`sync-docs-sources: removed orphan ${relDir}/${name}`);
+  }
+  return removed;
+}
+
 function syncSecurityTraining() {
   const seriesDir = path.join(
     repoRoot,
@@ -286,6 +306,8 @@ function syncSecurityTraining() {
     .readdirSync(seriesDir)
     .filter((n) => /^\d{2}-.+\.md$/.test(n) && !n.startsWith("_"))
     .sort();
+  /** @type {string[]} */
+  const slugs = [];
   for (const file of names) {
     const raw = fs.readFileSync(path.join(seriesDir, file), "utf8");
     const { fm, body } = splitFrontmatter(raw);
@@ -299,8 +321,10 @@ function syncSecurityTraining() {
       `security/best-practices/${slug}`,
       `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose.trim()}\n`,
     );
+    slugs.push(slug);
   }
-  return names.length;
+  const orphans = pruneOrphanMdx("security/best-practices", slugs);
+  return { count: names.length, orphans };
 }
 
 function syncPluginPages() {
@@ -313,6 +337,8 @@ function syncPluginPages() {
     .readdirSync(pluginsDir)
     .filter((n) => n.endsWith(".md") && n.toLowerCase() !== "readme.md")
     .sort();
+  /** @type {string[]} */
+  const slugs = [];
   for (const file of names) {
     const raw = fs.readFileSync(path.join(pluginsDir, file), "utf8");
     const { fm, body } = splitFrontmatter(raw);
@@ -325,8 +351,10 @@ function syncPluginPages() {
       `plugins/${slug}`,
       `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose.trim()}\n`,
     );
+    slugs.push(slug);
   }
-  return names.length;
+  const orphans = pruneOrphanMdx("plugins", slugs);
+  return { count: names.length, orphans };
 }
 
 let pages = 0;
@@ -338,5 +366,8 @@ const training = syncSecurityTraining();
 const plugins = syncPluginPages();
 
 console.log(
-  `sync-docs-sources: wrote ${pages} pages + ${training} security modules + ${plugins} plugins → src/content/docs`,
+  `sync-docs-sources: wrote ${pages} pages + ${training.count} security modules + ${plugins.count} plugins → src/content/docs` +
+    (training.orphans || plugins.orphans
+      ? ` (removed ${training.orphans + plugins.orphans} orphans)`
+      : ""),
 );

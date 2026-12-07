@@ -5,15 +5,15 @@
 **Status as of 2026-12-07 (D3 step 2 — `apps/docs` deleted from repo):**
 
 - **Landed:** through **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), **docs.clawql.com → Astro Pages** via proxy (#1665), Astro prebuild independent of `apps/docs` (#1666), and **D3 step 2** (delete `apps/docs`; keep Worker `clawql-docs` for rollback).
-- **Next:** native Pages domain when Zone DNS Edit exists. Small follow-ups still hold the npm-release cutover, D1 git delete, and stage nits (#1661 migrate nits done).
+- **Next:** native Pages domain when Zone DNS Edit exists. Remaining small follow-up: D1 git delete after `clawql-providers@0.2.0` + matching `clawql-mcp` publish and an out-of-tree install smoke (npm-release bundle, stage-script nits, and #1661 migrate nits done).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
 1. **Native Pages domain (optional):** attach `docs.clawql.com` via `ensure-docs-clawql-pages-domain.sh` when Zone DNS Edit exists (today: `clawql-docs-pages-proxy`).
 2. **Small follow-ups:**
-   - **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
-   - **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
+   - [x] **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
+   - [x] **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
    - **D1 git delete:** once the npm release has shipped, remove locked OpenAPI/Discovery from git; keep `providers/**/*.md`.
    - [x] **from #1661:** a deterministic migrate race test, and migrate skipping notes that are already encrypted.
    - [x] C6 model: TLA+ `MemoryErase` in `formal/tla/deletion/` + `memoryTitleRecoverableFromStores` property (#1639).

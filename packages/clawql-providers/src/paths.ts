@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -19,12 +19,14 @@ import {
  * Without the env var, prefer the `clawql-mcp` package root (via
  * `createRequire`) when it still ships `providers/`. Else prefer the
  * `clawql-providers` install root when that package ships the staged tree
- * (D1 step 2b consumer path). Only then walk upward from `startDir`. When
- * clawql-mcp is a dependency of another project, npm may hoist
- * `clawql-providers` next to a consumer `providers/` folder (common in
- * React/Next apps); walking from clawql-providers would stop there.
- * Resolving `clawql-mcp/package.json` first pins the install that historically
- * shipped the bundled specs; after git delete, `clawql-providers` is the pin.
+ * (D1 step 2b consumer path). Only then walk upward from `startDir`.
+ *
+ * Step-4 walk-up is for monorepo checkouts only. If the resolved start
+ * directory contains a `node_modules` path segment (typical when code runs
+ * from an installed package under a consumer app), skip the walk entirely
+ * and throw — otherwise walking out of `node_modules/clawql-providers` would
+ * falsely accept a consumer React/Next `providers/` folder when the installed
+ * package lacks a staged tree (older version or broken install).
  */
 export type ResolveProvidersRootOptions = {
   /**
@@ -69,9 +71,20 @@ export function resolveProvidersRoot(
     return providersPkgRoot;
   }
 
-  let dir = startDir;
+  // Step 4: monorepo walk-up only. Never walk out of an installed package tree
+  // (consumer React/Next providers/ must not win when the install lacks a staged tree).
+  const startAbs = resolve(startDir);
+  if (startAbs.split(sep).includes("node_modules")) {
+    throw new Error(
+      "installed clawql-providers has no providers/ tree; upgrade to ≥0.2.0 or set CLAWQL_PROVIDERS_ROOT"
+    );
+  }
+
+  let dir = startAbs;
   for (let i = 0; i < 14; i++) {
-    if (existsSync(join(dir, "providers"))) return dir;
+    if (existsSync(join(dir, "providers"))) {
+      return resolve(dir);
+    }
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;

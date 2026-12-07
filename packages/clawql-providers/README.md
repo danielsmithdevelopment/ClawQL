@@ -10,6 +10,11 @@ Digest-pinned view of ClawQL’s bundled OpenAPI / Discovery / Linear SDL tree
   Markdown (`*.md` / READMEs) is **not** locked so prose edits do not move
   `treeSha256`.
 - **Effect `ProvidersDigestService`** — resolve root, build/verify the lock.
+- **Staged `providers/` tree** — `prepack` runs `npm run providers:stage-package`,
+  which copies the locked tree into this package so `npm publish -w
+  clawql-providers` ships the OpenAPI/Discovery sources next to the lock.
+  **`clawql-mcp` does not ship `providers/`** in its npm tarball; consumers
+  resolve the tree from this package (or `CLAWQL_PROVIDERS_ROOT`).
 - **CLI scripts** (from the monorepo root):
   - `npm run providers:generate-lock`
   - `npm run providers:verify-lock` (also **CI**: Providers digest lock)
@@ -26,14 +31,11 @@ npm/Docker publish intentionally omit pregenerate — see `providers/README.md`.
 
 ## Layout today
 
-Specs still live at **repo-root `providers/`** (and still ship inside
-`clawql-mcp` until the D1 step 2b git delete). This package is the **pin +
-verify + publish** surface: `prepack` / `prepublishOnly` run
-`npm run providers:stage-package`, which copies the locked tree into
-`packages/clawql-providers/providers/` (gitignored) so `npm publish -w
-clawql-providers` ships the OpenAPI/Discovery sources next to the lock.
-Docker runtime stages copy from a pack extract (`treeSha256`), not a raw git
-tree that bypasses the lock.
+Specs still live at **repo-root `providers/`** until the D1 step 2b git delete.
+This package is the **pin + verify + publish** surface: staging copies the
+locked tree into `packages/clawql-providers/providers/` (gitignored). Docker
+runtime stages copy from a pack extract (`treeSha256`), not a raw git tree
+that bypasses the lock.
 
 ## Root resolution (D1 hardening + 2b consumer path)
 
@@ -45,7 +47,9 @@ tree that bypasses the lock.
    `providers/` folder (common in React/Next apps) does not win.
 3. Else **`clawql-providers` package root** when it ships a staged `providers/`
    tree (npm install of this package after publish).
-4. Else walk upward from this package looking for `providers/`.
+4. Else walk upward from this package looking for `providers/`. Candidates
+   whose absolute path contains a `node_modules` segment are refused so nested
+   install trees cannot win over a monorepo checkout root.
 
 Lock / pack / verify scripts import walk and derived-file rules from this
 package only (`scripts/providers/load-digest-api.mjs` → dist or `src/digest.ts`).

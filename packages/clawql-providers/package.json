@@ -1,7 +1,7 @@
 {
   "name": "clawql-providers",
-  "version": "0.1.0",
-  "description": "Digest-pinned ClawQL bundled provider specs (SHA-256 lock + Effect verify + locked OpenAPI/Discovery tree). Repo-root providers/ remains until D1 step 2b delete; npm publish ships the staged tree under providers/.",
+  "version": "0.2.0",
+  "description": "Digest-pinned ClawQL bundled provider specs (SHA-256 lock + Effect verify + locked OpenAPI/Discovery tree). npm publish ships the staged tree under providers/; clawql-mcp no longer bundles providers/.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -21,7 +21,6 @@
     "build": "npm run clean && tsup",
     "stage-providers": "node ../../scripts/providers/stage-providers-package.mjs",
     "prepack": "npm run stage-providers && npm run build",
-    "prepublishOnly": "npm run stage-providers && npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "generate-lock": "node ../../scripts/providers/generate-providers-lock.mjs",
