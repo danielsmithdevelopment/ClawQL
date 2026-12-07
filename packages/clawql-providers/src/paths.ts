@@ -19,12 +19,14 @@ import {
  * Without the env var, prefer the `clawql-mcp` package root (via
  * `createRequire`) when it still ships `providers/`. Else prefer the
  * `clawql-providers` install root when that package ships the staged tree
- * (D1 step 2b consumer path). Only then walk upward from `startDir`. When
- * clawql-mcp is a dependency of another project, npm may hoist
- * `clawql-providers` next to a consumer `providers/` folder (common in
- * React/Next apps); createRequire pins avoid stopping on the consumer folder.
- * Step-4 walk-up refuses candidates under a `node_modules` path segment so a
- * nested install tree cannot win over a monorepo checkout root.
+ * (D1 step 2b consumer path). Only then walk upward from `startDir`.
+ *
+ * Step-4 walk-up is for monorepo checkouts only. If the resolved start
+ * directory contains a `node_modules` path segment (typical when code runs
+ * from an installed package under a consumer app), skip the walk entirely
+ * and throw — otherwise walking out of `node_modules/clawql-providers` would
+ * falsely accept a consumer React/Next `providers/` folder when the installed
+ * package lacks a staged tree (older version or broken install).
  */
 export type ResolveProvidersRootOptions = {
   /**
@@ -69,17 +71,18 @@ export function resolveProvidersRoot(
     return providersPkgRoot;
   }
 
-  let dir = startDir;
+  // Step 4: monorepo walk-up only. Never walk out of an installed package tree.
+  const startAbs = resolve(startDir);
+  if (startAbs.split(sep).includes("node_modules")) {
+    throw new Error(
+      "installed clawql-providers has no providers/ tree; upgrade to ≥0.2.0 or set CLAWQL_PROVIDERS_ROOT"
+    );
+  }
+
+  let dir = startAbs;
   for (let i = 0; i < 14; i++) {
     if (existsSync(join(dir, "providers"))) {
-      // Step-4 walk is for monorepo checkouts only. Refuse any candidate whose
-      // absolute path contains a `node_modules` segment so a hoisted install
-      // cannot stop on a nested package tree (consumer `providers/` must lose
-      // to createRequire pins in steps 2–3, not win via walk-up).
-      const abs = resolve(dir);
-      if (!abs.split(sep).includes("node_modules")) {
-        return abs;
-      }
+      return resolve(dir);
     }
     const parent = dirname(dir);
     if (parent === dir) break;

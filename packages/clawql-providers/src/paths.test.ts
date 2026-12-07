@@ -116,16 +116,35 @@ describe("resolveProvidersRoot", () => {
     expect(tryResolveClawqlProvidersPackageRoot(from)).toBe(providersRoot);
   });
 
-  it("walk-up refuses a providers/ candidate under node_modules", () => {
-    // Nested package tree under node_modules must not win over a monorepo-style
-    // root that also has providers/ (step-4 walk only).
+  it("throws when start is under node_modules and no staged providers/ tree", () => {
+    // Hoisting failure: clawql-providers installed without staged providers/
+    // (older version or broken install). Walk must NOT escape to the consumer
+    // project root and accept its React/Next providers/ folder.
+    const consumer = tmp();
+    const nm = join(consumer, "node_modules");
+    const providersPkg = join(nm, "clawql-providers");
+    const providersDist = join(providersPkg, "dist");
+    mkdirSync(providersDist, { recursive: true });
+    mkdirSync(join(consumer, "providers", "react"), { recursive: true });
+    writeFileSync(
+      join(providersPkg, "package.json"),
+      JSON.stringify({ name: "clawql-providers", version: "0.1.0" })
+    );
+    writeFileSync(join(consumer, "providers", "react", "x.tsx"), "export {}");
+    const from = join(providersDist, "index.js");
+    writeFileSync(from, "export {};");
+
+    delete process.env.CLAWQL_PROVIDERS_ROOT;
+    expect(() => resolveProvidersRoot(dirname(from), { verifyOnLoad: false })).toThrow(
+      /installed clawql-providers has no providers\/ tree/
+    );
+  });
+
+  it("walk-up finds providers/ from a monorepo-style start outside node_modules", () => {
     const root = tmp();
     mkdirSync(join(root, "providers", "bundled"), { recursive: true });
     writeFileSync(join(root, "providers", "bundled", "openapi.yaml"), "openapi: 3.0.3\n");
-    const underNm = join(root, "node_modules", "unrelated");
-    mkdirSync(join(underNm, "providers"), { recursive: true });
-    writeFileSync(join(underNm, "providers", "x.yaml"), "x: 1\n");
-    const nested = join(underNm, "deep");
+    const nested = join(root, "packages", "clawql-providers", "src");
     mkdirSync(nested, { recursive: true });
 
     delete process.env.CLAWQL_PROVIDERS_ROOT;
