@@ -2,15 +2,15 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-06 (D3 step 1 — Astro independent of apps/docs):**
+**Status as of 2026-12-07 (D3 step 2 — `apps/docs` deleted from repo):**
 
-- **Landed:** through **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), **docs.clawql.com → Astro Pages** via proxy (#1665), and Astro prebuild no longer reading `apps/docs` (this PR).
-- **Next:** delete `apps/docs` from the repo; keep OpenNext Worker deployed for rollback; native Pages domain when Zone DNS Edit exists. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
+- **Landed:** through **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), **docs.clawql.com → Astro Pages** via proxy (#1665), Astro prebuild independent of `apps/docs` (#1666), and **D3 step 2** (delete `apps/docs`; keep Worker `clawql-docs` for rollback).
+- **Next:** native Pages domain when Zone DNS Edit exists. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **D3 step 2:** delete `apps/docs` from the repo; keep OpenNext Worker `clawql-docs` deployed for rollback. Production uses `clawql-docs-pages-proxy` until a native Pages domain CNAME is possible (`ensure-docs-clawql-pages-domain.sh`). Astro prebuild already independent of `apps/docs` (this PR).
+1. **Native Pages domain (optional):** attach `docs.clawql.com` via `ensure-docs-clawql-pages-domain.sh` when Zone DNS Edit exists (today: `clawql-docs-pages-proxy`).
 2. **Small follow-ups:**
    - **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
    - **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
@@ -204,8 +204,8 @@ Evidence:
 - [x] D2 Pages preview (#1663): Functions `Accept: text/markdown`, extended static discovery + `agent-markdown.json`, deploy workflow to `clawql-docs-astro`.
 - [x] D2 pre-flip blockers (#1664): PAYMENT-REQUIRED header collision, Function `next()` agent headers, `_headers` `! Cache-Control`, assert imports real negotiate module.
 - [x] D2 hostname cutover (#1665): `docs.clawql.com` → Astro Pages via `clawql-docs-pages-proxy` (native Pages CNAME deferred until Zone DNS Edit).
-- [x] D3 step 1 (this PR): Astro prebuild stops reading `apps/docs` (committed content + `skills/product`).
-- [ ] D3 step 2: drop `apps/docs` from the repo; keep OpenNext Worker deployed for rollback.
+- [x] D3 step 1 (#1666): Astro prebuild stops reading `apps/docs` (committed content + `skills/product`).
+- [x] D3 step 2: drop `apps/docs` from the repo; keep OpenNext Worker `clawql-docs` deployed for rollback.
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
 - [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.

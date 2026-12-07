@@ -4,7 +4,7 @@ Static Astro rebuild of **[docs.clawql.com](https://docs.clawql.com)** per [ADR 
 
 **No Next.js / OpenNext / RSC flight URLs** — `output: 'static'` for Cloudflare Pages (or any static host).
 
-Production hostname already serves this package (via Pages + edge proxy). Canonical content lives under `src/content/docs/` — **prebuild does not read `apps/docs`**. Keep OpenNext Worker `clawql-docs` deployed for rollback until D3 retires the Next tree from the repo.
+Production hostname serves this package (via Pages + edge proxy). Canonical content lives under `src/content/docs/`. OpenNext Worker `clawql-docs` stays deployed for rollback; the Next tree was removed from the repo in D3 step 2.
 
 **Build pipeline:**
 
@@ -28,12 +28,6 @@ npm run dev
 
 Open [http://localhost:4321](http://localhost:4321).
 
-Optional one-shot refresh from the Next tree (legacy; not part of prebuild):
-
-```bash
-npm run import:next
-```
-
 ## Build
 
 ```bash
@@ -52,7 +46,7 @@ bash scripts/deploy/deploy-docs-astro-to-pages.sh
 
 ## Content
 
-Authoritative MDX is **`src/content/docs/**/*.mdx`** (committed) plus `src/lib/nav.generated.json`. Edit those (or `docs/` sources and re-sync into Astro) — do not rely on `import-from-next` in CI.
+Authoritative MDX is **`src/content/docs/**/*.mdx`** (committed) plus `src/lib/nav.generated.json`. Edit those (or `docs/` sources and re-sync into Astro).
 
 ## Related
 
