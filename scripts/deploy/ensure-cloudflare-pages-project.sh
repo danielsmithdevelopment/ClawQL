@@ -10,6 +10,7 @@
 #
 # Prefers a single-project GET over `wrangler pages project list` (which is
 # easy to rate-limit and then falsely treats an existing project as missing).
+# Only HTTP 404 means "missing"; 429/5xx retry; 401/403 fail closed.
 set -euo pipefail
 
 PROJECT_NAME="${CLAWQL_LANDING_PAGES_PROJECT:-clawql-website}"
@@ -28,11 +29,12 @@ export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID"
 
 WRANGLER="${WRANGLER_CMD:-npx --yes wrangler@4}"
 
-# GET /accounts/:id/pages/projects/:name — 200 exists, 404 missing, 429 retry.
+# GET /accounts/:id/pages/projects/:name
+# Prints HTTP status only. Body discarded (existence is status-driven).
 project_get_status() {
   local code
   code="$(
-    curl -sS -o /tmp/cf-pages-project.json -w '%{http_code}' \
+    curl -sS -o /dev/null -w '%{http_code}' \
       -H "Authorization: Bearer ${TOKEN}" \
       -H "Content-Type: application/json" \
       "${API}/accounts/${ACCOUNT_ID}/pages/projects/${PROJECT_NAME}"
@@ -40,6 +42,8 @@ project_get_status() {
   printf '%s' "$code"
 }
 
+# Returns 0 if project exists (200). Returns 1 only on confirmed 404.
+# Exits non-zero on auth failure or exhausted retries.
 project_exists_with_retry() {
   local attempt code delay
   delay=2
@@ -52,19 +56,23 @@ project_exists_with_retry() {
       404)
         return 1
         ;;
-      429|000)
-        echo "Pages project GET rate-limited or failed (HTTP ${code}); retry ${attempt}/5 in ${delay}s…"
+      401|403)
+        echo "ERROR: Pages project GET returned HTTP ${code} — token cannot read Pages projects."
+        echo "  Check CLOUDFLARE_API_TOKEN permissions (Account → Cloudflare Pages → Read)."
+        exit 1
+        ;;
+      429|5??|000)
+        echo "Pages project GET transient failure (HTTP ${code}); retry ${attempt}/5 in ${delay}s…"
         sleep "$delay"
         delay=$((delay * 2))
         ;;
       *)
-        echo "WARN: unexpected Pages project GET status ${code}; treating as missing."
-        return 1
+        echo "ERROR: unexpected Pages project GET status ${code}; refusing to create."
+        exit 1
         ;;
     esac
   done
-  # Exhausted retries under rate limit: do not create (project likely exists).
-  echo "ERROR: could not confirm Pages project ${PROJECT_NAME} (repeated rate limits)."
+  echo "ERROR: could not confirm Pages project ${PROJECT_NAME} (repeated transient failures)."
   echo "  Re-run after a short wait, or deploy with wrangler if the project already exists."
   exit 1
 }
@@ -92,12 +100,12 @@ if printf '%s' "$create_output" | grep -Eiq 'already exists|code: 8000002'; then
   exit 0
 fi
 
-# Rate limit on create — re-check existence; do not fail hard if GET succeeds.
-if printf '%s' "$create_output" | grep -Eiq 'rate limited|code: 10429'; then
-  echo "Create hit rate limit; re-checking project existence…"
+# Rate limit / 5xx on create — re-check existence; do not create again blindly.
+if printf '%s' "$create_output" | grep -Eiq 'rate limited|code: 10429|server error|5[0-9]{2}'; then
+  echo "Create hit a transient API error; re-checking project existence…"
   sleep 5
   if project_exists_with_retry; then
-    echo "Cloudflare Pages project already exists after rate-limited create: ${PROJECT_NAME}"
+    echo "Cloudflare Pages project already exists after transient create failure: ${PROJECT_NAME}"
     exit 0
   fi
 fi
