@@ -3,6 +3,8 @@
  * Always returns HTTP 402 with PAYMENT-REQUIRED headers (docs site does not settle).
  */
 
+import { applyDirectHostRobots, publicOrigin } from "../request-origin.ts";
+
 const DEFAULTS = {
   network: "eip155:84532",
   asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
@@ -138,22 +140,32 @@ function paymentRequiredBody(origin: string, requestUrl: string) {
   };
 }
 
+function withOriginHeaders(
+  request: Request,
+  base: HeadersInit,
+): Headers {
+  const { viaProxy } = publicOrigin(request);
+  const headers = new Headers(base);
+  applyDirectHostRobots(headers, viaProxy);
+  return headers;
+}
+
 export async function onRequestGet(context: { request: Request }) {
   const url = new URL(context.request.url);
-  const origin = url.origin;
+  const { origin } = publicOrigin(context.request);
   const requestUrl = `${origin}${url.pathname}`;
   return new Response(JSON.stringify(paymentRequiredBody(origin, requestUrl)), {
     status: 402,
-    headers: commerce402Headers(requestUrl, origin),
+    headers: withOriginHeaders(context.request, commerce402Headers(requestUrl, origin)),
   });
 }
 
 export async function onRequestHead(context: { request: Request }) {
   const url = new URL(context.request.url);
-  const origin = url.origin;
+  const { origin } = publicOrigin(context.request);
   const requestUrl = `${origin}${url.pathname}`;
   return new Response(null, {
     status: 402,
-    headers: commerce402Headers(requestUrl, origin),
+    headers: withOriginHeaders(context.request, commerce402Headers(requestUrl, origin)),
   });
 }

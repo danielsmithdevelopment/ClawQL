@@ -1,0 +1,10 @@
+# Pass-through edge proxy: docs.clawql.com → clawql-docs-astro.pages.dev
+#
+# Token has Pages + Workers write but lacks Zone DNS Edit (no native Pages
+# CNAME). Sets X-Forwarded-Host for Pages Functions; does not rewrite bodies.
+# Prefer ensure-docs-clawql-pages-domain.sh when DNS Edit exists — this path
+# burns Workers quota on every request including static assets.
+name = "clawql-docs-pages-proxy"
+main = "src/index.js"
+compatibility_date = "2025-10-01"
+workers_dev = false
