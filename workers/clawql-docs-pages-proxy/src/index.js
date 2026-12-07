@@ -39,6 +39,9 @@ export default {
         location.split(PAGES_HOST).join(incoming.host),
       );
     }
+    // pages.dev _headers set X-Robots-Tag for the Pages hostname; do not
+    // forward that onto docs.clawql.com (canonical production host).
+    outHeaders.delete("X-Robots-Tag");
 
     return new Response(upstream.body, {
       status: upstream.status,
