@@ -1,10 +1,10 @@
 /**
  * Build agent-markdown.json for Cloudflare Pages Accept: text/markdown.
  *
- * Reads Astro content under src/content/docs (populated by import-from-next).
- * Does not depend on apps/docs/public/agent-markdown.json (gitignored / Next-only).
+ * Reads Astro content under src/content/docs (committed; authoritative for D3+).
+ * Does not depend on apps/docs or Next’s gitignored agent-markdown.json.
  *
- * Run after import-from-next: node scripts/generate-agent-markdown.mjs
+ * Run after content edits: node scripts/generate-agent-markdown.mjs
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -46,7 +46,7 @@ function collectMdx(dir, base = dir, acc = []) {
 function main() {
   if (!fs.existsSync(contentRoot)) {
     throw new Error(
-      `generate-agent-markdown: missing ${contentRoot} — run import-from-next first`,
+      `generate-agent-markdown: missing ${contentRoot} — commit MDX under src/content/docs`,
     );
   }
 

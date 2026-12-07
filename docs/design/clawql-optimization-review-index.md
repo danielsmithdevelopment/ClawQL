@@ -2,15 +2,15 @@
 
 **Scope:** a read-only review of `main` at `bb9dee0ba` (2026-12-03), after #1604 and #1605. This file is the index for Cursor. The full narrative, specs and measurement plans are in the original review.
 
-**Status as of 2026-12-06 (docs hostname cutover + #1664):**
+**Status as of 2026-12-06 (D3 step 1 — Astro independent of apps/docs):**
 
-- **Landed:** the IFC, erase, WORM-seal, CC1, recall-speed and ingest-speed (S2) tracks, the D4 deletions, D1 step 1 with the digest lock and S4 bench (#1619), **P1–P14** (#1621–#1634), D2 cutover prep (#1635), D1 step 2a pack artifact (#1636), D1 hardening (#1637), the **#1629–#1639 review follow-ups** (#1638–#1659), **MEMORY_EDITED** erasable-safe WORM (#1661), **D1 step 2b consumer path** (#1662), **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), and **docs.clawql.com → Astro Pages** via `clawql-docs-pages-proxy` (native Pages CNAME needs Zone DNS Edit).
-- **Next:** D3 (stop Astro reading `apps/docs`, then delete Next docs from the repo; keep the OpenNext Worker deployed for rollback until Astro has been live a while). Optionally replace the proxy with `ensure-docs-clawql-pages-domain.sh` once DNS Edit exists. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
+- **Landed:** through **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), **docs.clawql.com → Astro Pages** via proxy (#1665), and Astro prebuild no longer reading `apps/docs` (this PR).
+- **Next:** delete `apps/docs` from the repo; keep OpenNext Worker deployed for rollback; native Pages domain when Zone DNS Edit exists. Small follow-ups still hold the npm-release cutover, D1 git delete, stage nits, and #1661 migrate nits.
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
 
-1. **D3 (hostname already on Astro Pages):** stop Astro build reading from `apps/docs`; then delete `apps/docs` from the repo. Keep OpenNext Worker `clawql-docs` deployed for rollback. Production uses `clawql-docs-pages-proxy` until a native Pages domain CNAME is possible (`ensure-docs-clawql-pages-domain.sh`).
+1. **D3 step 2:** delete `apps/docs` from the repo; keep OpenNext Worker `clawql-docs` deployed for rollback. Production uses `clawql-docs-pages-proxy` until a native Pages domain CNAME is possible (`ensure-docs-clawql-pages-domain.sh`). Astro prebuild already independent of `apps/docs` (this PR).
 2. **Small follow-ups:**
    - **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
    - **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
@@ -204,7 +204,8 @@ Evidence:
 - [x] D2 Pages preview (#1663): Functions `Accept: text/markdown`, extended static discovery + `agent-markdown.json`, deploy workflow to `clawql-docs-astro`.
 - [x] D2 pre-flip blockers (#1664): PAYMENT-REQUIRED header collision, Function `next()` agent headers, `_headers` `! Cache-Control`, assert imports real negotiate module.
 - [x] D2 hostname cutover (#1665): `docs.clawql.com` → Astro Pages via `clawql-docs-pages-proxy` (native Pages CNAME deferred until Zone DNS Edit).
-- [ ] D3: stop Astro reading `apps/docs`, then drop the Next docs app from the repo; keep OpenNext Worker deployed for rollback.
+- [x] D3 step 1 (this PR): Astro prebuild stops reading `apps/docs` (committed content + `skills/product`).
+- [ ] D3 step 2: drop `apps/docs` from the repo; keep OpenNext Worker deployed for rollback.
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
 - [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.

@@ -1,5 +1,5 @@
-# Deploy apps/docs-astro → Cloudflare Pages (preview project clawql-docs-astro).
-# Does NOT attach docs.clawql.com — production remains the OpenNext Worker until ops flip.
+# Deploy apps/docs-astro → Cloudflare Pages (project clawql-docs-astro).
+# Hostname attach is separate (proxy Worker or native Pages domain).
 name: Deploy docs Astro (Pages preview)
 
 on:
@@ -7,9 +7,7 @@ on:
     branches: [main]
     paths:
       - "apps/docs-astro/**"
-      - "apps/docs/public/agent-markdown.json"
-      - "apps/docs/src/generated/agent-skills-index.json"
-      - "apps/docs/scripts/generate-agent-skills-index.mjs"
+      - "skills/product/**"
       - "scripts/deploy/deploy-docs-astro-to-pages.sh"
       - "scripts/deploy/ensure-cloudflare-pages-project.sh"
       - ".github/workflows/deploy-docs-astro-pages.yml"
