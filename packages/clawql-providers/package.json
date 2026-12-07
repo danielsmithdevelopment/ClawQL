@@ -27,7 +27,7 @@
     "verify-lock": "node ../../scripts/providers/verify-providers-lock.mjs"
   },
   "dependencies": {
-    "effect": "4.0.0"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@types/node": "^26.1.1",
