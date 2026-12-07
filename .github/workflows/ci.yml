@@ -448,6 +448,9 @@ jobs:
       - name: Stage locked tree into clawql-providers (npm publish path)
         run: npm run providers:stage-package
 
+      - name: Assert clawql-providers npm pack includes locked providers/
+        run: node scripts/ci/assert-clawql-providers-pack-dry-run.mjs
+
       - name: Upload providers pack artifact
         uses: actions/upload-artifact@v7
         with:

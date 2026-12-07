@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -22,9 +22,9 @@ import {
  * (D1 step 2b consumer path). Only then walk upward from `startDir`. When
  * clawql-mcp is a dependency of another project, npm may hoist
  * `clawql-providers` next to a consumer `providers/` folder (common in
- * React/Next apps); walking from clawql-providers would stop there.
- * Resolving `clawql-mcp/package.json` first pins the install that historically
- * shipped the bundled specs; after git delete, `clawql-providers` is the pin.
+ * React/Next apps); createRequire pins avoid stopping on the consumer folder.
+ * Step-4 walk-up refuses candidates under a `node_modules` path segment so a
+ * nested install tree cannot win over a monorepo checkout root.
  */
 export type ResolveProvidersRootOptions = {
   /**
@@ -71,7 +71,16 @@ export function resolveProvidersRoot(
 
   let dir = startDir;
   for (let i = 0; i < 14; i++) {
-    if (existsSync(join(dir, "providers"))) return dir;
+    if (existsSync(join(dir, "providers"))) {
+      // Step-4 walk is for monorepo checkouts only. Refuse any candidate whose
+      // absolute path contains a `node_modules` segment so a hoisted install
+      // cannot stop on a nested package tree (consumer `providers/` must lose
+      // to createRequire pins in steps 2–3, not win via walk-up).
+      const abs = resolve(dir);
+      if (!abs.split(sep).includes("node_modules")) {
+        return abs;
+      }
+    }
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;

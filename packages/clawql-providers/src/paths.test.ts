@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildProvidersLock } from "./digest.js";
@@ -114,6 +114,24 @@ describe("resolveProvidersRoot", () => {
     const resolved = resolveProvidersRoot(dirname(from), { verifyOnLoad: false });
     expect(resolved).toBe(providersRoot);
     expect(tryResolveClawqlProvidersPackageRoot(from)).toBe(providersRoot);
+  });
+
+  it("walk-up refuses a providers/ candidate under node_modules", () => {
+    // Nested package tree under node_modules must not win over a monorepo-style
+    // root that also has providers/ (step-4 walk only).
+    const root = tmp();
+    mkdirSync(join(root, "providers", "bundled"), { recursive: true });
+    writeFileSync(join(root, "providers", "bundled", "openapi.yaml"), "openapi: 3.0.3\n");
+    const underNm = join(root, "node_modules", "unrelated");
+    mkdirSync(join(underNm, "providers"), { recursive: true });
+    writeFileSync(join(underNm, "providers", "x.yaml"), "x: 1\n");
+    const nested = join(underNm, "deep");
+    mkdirSync(nested, { recursive: true });
+
+    delete process.env.CLAWQL_PROVIDERS_ROOT;
+    const resolved = resolveProvidersRoot(nested, { verifyOnLoad: false });
+    expect(resolved).toBe(resolve(root));
+    expect(resolved.split(/[/\\]/).includes("node_modules")).toBe(false);
   });
 
   it("verifies CLAWQL_PROVIDERS_ROOT against the lock on load", () => {
