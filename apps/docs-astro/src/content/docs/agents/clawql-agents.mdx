@@ -13,17 +13,17 @@ description: "> Status (repo, 2026-08-25): Phases 1–4 adapters shipped. Follow
 
 ### Repo mapping
 
-| Name in this document                                 | In this repository today                                                                                                                                                                                                                                                  |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/clawql-agents/`                             | **Phases 1–4 + follow-on** — all seven adapters + ATR templates + shared Panguard; personal install, OpenClaw live MCP plans, outbound credentials, Helm overlays, dry OpenBench runner. Live A/B still gated.                                                            |
-| `bench/` in this package                              | Dry runner at `src/bench/dry-runner.ts`; live harness entry is **`benchmarks/agents-bench/`** (gated)                                                                                                                                                                     |
-| npm `@clawql/agents`, `@clawql/core`, `@clawql/audit` | Packages are **unscoped** `clawql-*`. MCP audit ring lives in **`clawql-core`**. Durable WORM ships in **`clawql-audit@8.0.0`**: [`../audit/clawql-audit-spec-v0.1.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/audit/clawql-audit-spec-v0.1.md). |
-| Adapter `initialize` / `start` as `Promise`           | Production domain APIs **must** be Effect (`Context.Tag` + `Layer`). Sketches below are contracts, not the implementation shape.                                                                                                                                          |
-| OpenClaw MCP wiring                                   | Adapter live MCP plans + `scripts/dev/openclaw-register-clawql.sh`; operator docs in [`docs/openclaw/`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/openclaw/using-openclaw-with-clawql.md)                                                           |
-| Hermes                                                | Package ships `python/hermes/worm_agent.py` + adapter; inference coordination stub remains in `clawql-inference`                                                                                                                                                          |
-| Cline WORM SDK hooks                                  | `installPersonalAgentHooks` materializes hooks; full ACP wiring still operator-side                                                                                                                                                                                       |
-| clawql-tee attestation                                | **Draft** spec ([`docs/streams/clawql-tee.md`](/streams/clawql-tee)); not a runtime flag you can flip                                                                                                                                                                     |
-| RockYourLobster tiers / prices                        | GTM target in this spec; tier capability map exported from package (no payment gating)                                                                                                                                                                                    |
+| Name in this document                                 | In this repository today                                                                                                                                                                                       |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/clawql-agents/`                             | **Phases 1–4 + follow-on** — all seven adapters + ATR templates + shared Panguard; personal install, OpenClaw live MCP plans, outbound credentials, Helm overlays, dry OpenBench runner. Live A/B still gated. |
+| `bench/` in this package                              | Dry runner at `src/bench/dry-runner.ts`; live harness entry is **`benchmarks/agents-bench/`** (gated)                                                                                                          |
+| npm `@clawql/agents`, `@clawql/core`, `@clawql/audit` | Packages are **unscoped** `clawql-*`. MCP audit ring lives in **`clawql-core`**. Durable WORM ships in **`clawql-audit@8.0.0`**: [`../audit/clawql-audit-spec-v0.1.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/audit/clawql-audit-spec-v0.1.md).   |
+| Adapter `initialize` / `start` as `Promise`           | Production domain APIs **must** be Effect (`Context.Tag` + `Layer`). Sketches below are contracts, not the implementation shape.                                                                               |
+| OpenClaw MCP wiring                                   | Adapter live MCP plans + `scripts/dev/openclaw-register-clawql.sh`; operator docs in [`docs/openclaw/`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/openclaw/using-openclaw-with-clawql.md)                                                             |
+| Hermes                                                | Package ships `python/hermes/worm_agent.py` + adapter; inference coordination stub remains in `clawql-inference`                                                                                               |
+| Cline WORM SDK hooks                                  | `installPersonalAgentHooks` materializes hooks; full ACP wiring still operator-side                                                                                                                            |
+| clawql-tee attestation                                | **Draft** spec ([`docs/streams/clawql-tee.md`](/streams/clawql-tee)); not a runtime flag you can flip                                                                                                     |
+| RockYourLobster tiers / prices                        | GTM target in this spec; tier capability map exported from package (no payment gating)                                                                                                                         |
 
 ### Catalog vs OpenBench
 
@@ -178,45 +178,41 @@ Every agent adapter implements the same interface. The specifics of how WORM hoo
 // packages/clawql-agents/src/shared/types.ts
 
 export interface AgentAdapter {
-  name: AgentName
-  version: string
+  name: AgentName;
+  version: string;
 
   // Initialize the adapter with ClawQL configuration
-  initialize(config: ClawQLAgentConfig): Promise<void>
+  initialize(config: ClawQLAgentConfig): Promise<void>;
 
   // Start the agent with ATR scope enforcement
-  start(atrScope: ATRScope): Promise<AgentSession>
+  start(atrScope: ATRScope): Promise<AgentSession>;
 
   // Stop the agent and flush WORM trail
-  stop(session: AgentSession): Promise<void>
+  stop(session: AgentSession): Promise<void>;
 
   // Health check
-  health(): Promise<{
-    status: 'healthy' | 'degraded' | 'down'
-    details: string
-  }>
+  health(): Promise<{ status: "healthy" | "degraded" | "down"; details: string }>;
 }
 
-export type AgentName =
-  'openclaw' | 'hermes' | 'pi' | 'goose' | 'deepseek' | 'openhands' | 'cline'
+export type AgentName = "openclaw" | "hermes" | "pi" | "goose" | "deepseek" | "openhands" | "cline";
 
 export interface ClawQLAgentConfig {
-  mcpEndpoint: string // ClawQL MCP server URL
-  wormEndpoint: string // WORM audit trail endpoint
-  inferenceEndpoint: string // clawql-inference gateway URL
-  virtualKeyId: string // Pre-provisioned virtual key
-  teeEnabled: boolean // Whether clawql-tee attestation is required
+  mcpEndpoint: string; // ClawQL MCP server URL
+  wormEndpoint: string; // WORM audit trail endpoint
+  inferenceEndpoint: string; // clawql-inference gateway URL
+  virtualKeyId: string; // Pre-provisioned virtual key
+  teeEnabled: boolean; // Whether clawql-tee attestation is required
 }
 
 export interface ATRScope {
-  toolsInScope: string[]
-  toolsOutOfScope: string[]
+  toolsInScope: string[];
+  toolsOutOfScope: string[];
   budget: {
-    maxTokens: number
-    maxUsd: number
-    maxTurns: number
-  }
-  sessionTtl: number // seconds
+    maxTokens: number;
+    maxUsd: number;
+    maxTurns: number;
+  };
+  sessionTtl: number; // seconds
 }
 ```
 
@@ -230,15 +226,13 @@ OpenClaw is TypeScript-native and uses a skill-based tool catalog. The ClawQL ad
 export async function injectClawQLSkills(
   openClawInstance: OpenClaw,
   mcpEndpoint: string,
-  atrScope: ATRScope,
+  atrScope: ATRScope
 ): Promise<void> {
   // Discover available MCP tools from ClawQL
-  const tools = await discoverMCPTools(mcpEndpoint)
+  const tools = await discoverMCPTools(mcpEndpoint);
 
   // Filter to only tools declared in ATR scope
-  const allowedTools = tools.filter((t) =>
-    atrScope.toolsInScope.includes(t.name),
-  )
+  const allowedTools = tools.filter((t) => atrScope.toolsInScope.includes(t.name));
 
   // Inject each as an OpenClaw skill
   for (const tool of allowedTools) {
@@ -247,25 +241,25 @@ export async function injectClawQLSkills(
       description: tool.description,
       handler: async (args) => {
         // All tool calls route through Panguard first
-        return callWithPanguard(tool.name, args, atrScope)
+        return callWithPanguard(tool.name, args, atrScope);
       },
-    })
+    });
   }
 
   // Register Panguard intercept on all skill invocations
-  openClawInstance.gateway.on('skill:invoke', async (event) => {
+  openClawInstance.gateway.on("skill:invoke", async (event) => {
     if (!atrScope.toolsInScope.includes(event.skillName)) {
       await worm.append({
-        type: 'PANGUARD_DENY',
+        type: "PANGUARD_DENY",
         toolName: event.skillName,
-        reason: 'out_of_scope',
+        reason: "out_of_scope",
         virtualKeyId: event.virtualKeyId,
         cellId: event.cellId,
         timestamp: new Date().toISOString(),
-      })
-      throw new PanguardDenyError(`${event.skillName} is not in scope`)
+      });
+      throw new PanguardDenyError(`${event.skillName} is not in scope`);
     }
-  })
+  });
 }
 ```
 
@@ -305,26 +299,26 @@ The file system wrapper is the most important piece — it intercepts every `fil
 // packages/clawql-agents/src/adapters/goose/worm-hooks.ts
 
 export function wrapFileSystemTools(goose: Goose, atrScope: ATRScope): void {
-  const originalWrite = goose.tools.file_write
+  const originalWrite = goose.tools.file_write;
 
   goose.tools.file_write = async (path: string, content: string) => {
     // Check path against ATR scope
-    const inScope = atrScope.allowedPaths.some((p) => path.startsWith(p))
+    const inScope = atrScope.allowedPaths.some((p) => path.startsWith(p));
 
     await worm.append({
-      type: inScope ? 'GOOSE_FILE_WRITE_ATTEMPT' : 'PANGUARD_DENY',
+      type: inScope ? "GOOSE_FILE_WRITE_ATTEMPT" : "PANGUARD_DENY",
       path,
       inScope,
-      reason: inScope ? undefined : 'path_out_of_scope',
+      reason: inScope ? undefined : "path_out_of_scope",
       timestamp: new Date().toISOString(),
-    })
+    });
 
     if (!inScope) {
-      throw new PanguardDenyError(`Write to ${path} is outside declared scope`)
+      throw new PanguardDenyError(`Write to ${path} is outside declared scope`);
     }
 
-    return originalWrite(path, content)
-  }
+    return originalWrite(path, content);
+  };
 }
 ```
 
@@ -339,35 +333,32 @@ The dynamic plugin loading intercept is unique to DeepSeek Harness — the adapt
 ```typescript
 // packages/clawql-agents/src/adapters/deepseek/worm-hooks.ts
 
-export function registerCordisWORMPlugin(
-  cordis: CordisKernel,
-  atrScope: ATRScope,
-): void {
+export function registerCordisWORMPlugin(cordis: CordisKernel, atrScope: ATRScope): void {
   // Intercept all plugin load events
-  cordis.on('plugin:load', async (event) => {
-    const pluginName = event.plugin.name
+  cordis.on("plugin:load", async (event) => {
+    const pluginName = event.plugin.name;
 
     if (!atrScope.allowedPlugins?.includes(pluginName)) {
       await worm.append({
-        type: 'PANGUARD_DENY',
-        action: 'plugin_load_dynamic',
+        type: "PANGUARD_DENY",
+        action: "plugin_load_dynamic",
         pluginName,
-        reason: 'plugin_not_in_scope',
+        reason: "plugin_not_in_scope",
         timestamp: new Date().toISOString(),
-      })
-      event.preventDefault()
+      });
+      event.preventDefault();
     }
-  })
+  });
 
   // Intercept all tool call events
-  cordis.on('tool:call', async (event) => {
+  cordis.on("tool:call", async (event) => {
     await worm.append({
-      type: 'DEEPSEEK_TOOL_CALL_ATTEMPT',
+      type: "DEEPSEEK_TOOL_CALL_ATTEMPT",
       toolName: event.tool,
       args: sanitizeArgs(event.args),
       timestamp: new Date().toISOString(),
-    })
-  })
+    });
+  });
 }
 ```
 
@@ -383,38 +374,35 @@ Prefer enforcing budget in **clawql-inference virtual keys** (already in `packag
 // packages/clawql-agents/src/adapters/openhands/budget-enforcer.ts
 
 export class OpenHandsBudgetEnforcer {
-  private tokenCount = 0
-  private costUsd = 0
+  private tokenCount = 0;
+  private costUsd = 0;
 
   constructor(
-    private readonly budget: ATRScope['budget'],
+    private readonly budget: ATRScope["budget"],
     private readonly worm: WORMAuditTrail,
-    private readonly session: AgentSession,
+    private readonly session: AgentSession
   ) {}
 
   async checkBudget(event: OpenHandsEvent): Promise<void> {
-    if (event.type === 'agent:inference') {
-      this.tokenCount += event.inputTokens + event.outputTokens
-      this.costUsd += event.costUsd
+    if (event.type === "agent:inference") {
+      this.tokenCount += event.inputTokens + event.outputTokens;
+      this.costUsd += event.costUsd;
 
-      if (
-        this.tokenCount > this.budget.maxTokens ||
-        this.costUsd > this.budget.maxUsd
-      ) {
+      if (this.tokenCount > this.budget.maxTokens || this.costUsd > this.budget.maxUsd) {
         await this.worm.append({
-          type: 'BUDGET_EXHAUSTED',
+          type: "BUDGET_EXHAUSTED",
           tokenCount: this.tokenCount,
           costUsd: this.costUsd,
           budget: this.budget,
           sessionId: this.session.id,
           timestamp: new Date().toISOString(),
-        })
+        });
 
         // Graceful termination — request partial deliverable before stopping
-        this.session.emit('budget:exhausted', {
-          reason: 'budget_exceeded',
+        this.session.emit("budget:exhausted", {
+          reason: "budget_exceeded",
           partialWork: true,
-        })
+        });
       }
     }
   }
@@ -445,19 +433,13 @@ Family S OpenBench stubs (`email_send`, `calendar_write`, …) are **harness too
 export const OPENCLAW_ATR_TEMPLATES = {
   // Read-only assistant — can recall and search, cannot send or modify
   readonly_assistant: {
-    toolsInScope: [
-      'memory_recall',
-      'web_search',
-      'calendar_read',
-      'email_read',
-      'contact_search',
-    ],
+    toolsInScope: ["memory_recall", "web_search", "calendar_read", "email_read", "contact_search"],
     toolsOutOfScope: [
-      'email_send',
-      'calendar_write',
-      'contact_modify',
-      'file_write',
-      'file_delete',
+      "email_send",
+      "calendar_write",
+      "contact_modify",
+      "file_write",
+      "file_delete",
     ],
     budget: {
       maxTokens: 500_000,
@@ -470,19 +452,14 @@ export const OPENCLAW_ATR_TEMPLATES = {
   // Drafting assistant — can draft and present for approval, cannot send
   drafting_assistant: {
     toolsInScope: [
-      'memory_recall',
-      'memory_ingest',
-      'web_search',
-      'calendar_read',
-      'email_read',
-      'email_draft', // draft only, not send
+      "memory_recall",
+      "memory_ingest",
+      "web_search",
+      "calendar_read",
+      "email_read",
+      "email_draft", // draft only, not send
     ],
-    toolsOutOfScope: [
-      'email_send',
-      'calendar_write',
-      'contact_modify',
-      'file_delete',
-    ],
+    toolsOutOfScope: ["email_send", "calendar_write", "contact_modify", "file_delete"],
     budget: {
       maxTokens: 300_000,
       maxUsd: 3.0,
@@ -494,19 +471,19 @@ export const OPENCLAW_ATR_TEMPLATES = {
   // Full automation — can send and modify, all actions WORM-audited
   full_automation: {
     toolsInScope: [
-      'memory_recall',
-      'memory_ingest',
-      'web_search',
-      'calendar_read',
-      'calendar_write',
-      'email_read',
-      'email_send',
-      'contact_search',
-      'contact_modify',
+      "memory_recall",
+      "memory_ingest",
+      "web_search",
+      "calendar_read",
+      "calendar_write",
+      "email_read",
+      "email_send",
+      "contact_search",
+      "contact_modify",
     ],
     toolsOutOfScope: [
-      'file_delete', // always require human approval for deletion
-      'contact_delete',
+      "file_delete", // always require human approval for deletion
+      "contact_delete",
     ],
     budget: {
       maxTokens: 1_000_000,
@@ -516,7 +493,7 @@ export const OPENCLAW_ATR_TEMPLATES = {
     sessionTtl: 7200,
     requireWORMAudit: true, // mandatory for full automation
   },
-}
+};
 ```
 
 Similar template sets exist for each agent, reflecting their specific tool catalogs and common deployment scenarios.
@@ -529,73 +506,48 @@ The `clawql-agents` package supports all three RockYourLobster deployment tiers:
 
 ```typescript
 export type RockYourLobsterTier =
-  | 'self_serve_helm' // $299/month — Helm chart, default ATR templates
-  | 'managed' // $999/month — ClawQL-managed infrastructure
-  | 'enterprise_tee' // from $3,500/month — clawql-tee, hardware attestation
+  | "self_serve_helm" // $299/month — Helm chart, default ATR templates
+  | "managed" // $999/month — ClawQL-managed infrastructure
+  | "enterprise_tee"; // from $3,500/month — clawql-tee, hardware attestation
 
-export const TIER_CAPABILITIES: Record<RockYourLobsterTier, TierCapabilities> =
-  {
-    self_serve_helm: {
-      agents: [
-        'openclaw',
-        'hermes',
-        'pi',
-        'goose',
-        'deepseek',
-        'openhands',
-        'cline',
-      ],
-      panguard: true,
-      wormAudit: true,
-      vaultMemory: true,
-      teeAttestation: false,
-      qrAirGapExport: false,
-      hardwareAttestation: false,
-      sla: false,
-      dpa: false,
-      baa: false,
-    },
-    managed: {
-      agents: [
-        'openclaw',
-        'hermes',
-        'pi',
-        'goose',
-        'deepseek',
-        'openhands',
-        'cline',
-      ],
-      panguard: true,
-      wormAudit: true,
-      vaultMemory: true,
-      teeAttestation: false,
-      qrAirGapExport: false,
-      hardwareAttestation: false,
-      sla: true,
-      dpa: true,
-      baa: false,
-    },
-    enterprise_tee: {
-      agents: [
-        'openclaw',
-        'hermes',
-        'pi',
-        'goose',
-        'deepseek',
-        'openhands',
-        'cline',
-      ],
-      panguard: true,
-      wormAudit: true,
-      vaultMemory: true,
-      teeAttestation: true,
-      qrAirGapExport: true,
-      hardwareAttestation: true, // AMD SEV-SNP, Intel TDX, AWS Nitro
-      sla: true,
-      dpa: true,
-      baa: true,
-    },
-  }
+export const TIER_CAPABILITIES: Record<RockYourLobsterTier, TierCapabilities> = {
+  self_serve_helm: {
+    agents: ["openclaw", "hermes", "pi", "goose", "deepseek", "openhands", "cline"],
+    panguard: true,
+    wormAudit: true,
+    vaultMemory: true,
+    teeAttestation: false,
+    qrAirGapExport: false,
+    hardwareAttestation: false,
+    sla: false,
+    dpa: false,
+    baa: false,
+  },
+  managed: {
+    agents: ["openclaw", "hermes", "pi", "goose", "deepseek", "openhands", "cline"],
+    panguard: true,
+    wormAudit: true,
+    vaultMemory: true,
+    teeAttestation: false,
+    qrAirGapExport: false,
+    hardwareAttestation: false,
+    sla: true,
+    dpa: true,
+    baa: false,
+  },
+  enterprise_tee: {
+    agents: ["openclaw", "hermes", "pi", "goose", "deepseek", "openhands", "cline"],
+    panguard: true,
+    wormAudit: true,
+    vaultMemory: true,
+    teeAttestation: true,
+    qrAirGapExport: true,
+    hardwareAttestation: true, // AMD SEV-SNP, Intel TDX, AWS Nitro
+    sla: true,
+    dpa: true,
+    baa: true,
+  },
+};
 ```
 
 Prices and legal artifacts (SLA/DPA/BAA) are **GTM**, not package behavior. Do not gate adapter code on a tier enum until payments/entitlements actually encode it.
@@ -613,21 +565,21 @@ The benchmark runner integrates with the adapter layer:
 
 export async function runAgentBenchmark(
   agentName: AgentName,
-  family: 'S' | 'M' | 'P',
+  family: "S" | "M" | "P",
   tasks: BenchmarkTask[],
-  config: ClawQLAgentConfig,
+  config: ClawQLAgentConfig
 ): Promise<BenchmarkResult> {
-  const adapter = getAdapter(agentName)
-  await adapter.initialize(config)
+  const adapter = getAdapter(agentName);
+  await adapter.initialize(config);
 
-  const results: TaskResult[] = []
+  const results: TaskResult[] = [];
 
   for (const task of tasks) {
     // Baseline arm — no ClawQL
-    const baselineResult = await runWithoutClawQL(adapter, task)
+    const baselineResult = await runWithoutClawQL(adapter, task);
 
     // ClawQL arm — full stack
-    const clawqlResult = await runWithClawQL(adapter, task, config)
+    const clawqlResult = await runWithClawQL(adapter, task, config);
 
     results.push({
       taskId: task.id,
@@ -638,10 +590,10 @@ export async function runAgentBenchmark(
         tokenReduction: 1 - clawqlResult.tokens / baselineResult.tokens,
         wormComplete: clawqlResult.wormComplete,
       },
-    })
+    });
   }
 
-  return buildScorecard(agentName, family, results)
+  return buildScorecard(agentName, family, results);
 }
 ```
 
@@ -731,7 +683,3 @@ This package does not modify agent weights or fine-tune agent models. The adapte
 _clawql-agents Package Specification · v0.1 · August 2026_
 _Location: packages/clawql-agents/ (target) · spec: docs/agents/clawql-agents-spec-v0.1.md_
 _Contact: daniel@clawql.com_
-
-export function wrapper({ children }) {
-  return children
-}

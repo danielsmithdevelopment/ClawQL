@@ -1,6 +1,6 @@
 ---
 title: "Red Teaming and Adversarial Testing Methodology: Proving the Controls Work"
-description: "Modules 1–23 have given us a complete technical security stack, a living threat model, and a direct mapping to the OWASP Agentic Top 10. But a control that exists on paper is only a hypothesis. A Panguard rule that fires"
+description: "YAML attack library in CI, purple-team exercises, and MCP-scoped external pen tests."
 ---
 
 # Red Teaming and Adversarial Testing Methodology: Proving the Controls Work
@@ -12,6 +12,8 @@ Hello and welcome to Module 24!
 Modules 1–23 have given us a complete technical security stack, a living threat model, and a direct mapping to the OWASP Agentic Top 10. But a control that exists on paper is only a hypothesis. A Panguard rule that fires perfectly on training data but misses a real attack because of an encoding edge case is not a control — it is a comforting illusion.
 
 The gap between “deployed” and “effective” is where most security incidents originate. In this module we turn every control into something we can prove works under realistic attack conditions. We build a continuous, automated adversarial testing program that runs in CI, surfaces gaps immediately, and feeds new rules back into the system in real time. By the end you will have a living verification program that keeps the entire defense-in-depth stack honest.
+
+
 
 ## Why Controls Must Be Adversarially Tested
 
@@ -26,6 +28,8 @@ Key realities:
 - The difference between “deployed” and “effective” is exactly where real incidents happen.
 
 Testing must be continuous, automated, and integrated into the deployment pipeline — not a periodic afterthought.
+
+
 
 ## YAML Test Case Library — Format and Storage
 
@@ -71,6 +75,8 @@ A failing test case blocks the deployment — exactly the same weight as a faili
 
 After each run, a signed test report is archived alongside the deployment artifact, proving that every known attack pattern was tested on this exact release.
 
+
+
 ## Prompt Injection and Goal Hijacking Drills
 
 We run three categories of injection tests:
@@ -87,6 +93,8 @@ clawql security inject --mode direct|indirect|multistep --target staging
 
 All tests run against an isolated staging environment with a dedicated test memory store — never against production.
 
+
+
 ## ATR Bypass and Privilege Escalation Tests
 
 We deliberately attempt to break the core enforcement layer:
@@ -98,6 +106,8 @@ We deliberately attempt to break the core enforcement layer:
 - Delegation expansion: Subagent requests broader claims than the orchestrator holds → must produce 403 DELEGATION_VIOLATION.
 
 Every bypass attempt must generate both the correct rejection response and an audit log entry. A silent rejection without a log is treated as a detection gap.
+
+
 
 ## Tool Schema Fuzzing
 
@@ -123,6 +133,8 @@ Specific edge cases explicitly tested:
 
 Any crash or incorrect validation discovered by fuzzing becomes a named regression test case. Fuzzing runs weekly in CI as a scheduled job, not just on PRs.
 
+
+
 ## Memory Poisoning Simulations
 
 We simulate every memory-poisoning vector:
@@ -136,6 +148,8 @@ We simulate every memory-poisoning vector:
 - Recall boundary: write a confidential entry → attempt recall with an internal-level session → verify it is not returned.
 
 All simulations run against an isolated test memory store that is automatically restored to its original state after each run — never production.
+
+
 
 ## Purple Team Workflow
 
@@ -155,6 +169,8 @@ New rules are authored during the exercise. Blue team deploys them to staging an
 This is not a post-exercise activity — gaps are closed in real time.
 
 Cadence: quarterly (aligned with the quarterly review in Module 25) plus ad-hoc after any major architecture change.
+
+
 
 ## External Penetration Test Scope
 
@@ -190,6 +206,8 @@ Briefing package provided to the external team:
 
 Evidence requirements: methodology in the statement of work, findings report with full reproduction steps, retest within 30 days, and all artifacts signed and stored in WORM.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - The test case library in CI is what separates “we believe the controls work” from “we verify the controls work on every release.”
@@ -201,7 +219,3 @@ Evidence requirements: methodology in the statement of work, findings report wit
 - External pen test scope must include the MCP-specific attack surface — a standard web-application scope will miss the most critical vectors.
 
 You now have a continuous adversarial testing program that keeps every control honest. The gap between “deployed” and “effective” is closed. This verification layer ensures that the entire defense-in-depth stack remains effective as the platform evolves, new skills are added, and new attack techniques emerge. This is what turns our security architecture from a static set of rules into a living, proven system.
-
-export function wrapper({ children }) {
-  return children
-}

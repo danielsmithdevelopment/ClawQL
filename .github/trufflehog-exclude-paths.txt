@@ -6,7 +6,5 @@
 \.env\.example$
 ^docs/benchmarks/
 ^docs/design/
-^apps/docs/src/generated/
-^apps/docs/src/lib/oauth-discovery-metadata\.ts$
 \.test\.ts$
 ^\.github/workflows/ci\.yml$

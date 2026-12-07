@@ -1,6 +1,6 @@
 # clawql.com (`apps/www`)
 
-Marketing site for [ClawQL](https://github.com/danielsmithdevelopment/ClawQL). Live at [clawql.com](https://clawql.com). Docs stay in [`apps/docs/`](../docs/) ([docs.clawql.com](https://docs.clawql.com)).
+Marketing site for [ClawQL](https://github.com/danielsmithdevelopment/ClawQL). Live at [clawql.com](https://clawql.com). Docs live in [`apps/docs-astro/`](../docs-astro/) ([docs.clawql.com](https://docs.clawql.com)).
 
 Built with the [Tailwind Plus](https://tailwindcss.com/plus) Oatmeal kit (Tailwind CSS v4 + Elements). Unused kit copies (`pages/`, sibling `components/`) were removed; the Next app is this directory.
 

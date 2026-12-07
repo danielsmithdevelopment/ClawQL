@@ -1,6 +1,6 @@
 ---
 title: "Data Classification and PII Redaction: Tagging, Anonymisation, and Residency Controls"
-description: "Tagging, Anonymisation, and Residency Controls"
+description: "Four-level taxonomy, Presidio at write boundaries, and classification-gated recall."
 ---
 
 # Data Classification and PII Redaction: Tagging, Anonymisation, and Residency Controls
@@ -14,6 +14,8 @@ Modules 1–14 have secured our supply chain, cluster, network, gateway, identit
 An agent that reads sensitive information and writes to memory, logs, or external APIs is implicitly classifying that data by what it does with it. Without deliberate classification, sensitive data ends up wherever the agent decides to send it: memory stores, log aggregators, external APIs, or even the WORM audit trail.
 
 In this module we make classification an architectural property of the platform, not a manual review step. By the end you will have automatic tagging at ingestion, Presidio-based redaction at every write boundary, classification-gated tool access, residency enforcement, and safe anonymisation for analytics and testing.
+
+
 
 ## The Accidental Data Classification Problem
 
@@ -29,6 +31,8 @@ Without explicit classification:
 
 The damage is already done by the time a human reviews a log. Classification must therefore be enforced by the system at ingestion time, before any tool call processes the data.
 
+
+
 ## Classification Taxonomy
 
 We use a simple four-level taxonomy applied at every data ingestion point:
@@ -42,6 +46,8 @@ We use a simple four-level taxonomy applied at every data ingestion point:
 - secret — Never written to any persistent store; never transmitted to any external endpoint; key-deleted on session end.
 
 Classification is assigned at the moment data enters the platform (user message, tool result, retrieved document, or API response) and travels with the data as metadata for the rest of its lifecycle.
+
+
 
 ## Presidio Entity Detection
 
@@ -61,6 +67,8 @@ Action on detection:
 
 Partial redaction of a secret is never sufficient — we reject the operation entirely.
 
+
+
 ## Classification-Gated Tool Access
 
 An agent’s ATR claims include a maxClassificationLevel (e.g., internal).
@@ -72,6 +80,8 @@ The gateway enforces this at recall time:
 - Every memory query includes a server-side predicate: tenantId + maxClassification.
 
 Classification level is stored as metadata alongside every memory entry and is enforced server-side, never client-side.
+
+
 
 ## Residency Controls
 
@@ -87,6 +97,8 @@ Enforcement:
 
 Residency is enforced at the infrastructure layer, not just documented in policy.
 
+
+
 ## Anonymisation for Analytics and Testing
 
 Production data must never be used directly in development, testing, or analytics.
@@ -101,6 +113,8 @@ Techniques:
 
 These processes run automatically in CI pipelines and test environments.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - Classification at ingestion is the only approach that works — classification applied after the fact misses data that has already propagated.
@@ -112,7 +126,3 @@ These processes run automatically in CI pipelines and test environments.
 - Residency controls must be enforced at the infrastructure layer, not just documented in policy — Panguard + bucket policies are the enforcement mechanism.
 
 You now have data classification as a built-in platform property. Sensitive information is tagged once at ingestion, redacted automatically at every boundary, and only accessible to agents that are explicitly allowed to see it. Residency and anonymisation complete the picture, turning data handling from an accidental risk into a controlled, auditable, and regulation-friendly system.
-
-export function wrapper({ children }) {
-  return children
-}

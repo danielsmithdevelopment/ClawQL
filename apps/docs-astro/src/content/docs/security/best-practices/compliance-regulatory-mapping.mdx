@@ -1,6 +1,6 @@
 ---
 title: "Compliance and Regulatory Mapping: GDPR, HIPAA, SOC 2 Type II, and EU AI Act"
-description: "GDPR, HIPAA, SOC 2 Type II, and EU AI Act"
+description: "Map controls to GDPR, HIPAA, SOC 2, and EU AI Act with cryptographic erasure and evidence packages."
 ---
 
 # Compliance and Regulatory Mapping: GDPR, HIPAA, SOC 2 Type II, and EU AI Act
@@ -12,6 +12,8 @@ Hello and welcome to Module 29!
 Modules 1–28 have given us a complete technical security architecture that is robust, auditable, and agentic-specific. But technical security and regulatory compliance are not the same thing. A system can be genuinely secure and still fail an audit because the evidence of that security was never collected, retained, or packaged in the form an auditor can verify.
 
 In this module we map every control in the platform to its specific obligations under GDPR, HIPAA, SOC 2 Type II, and the EU AI Act. We resolve genuine architectural conflicts (such as GDPR’s right to erasure versus WORM immutability) with cryptographic erasure. And we show how to generate continuous audit evidence packages directly from the infrastructure we have already built. By the end you will have audit readiness as a continuous state — not a last-minute scramble.
+
+
 
 ## Why Compliance Mapping Is a Distinct Discipline
 
@@ -25,6 +27,8 @@ The difference is evidence:
 - Controls must continuously produce verifiable proof that they operate.
 
 Compliance mapping also surfaces real architectural tensions that pure security engineering can miss (e.g., GDPR erasure vs. immutable WORM logs). We treat compliance as an engineering discipline, not an after-the-fact documentation exercise.
+
+
 
 ## GDPR: Data Subject Rights vs. WORM Integrity
 
@@ -53,7 +57,11 @@ Additional GDPR mappings:
 
 - Article 32 (technical measures): Mapped explicitly — pseudonymisation (Modules 15 & 18), integrity (Modules 18 & 26), availability (Module 28), testing (Modules 24 & 25).
 
+
+
 ## HIPAA: PHI-Handling Deployments
+
+ClawQL is **not** HIPAA certified and does not sell a HIPAA certification. The controls below are engineering patterns for customers whose own GRC program, BAAs, and assessors cover ePHI.
 
 First determine applicability: Does the deployment process health condition, care provision, or payment data that identifies individuals?
 
@@ -75,9 +83,13 @@ Additional requirements:
 
 - Breach notification: The PICERL process (Module 20) produces the timeline. A Breach Risk Assessment (BRA) determines reportability under the four-factor test. Notification deadline is 60 days.
 
+
+
 ## SOC 2 Type II: Control Mapping
 
-SOC 2 Type II requires evidence that controls operated effectively over the audit period. Our platform produces that evidence continuously.
+**Engineering packaging (checklist + Helm):** [`../soc2-type2-readiness-packaging.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/soc2-type2-readiness-packaging.md) ([#133](https://github.com/danielsmithdevelopment/ClawQL/issues/133)).
+
+SOC 2 Type II requires evidence that controls operated effectively over the audit period. With the regulated profile enabled, the platform can produce that evidence continuously. ClawQL holds no SOC 2 Type II report today.
 
 Key mappings:
 
@@ -99,6 +111,8 @@ Type II evidence:
 
 - Common SOC 2 findings in agentic platforms (e.g., missing evidence of least-privilege enforcement, inadequate audit logging) are directly addressed by the modules above.
 
+
+
 ## EU AI Act: High-Risk Classification and Obligations
 
 Determine high-risk status using Annex III categories (employment, essential services, law enforcement, critical infrastructure).
@@ -115,6 +129,8 @@ Key obligations and how we meet them:
 
 - Article 15 (Accuracy and Cybersecurity): Adversarial testing programme (Module 24) + full security stack.
 
+
+
 ## Producing Audit Evidence from Existing Infrastructure
 
 We do not build separate compliance systems — we extract evidence from the platform we already run.
@@ -129,18 +145,16 @@ We do not build separate compliance systems — we extract evidence from the pla
 
 Audit readiness is now a continuous state (quarterly evidence packages, WORM retention, Merkle chain) rather than a periodic scramble.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - Cryptographic erasure (key deletion) is the only architecturally coherent solution to the GDPR erasure/WORM conflict.
 
 - HIPAA adds inactivity timeouts, 6-year retention, BAA requirements, and a documented BRA process — all of which must be explicitly verified, not assumed.
 
-- SOC 2 Type II evidence is produced continuously by the infrastructure already built; the compliance task is collecting and retaining it correctly.
+- With the regulated profile enabled, SOC 2 Type II–style evidence can be produced continuously by the infrastructure already built; ClawQL holds no SOC 2 Type II report today. The compliance task is collecting and retaining evidence correctly.
 
 - Audit readiness as a continuous state (quarterly evidence packages, WORM retention, Merkle chain) is cheaper than audit preparation as a periodic scramble.
 
-You now have a compliance mapping that turns every technical control into auditable evidence across GDPR, HIPAA, SOC 2 Type II, and the EU AI Act. Regulatory requirements are no longer an afterthought — they are satisfied by the same infrastructure that keeps the platform secure. This completes the governance layer that makes the entire platform audit-ready by design.
-
-export function wrapper({ children }) {
-  return children
-}
+You now have a compliance mapping that turns every technical control into auditable evidence across GDPR, HIPAA, SOC 2 Type II, and the EU AI Act. Regulatory requirements are no longer an afterthought — they can be evidenced by the same infrastructure when the regulated profile and retention practices are in place. ClawQL holds no SOC 2 Type II report and no FedRAMP authorization today.

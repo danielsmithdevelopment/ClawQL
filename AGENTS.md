@@ -11,7 +11,7 @@ npm run check:agent-claims
 npm run check:skills-mirror
 ```
 
-Edit **`docs/`** sources, not `apps/docs/src/generated/**`. Product skills for users' agents live in **`skills/product/`** (mirrored to `apps/docs/public/.well-known/agent-skills/`); do not delete that tree when pruning `.cursor/skills`. Forced Promise edges stay thin `run*Effect` façades — see [`.cursor/rules/effect-ts-everywhere.mdc`](.cursor/rules/effect-ts-everywhere.mdc).
+Edit **`docs/`** sources; docs site content lives under **`apps/docs-astro/src/content/docs/`**. Product skills for users' agents live in **`skills/product/`** (mirrored to `apps/docs-astro/public/.well-known/agent-skills/`); do not delete that tree when pruning `.cursor/skills`. Forced Promise edges stay thin `run*Effect` façades — see [`.cursor/rules/effect-ts-everywhere.mdc`](.cursor/rules/effect-ts-everywhere.mdc).
 
 ## Rules no check can fully enforce
 

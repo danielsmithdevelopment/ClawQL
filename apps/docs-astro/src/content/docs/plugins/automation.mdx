@@ -1,6 +1,6 @@
 ---
 title: Automation
-description: Registers optional automation and GitOps MCP tools. Each tool is gated independently.
+description: "schedule, notify, workflow, and argocd MCP tools from clawql-automation. Each tool opt-in via CLAWQL_ENABLE_* flags."
 ---
 
 # Automation
@@ -31,7 +31,3 @@ Registers optional automation and GitOps MCP tools. Each tool is gated independe
 - [Schedule & notify workflows](/learn/schedule-notify-workflows)
 - [Workflow tool (repo)](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/mcp/workflow-tool.md)
 - [Argo CD tool (repo)](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/mcp/argocd-tool.md)
-
-export function wrapper({ children }) {
-  return children
-}

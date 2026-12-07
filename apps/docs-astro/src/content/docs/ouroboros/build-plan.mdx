@@ -9,7 +9,7 @@ description: "> Vision & roadmap document. This build plan defines the P0–P3 i
 
 ### Version 2.7.1 · June 2026
 
-**Related:** [DAOS Unified Architecture v2.7](/ouroboros/daos) · [Coordination layer](/ouroboros/specification) · [Ouroboros library](/ouroboros) · [Modularization implementation status](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/design/modularization-implementation-status.md)
+**Related:** [DAOS Unified Architecture v2.7](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ouroboros/daos-unified-architecture-specification-v2.7.md) · [Coordination layer](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ouroboros/daos-coordination-layer-specification.md) · [Ouroboros library](/ouroboros) · [Modularization implementation status](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/design/modularization-implementation-status.md)
 
 > **Vision & roadmap document.** This build plan defines the P0–P3 implementation contract for future DAOS capabilities. **NSV, SGDOP, model fingerprinting, the Coordinator, and related coordination primitives are not shipped yet** — they are sequenced here as engineering work ahead.
 
@@ -69,12 +69,12 @@ All four runtimes submit requests through the same PEP channel. Pi agents, inclu
 
 ```typescript
 export interface CircuitBreakerState {
-  version: number // monotonic; PEP rejects decreasing versions
-  state: 'NOMINAL' | 'CONSERVATIVE' | 'BLIND'
-  last_transition_at: number
-  last_valid_seq: number
-  requires_breakout: boolean
-  flushed_at: number | null // null until Blind Mode flush completes
+  version: number; // monotonic; PEP rejects decreasing versions
+  state: "NOMINAL" | "CONSERVATIVE" | "BLIND";
+  last_transition_at: number;
+  last_valid_seq: number;
+  requires_breakout: boolean;
+  flushed_at: number | null; // null until Blind Mode flush completes
 }
 ```
 
@@ -217,18 +217,18 @@ Every audit entry from every component uses this mandatory envelope:
 
 ```typescript
 export interface WORMEntry {
-  worm_seq: number // assigned atomically by WORM writer; never by caller
-  entry_id: string // UUID
-  timestamp_ms: number
-  manifest_root: string // active Manifest at write time
-  policy_version: string // active Policy Block version
-  session_id: string
-  agent_id: string // stable agent identifier from Manifest identity block
-  source: WORMSource // "PEP" | "WATCHDOG" | "MEMORY" | "OUROBOROS" | "BREAKOUT" | "COMMAND_DECK"
-  correlation_id: string // links all entries for one action's lifecycle
-  event_kind: string // e.g., "ACTION_STAGED", "CIRCUIT_BREAKER_TRANSITION"
-  payload: WORMPayload // typed union discriminated by event_kind
-  action_leaf_hash?: string // present when entry relates to a specific ActionType
+  worm_seq: number; // assigned atomically by WORM writer; never by caller
+  entry_id: string; // UUID
+  timestamp_ms: number;
+  manifest_root: string; // active Manifest at write time
+  policy_version: string; // active Policy Block version
+  session_id: string;
+  agent_id: string; // stable agent identifier from Manifest identity block
+  source: WORMSource; // "PEP" | "WATCHDOG" | "MEMORY" | "OUROBOROS" | "BREAKOUT" | "COMMAND_DECK"
+  correlation_id: string; // links all entries for one action's lifecycle
+  event_kind: string; // e.g., "ACTION_STAGED", "CIRCUIT_BREAKER_TRANSITION"
+  payload: WORMPayload; // typed union discriminated by event_kind
+  action_leaf_hash?: string; // present when entry relates to a specific ActionType
 }
 ```
 
@@ -265,7 +265,3 @@ export interface WORMEntry {
 ---
 
 **Consolidated specification approved as of June 28, 2026. Implementation begins on P0 components immediately. Pi runtime integration is a first-class requirement at every priority level.**
-
-export function wrapper({ children }) {
-  return children
-}

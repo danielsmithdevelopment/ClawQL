@@ -29,7 +29,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      website: ${{ steps.filter.outputs.website }}
       docs_astro: ${{ steps.filter.outputs.docs_astro }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
       panguard: ${{ steps.filter.outputs.panguard }}
@@ -52,7 +51,7 @@ jobs:
 
           # Always full gate on main push (merge / direct push).
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in website docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
+            for k in docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
               out "$k" true
             done
             exit 0
@@ -75,13 +74,12 @@ jobs:
 
           # CI workflow edits must re-run gated jobs so path rules stay honest.
           if match '^\.github/workflows/ci\.yml$'; then
-            for k in website docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
+            for k in docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
               out "$k" true
             done
             exit 0
           fi
 
-          website=false
           docs_astro=false
           dashboard=false
           panguard=false
@@ -92,8 +90,9 @@ jobs:
           openbench=false
           code=false
 
-          if match '^(apps/docs/|packages/clawql-analytics/|packages/clawql-auth/|packages/clawql-gdp/|packages/clawql-merkle/|packages/clawql-audit/)'; then website=true; fi
           if match '^apps/docs-astro/'; then docs_astro=true; fi
+          # Canonical Markdown under docs/ syncs into Astro content on prebuild.
+          if match '^docs/'; then docs_astro=true; fi
           if match '^(apps/dashboard/|\.dockerignore$|scripts/kubernetes/provider-vault|src/provider-vault/)'; then dashboard=true; fi
           if match '^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/)'; then panguard=true; fi
           if match '^(docker/|Dockerfile|bin/|src/|packages/|package\.json$|package-lock\.json$|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
@@ -103,7 +102,6 @@ jobs:
           if match '^benchmarks/openbench/'; then openbench=true; fi
           if match '^(src/|packages/|apps/|bin/|scripts/|formal/|vitest\.config|eslint\.config|tsconfig|turbo\.json|package\.json$|package-lock\.json$)'; then code=true; fi
 
-          out website "$website"
           out docs_astro "$docs_astro"
           out dashboard "$dashboard"
           out panguard "$panguard"
@@ -118,7 +116,7 @@ jobs:
   lint:
     name: Lint & format
     runs-on: ubuntu-latest
-    # Cold npm ci (root + apps/docs Prettier plugins) can exceed 10m under slow registry.
+    # Cold npm ci can exceed 10m under slow registry.
     timeout-minutes: 20
     steps:
       # actions/checkout@v7.0.0
@@ -149,9 +147,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install website dependencies (Prettier plugins for format:check)
-        run: npm ci --prefix apps/docs
-
       - name: ESLint
         run: npm run lint
 
@@ -167,7 +162,7 @@ jobs:
       - name: Agent claims (banned product phrases)
         run: npm run check:agent-claims
 
-      - name: Skills mirror (.cursor/skills ↔ apps/docs)
+      - name: Skills mirror (skills/product ↔ docs-astro)
         run: npm run check:skills-mirror
 
       - name: Astro agent-skills index freshness
@@ -176,11 +171,6 @@ jobs:
           # Astro build owns its index (skills/product → docs-astro only).
           node apps/docs-astro/scripts/generate-agent-skills-index.mjs
           git diff --exit-code -- \
-            apps/docs-astro/public/.well-known/agent-skills/index.json
-          # Keep Next mirror fresh while apps/docs remains (D3 deletes it later).
-          node apps/docs/scripts/generate-agent-skills-index.mjs
-          git diff --exit-code -- \
-            apps/docs/src/generated/agent-skills-index.json \
             apps/docs-astro/public/.well-known/agent-skills/index.json
 
   # Same-repo PRs only: applies Prettier and pushes one commit when the lint job failed.
@@ -227,9 +217,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Install website dependencies (Prettier plugins)
-        run: npm ci --prefix apps/docs
 
       - name: Guard — stop if HEAD is already a Prettier autofix commit
         id: guard
@@ -506,7 +493,7 @@ jobs:
           format: json
           output: trivy-results.json
           trivyignores: .trivyignore
-          skip-dirs: node_modules,apps/docs/node_modules,apps/dashboard/node_modules,dist,packages/mcp-grpc-transport/dist,packages/clawql-ouroboros/dist,packages/panguard-mcp-bridge/dist,.git
+          skip-dirs: node_modules,apps/dashboard/node_modules,dist,packages/mcp-grpc-transport/dist,packages/clawql-ouroboros/dist,packages/panguard-mcp-bridge/dist,.git
 
       # CycloneDX JSON for the repository (lockfiles + vendored sources Syft detects). Artifact for audits / #156.
       - name: CycloneDX SBOM (Syft)
@@ -544,9 +531,9 @@ jobs:
           exit 1
 
   docs-astro-build:
-    name: Docs Astro build (cutover prep)
+    name: Docs Astro build
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.docs_astro == 'true' || needs.changes.outputs.website == 'true'
+    if: needs.changes.outputs.docs_astro == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -561,77 +548,22 @@ jobs:
       - name: Install docs-astro deps
         run: npm ci --prefix apps/docs-astro
 
-      - name: Astro content parity with apps/docs (until D3 step 2)
-        # Committed src/content/docs is what deploys; fail if apps/docs drifted ahead.
+      - name: docs/ → Astro content sync parity
+        # Committed src/content/docs must match sync-docs-sources output.
         run: |
           set -euo pipefail
-          npm run import:next --prefix apps/docs-astro
-          git diff --exit-code -- \
-            apps/docs-astro/src/content/docs \
-            apps/docs-astro/src/lib/nav.generated.json
+          npm run sync:docs --prefix apps/docs-astro
+          git diff --exit-code -- apps/docs-astro/src/content/docs
 
       - name: Build static docs-astro
-        # Prebuild reads src/content/docs + skills/product only (no apps/docs).
+        # Prebuild: sync docs/ → content, then skills/agent-markdown/well-known.
         run: npm run build --prefix apps/docs-astro
 
       - name: Assert skills mirror and agent discovery present in dist
         run: |
           set -euo pipefail
           npm run assert:dist --prefix apps/docs-astro
-          test ! -f apps/docs/public/.well-known/agent-skills/index.json
           test -f apps/docs-astro/public/security-scan-history.json
-
-  website-docker-smoke:
-    name: Website Docker smoke
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.website == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      # actions/checkout@v7.0.0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Preflight — apps/docs lockfile is in the Docker context
-        run: |
-          set -euo pipefail
-          test -f apps/docs/package.json
-          test -f apps/docs/package-lock.json
-          if grep -qE '^/?docs(\*|/\*\*)?$' .dockerignore; then
-            echo ".dockerignore must not ignore a docs path (basename docs also excludes apps/docs)" >&2
-            exit 1
-          fi
-
-      - name: Read package metadata
-        id: pkg
-        run: |
-          echo "version=$(node -e 'console.log(require(\"./apps/docs/package.json\").version)')" >> "$GITHUB_OUTPUT"
-          echo "description=$(node -e 'console.log(require(\"./apps/docs/package.json\").description)')" >> "$GITHUB_OUTPUT"
-
-      - name: Build website image
-        run: |
-          docker build \
-            -f apps/docs/Dockerfile \
-            -t clawql-website:ci-smoke \
-            --build-arg "CLAWQL_PACKAGE_VERSION=${{ steps.pkg.outputs.version }}" \
-            --build-arg "CLAWQL_PACKAGE_DESCRIPTION=${{ steps.pkg.outputs.description }}" \
-            .
-
-      - name: Run website container
-        run: |
-          docker run -d --name clawql-website-smoke -p 4173:3000 clawql-website:ci-smoke
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:4173/api/health >/dev/null; then
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "Website health endpoint did not become ready in time"
-          docker logs clawql-website-smoke || true
-          exit 1
-
-      - name: Cleanup website container
-        if: always()
-        run: docker rm -f clawql-website-smoke || true
 
   panguard-bridge-docker-smoke:
     name: Panguard MCP bridge Docker smoke
@@ -747,49 +679,6 @@ jobs:
 
       - name: Docker build + /healthz
         run: bash scripts/dev/test-docker-mcp-workspace-deps.sh
-
-  website-playwright-smoke:
-    name: Website Playwright smoke
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.website == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      # actions/checkout@v7.0.0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      # actions/setup-node@v6.3.0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: "25"
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            apps/docs/package-lock.json
-
-      - name: Build clawql-analytics (docs API route dependency)
-        run: |
-          npm ci
-          npm run build -w clawql-merkle
-          npm run build -w clawql-gdp
-          npm run build -w clawql-audit
-          npm run build -w clawql-auth
-          npm run build -w clawql-analytics
-
-      - name: Install website dependencies
-        run: |
-          npm ci --prefix apps/docs
-          # Analytics dist imports `effect`; hoist into the package tree for webpack/Node
-          # (Effect 4 is exports-only; Next resolve from outside apps/docs is brittle).
-          mkdir -p packages/clawql-analytics/node_modules
-          ln -sfn "$(pwd)/apps/docs/node_modules/effect" packages/clawql-analytics/node_modules/effect
-          ln -sfn "$(pwd)/apps/docs/node_modules/posthog-node" packages/clawql-analytics/node_modules/posthog-node
-
-      - name: Install Playwright browser
-        run: npx --prefix apps/docs playwright install --with-deps chromium
-
-      - name: Run Playwright smoke tests
-        run: npm --prefix apps/docs run test:smoke
 
   # Wave 2 — after lint + workflow-scripts only (do not serialize behind Docker smokes).
   # PR: Current Node only. Push to main: LTS + Current matrix.

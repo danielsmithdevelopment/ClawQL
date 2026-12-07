@@ -1,5 +1,5 @@
-# Append CI security-scan-run-record artifacts into apps/docs + apps/docs-astro
-# public/security-scan-history.json (dual-write until D2 DNS cutover).
+# Append CI security-scan-run-record artifacts into
+# apps/docs-astro/public/security-scan-history.json.
 # Scheduled separately from the scan job so a compromised scan step cannot suppress its own record.
 # See docs/design/security-status-page-spec.md
 name: Security status publish
@@ -37,7 +37,6 @@ jobs:
       - name: Commit and push if history changed
         run: |
           if git diff --quiet \
-            apps/docs/public/security-scan-history.json \
             apps/docs-astro/public/security-scan-history.json; then
             echo "No scan history changes"
             exit 0
@@ -45,7 +44,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add \
-            apps/docs/public/security-scan-history.json \
             apps/docs-astro/public/security-scan-history.json
           git commit -m "chore(security): update published scan history"
           git push

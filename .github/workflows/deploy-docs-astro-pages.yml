@@ -7,9 +7,11 @@ on:
     branches: [main]
     paths:
       - "apps/docs-astro/**"
+      - "docs/**"
       - "skills/product/**"
       - "scripts/deploy/deploy-docs-astro-to-pages.sh"
       - "scripts/deploy/ensure-cloudflare-pages-project.sh"
+      - "scripts/ci/assert-docs-production-indexable.sh"
       - ".github/workflows/deploy-docs-astro-pages.yml"
   workflow_dispatch:
 
@@ -101,3 +103,14 @@ jobs:
           # Run from apps/docs-astro so sibling functions/ is bundled with dist/.
           workingDirectory: apps/docs-astro
           command: pages deploy dist --project-name=clawql-docs-astro --branch=main
+
+      # Host-specific pages.dev noindex is correct for preview, but the proxy
+      # fetches pages.dev — production indexing depends on the proxy deleting
+      # X-Robots-Tag. Fail the deploy job if that strip is missing.
+      - name: Assert docs.clawql.com stays indexable
+        if: steps.cf.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          # Brief settle for edge propagation after Pages deploy.
+          sleep 5
+          bash scripts/ci/assert-docs-production-indexable.sh

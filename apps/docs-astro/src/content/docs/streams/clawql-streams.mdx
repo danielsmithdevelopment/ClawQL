@@ -26,13 +26,13 @@ Marketing landing: [clawql.com/streams](https://clawql.com/streams). **WebMCP** 
 
 ### v0.2 changes (from v0.1.x)
 
-| Decision               | v0.1.x                                                 | v0.2                                                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ---------- | ----------------------------------------- |
-| Self-hosted DO runtime | Custom Node `worker_threads` / Miniflare approximation | **[celld](https://celld.dev/)** (Apache 2.0, [denoland/celld](https://github.com/denoland/celld))                                                                                                                                                                                                                                                                                 |
-| Bundle contents        | Ambiguous; subprocess spawn to Claude / local tools    | **In-process `clawql-core/streams-slim` (audit/cache/hash-chain); MCP + mcp-api-adapter via `fetch()`** (full `clawql-streams` package still planned)                                                                                                                                                                                                                             |
-| Model calls            | Subprocess (`claude -p`) or mixed                      | **`fetch()` to [`clawql-inference`](/inference/clawql-inference)** only — no `child_process`                                                                                                                                                                                                                                                                                      |
+| Decision               | v0.1.x                                                 | v0.2                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Self-hosted DO runtime | Custom Node `worker_threads` / Miniflare approximation | **[celld](https://celld.dev/)** (Apache 2.0, [denoland/celld](https://github.com/denoland/celld))                                                                                                                                                                                                                    |
+| Bundle contents        | Ambiguous; subprocess spawn to Claude / local tools    | **In-process `clawql-core/streams-slim` (audit/cache/hash-chain); MCP + mcp-api-adapter via `fetch()`** (full `clawql-streams` package still planned)                                                                                                                                                                |
+| Model calls            | Subprocess (`claude -p`) or mixed                      | **`fetch()` to [`clawql-inference`](/inference/clawql-inference)** only — no `child_process`                                                                                                                                                                                                                    |
 | WORM replication       | Postgres / JSONL (K8s) or DO storage                   | On celld: **LTX → S3 replicates DO SQLite** (fleet ack after **disk quorum**; bucket upload follows; zone/region loss not yet measured) for cell state; **compliance WORM remains host [`clawql-audit`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/audit/clawql-audit-spec-v0.1.md)** (tip-load / dual-ack) — Lab 5b dual-writes via `CLAWQL_AUDIT_WORM_URL` |
-| Scaling backends       | `kubernetes` \\                                        | `durable-objects`                                                                                                                                                                                                                                                                                                                                                                 | \*\*`kubernetes` \\ | `celld` \\ | `cloudflare`** (+ planned **`cellrt`\*\*) |
+| Scaling backends       | `kubernetes` \\| `durable-objects`                      | **`kubernetes` \\| `celld` \\| `cloudflare`** (+ planned **`cellrt`**)                                                                                                                                                                                                                                                 |
 
 **Do not build a custom ClawQL DO runtime on Node `worker_threads`.** Use **[celld](https://celld.dev/)** for Workers/DO-compatible self-hosted Durable Objects; Cloudflare Workers/DOs for hosted; Kubernetes HPA for regulated / air-gapped until a DO runtime is production-stable. **[`clawql-cellrt`](/streams/clawql-cellrt)** is the ClawQL-owned Rust + Wasmtime production runtime (security-first, embedded Vault/inference/observability) — not a Node rewrite.
 
@@ -160,22 +160,24 @@ When the significance filter passes, Streams spawns an `AgentSessionDO`. The **m
 **Lab 5b honesty:** the skeleton proves **multi-turn** `POST /v1/messages` (`turns:2`) against `INFERENCE_URL` with bind-on-create `vk_lab_*`, lab stub budget → **402**, and TTL expire-on-destroy → **401** (smoke stub or real gateway). Full `runAgentLoop`, production DeductionService ledger, and model escalation remain the target shape below.
 
 ```ts
+import { DurableObject } from "cloudflare:workers";
+
 export class AgentSessionDO extends DurableObject {
   async fetch(request: Request): Promise<Response> {
-    const env = this.env as AgentEnv
-    const body = await request.json<SpawnPayload>()
+    const env = this.env as AgentEnv;
+    const body = await request.json<SpawnPayload>();
 
     // WORM: bind IDs before any model call
-    await this.ctx.storage.put('session_meta', {
+    await this.ctx.storage.put("session_meta", {
       doInstanceId: body.doInstanceId,
       virtualKeyId: body.virtualKeyId,
       subscriptionId: body.subscriptionId,
       eventHash: body.eventHash,
       startedAt: Date.now(),
-    })
+    });
 
     // Schedule hard TTL (no setInterval)
-    await this.ctx.storage.setAlarm(Date.now() + body.ttlMs)
+    await this.ctx.storage.setAlarm(Date.now() + body.ttlMs);
 
     const result = await runAgentLoop({
       prompt: body.prompt,
@@ -188,30 +190,30 @@ export class AgentSessionDO extends DurableObject {
       // Model: fetch only — never child_process
       inference: async (req) =>
         fetch(env.INFERENCE_URL, {
-          method: 'POST',
+          method: "POST",
           headers: {
             Authorization: `Bearer ${body.virtualKey}`,
-            'Content-Type': 'application/json',
+            "Content-Type": "application/json",
           },
           body: JSON.stringify(req),
         }),
       onWorm: async (entry) => {
         // Append-only trail; LTX ships to bucket (celld) / DO storage (CF)
-        const seq = ((await this.ctx.storage.get<number>('worm_seq')) ?? 0) + 1
-        await this.ctx.storage.put(`worm:${seq}`, entry)
-        await this.ctx.storage.put('worm_seq', seq)
+        const seq = ((await this.ctx.storage.get<number>("worm_seq")) ?? 0) + 1;
+        await this.ctx.storage.put(`worm:${seq}`, entry);
+        await this.ctx.storage.put("worm_seq", seq);
       },
-    })
+    });
 
-    await this.closeSession(result)
-    return Response.json(result)
+    await this.closeSession(result);
+    return Response.json(result);
   }
 
   async alarm(): Promise<void> {
     // TTL / reconnect / batch drain — same handler, intent in SQLite
-    const intent = await this.ctx.storage.get<AlarmIntent>('alarm_intent')
-    if (intent?.kind === 'session_ttl') {
-      await this.closeSession({ exitReason: 'timeout' })
+    const intent = await this.ctx.storage.get<AlarmIntent>("alarm_intent");
+    if (intent?.kind === "session_ttl") {
+      await this.closeSession({ exitReason: "timeout" });
     }
   }
 }
@@ -296,48 +298,48 @@ All event sources implement the `StreamSource` interface:
 
 ```ts
 interface StreamSource {
-  connect(): Promise<void>
-  disconnect(): Promise<void>
-  on(event: 'message', handler: (msg: StreamMessage) => void): void
-  topic: string
-  sourceType: StreamSourceType
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+  on(event: "message", handler: (msg: StreamMessage) => void): void;
+  topic: string;
+  sourceType: StreamSourceType;
 }
 
 type StreamSourceType =
-  | 'websocket'
-  | 'nats'
-  | 'webhook'
-  | 'cron' // existing schedule tool, unified here
-  | 'api_poll' // polling via setAlarm, not setInterval
-  | 'grpc_stream' // gRPC server streaming (K8s path; DO via adapter where feasible)
-  | 'sse' // Server-Sent Events
-  | 'qr' // optical air-gap — see clawql-qr-stream-transport.md
-  | 'kafka' // optional, enterprise — open question §15
-  | 'kinesis' // optional, AWS regulated
+  | "websocket"
+  | "nats"
+  | "webhook"
+  | "cron" // existing schedule tool, unified here
+  | "api_poll" // polling via setAlarm, not setInterval
+  | "grpc_stream" // gRPC server streaming (K8s path; DO via adapter where feasible)
+  | "sse" // Server-Sent Events
+  | "qr" // optical air-gap — see clawql-qr-stream-transport.md
+  | "kafka" // optional, enterprise — open question §15
+  | "kinesis"; // optional, AWS regulated
 ```
 
 ### 4.1 WebSocket source
 
 ```ts
 stream_subscribe({
-  source: 'wss://stream.example.com/events',
-  topic: 'market.AAPL',
-  sourceType: 'websocket',
-  auth: { type: 'bearer', tokenEnv: 'STREAM_API_KEY' },
-  prompt: 'Analyze this price event. If delta > 2% notify #trading-desk.',
-  recallQuery: 'AAPL prior positions and thresholds',
+  source: "wss://stream.example.com/events",
+  topic: "market.AAPL",
+  sourceType: "websocket",
+  auth: { type: "bearer", tokenEnv: "STREAM_API_KEY" },
+  prompt: "Analyze this price event. If delta > 2% notify #trading-desk.",
+  recallQuery: "AAPL prior positions and thresholds",
   significance: {
-    type: 'threshold',
-    path: '$.delta_pct',
-    operator: '>',
+    type: "threshold",
+    path: "$.delta_pct",
+    operator: ">",
     value: 1.0,
   },
-  model: 'claude-sonnet-4-6',
+  model: "claude-sonnet-4-6",
   maxTurns: 5,
   budgetTokens: 4000,
-  allowedTools: ['memory_recall', 'notify', 'memory_ingest'],
-  auditLevel: 'WORM',
-})
+  allowedTools: ["memory_recall", "notify", "memory_ingest"],
+  auditLevel: "WORM",
+});
 ```
 
 ### 4.2 Webhook source
@@ -346,12 +348,12 @@ ClawQL exposes `POST /streams/webhook/\{subscriptionId\}` as an inbound HTTP end
 
 ```ts
 stream_subscribe({
-  sourceType: 'webhook',
-  topic: 'github.pr_merged',
-  prompt: 'A PR was merged. Update the vault with what changed and why.',
-  significance: { type: 'always' },
-  allowedTools: ['memory_ingest', 'web_fetch'],
-})
+  sourceType: "webhook",
+  topic: "github.pr_merged",
+  prompt: "A PR was merged. Update the vault with what changed and why.",
+  significance: { type: "always" },
+  allowedTools: ["memory_ingest", "web_fetch"],
+});
 // Returns: { webhookUrl: 'https://your-clawql/streams/webhook/sub_abc123' }
 ```
 
@@ -365,13 +367,12 @@ Subscribe to a NATS subject as an event source — useful when other ClawQL inst
 
 ```ts
 stream_subscribe({
-  sourceType: 'nats',
-  topic: 'clawql.idp.document_processed',
-  prompt:
-    'A document finished processing. Ingest the extraction summary to vault.',
-  significance: { type: 'always' },
-  allowedTools: ['memory_ingest', 'knowledge_search_onyx'],
-})
+  sourceType: "nats",
+  topic: "clawql.idp.document_processed",
+  prompt: "A document finished processing. Ingest the extraction summary to vault.",
+  significance: { type: "always" },
+  allowedTools: ["memory_ingest", "knowledge_search_onyx"],
+});
 ```
 
 ### 4.5 API poll source
@@ -380,15 +381,15 @@ Poll a REST endpoint on an interval, treating each changed response as an event.
 
 ```ts
 stream_subscribe({
-  sourceType: 'api_poll',
-  url: 'https://api.example.com/status',
+  sourceType: "api_poll",
+  url: "https://api.example.com/status",
   intervalMs: 30000,
-  topic: 'system.status',
-  changeDetection: 'json_diff',
-  prompt: 'System status changed. If any service is degraded, notify #ops.',
-  significance: { type: 'pattern', path: '$.status', pattern: 'degraded|down' },
-  allowedTools: ['notify', 'memory_ingest'],
-})
+  topic: "system.status",
+  changeDetection: "json_diff",
+  prompt: "System status changed. If any service is degraded, notify #ops.",
+  significance: { type: "pattern", path: "$.status", pattern: "degraded|down" },
+  allowedTools: ["notify", "memory_ingest"],
+});
 ```
 
 ---
@@ -496,9 +497,9 @@ WORM is append-only **forensic** evidence. RTP is structured **training** data. 
 stream_subscribe({
   // ...
   rtpConsent: {
-    scopes: ['community_model', 'dataset_licensing'], // dataset_licensing optional
+    scopes: ["community_model", "dataset_licensing"], // dataset_licensing optional
   },
-})
+});
 ```
 
 Default scope: `community_model`. Every session inherits the subscription JWT. Consent is once per subscription; each session fulfills that consent.
@@ -607,7 +608,7 @@ services:
   inference:
     image: clawql-inference:local
     # Agent cells fetch() here — not embedded in the 64MB bundle
-    ports: ['8787:8787']
+    ports: ["8787:8787"]
 
 networks:
   celld-mesh:
@@ -636,7 +637,7 @@ spec:
           name: clawql_streams_nats_consumer_lag
         target:
           type: AverageValue
-          averageValue: '100'
+          averageValue: "100"
 ```
 
 Same `stream_subscribe` interface across all three backends. The deployment target determines which scaling backend fires.
@@ -658,8 +659,8 @@ streams:
 
   celld:
     enabled: false
-    bucket: '' # s3://clawql-streams-state
-    endpoint: ''
+    bucket: "" # s3://clawql-streams-state
+    endpoint: ""
     region: auto
     advertiseMesh: wireguard # operator-managed
 
@@ -720,7 +721,7 @@ Operational detail: [`clawql-celld.md`](/streams/clawql-celld) §7.
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `clawql-streams`     | Coordination: subscriptions, filter, spawn, MCP `stream_*` (**planned**)                                                                                |
 | `clawql-core`        | **In-process** `streams-slim` (audit/cache/hash-chain); full barrel stays off-Worker                                                                    |
-| `mcp-api-adapter`    | **Out of process** — `fetch(CLAWQL_MCP_ADAPTER_URL)` REST `POST /\{tool\}`                                                                              |
+| `mcp-api-adapter`    | **Out of process** — `fetch(CLAWQL_MCP_ADAPTER_URL)` REST `POST /\{tool\}`                                                                                |
 | `clawql-mcp` / Core  | **Default in-isolate** slim search/execute via **CoreToolsDO**; `memory_*` + full catalog via `fetch(CLAWQL_MCP_URL)` (Bun host preferred when escaped) |
 | `clawql-inference`   | **Out of process** — `fetch()` only; model escalation, virtual keys, call store, cache                                                                  |
 | celld                | Self-hosted Durable Objects runtime (Apache 2.0, Workers API)                                                                                           |
@@ -801,7 +802,3 @@ Streams + Core + mcp-api-adapter is the **Protocol Fabric with an event loop**: 
 - [celld](https://celld.dev/) · [docs](https://celld.dev/docs/) · [limitations](https://celld.dev/docs/limitations) · [security](https://celld.dev/docs/security) · [compat](https://celld.dev/docs/cloudflare-compat) · [denoland/celld](https://github.com/denoland/celld)
 - Essay: [What Convergence Week actually proved](https://pragmaticvectors.com/posts/openbench-convergence-week/)
 - Essay: [OpenBenchTrace and RTP](https://pragmaticvectors.com/posts/openbench-rtp-relationship/)
-
-export function wrapper({ children }) {
-  return children
-}

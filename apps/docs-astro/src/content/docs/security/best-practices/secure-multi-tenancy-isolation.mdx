@@ -1,6 +1,6 @@
 ---
 title: "Secure Multi-Tenancy: Namespace Isolation, Per-Tenant Vault Paths, and Audit Segregation"
-description: "Namespace Isolation, Per-Tenant Vault Paths, and Audit Segregation"
+description: "Tenant-scoped Vault paths, memory partitions, and per-tenant WORM audit destinations."
 ---
 
 # Secure Multi-Tenancy: Namespace Isolation, Per-Tenant Vault Paths, and Audit Segregation
@@ -12,6 +12,8 @@ Hello and welcome to Module 27!
 Modules 1–26 have built a comprehensive security stack for single-tenant and internal deployments. Now we extend that stack to support multiple tenants safely — whether they are different customers in a SaaS platform or different business units inside a large organization.
 
 Multi-tenancy introduces three distinct failure modes: silent cross-tenant data access (highest severity), resource exhaustion as denial-of-service (noisy but still dangerous), and audit-log contamination (compliance nightmare). Namespace isolation is necessary but not sufficient — every shared resource below the namespace boundary must be explicitly hardened. In this module we re-examine the entire stack through one question: “What does this component leak between tenants, and how do we make leakage architecturally impossible?”
+
+
 
 ## The Multi-Tenancy Threat Model
 
@@ -26,6 +28,8 @@ The three failure modes we must eliminate:
 3. Audit-log contamination — compliance failure (one tenant’s events mixing with another’s).
 
 Namespace isolation is the starting point. Everything else must be hardened at the shared-infrastructure layer.
+
+
 
 ## Kubernetes Namespace Isolation
 
@@ -62,11 +66,13 @@ spec:
 
 This ensures tenants cannot see or affect each other at the Kubernetes resource level.
 
+
+
 ## Per-Tenant Vault Paths and Policy Boundaries
 
 Vault is the source of truth for all secrets, so it must be tenant-isolated.
 
-- Vault OSS: Use strict path-prefix isolation (secret/tenants//\\\*).
+- Vault OSS: Use strict path-prefix isolation (secret/tenants//\\*).
 
 - Vault Enterprise (recommended for production SaaS): Use separate Vault namespaces — tenant A’s token cannot make API calls to tenant B’s namespace.
 
@@ -75,6 +81,8 @@ Additional enforcement:
 - Panguard fires a critical alert on any token-exchange request that attempts a path outside the requesting agent’s tenant prefix.
 
 - Per-tenant transit encryption keys: tenant A’s memory entries are encrypted with a key that tenant B can never access, even if the storage backend is shared.
+
+
 
 ## Memory Store Partitioning
 
@@ -90,6 +98,8 @@ Memory data is partitioned by tenant at the storage layer:
 
 - Vector DB for semantic recall: separate collection per tenant; cross-collection queries are rejected at the gateway.
 
+
+
 ## Per-Tenant Resource Quotas and NATS Limits
 
 Shared resources must be quota-protected:
@@ -101,6 +111,8 @@ Shared resources must be quota-protected:
 - GPU quotas: ResourceQuota on requests.nvidia.com/gpu and limits.nvidia.com/gpu per namespace (Module 17).
 
 This prevents resource-exhaustion attacks between tenants.
+
+
 
 ## Audit Log Segregation
 
@@ -116,6 +128,8 @@ Audit logs must never mix tenant data.
 
 - Evidence packages for tenant audits: signed, time-bounded export encrypted with the tenant’s public key — platform operators cannot read the contents.
 
+
+
 ## Cross-Tenant Leakage Through Shared Infrastructure
 
 We explicitly harden every remaining shared component:
@@ -128,6 +142,8 @@ We explicitly harden every remaining shared component:
 
 - Prometheus: No tenant-identifying labels on metrics visible across tenants. Per-tenant security metrics are emitted as log events to the WORM pipeline instead of Prometheus.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - Namespace isolation is the starting point, not the finish line — every shared resource requires explicit isolation analysis.
@@ -139,7 +155,3 @@ We explicitly harden every remaining shared component:
 - Audit log segregation encrypted with the tenant’s public key gives tenants evidence ownership without requiring platform operator access.
 
 You now have secure multi-tenancy that is architecturally enforced rather than policy-dependent. Cross-tenant leakage is structurally impossible, resource exhaustion is bounded, and audit logs remain clean and tenant-owned. This completes the foundation needed to run multiple tenants safely on the same platform.
-
-export function wrapper({ children }) {
-  return children
-}

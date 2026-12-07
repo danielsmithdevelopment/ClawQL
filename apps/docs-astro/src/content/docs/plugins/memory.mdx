@@ -1,6 +1,6 @@
 ---
 title: Memory (vault)
-description: Persists durable session knowledge to an Obsidian-compatible vault and recalls it across chats. Agents should start with memoryrecall (optionally with sources) and open readaround only when they need the enclosing Markdo
+description: Durable Obsidian vault tools memory_ingest and memory_recall. Default on; opt out with CLAWQL_ENABLE_MEMORY=0.
 ---
 
 # Memory (vault)
@@ -39,7 +39,7 @@ Git-native vaults (`CLAWQL_MEMORY_BACKEND=git`) encrypt Memory notes with per-no
 | **`.clawql/path-map.json`**      | gitignored            | Readable path ↔ opaque `pathId` (erasable)          |
 | **`.clawql/erasure-deny.json`**  | gitignored            | Content hashes skipped by `clawql inference export` |
 
-Full write-up: [memory-obsidian § Erasure](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/memory/memory-obsidian.md#erasure-crypto-shredding) · [gateway ladder § Erasure](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/inference/gateway-ladder-v0.1.md#erasure) · site: [Learn memory](/learn/memory).
+Full write-up: [memory-obsidian § Erasure](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/memory/memory-obsidian.md#erasure-crypto-shredding) · [gateway ladder § Erasure](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/inference/gateway-ladder-v0.1.md#erasure) · site: [Learn memory](https://docs.clawql.com/learn/memory).
 
 ## MCP tools
 
@@ -60,11 +60,11 @@ Full write-up: [memory-obsidian § Erasure](https://github.com/danielsmithdevelo
 }
 ```
 
-| Source       | What it contributes                                                 |
-| ------------ | ------------------------------------------------------------------- |
-| **`vault`**  | Lexical + wikilink BFS over Obsidian Markdown (ranker: IDF or BM25) |
-| **`vector`** | Embedding KNN seeds (when vector backend + API key configured)      |
-| **`onyx`**   | Enterprise citations via injected Onyx search                       |
+| Source       | What it contributes                                            |
+| ------------ | -------------------------------------------------------------- |
+| **`vault`**  | Lexical + wikilink BFS over Obsidian Markdown (ranker: IDF)    |
+| **`vector`** | Embedding KNN seeds (when vector backend + API key configured) |
+| **`onyx`**   | Enterprise citations via injected Onyx search                  |
 
 **Defaults when `sources` is omitted:** `vault` + `vector`, plus the Onyx hybrid from env (`CLAWQL_MEMORY_RECALL_HYBRID_ONYX`).
 
@@ -74,14 +74,13 @@ Full write-up: [memory-obsidian § Erasure](https://github.com/danielsmithdevelo
 - **`hits`** — normalized multi-source hits (`source`, `id`, `score`, `snippet`, …)
 - **`followUps`** — specialist tool hints (`knowledge_search_onyx`, …)
 - **`sourcesUsed` / `sourceNotes`** — what ran and skip reasons
-- **`vaultRanker`** — `idf` (default) or `bm25` when vault was queried
+- **`vaultRanker`** — always `idf` when vault was queried (`bm25` removed in 8.0.0 — purge, wash vs IDF)
 
 ## Vault lexical ranker
 
-| Env                                   | Default | Effect                                                                                                                                                                                         |
-| ------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **`CLAWQL_MEMORY_VAULT_RANKER=idf`**  | **idf** | Corpus IDF × log-TF ([#801](https://github.com/danielsmithdevelopment/ClawQL/pull/801))                                                                                                        |
-| **`CLAWQL_MEMORY_VAULT_RANKER=bm25`** | —       | Okapi BM25 (length-normalized). Candidate default via [`pageindex-ab`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/benchmarks/pageindex-ab-eval-spec-v0.1.md) v0.2 |
+| Env                                  | Default | Effect                                                                                                                                                                                                            |
+| ------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`CLAWQL_MEMORY_VAULT_RANKER=idf`** | **idf** | Corpus IDF × log-TF ([#801](https://github.com/danielsmithdevelopment/ClawQL/pull/801)); only mode — `bm25` removed in 8.0.0 (wash vs IDF, see [purge inventory](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/releases/8.0.0-purge-inventory-spec-v0.1.md)) |
 
 ## `memory_ingest` rebuild
 
@@ -101,11 +100,11 @@ Full write-up: [memory-obsidian § Erasure](https://github.com/danielsmithdevelo
 
 ## Enable / disable
 
-| Env                                      | Default | Effect                                                       |
-| ---------------------------------------- | ------- | ------------------------------------------------------------ |
-| **`CLAWQL_ENABLE_MEMORY=0`**             | on      | Omit `MemoryPlugin` and hide memory tools                    |
-| **`CLAWQL_MEMORY_RECALL_HYBRID_ONYX=1`** | off     | Default `sources` includes onyx (needs Onyx wired + enabled) |
-| **`CLAWQL_MEMORY_VAULT_RANKER`**         | `idf`   | Vault lexical ranker: `idf` or `bm25`                        |
+| Env                                      | Default | Effect                                                                  |
+| ---------------------------------------- | ------- | ----------------------------------------------------------------------- |
+| **`CLAWQL_ENABLE_MEMORY=0`**             | on      | Omit `MemoryPlugin` and hide memory tools                               |
+| **`CLAWQL_MEMORY_RECALL_HYBRID_ONYX=1`** | off     | Default `sources` includes onyx (needs Onyx wired + enabled)            |
+| **`CLAWQL_MEMORY_VAULT_RANKER`**         | `idf`   | Vault lexical ranker — `idf` is the only mode (`bm25` removed in 8.0.0) |
 
 ## Prerequisites
 
@@ -128,7 +127,3 @@ Optional hybrid vector index: see [memory-db-hybrid-implementation.md](https://g
 - [Post-8.0 CodeGraph revisit](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/backlog/post-8.0-codegraph-revisit.md) — why `codegraph_*` was purged and conditions for revival
 - [clawql-memory (Memory 2.0)](/learn/memory)
 - [MCP tools § memory](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/mcp/mcp-tools.md)
-
-export function wrapper({ children }) {
-  return children
-}

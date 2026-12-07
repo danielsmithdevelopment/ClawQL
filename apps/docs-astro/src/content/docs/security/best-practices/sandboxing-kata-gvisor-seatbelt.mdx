@@ -1,6 +1,6 @@
 ---
 title: "Sandboxing Agent Workloads: Kata Containers, gVisor, and macOS Seatbelt"
-description: "Kata Containers, gVisor, and macOS Seatbelt"
+description: "Choose Kata, gVisor, or seccomp baselines by workload trust and performance requirements."
 ---
 
 # Sandboxing Agent Workloads: Kata Containers, gVisor, and macOS Seatbelt
@@ -14,6 +14,8 @@ Modules 1–10 have given us trusted images, admission control, vetted skills, z
 Standard Kubernetes containers are convenient, but they all share the same host kernel. A single kernel exploit from inside a container can compromise the entire node. For agents that execute arbitrary code, process untrusted documents, or run third-party skills, shared-kernel isolation is simply not enough.
 
 In this module we explore the three sandboxing technologies that give us real security boundaries — Kata Containers, gVisor, and macOS Seatbelt — plus seccomp as the universal baseline. You will learn exactly when to use each one and how Panguard integrates with them for defense in depth.
+
+
 
 ## Why Container Isolation Is Not Enough
 
@@ -30,6 +32,8 @@ Agentic workloads are especially risky because they:
 - Run third-party dependencies that may contain zero-days
 
 We need a genuine security boundary between the agent code and the host kernel. That is what sandboxing technologies provide.
+
+
 
 ## Kata Containers — VM-Level Isolation
 
@@ -67,6 +71,8 @@ Best used for:
 
 Kata gives us the strongest guarantee that even a kernel exploit inside the sandbox cannot touch the host.
 
+
+
 ## gVisor (runsc) — Userspace Kernel with Lower Overhead
 
 gVisor provides strong isolation without a full VM.
@@ -99,6 +105,8 @@ Best used for:
 
 gVisor is the sweet spot for many agentic use cases — excellent isolation with acceptable performance.
 
+
+
 ## macOS Seatbelt (for Local Development Only)
 
 When developing locally on macOS we use Apple’s built-in sandbox.
@@ -120,6 +128,8 @@ Example restrictions:
 - Fork/exec limited to approved binaries
 
 Important: Seatbelt is for local development only. It is not a production replacement for Kata or gVisor.
+
+
 
 ## seccomp Profiles — The Universal Baseline
 
@@ -147,6 +157,8 @@ securityContext:
 
 seccomp is the baseline applied to all containers. Kata and gVisor build on top of it.
 
+
+
 ## Panguard Integration with Sandbox Policy
 
 Panguard and the sandbox work together as complementary layers:
@@ -165,6 +177,8 @@ Together they give:
 
 Full observability of what the agent attempted and whether it was permitted at every layer.
 
+
+
 ## Choosing Between Runtimes
 
 Use this decision matrix:
@@ -179,6 +193,8 @@ Use this decision matrix:
 
 Critical rule: Never mix runtime types within the same node pool for security-sensitive workloads. Isolation boundaries are enforced at the node level.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - Container isolation is a process boundary, not a security boundary — kernel exploitation from inside a container is a real attack class.
@@ -190,7 +206,3 @@ Critical rule: Never mix runtime types within the same node pool for security-se
 - The choice of sandbox runtime is a threat-model decision based on the workload’s trust level and performance requirements, not a one-size-fits-all answer.
 
 You now have a true security boundary between agent code and the host kernel. Even if an attacker achieves arbitrary code execution inside an agent, they are still trapped inside the sandbox. This is the final layer that makes the entire platform resilient to kernel-level escapes.
-
-export function wrapper({ children }) {
-  return children
-}

@@ -9,7 +9,7 @@ description: "> Vision & roadmap document. This specification describes target d
 
 ### Version 2.7 · June 2026
 
-**Related:** [Coordination layer](/ouroboros/specification) · [Build plan v2.7.1](/ouroboros/build-plan) · [Ouroboros library](/ouroboros) · [Master enablement guide](/architecture) · [NATS JetStream](/helm
+**Related:** [Coordination layer](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ouroboros/daos-coordination-layer-specification.md) · [Build plan v2.7.1](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ouroboros/daos-build-plan-v2.7.1.md) · [Ouroboros library](/ouroboros) · [Master enablement guide](/architecture) · [NATS JetStream](/helm)
 
 > **Vision & roadmap document.** This specification describes target design intent for the full DAOS platform. **NSV, SGDOP, model fingerprinting, the Coordinator, Diversity Dividends, Circuit Breaker, Command Deck, and full PEP ActionType enforcement are not shipped yet.** The shipped [`clawql-ouroboros`](/ouroboros) package today provides the evolutionary loop (seeds, ontology convergence gates, optional MCP tools) — not DAOS swarm coordination. Verify shipped status against [modularization implementation status](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/design/modularization-implementation-status.md) before citing externally.
 
@@ -31,7 +31,7 @@ Four open-source agent runtimes ship as bundled options: **OpenClaw**, **Hermes*
 
 **Governance-as-Code** is a first-class design principle: all coordination tuning parameters and **ActionType contracts** live in the versioned, Merkle-anchored **Manifest**. **Policy Presets** provide validated starting configurations for common deployment archetypes. The **Manifest schema** is proposed as the **Universal Agent Manifest** open standard, with the standalone `clawql-manifest-validator` library enabling broad adoption across the agent ecosystem.
 
-**Implementation status**: MCP transport, the `clawql-ouroboros` evolutionary loop library, Layer 0 tooling, and LGTMP observability are shipped. **NSV, SGDOP, model fingerprinting, the Coordinator, Diversity Dividends,** the Coordinator Watchdog, Circuit Breaker, Command Deck Action Views, Semantic Pruning, Memory 2.0, and full ActionType PEP are roadmap or in active development. Design intent and shipped status remain explicitly separated throughout.
+**Implementation status**: MCP transport, the `clawql-ouroboros` evolutionary loop library, Layer 0 tooling, and LGTM+ observability are shipped. **NSV, SGDOP, model fingerprinting, the Coordinator, Diversity Dividends,** the Coordinator Watchdog, Circuit Breaker, Command Deck Action Views, Semantic Pruning, Memory 2.0, and full ActionType PEP are roadmap or in active development. Design intent and shipped status remain explicitly separated throughout.
 
 ---
 
@@ -47,7 +47,7 @@ The architecture enforces a strictly acyclic dependency graph. All cross-layer c
 | **3** | Memory & Documents                 | Persistent hybrid knowledge + semantic pruning + pre-pruning snapshots | `clawql-memory`, `clawql-documents`, PageIndex                                                                                         |
 | **4** | Strategic Coordination             | Diversity, convergence control, evolution, circuit breaker             | `clawql-ouroboros` evolutionary loop (shipped); DAOS coordination — NSV + SGDOP + model fingerprinting + Diversity Dividends (roadmap) |
 | **5** | Security & Compliance              | Zero-trust + air-gap breakout                                          | ATRClaims, Presidio, WORM audit, Tetragon                                                                                              |
-| **6** | Observability & Runtime Protection | Visibility + enforcement + Watchdog + Command Deck                     | LGTMP stack + Langfuse + Beyla + Falco                                                                                                 |
+| **6** | Observability & Runtime Protection | Visibility + enforcement + Watchdog + Command Deck                     | LGTM+ stack + Langfuse + Beyla + Falco                                                                                                 |
 
 ---
 
@@ -96,33 +96,33 @@ The Manifest schema is versioned independently of the ClawQL platform version.
 #### 2.5 Manifest Structure
 
 ```yaml
-manifest_version: '1.1'
-merkle_root: '<root hash over all domain-separated leaves>'
+manifest_version: "1.1"
+merkle_root: "<root hash over all domain-separated leaves>"
 
 identity:
-  agent_id: '<stable identifier>'
-  runtime: 'hermes|openclaw|goose|pi|custom'
-  runtime_version: '<semver>'
-  model_family: '<fingerprint label>'
-  coordinator_key_ref: '<HSM key reference for ReputationUpdate HMAC verification>'
+  agent_id: "<stable identifier>"
+  runtime: "hermes|openclaw|goose|pi|custom"
+  runtime_version: "<semver>"
+  model_family: "<fingerprint label>"
+  coordinator_key_ref: "<HSM key reference for ReputationUpdate HMAC verification>"
 
 provenance:
   artifact_cids: [...]
-  build_source: '<Rift snapshot or git-worktree ref>'
-  base_model_weight_hash: '<hash>'
-  base_model_hsm_signature: '<HSM sig>'
+  build_source: "<Rift snapshot or git-worktree ref>"
+  base_model_weight_hash: "<hash>"
+  base_model_hsm_signature: "<HSM sig>"
 
 permissions:
   tool_use: [...]
-  classification_level: 'standard|sensitive|restricted|high'
-  processing_purpose: '<explicit purpose string>'
+  classification_level: "standard|sensitive|restricted|high"
+  processing_purpose: "<explicit purpose string>"
 
 policy:
-  preset: 'finance-compliance-high|research-exploration-high|software-dev-balanced|custom'
+  preset: "finance-compliance-high|research-exploration-high|software-dev-balanced|custom"
   required_signatures: <N>
   canary_rollout: <bool>
-  rollback_rules: '<policy ref>'
-  compatible_policy_version: '<semver range>'
+  rollback_rules: "<policy ref>"
+  compatible_policy_version: "<semver range>"
 
   coordination:
     nsv_crit: <float>
@@ -162,9 +162,9 @@ policy:
       retention_days_maximum: <int> # default: 90
 
 actions:
-  - id: 'asset.transfer_sensitive'
-    version: '1.3.0'
-    description: 'Transfer ownership of a sensitive asset between accounts.'
+  - id: "asset.transfer_sensitive"
+    version: "1.3.0"
+    description: "Transfer ownership of a sensitive asset between accounts."
     input_schema:
       type: object
       properties:
@@ -179,23 +179,23 @@ actions:
         transaction_id: { type: string }
         status: { type: string, enum: [pending, confirmed, rejected] }
     governance:
-      classification: 'restricted'
+      classification: "restricted"
       risk_tier: 5
       requires_approval: true
       approval_quorum: 3
       requires_two_phase_commit: true
       authorized_roles: [finance-agent, compliance-officer]
       max_impact:
-        currency: 'USD'
+        currency: "USD"
         value: 1000000
     side_effects:
-      - object: 'asset'
-        operation: 'transfer_ownership'
-        state_transition: 'owned_by:from_account → owned_by:to_account'
+      - object: "asset"
+        operation: "transfer_ownership"
+        state_transition: "owned_by:from_account → owned_by:to_account"
         requires_confirmation: true
         reversible: false
     execution:
-      handler: 'finance.transfer_handler'
+      handler: "finance.transfer_handler"
       timeout_seconds: 30
       retry_policy: none
 ```
@@ -409,6 +409,8 @@ Long-lived agents accumulate session history that can exhaust model context wind
 
 **Third-party client boundary**: In environments where ClawQL does not control the host client's context window, pruning shifts from corrective to preventive — agents offload working state to Memory 2.0 rather than accumulating it in the visible conversation.
 
+**P2 navigation (design):** Guided, warm-started graph traversal (Lifelong MAPF heuristics) is specified in [`lifelong-guided-traversal.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/memory/lifelong-guided-traversal.md) — distillation as guided exploration and fidelity biased by high-ROI traversed paths.
+
 #### 5.2 Pre-Pruning Snapshot and Retention
 
 **Snapshot**: Before any distillation, a bit-perfect snapshot of the agent's current context is written to encrypted cold storage. The encryption key is derived from the Manifest's HSM-backed Merkle root — not the agent's session keys — ensuring recoverability even if the agent's runtime state is fully compromised. The snapshot write must confirm as durable before active context replacement proceeds.
@@ -500,40 +502,40 @@ The Coordinator pushes `ReputationUpdate` messages to all agents on a fixed coor
 
 ```typescript
 interface ReputationUpdate {
-  session_id: string
-  agent_id: string
-  coordinator_seq: number // monotonic per session
-  issued_at: number
-  manifest_root: string
-  policy_version: string
+  session_id: string;
+  agent_id: string;
+  coordinator_seq: number; // monotonic per session
+  issued_at: number;
+  manifest_root: string;
+  policy_version: string;
 
   reputation: {
-    w_i: number
-    w_floor_i: number
-    D_i: number
-    consistency_streak: number
-    w_consistency_required: number
-  }
+    w_i: number;
+    w_floor_i: number;
+    D_i: number;
+    consistency_streak: number;
+    w_consistency_required: number;
+  };
 
   last_accrual: {
-    accrued: boolean
-    reason: string
-    blind_spot_projection: number
-    d_crit: number
-    variance_penalty: number
-    isolation_score: number | null
-  }
+    accrued: boolean;
+    reason: string;
+    blind_spot_projection: number;
+    d_crit: number;
+    variance_penalty: number;
+    isolation_score: number | null;
+  };
 
   directive: {
-    blind_spot_direction: number[] // unit vector — explicit exploration target
-    blind_spot_magnitude: number // current SGDOP value
-    directive_weight: number // 0.0–1.0 urgency signal
-    swarm_nsv: number
-    swarm_size: number
-  }
+    blind_spot_direction: number[]; // unit vector — explicit exploration target
+    blind_spot_magnitude: number; // current SGDOP value
+    directive_weight: number; // 0.0–1.0 urgency signal
+    swarm_nsv: number;
+    swarm_size: number;
+  };
 
-  coordinator_key_ref: string
-  hmac: string // over all fields above except hmac
+  coordinator_key_ref: string;
+  hmac: string; // over all fields above except hmac
 }
 ```
 
@@ -627,18 +629,17 @@ All components write to a shared envelope to enable causal graph queries across 
 
 ```typescript
 interface WORMEntry {
-  worm_seq: number // assigned by WORM writer, never by caller
-  entry_id: string // UUID
-  timestamp_ms: number
-  manifest_root: string
-  policy_version: string
-  session_id: string
-  agent_id: string
-  source:
-    'PEP' | 'WATCHDOG' | 'MEMORY' | 'OUROBOROS' | 'BREAKOUT' | 'COMMAND_DECK'
-  correlation_id: string // links all entries for one action's lifecycle
-  event_kind: string
-  payload: WORMPayload // typed union discriminated by event_kind
+  worm_seq: number; // assigned by WORM writer, never by caller
+  entry_id: string; // UUID
+  timestamp_ms: number;
+  manifest_root: string;
+  policy_version: string;
+  session_id: string;
+  agent_id: string;
+  source: "PEP" | "WATCHDOG" | "MEMORY" | "OUROBOROS" | "BREAKOUT" | "COMMAND_DECK";
+  correlation_id: string; // links all entries for one action's lifecycle
+  event_kind: string;
+  payload: WORMPayload; // typed union discriminated by event_kind
 }
 ```
 
@@ -754,7 +755,7 @@ All Command Deck actions are appended to the WORM audit trail with operator iden
 - MCP transport layer (stdio/HTTP/gRPC)
 - `clawql-ouroboros` evolutionary loop library (seeds, ontology convergence gates, optional MCP tools when `CLAWQL_ENABLE_OUROBOROS=1`) — **not** DAOS NSV/SGDOP coordination
 - Layer 0 tooling: `clawql-release`, Arweave bundling, Manifest v1.1 schema draft
-- LGTMP observability reference stack
+- LGTM+ observability reference stack
 - Tier 1 Docker Compose evaluation stack
 - Bundled runtimes: OpenClaw, Hermes (v0.17.0), Goose, Pi
 
@@ -792,7 +793,3 @@ The strategic framing in this document describes the full design intent of the c
 ---
 
 **ClawQL is infrastructure for trustworthy, long-lived, multi-agent systems.**
-
-export function wrapper({ children }) {
-  return children
-}

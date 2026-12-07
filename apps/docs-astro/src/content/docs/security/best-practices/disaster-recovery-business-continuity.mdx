@@ -1,6 +1,6 @@
 ---
 title: "Disaster Recovery and Business Continuity: RTO/RPO, Session Recovery, and Cross-Region Failover"
-description: "RTO/RPO, Session Recovery, and Cross-Region Failover"
+description: "Per-tier RTO/RPO, agent checkpoints, active/passive failover, and session recovery decision tree."
 ---
 
 # Disaster Recovery and Business Continuity: RTO/RPO, Session Recovery, and Cross-Region Failover
@@ -13,6 +13,8 @@ Modules 1–27 have built a resilient, zero-trust, multi-tenant platform that pr
 
 Incident response (Module 20) assumes the infrastructure is intact and the question is “how do we contain and eradicate the threat?” Disaster recovery assumes the infrastructure itself is gone and the question is “how do we restore service from a different location as fast as our business can tolerate?” In this module we define per-tier RTO/RPO targets, agent state serialization, a 3-2-1+ backup architecture, active/passive cross-region failover with a Merkle continuity gate, and a clear session recovery decision tree. By the end you will have a tested, measurable DR plan that keeps agents operational even when entire regions disappear.
 
+
+
 ## DR vs Incident Response
 
 These are two separate plans with different owners, different triggers, and different goals.
@@ -22,6 +24,8 @@ These are two separate plans with different owners, different triggers, and diff
 - Disaster Recovery (DR): Infrastructure itself has failed (region outage, cloud incident, etc.). Focus = restore service from backups in a different location.
 
 Both plans must exist independently. When ransomware hits (both an attack _and_ infrastructure loss), the two plans integrate. Each has a named owner, a tested runbook, and its own testing cadence.
+
+
 
 ## Data Tier Classification and RTO/RPO Targets
 
@@ -49,6 +53,8 @@ Not all data is equally critical. We classify data into four tiers with explicit
 
 Untested RTO/RPO targets are aspirations. Only tested targets are commitments.
 
+
+
 ## Agent State Serialization
 
 You cannot recover what you cannot describe as data. We serialize agent state into a checkpoint format:
@@ -61,6 +67,8 @@ You cannot recover what you cannot describe as data. We serialize agent state in
 
 Invalid checkpoint signature = clean restart (no recovery from corrupted state).
 
+
+
 ## Backup Architecture: 3-2-1+ per Tier
 
 We follow the 3-2-1+ rule with tier-specific implementation:
@@ -72,6 +80,8 @@ We follow the 3-2-1+ rule with tier-specific implementation:
 - Vault: Raft standby in secondary region + hourly encrypted snapshot to cold storage. Backup encryption key lives in HSM (never in Vault itself — avoids circular dependency).
 
 All backups are encrypted at rest and in transit.
+
+
 
 ## Active/Passive Cross-Region Failover
 
@@ -95,6 +105,8 @@ Failover sequence (fully scripted):
 
 Failback treats the original primary as a fresh deployment — never re-promote without full validation.
 
+
+
 ## Session Recovery Decision Tree
 
 When a region fails mid-session, we follow this automated decision tree:
@@ -106,6 +118,8 @@ When a region fails mid-session, we follow this automated decision tree:
 - Discard: Failure was a security event → preserve checkpoint as forensic evidence, start clean session only after incident is contained. Notify the owning user before discarding.
 
 The decision is logged to WORM with the reason and checkpoint status.
+
+
 
 ## DR Testing Programme
 
@@ -119,6 +133,8 @@ We test at increasing levels of realism:
 
 Every test produces a signed report stored in WORM.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - DR and IR are different plans with different owners — conflating them produces a plan that does neither well.
@@ -130,7 +146,3 @@ Every test produces a signed report stored in WORM.
 - The session recovery decision tree must be documented and automated; human judgement under disaster conditions is inconsistent.
 
 You now have a tested, measurable disaster recovery plan that keeps agents operational even when entire regions disappear. The platform can survive infrastructure failure with minimal data loss and minimal downtime. This completes the business continuity layer that makes the entire security stack production-ready for the real world.
-
-export function wrapper({ children }) {
-  return children
-}

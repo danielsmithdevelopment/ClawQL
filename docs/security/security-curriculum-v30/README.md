@@ -19,7 +19,7 @@ Prefer editing `bodies/` directly. The monolith under `docs/security/archive/sec
 git checkout 3d7ac2138b14e655e4cb16f6c9a861edbba3d180 -- docs/security/archive/security-guide-series.md
 node docs/security/security-curriculum-v30/extract-bodies-from-monolith.mjs   # optional
 node docs/security/security-curriculum-v30/build-modules.mjs
-cd apps/docs && node scripts/sync-security-training-modules.mjs
+npm run sync:docs --prefix apps/docs-astro
 ```
 
 Website routes: `/security/best-practices/<slug>`.

@@ -66,8 +66,6 @@ Share `~/.ClawQL` memory notes across your team via a centralized object-storage
 
 Ontology entity definitions and static knowledge belong in Git (small, PR-reviewed). Dynamic `Memory/` instances and generated indexes belong in the bucket (unbounded growth, not tracked in GitHub). See [Enterprise Ontology — Git vs R2](/architecture/enterprise-ontology#git-vs-r2--what-lives-where) and [ADR 0009](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0009-enterprise-ontology.md).
 
-**Schema vs data:** Ontology entity _definitions_ and static knowledge belong in **Git** (small, PR-reviewed). Dynamic **`Memory/`** instances and generated indexes belong in the **bucket** (unbounded growth). Do not put the full vault in GitHub — see [Enterprise Ontology — Git vs R2](/architecture/enterprise-ontology#git-vs-r2--what-lives-where) and [ADR 0009](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0009-enterprise-ontology.md).
-
 ### What syncs
 
 | Path                        | Shared                                        |
@@ -75,7 +73,6 @@ Ontology entity definitions and static knowledge belong in Git (small, PR-review
 | `Memory/`                   | Yes — team Markdown notes for `memory_recall` |
 | `sources/` + `sources.json` | Yes — custom integrations                     |
 | `Dashboard/chats/`          | Yes — optional agent chat threads             |
-| `pageindex.db.json`         | Yes — PageIndex trees                         |
 | `vault/providers.json`      | Never — API secrets stay local                |
 | `memory.db`                 | No — rebuilt locally after pull               |
 
@@ -182,14 +179,16 @@ clawql doctor
 
 ### Commands
 
-| Command              | Purpose                                                                |
-| -------------------- | ---------------------------------------------------------------------- |
-| `clawql sync init`   | Write `~/.ClawQL/sync.json` (no secrets)                               |
-| `clawql sync push`   | Upload changed local files + update remote manifest                    |
-| `clawql sync pull`   | Download changed remote files                                          |
-| `clawql sync status` | Compare local vs remote (conflicts listed)                             |
-| `--dry-run`          | Show plan without I/O                                                  |
-| `--force`            | Overwrite on conflict (push → remote wins locally; pull → remote wins) |
+| Command              | Purpose                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------- |
+| `clawql sync init`   | Write `~/.ClawQL/sync.json` (no secrets)                                              |
+| `clawql sync push`   | Upload changed local files + **merge** into remote manifest (keeps remote-only paths) |
+| `clawql sync pull`   | Download files listed in the remote **manifest** (not a raw bucket listing)           |
+| `clawql sync status` | Compare local vs **manifest** (conflicts listed)                                      |
+| `--dry-run`          | Show plan without I/O                                                                 |
+| `--force`            | Overwrite on conflict (push → remote wins locally; pull → remote wins)                |
+
+Deep dive (manifest key, sparse-vault hazard, restore): **[Team vault sync](/getting-started/for-teams#team-vault-sync)**.
 
 ### memory_sync (MCP tool)
 
@@ -206,6 +205,8 @@ Registered with `memory_ingest` / `memory_recall` (hide all with `CLAWQL_ENABLE_
 ```json
 { "direction": "auto" }
 ```
+
+`statusBefore.remoteCount` is the **manifest** size. If R2 object count ≫ `remoteCount`, rebuild the manifest — see [Team vault sync — troubleshooting](/getting-started/for-teams#team-vault-sync#troubleshooting).
 
 ### Providers
 
@@ -239,21 +240,25 @@ Config file: `~/.ClawQL/sync.json` — safe to commit bucket/prefix in team docs
 
 When the MCP server runs with sync configured, enable automatic background sync:
 
-| Variable                           | Behavior                                                                    |
-| ---------------------------------- | --------------------------------------------------------------------------- |
-| `CLAWQL_SYNC_AUTO=1`               | Debounced push after each successful `memory_ingest` (default debounce 30s) |
-| `CLAWQL_SYNC_AUTO_DEBOUNCE_MS`     | Push debounce interval (default `30000`)                                    |
-| `CLAWQL_SYNC_AUTO_PULL=1`          | Throttled pull before `memory_recall` (default min interval 60s)            |
-| `CLAWQL_SYNC_AUTO_PULL_MIN_MS`     | Min ms between auto-pulls (default `60000`)                                 |
-| `CLAWQL_SYNC_AUTO_PULL_ON_START=1` | Pull once when MCP starts                                                   |
+| Variable                           | Behavior                                                                                                                                                                          |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLAWQL_SYNC_AUTO=1`               | Auto-push after `memory_ingest` (see debounce + min interval below). **Opt-in** (default off). When set, also implies pull-before-recall + pull-on-start unless those are `0`.    |
+| `CLAWQL_SYNC_AUTO_DEBOUNCE_MS`     | Quiet period after the last ingest before a push is considered (default `2000`) — coalesces note + index/log                                                                      |
+| `CLAWQL_SYNC_AUTO_PUSH_MIN_MS`     | Minimum gap between successful auto-pushes during sustained ingest (default `30000`) — avoids R2 spam; **shutdown flush ignores this** so short-lived processes do not drop notes |
+| `CLAWQL_SYNC_AUTO_PULL=1`          | Throttled pull before `memory_recall` (default min interval 60s). Implied by `CLAWQL_SYNC_AUTO=1` when unset; explicit `0` disables.                                              |
+| `CLAWQL_SYNC_AUTO_PULL_MIN_MS`     | Min ms between auto-pulls (default `60000`)                                                                                                                                       |
+| `CLAWQL_SYNC_AUTO_PULL_ON_START=1` | Pull once when MCP starts. Implied by `CLAWQL_SYNC_AUTO=1` when unset; explicit `0` disables.                                                                                     |
+
+Push rewrites the remote manifest with a **merge**: remote-only paths stay indexed; local entries win on overlap. Do not rely on push-only from an empty VM before a pull. Details: [Team vault sync](/getting-started/for-teams#team-vault-sync).
 
 Auto sync logs to stderr (`[clawql-mcp] team sync auto-push/...`). Failures are non-fatal — ingest/recall still succeed.
 
-Local dev example:
+Local / Cloud Agent example (pull flags optional when `AUTO=1` — still recommended to set explicitly):
 
 ```bash
 export CLAWQL_SYNC_AUTO=1
 export CLAWQL_SYNC_AUTO_PULL=1
+export CLAWQL_SYNC_AUTO_PULL_ON_START=1
 npx clawql-mcp-http
 ```
 
@@ -271,7 +276,7 @@ teamSync:
   autoPullMinMs: 60000
   autoPullOnStart: true
   r2:
-    accountId: '<cloudflare-account-id>'
+    accountId: "<cloudflare-account-id>"
 ```
 
 Credentials in Vault / `envFromSecret` (not in `values.yaml`):
@@ -540,7 +545,3 @@ After pull, run `clawql doctor` or set `CLAWQL_MEMORY_DB_SYNC_ON_RECALL=1` so `m
 - [ADR 0006](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0006-golden-host-images-packer.md) · [ADR 0007](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0007-pulumi-provisioning-managed-tiers.md)
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)
-
-export function wrapper({ children }) {
-  return children
-}

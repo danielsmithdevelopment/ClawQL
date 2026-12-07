@@ -1,6 +1,6 @@
 ---
 title: "ClawHub Skill Vetting and Safe Installation: Signature Verification, Sandbox Testing, and Allowlisting"
-description: "Signature Verification, Sandbox Testing, and Allowlisting"
+description: "Vet third-party skills with manifest signing, static analysis, sandbox observation, and hash pinning."
 ---
 
 # ClawHub Skill Vetting and Safe Installation: Signature Verification, Sandbox Testing, and Allowlisting
@@ -15,6 +15,8 @@ Skills are not container images. They execute _inside_ a running agent, with acc
 
 In this module we build a rigorous, automated vetting pipeline that treats every ClawHub skill with the same zero-trust discipline we apply to container images. By the end you’ll know exactly how to verify, analyze, observe, and safely allowlist skills before they ever touch a production agent.
 
+
+
 ## Why Skills Are a Distinct Supply Chain Problem
 
 Container images are verified once at the cluster admission layer (Module 2). Skills are different — they run live inside an already-running agent session.
@@ -28,6 +30,8 @@ Key differences that make skills uniquely dangerous:
 - Three primary attack vectors exist: manifest tampering, dependency confusion, and post-publish updates.
 
 Download count and publisher reputation are not security controls. We need cryptographic proof, static analysis, and behavioral observation before any skill is trusted.
+
+
 
 ## Cryptographic Manifest Signing and Verification
 
@@ -63,6 +67,8 @@ Allowlist entry format (stored in a signed, version-controlled file):
 
 At agent startup, the gateway checks every loaded skill against this allowlist. Hash mismatch = gateway refuses to start. This single mechanism blocks post-publish updates until the security team explicitly re-reviews and re-pins the new manifest.
 
+
+
 ## Automated Static Analysis with `clawql skill lint --strict`
 
 Before any sandbox testing, we run strict static analysis:
@@ -83,6 +89,8 @@ The linter flags dangerous patterns including:
 
 A failed lint requires a written exception from the security team before the skill can proceed to sandbox testing. The full lint report is stored as a signed artifact alongside the manifest hash for audit purposes.
 
+
+
 ## Dependency Confusion Attack Surface
 
 Skills often pull dependencies from public registries. We eliminate the classic dependency confusion vector with these controls:
@@ -97,6 +105,8 @@ Skills often pull dependencies from public registries. We eliminate the classic 
 
 This ensures that even if an attacker publishes a higher-version package with the same name on the public registry, the skill cannot pull it.
 
+
+
 ## Sandboxed Execution Observation
 
 Static analysis catches obvious issues, but runtime behavior is what matters. Every skill must pass observation in a real sandbox:
@@ -110,6 +120,8 @@ Static analysis catches obvious issues, but runtime behavior is what matters. Ev
 - networkEgress: deny is enforced during observation — no exfiltration is possible even if the skill is malicious.
 
 Any runtime behavior not explicitly declared in the manifest triggers automatic disqualification. A clean sandbox report is required before the skill can enter the production allowlist.
+
+
 
 ## Per-Agent Allowlists and Quarantine Mode
 
@@ -128,6 +140,8 @@ Newly approved skills enter quarantine mode for a 7-day trial:
 - No memory-write capability.
 
 If the skill behaves cleanly for the full 7 days, it is promoted to full allowlist status. Otherwise it is automatically removed.
+
+
 
 ## Policy: Never Auto-Install
 
@@ -153,6 +167,8 @@ Every PR that adds or updates a skill reference triggers the full vetting pipeli
 
 Urgency is never an exception to this pipeline.
 
+
+
 ## Key Takeaways (Memorize These!)
 
 - Signing the manifest proves integrity, not intent — static analysis and sandbox observation supply the behavioral proof.
@@ -164,7 +180,3 @@ Urgency is never an exception to this pipeline.
 - Quarantine mode gives a safe in-production trial without granting full capability prematurely.
 
 You now have a complete, repeatable process that turns third-party skills from an uncontrolled risk into a vetted, observable, and revocable capability. Skills are no longer a blind spot — they are a controlled, auditable part of your agentic platform.
-
-export function wrapper({ children }) {
-  return children
-}

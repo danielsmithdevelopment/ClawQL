@@ -109,13 +109,15 @@ ObservedInferenceGateway ──writes──► Inference store (jsonl / postgres
 | 6     | `ObservedInferenceGateway`   | Store not `off`                                              | Appends `InferenceRecord` to call store                       |
 
 ```typescript
-const gateway = createInferenceGateway({ env: process.env })
+import { createInferenceGateway } from "clawql-inference";
+
+const gateway = createInferenceGateway({ env: process.env });
 const result = await gateway.complete({
-  model: 'anthropic/claude-sonnet-4',
-  messages: [{ role: 'user', content: 'Summarize this spec' }],
-  correlationId: 'seed_abc_gen_2',
-  team: 'eng',
-})
+  model: "anthropic/claude-sonnet-4",
+  messages: [{ role: "user", content: "Summarize this spec" }],
+  correlationId: "seed_abc_gen_2",
+  team: "eng",
+});
 ```
 
 Disable layers via options: `\{ semanticCache: false \}`, `\{ fallback: false \}`, `\{ store: null \}`.
@@ -142,17 +144,25 @@ Disable layers via options: `\{ semanticCache: false \}`, `\{ fallback: false \}
 
 ### Gateway ladder (8.0.0)
 
-On the Managed Edge Gateway the same host exposes four rungs — `/v1` → `/mcp` → `/memory` → `/decision` — with shared virtual keys and WORM identity. Spec: **[gateway-ladder-v0.1.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/inference/gateway-ladder-v0.1.md)**.
+On the Managed Edge Gateway the same host exposes five rungs — `/v1` → `/mcp` → `/memory` → `/decision` → `/events` — with shared virtual keys and WORM identity. Spec: **[gateway-ladder-v0.1.md](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/inference/gateway-ladder-v0.1.md)**.
 
-| Method   | Path             | Notes                                                                   |
-| -------- | ---------------- | ----------------------------------------------------------------------- |
-| `POST`   | `/decision`      | Fast Decision (System One `choice`/`noul`); canonical                   |
-| `POST`   | `/v1/systemone`  | Alias of `/decision`; `score` → explicit **400**                        |
-| `POST`   | `/memory/ingest` | Vault ingest façade                                                     |
-| `POST`   | `/memory/search` | Vault recall façade                                                     |
-| `GET`    | `/memory`        | List Memory notes (optionally scoped)                                   |
-| `GET`    | `/memory/:slug`  | Read note                                                               |
-| `DELETE` | `/memory/:slug`  | **Erasure** — vault + derived indexes + crypto-shred + export deny-list |
+| Method   | Path                        | Notes                                                                   |
+| -------- | --------------------------- | ----------------------------------------------------------------------- |
+| `POST`   | `/decision`                 | Fast Decision (System One `choice`/`noul`/`score`); canonical           |
+| `POST`   | `/v1/systemone`             | Alias of `/decision`                                                    |
+| `POST`   | `/v1/decisions`             | OpenAI Decisions-compatible; fail-closed refusals + ClawQL trust fields |
+| `POST`   | `/memory/ingest`            | Vault ingest façade                                                     |
+| `POST`   | `/memory/search`            | Vault recall façade                                                     |
+| `GET`    | `/memory`                   | List Memory notes (optionally scoped)                                   |
+| `GET`    | `/memory/:slug`             | Read note                                                               |
+| `DELETE` | `/memory/:slug`             | **Erasure** — vault + derived indexes + crypto-shred + export deny-list |
+| `GET`    | `/events`                   | Events discovery                                                        |
+| `GET`    | `/events/catalog`           | Live MCP Events catalog (alias `GET /events/list`)                      |
+| `GET`    | `/events/subscriptions`     | List webhook subscriptions (no secrets)                                 |
+| `POST`   | `/events/subscriptions`     | Webhook subscribe (Standard Webhooks; alias `POST /events/subscribe`)   |
+| `DELETE` | `/events/subscriptions/:id` | Unsubscribe                                                             |
+| `GET`    | `/events/stream`            | SSE CloudEvents 1.0; resume with `Last-Event-ID`                        |
+| `POST`   | `/events/inbound/\{source\}`  | GitHub / Stripe / Figma inbound (untrusted `stream.changed`)            |
 
 **Erasure** destroys the working-tree note, purges `memory.db` / pgvector / `ontology.db`, and **crypto-shreds** the per-note encryption key so git history and R2 mirrors retain ciphertext only. WORM logs opaque `pathId` + content hash (never readable path or body). Erased content hashes land on `.clawql/erasure-deny.json`; export jobs skip them. Details: [gateway ladder § Erasure](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/specs/inference/gateway-ladder-v0.1.md#erasure) · [memory-obsidian § Erasure](/learn/memory#erasure-crypto-shredding).
 
@@ -425,7 +435,7 @@ clawql inference policy show [--json]
 Example manifest (full copy: [`docs/examples/inference/policy.yaml`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/examples/inference/policy.yaml)):
 
 ```yaml
-policyVersion: '2026.07.01'
+policyVersion: "2026.07.01"
 inference:
   escalation:
     enabled: true
@@ -545,7 +555,3 @@ Full env table: [`clawql-inference.md`](https://github.com/danielsmithdevelopmen
 - [Ouroboros library](/ouroboros)
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)
-
-export function wrapper({ children }) {
-  return children
-}

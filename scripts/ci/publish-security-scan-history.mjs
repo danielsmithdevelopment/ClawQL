@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Append new SecurityScanRunRecord artifacts from CI into apps/docs/public/security-scan-history.json.
+ * Append new SecurityScanRunRecord artifacts from CI into
+ * apps/docs-astro/public/security-scan-history.json.
  * Invoked by .github/workflows/security-status-publish.yml (scheduled, separate from scan job).
  *
  * API calls must use api.github.com (or GITHUB_API_URL). GITHUB_SERVER_URL is github.com and is
@@ -13,11 +14,7 @@ import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 
 const root = resolve(process.cwd())
-/** Next docs (live) + Astro cutover target — keep both until D2 DNS flip. */
-const historyPaths = [
-  resolve(root, 'apps/docs/public/security-scan-history.json'),
-  resolve(root, 'apps/docs-astro/public/security-scan-history.json'),
-]
+const historyPaths = [resolve(root, 'apps/docs-astro/public/security-scan-history.json')]
 const historyPath = historyPaths[0]
 const repo = process.env.GITHUB_REPOSITORY ?? 'danielsmithdevelopment/ClawQL'
 const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN

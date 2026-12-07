@@ -1,0 +1,27 @@
+# Cheap daily insurance: production must not ship X-Robots-Tag while the
+# pages.dev host rule + proxy strip are in play. Catches stale proxy rollbacks
+# that would silently de-index docs.clawql.com.
+name: Docs production indexable
+
+on:
+  schedule:
+    - cron: "17 14 * * *" # ~06:17 America/Los_Angeles (UTC-8); ~07:17 PDT
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-production-indexable
+  cancel-in-progress: true
+
+jobs:
+  assert-indexable:
+    name: Assert docs.clawql.com has no X-Robots-Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: curl docs.clawql.com
+        run: bash scripts/ci/assert-docs-production-indexable.sh

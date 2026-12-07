@@ -27,18 +27,18 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
 
 ## Phase 1 — `apps/docs-astro` (docs.clawql.com)
 
-**In progress:** package at [`apps/docs-astro/`](../../apps/docs-astro/). Production hostname already serves Astro Pages (via edge proxy); [`apps/docs/`](../../apps/docs/) remains in-repo until D3.
+**Done (D3 step 2):** package at [`apps/docs-astro/`](../../apps/docs-astro/). Production hostname serves Astro Pages (via edge proxy). The Next tree `apps/docs` is deleted from the repo; Cloudflare Worker **`clawql-docs`** stays deployed for rollback.
 
 1. ~~Scaffold Astro (TS + Tailwind v4 + MDX), static `output`, starter layout/nav.~~
-2. ~~Bulk-import MDX / generated bodies / plugins / security training via `apps/docs-astro/scripts/import-from-next.mjs` (`prebuild`).~~ (~157 content pages + `/archive` + `/security/status`)
+2. ~~Bulk-import MDX / generated bodies / plugins / security training via `import-from-next.mjs` (removed after D3).~~ (~157 content pages + `/archive` + `/security/status`)
 3. ~~Sidebar nav generated from imported tree; Next redirects mirrored in `astro.config.mjs`.~~
-4. ~~Dual-write product skills (`/.well-known/agent-skills`) and `security-scan-history.json` into `apps/docs-astro/public`; CI `Docs Astro build` job.~~
-   4b. ~~Static agent discovery on Astro: `/.well-known/agent-skills/index.json`, `agent-card.json`, `acp.json`, `api-catalog` (Next route handlers have no Astro equivalent until this lands). `scripts/generate-well-known.mjs` + CI asserts in `dist/`.~~
-   4c. ~~Extended static discovery + markdown map: `auth.md`, `openapi.json`, `api/health`, `oauth-protected-resource`, `payments.json`, MCP `server-card.json`, `skill.md`, and `agent-markdown.json` (copied from Next `public/`).~~
-   4d. **Discovery honesty (Pages):** do **not** ship `oauth-authorization-server` / `openid-configuration` with a Google issuer (RFC 8414 / OIDC issuer mismatch), and do **not** ship `ucp` advertising missing `/mcp` + shopping endpoints. Keep `oauth-protected-resource` only. `/api/analytics/pageview` stays Worker/Next-only (Astro has no pageview client).
-5. ~~Stop Astro prebuild reading `apps/docs`~~ (committed `src/content/docs`; skills from `skills/product`; `import:next` is optional/legacy). Remaining: re-home upstream `sync-*.mjs` to emit into Astro content directly, then delete `apps/docs` from the repo (keep OpenNext Worker deployed for rollback).
+4. ~~Product skills (`/.well-known/agent-skills`) and `security-scan-history.json` in `apps/docs-astro/public`; CI `Docs Astro build` job.~~
+   4b. ~~Static agent discovery on Astro: `/.well-known/agent-skills/index.json`, `agent-card.json`, `acp.json`, `api-catalog`. `scripts/generate-well-known.mjs` + CI asserts in `dist/`.~~
+   4c. ~~Extended static discovery + markdown map: `auth.md`, `openapi.json`, `api/health`, `oauth-protected-resource`, `payments.json`, MCP `server-card.json`, `skill.md`, and `agent-markdown.json`.~~
+   4d. **Discovery honesty (Pages):** do **not** ship `oauth-authorization-server` / `openid-configuration` with a Google issuer (RFC 8414 / OIDC issuer mismatch), and do **not** ship `ucp` advertising missing `/mcp` + shopping endpoints. Keep `oauth-protected-resource` only. `/api/analytics/pageview` stays Worker-only (Astro has no pageview client).
+5. ~~Stop Astro prebuild reading `apps/docs`; delete `apps/docs` from the repo (OpenNext Worker kept for rollback).~~ Docs sync is re-homed to [`apps/docs-astro/scripts/sync-docs-sources.mjs`](../../apps/docs-astro/scripts/sync-docs-sources.mjs) (`npm run sync:docs --prefix apps/docs-astro`; also runs in Astro prebuild).
 6. ~~Agent `Accept: text/markdown` on Pages Functions~~ (`functions/[[path]].ts` only; `.md` paths pass through to ASSETS like production; `_routes.json` excludes static assets; Link/security/content-types in `_headers`; `/api/v1` Pages Function returns 402).
-7. ~~Preview deploy path~~ (`.github/workflows/deploy-docs-astro-pages.yml` + `scripts/deploy/deploy-docs-astro-to-pages.sh` → Pages project `clawql-docs-astro`). ~~Production hostname~~: `docs.clawql.com` serves Astro Pages Functions via Workers custom domain + pass-through edge proxy [`workers/clawql-docs-pages-proxy`](../../workers/clawql-docs-pages-proxy) (`scripts/deploy/deploy-docs-pages-proxy.sh`) because the deploy token lacks Zone DNS Edit for a native Pages CNAME. Functions trust allowlisted `X-Forwarded-Host: docs.clawql.com` for origin; direct `*.pages.dev` gets `X-Robots-Tag: noindex`. Prefer `scripts/deploy/ensure-docs-clawql-pages-domain.sh` once DNS Edit is available (also avoids Workers free-plan request quota — every asset currently counts as a Worker + Pages subrequest).
+7. ~~Preview deploy path~~ (`.github/workflows/deploy-docs-astro-pages.yml` + `scripts/deploy/deploy-docs-astro-to-pages.sh` → Pages project `clawql-docs-astro`). ~~Production hostname~~: `docs.clawql.com` serves Astro Pages Functions via Workers custom domain + pass-through edge proxy [`workers/clawql-docs-pages-proxy`](../../workers/clawql-docs-pages-proxy) (`scripts/deploy/deploy-docs-pages-proxy.sh`) because the deploy token lacks Zone DNS Edit for a native Pages CNAME. Functions trust allowlisted `X-Forwarded-Host: docs.clawql.com` for origin; `_headers` host rule `https://:project.pages.dev/*` noindexes the preview hostname (the proxy deletes `X-Robots-Tag` for production). Post-deploy + daily cron (`scripts/ci/assert-docs-production-indexable.sh`) fail if `docs.clawql.com` ever returns that header. Prefer `scripts/deploy/ensure-docs-clawql-pages-domain.sh` once DNS Edit is available — then the pages.dev rule no longer matches production and the proxy (plus its strip) should be removed, not kept.
 8. Keep zone Bot Fight + optional WAF; flight-query rules become belt-and-suspenders.
 9. Nice-to-have after cutover: FlexSearch UI, plugin registry explorer React island, richer Note/Button MDX components (hub JSX currently stripped to prose).
 
@@ -52,10 +52,9 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
 
 ## Phase 3 — cleanup
 
-- CI: Lighthouse / Playwright smoke targets Astro preview servers.
-- Docs: update deploy scripts (`scripts/deploy/deploy-docs-to-cloudflare.sh`), READMEs, case studies that assume OpenNext.
-- Remove `@opennextjs/cloudflare` from docs when unused.
-- Optionally rename `apps/docs-astro` → `apps/docs` after Next tree is deleted.
+- CI for the Next docs app (Lighthouse / Playwright / Docker website image) removed with D3 step 2; Astro Pages has its own deploy workflow.
+- Legacy OpenNext deploy script (`scripts/deploy/deploy-docs-to-cloudflare.sh`) remains for rollback rebuilds from git history if needed.
+- Optionally rename `apps/docs-astro` → `apps/docs` later.
 
 ## Success criteria
 
@@ -67,7 +66,7 @@ Implements [ADR 0018](../adr/0018-public-sites-astro-console-next.md): **`clawql
 
 ## Rollback (docs.clawql.com → OpenNext)
 
-Keep Worker script **`clawql-docs`** deployed until Astro has been live for a while. D3 deletes `apps/docs` from the **repo**, not the Cloudflare Worker.
+Keep Worker script **`clawql-docs`** deployed for rollback. D3 step 2 deleted `apps/docs` from the **repo**, not the Cloudflare Worker.
 
 Reattach production to OpenNext (requires `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`; zone `clawql.com`):
 

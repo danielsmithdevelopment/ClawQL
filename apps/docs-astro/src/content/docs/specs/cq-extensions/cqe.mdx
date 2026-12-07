@@ -7,7 +7,7 @@ description: Ontology entity definitions (schema layer in Git). Distinct from po
 
 **Extension:** `.cqe`  
 **Media type (proposed):** `application/vnd.clawql.entity+yaml`  
-**Status:** Draft v0.1 · [ADR 0010](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0010-cq-file-extensions.md) · Schema: [`schemas/ontology/entity.schema.json`](../../../schemas/ontology/entity.schema.json)
+**Status:** Draft v0.1 · [ADR 0010](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0010-cq-file-extensions.md) · Schema: [`entity.schema.json`](../../../packages/clawql-ontology/schemas/ontology/entity.schema.json)
 
 ## Purpose
 
@@ -20,7 +20,7 @@ Also allowed: OKF Markdown with frontmatter `type: ontology_entity` and a YAML e
 
 ## Required fields (YAML form)
 
-Same as [`entity.schema.json`](../../../schemas/ontology/entity.schema.json):
+Same as [`entity.schema.json`](../../../packages/clawql-ontology/schemas/ontology/entity.schema.json):
 
 - `apiVersion: clawql.dev/ontology/v1alpha1`
 - `kind: Entity`
@@ -30,13 +30,13 @@ Same as [`entity.schema.json`](../../../schemas/ontology/entity.schema.json):
 
 ## ClawQL-specific conventions
 
-| Concern            | Where                                               |
-| ------------------ | --------------------------------------------------- | --------------------------------------- |
-| PII                | `spec.pii_fields`                                   |
-| Sources            | `spec.sources` (sql / openapi / nextcloud / …)      |
-| Relationships      | `spec.relationships`                                |
-| Read/write actions | `spec.actions` (`kind: read\\                       | write`; writes require `kinetic: true`) |
-| Field mutability   | property `mutable`, `kinetic_level`, mandate fields |
+| Concern            | Where                                                                |
+| ------------------ | -------------------------------------------------------------------- |
+| PII                | `spec.pii_fields`                                                    |
+| Sources            | `spec.sources` (sql / openapi / nextcloud / …)                       |
+| Relationships      | `spec.relationships`                                                 |
+| Read/write actions | `spec.actions` (`kind: read\\|write`; writes require `kinetic: true`) |
+| Field mutability   | property `mutable`, `kinetic_level`, mandate fields                  |
 
 ## Tooling hooks
 
@@ -53,7 +53,3 @@ Same as [`entity.schema.json`](../../../schemas/ontology/entity.schema.json):
 ## Example
 
 See [`docs/examples/ontology/entities/Contract.cqe`](../../../docs/examples/ontology/entities/Contract.cqe).
-
-export function wrapper({ children }) {
-  return children
-}
