@@ -16,7 +16,7 @@ import {
 import { withVaultWriteLock, writeVaultTextFileAtomic } from "../vault/utils.js";
 import { migrateOkfFrontmatterToV02, parseVaultFrontmatter } from "./frontmatter.js";
 import { lintOkfMarkdown, type OkfLintIssue } from "./lint.js";
-import { upsertPathMapEntry } from "../crypto/shred.js";
+import { isEncryptedVaultEnvelope, upsertPathMapEntry } from "../crypto/shred.js";
 import { emitMemoryWormEvent } from "./worm-events.js";
 import { OKF_FORMAT_VERSION, type OkfStatus } from "./types.js";
 
@@ -33,6 +33,12 @@ export type VaultOpsOptions = {
   /** Filter expression for query, e.g. `verified.by != human AND type == decision` */
   filter?: string;
   okfVersion?: string;
+  /**
+   * Test seam: runs after a note is selected for migration and before the vault
+   * write lock is acquired. Lets tests erase or change the note deterministically
+   * in the scan → locked-write gap (no wall-clock races).
+   */
+  beforeMigrateLock?: (ctx: { vault: string; rel: string; scannedText: string }) => Promise<void>;
 };
 
 function resolveVault(opts: VaultOpsOptions): string {
@@ -85,6 +91,12 @@ export type MigrateResult = {
    * path-map upsert.
    */
   skippedConcurrent: number;
+  /**
+   * Crypto-shred envelopes already on disk — never re-frontmattered (would
+   * corrupt ciphertext / double-encrypt on write).
+   */
+  /** Notes already in crypto-shred envelope form (byte-identical skip). */
+  skippedEncrypted: number;
   dryRun: boolean;
   files: string[];
   /** Paths that needed migration but were refused by the policy write gate. */
@@ -110,8 +122,16 @@ export function migrateVaultToOkfV02Effect(
     let unchanged = 0;
     let skippedPolicy = 0;
     let skippedConcurrent = 0;
+    let skippedEncrypted = 0;
 
     for (const note of notes) {
+      // Crypto-shred envelopes are not OKF markdown — rewriting frontmatter would
+      // drop clawql_crypto / note_id and risk double-encrypt on the write path.
+      if (isEncryptedVaultEnvelope(note.text)) {
+        skippedEncrypted++;
+        continue;
+      }
+
       const titleFallback = basename(note.rel).replace(/\.(md|cqk)$/i, "");
       const next = migrateOkfFrontmatterToV02(note.text, titleFallback);
       if (next === note.text) {
@@ -131,6 +151,10 @@ export function migrateVaultToOkfV02Effect(
         migrated++;
         files.push(note.rel);
         continue;
+      }
+
+      if (opts.beforeMigrateLock) {
+        await opts.beforeMigrateLock({ vault, rel: note.rel, scannedText: note.text });
       }
 
       // Hold the vault lock across re-read → write → path-map upsert so an erase
@@ -186,6 +210,7 @@ export function migrateVaultToOkfV02Effect(
       unchanged,
       skippedPolicy,
       skippedConcurrent,
+      skippedEncrypted,
       dryRun: Boolean(opts.dryRun),
       files,
       ...(skippedPolicyFiles.length ? { skippedPolicyFiles } : {}),

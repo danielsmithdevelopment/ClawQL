@@ -5,7 +5,7 @@
 **Status as of 2026-12-07 (D3 step 2 — `apps/docs` deleted from repo):**
 
 - **Landed:** through **D2 Pages preview** (#1663), **pre-flip edge nits** (#1664), **docs.clawql.com → Astro Pages** via proxy (#1665), Astro prebuild independent of `apps/docs` (#1666), and **D3 step 2** (delete `apps/docs`; keep Worker `clawql-docs` for rollback).
-- **Next:** native Pages domain when Zone DNS Edit exists. Small follow-ups still hold D1 git delete and #1661 migrate nits (npm-release bundle + stage-script nits done).
+- **Next:** native Pages domain when Zone DNS Edit exists. Remaining small follow-up: D1 git delete after `clawql-providers@0.2.0` + matching `clawql-mcp` publish and an out-of-tree install smoke (npm-release bundle, stage-script nits, and #1661 migrate nits done).
 - **Id note:** `docs/security/claims-ledger.md` uses its own ids C1–C19 for _claims_. For example, ledger C6 is "tokens verified", while review C6 is the erase leftovers. When this review's items appear in ledger text or PR titles, call them **CX1–CX8**. The ids below are unchanged so they still match the original review.
 
 ## Cursor pickup order (authoritative, remaining only)
@@ -15,7 +15,7 @@
    - [x] **npm-release bundle (before next clawql-mcp release):** drop `"providers"` from clawql-mcp `files`; bump `clawql-providers` and its pin together; make the step-4 walk-up refuse `node_modules` or require the lock check; add the pack-tarball assert in CI.
    - [x] **stage-script nits:** `prepack` only; prefer `PACK`; delete the staged tree when the check fails.
    - **D1 git delete:** once the npm release has shipped, remove locked OpenAPI/Discovery from git; keep `providers/**/*.md`.
-   - **from #1661:** a deterministic migrate race test, and migrate skipping notes that are already encrypted.
+   - [x] **from #1661:** a deterministic migrate race test, and migrate skipping notes that are already encrypted.
    - [x] C6 model: TLA+ `MemoryErase` in `formal/tla/deletion/` + `memoryTitleRecoverableFromStores` property (#1639).
    - [x] CX6 follow-up: strengthen title probe (per-store before asserts, raw `.db`/`-wal` + `_INDEX_*`); move helper to `src/testing/`; erase re-syncs catalog into memory.db + VACUUM (#1643). This found a real bug: scrubbed `log.md` left titled chunks in `memory.db`.
    - [x] CX6 follow-up 2: resync via `CLAWQL_MEMORY_RECALL_SCAN_ROOT` helpers; ontology seed + `secure_delete`/`VACUUM` on ontology erase (#1646).
