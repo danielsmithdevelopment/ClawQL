@@ -51,7 +51,6 @@
   "files": [
     "dist",
     "bin",
-    "providers",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -207,7 +206,7 @@
     "@simplewebauthn/server": "^14.0.1",
     "clawql-agents": "0.1.0",
     "clawql-api": "0.1.0",
-    "clawql-providers": "0.1.0",
+    "clawql-providers": "0.2.0",
     "clawql-audit": "0.1.0",
     "clawql-auth": "0.1.0",
     "clawql-automation": "0.1.0",
