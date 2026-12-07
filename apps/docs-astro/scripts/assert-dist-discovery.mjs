@@ -51,6 +51,14 @@ mustExist("_headers");
   if (!headers.includes("! Cache-Control")) {
     fail("_headers missing ! Cache-Control clears (prevents comma-merged Cache-Control)");
   }
+  if (
+    !headers.includes("https://:project.pages.dev/*") ||
+    !/X-Robots-Tag:\s*noindex/i.test(headers)
+  ) {
+    fail(
+      "_headers missing host-specific pages.dev X-Robots-Tag: noindex (static paths bypass Functions)",
+    );
+  }
 }
 
 // --- Core discovery ---

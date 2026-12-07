@@ -561,6 +561,15 @@ jobs:
       - name: Install docs-astro deps
         run: npm ci --prefix apps/docs-astro
 
+      - name: Astro content parity with apps/docs (until D3 step 2)
+        # Committed src/content/docs is what deploys; fail if apps/docs drifted ahead.
+        run: |
+          set -euo pipefail
+          npm run import:next --prefix apps/docs-astro
+          git diff --exit-code -- \
+            apps/docs-astro/src/content/docs \
+            apps/docs-astro/src/lib/nav.generated.json
+
       - name: Build static docs-astro
         # Prebuild reads src/content/docs + skills/product only (no apps/docs).
         run: npm run build --prefix apps/docs-astro

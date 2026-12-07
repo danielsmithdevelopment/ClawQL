@@ -608,12 +608,17 @@ ${targetsLit}
 
 function writeHeadersFile(origin) {
   const link = linkHeaderConcrete(origin).join(", ");
+  // Host-specific rule: static assets that bypass Functions still get noindex on
+  // the public pages.dev hostname (proxy + Functions already noindex Function paths).
   const body = `/*
   Cache-Control: public, max-age=0, must-revalidate, s-maxage=300, stale-while-revalidate=86400
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Link: ${link}
   Vary: Accept
+
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex, nofollow
 
 /_astro/*
   ! Cache-Control
