@@ -95,6 +95,7 @@ export type MigrateResult = {
    * Crypto-shred envelopes already on disk — never re-frontmattered (would
    * corrupt ciphertext / double-encrypt on write).
    */
+  /** Notes already in crypto-shred envelope form (byte-identical skip). */
   skippedEncrypted: number;
   dryRun: boolean;
   files: string[];
