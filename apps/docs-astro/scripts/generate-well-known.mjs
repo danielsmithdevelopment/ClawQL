@@ -569,26 +569,19 @@ function ensureAgentMarkdown() {
     );
     return;
   }
-  // Fallback for local workflows that still have a Next-generated map.
-  const src = path.join(repoRoot, "apps/docs/public/agent-markdown.json");
-  if (fs.existsSync(src)) {
-    fs.copyFileSync(src, dest);
-    console.log("[well-known] Copied agent-markdown.json from apps/docs/public");
-    return;
-  }
   throw new Error(
-    "generate-well-known: missing public/agent-markdown.json — run `node scripts/generate-agent-markdown.mjs` after import-from-next (docs-astro prebuild order)",
+    "generate-well-known: missing public/agent-markdown.json — run `node scripts/generate-agent-markdown.mjs` (docs-astro prebuild order; content lives under src/content/docs)",
   );
 }
 
 function copySkillMd() {
-  const src = path.join(repoRoot, "apps/docs/public/skill.md");
   const dest = path.join(publicDir, "skill.md");
+  const src = path.join(__dirname, "assets/skill.md");
   if (!fs.existsSync(src)) {
     throw new Error(`generate-well-known: missing ${src}`);
   }
   fs.copyFileSync(src, dest);
-  console.log("[well-known] Copied skill.md from apps/docs/public");
+  console.log("[well-known] Copied skill.md from scripts/assets/skill.md");
 }
 
 function writeLinkHeaderModule() {
@@ -615,12 +608,17 @@ ${targetsLit}
 
 function writeHeadersFile(origin) {
   const link = linkHeaderConcrete(origin).join(", ");
+  // Host-specific rule: static assets that bypass Functions still get noindex on
+  // the public pages.dev hostname (proxy + Functions already noindex Function paths).
   const body = `/*
   Cache-Control: public, max-age=0, must-revalidate, s-maxage=300, stale-while-revalidate=86400
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Link: ${link}
   Vary: Accept
+
+https://:project.pages.dev/*
+  X-Robots-Tag: noindex, nofollow
 
 /_astro/*
   ! Cache-Control
@@ -728,21 +726,24 @@ function main() {
   removeIfExists(path.join(wellKnown, "openid-configuration"));
   removeIfExists(path.join(wellKnown, "ucp"));
 
-  const skillsIndexSrc = path.join(
-    repoRoot,
-    "apps/docs/src/generated/agent-skills-index.json",
+  // Prefer index already written by scripts/generate-agent-skills-index.mjs.
+  const skillsIndexPublic = path.join(wellKnown, "agent-skills", "index.json");
+  const skillsIndexGenerated = path.join(
+    appRoot,
+    "src/generated/agent-skills-index.json",
   );
-  if (fs.existsSync(skillsIndexSrc)) {
-    fs.mkdirSync(path.join(wellKnown, "agent-skills"), { recursive: true });
-    fs.copyFileSync(
-      skillsIndexSrc,
-      path.join(wellKnown, "agent-skills", "index.json"),
-    );
+  if (fs.existsSync(skillsIndexPublic)) {
     console.log(
-      "[well-known] Copied agent-skills/index.json from Next generated index",
+      "[well-known] Using existing public/.well-known/agent-skills/index.json",
+    );
+  } else if (fs.existsSync(skillsIndexGenerated)) {
+    fs.mkdirSync(path.join(wellKnown, "agent-skills"), { recursive: true });
+    fs.copyFileSync(skillsIndexGenerated, skillsIndexPublic);
+    console.log(
+      "[well-known] Copied agent-skills/index.json from src/generated",
     );
   } else {
-    writeJson(path.join(wellKnown, "agent-skills", "index.json"), {
+    writeJson(skillsIndexPublic, {
       $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
       skills: [],
     });

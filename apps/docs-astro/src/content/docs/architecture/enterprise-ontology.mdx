@@ -11,7 +11,9 @@ description: "> Shipped vs target: This document is the source of truth for desi
 **Audience:** architects, design partners, implementers of ontology lint/generate and kinetic governance
 **Related:** [Zero-Trust Agentic Fabric](/architecture/agentic-fabric) · [Token efficiency (12 layers)](/architecture/token-efficiency) · [Memory / Obsidian](/learn/memory) · [OKF decision rationale](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/memory/okf-decision-rationale.md) · [Command Deck ontology builder UX](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/architecture/command-deck-ontology-builder-ux.md) · [Team vault sync](/getting-started/for-teams) · [ADR 0004](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0004-argo-cd-workflows-clawql-pipelines.md) · [ADR 0007](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0007-pulumi-provisioning-managed-tiers.md)
 
-**Essay (why ontology beats memory alone — OpenBench B-7 proof):** [Memory Finds. Ontology Decides.](https://pragmaticvectors.com/posts/memory-finds-ontology-decides/) · draft copy [`docs/gtm/pragmaticvectors/memory-finds-ontology-decides.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/gtm/pragmaticvectors/memory-finds-ontology-decides.md) · site: [structured filters](/specs/memory/memory-recall-structured-filter) · [legal domain](/specs/ontology/legal-domain) · repo: [`legal-domain-v0.1`](/specs/ontology/legal-domain) · [`memory-recall-structured-filter-v0.1`](/specs/memory/memory-recall-structured-filter) · [OpenBench B-7](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/benchmarks/openbench-b7-calderwood.md)
+**Essay (why ontology beats memory alone — OpenBench B-7 proof):** [Memory Finds. Ontology Decides.](https://pragmaticvectors.com/posts/memory-finds-ontology-decides/) · site: [structured filters](/specs/memory/memory-recall-structured-filter) · [legal domain](/specs/ontology/legal-domain) · repo: [`legal-domain-v0.1`](/specs/ontology/legal-domain) · [`memory-recall-structured-filter-v0.1`](/specs/memory/memory-recall-structured-filter) · [OpenBench B-7](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/benchmarks/openbench-b7-calderwood.md)
+
+**Security ↔ ontology loop:** typed denials/demotions as knowledge (`SecurityEvent`, `FailedStrategy`), append-only evidentiary fields, coverage lint — [`security-ontology-knowledge-loop.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/security-ontology-knowledge-loop.md).
 
 > **Shipped vs target:** This document is the source of truth for design intent. Entity schema format and examples in-repo are provisional. Automatic MCP generation, graph traversal, kinetic Transaction Sandbox, and the Command Deck builder are phased — verify against [modularization implementation status](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/design/modularization-implementation-status.md) before external claims.
 
@@ -81,7 +83,7 @@ Three properties distinguish the Enterprise Ontology from ordinary OOP:
 
 Typed objects agents operate on. Each entity declares properties, PII fields (Presidio), sources (Onyx indexing), and mutability / kinetic level for fields.
 
-Provisional shape (YAML or OKF frontmatter + body). Full example: [`docs/examples/ontology/`](/examples/ontology/).
+Provisional shape (YAML or OKF frontmatter + body). Full example: [`docs/examples/ontology/`](https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/ontology).
 
 ```yaml
 # .clawql/ontology/entities/Contract.cqe  (Git — schema)
@@ -122,7 +124,7 @@ spec:
       via: contract_parties
 ```
 
-JSON Schema for validation: [`schemas/ontology/entity.schema.json`](/schemas/ontology/entity.schema.json).
+JSON Schema for validation: [`packages/clawql-ontology/schemas/ontology/entity.schema.json`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-ontology/schemas/ontology/entity.schema.json).
 
 ### Layer 2 — Relationship Graph
 
@@ -315,7 +317,7 @@ npm run ontology:generate
 CLAWQL_ENABLE_ONTOLOGY=1
 ```
 
-CLI reference: [`docs/ontology/cli.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ontology/cli.md). Examples: [`docs/examples/ontology/`](/examples/ontology/). SQL `sources:` are declarations / stubs in v1 — not a live query path.
+CLI reference: [`docs/ontology/cli.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ontology/cli.md). Examples: [`docs/examples/ontology/`](https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/ontology). SQL `sources:` are declarations / stubs in v1 — not a live query path.
 
 ---
 
@@ -359,9 +361,9 @@ Do not publish the property-type / relationship / source DSL as a frozen standar
 - [OKF decision rationale template](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/memory/okf-decision-rationale.md)
 - [Command Deck ontology builder UX](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/architecture/command-deck-ontology-builder-ux.md)
 - [Essay gap closure backlog](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/ontology/essay-gap-closure.md)
-- Example entity: [`docs/examples/ontology/entities/Contract.cqe`](/examples/ontology/entities/Contract.cqe)
+- Example entity: [`docs/examples/ontology/entities/Contract.cqe`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/examples/ontology/entities/Contract.cqe)
 - Example decision note: [`docs/examples/ontology/okf/decision-rationale-template.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/examples/ontology/okf/decision-rationale-template.md)
-- JSON Schema: [`schemas/ontology/entity.schema.json`](/schemas/ontology/entity.schema.json)
+- JSON Schema: [`packages/clawql-ontology/schemas/ontology/entity.schema.json`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-ontology/schemas/ontology/entity.schema.json)
 - Ouroboros Seed ontology (task loop — different artifact): [ADR 0001](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0001-ouroboros-workflow-engine.md)
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)

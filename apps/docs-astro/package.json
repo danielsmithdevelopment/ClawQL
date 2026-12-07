@@ -5,8 +5,9 @@
   "type": "module",
   "description": "ClawQL docs site (Astro) \u2014 migrates docs.clawql.com off Next/OpenNext (ADR 0018)",
   "scripts": {
-    "prebuild": "node ../docs/scripts/generate-agent-skills-index.mjs && node scripts/import-from-next.mjs && node scripts/generate-agent-markdown.mjs && node scripts/generate-well-known.mjs",
+    "prebuild": "node scripts/generate-agent-skills-index.mjs && node scripts/generate-agent-markdown.mjs && node scripts/generate-well-known.mjs",
     "import:next": "node scripts/import-from-next.mjs",
+    "generate:skills": "node scripts/generate-agent-skills-index.mjs",
     "generate:agent-markdown": "node scripts/generate-agent-markdown.mjs",
     "generate:well-known": "node scripts/generate-well-known.mjs",
     "dev": "astro dev --port 4321",
