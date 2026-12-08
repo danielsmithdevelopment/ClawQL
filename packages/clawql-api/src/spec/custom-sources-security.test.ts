@@ -5,6 +5,7 @@ import {
   assertSafeSourceFetchUrl,
   assertSafeSourceId,
   assertSafeSourceIdEffect,
+  isReservedSourceId,
   resolveSafePathUnder,
   resolveSafeSourceCachePath,
 } from "./custom-sources-security.js";
@@ -23,6 +24,12 @@ describe("custom-sources-security", () => {
     expect(() => assertSafeSourceId("clawql-notes")).toThrow(/reserved/i);
     expect(() => assertSafeSourceId("clawql-web-scraper")).toThrow(/reserved/i);
     expect(() => assertSafeSourceId("source-github")).toThrow(/reserved/i);
+  });
+
+  it("isReservedSourceId normalises NFKC, case, and underscores", () => {
+    expect(isReservedSourceId("Clawql_Memory")).toBe(true);
+    expect(isReservedSourceId("CLAWQL-memory")).toBe(true);
+    expect(isReservedSourceId("my_api")).toBe(false);
   });
 
   it("assertSafeSourceIdEffect fails on reserved ids and succeeds on safe ids", async () => {

@@ -21,20 +21,25 @@ describe("labelFromSpecPath", () => {
     expect(labelFromSpecPath("/x/my-api/openapi.yaml")).toBe("my-api");
   });
 
-  it("lowercases a safe parent so the IFC id is canonical", () => {
-    expect(labelFromSpecPath("/x/Compute-v1/openapi.yaml")).toBe("compute-v1");
+  it("keeps mixed-case and underscore spelling from the path", () => {
+    expect(labelFromSpecPath("/x/Compute-V1/openapi.yaml")).toBe("Compute-V1");
+    expect(labelFromSpecPath("/x/my_api/openapi.yaml")).toBe("my_api");
+    expect(labelFromSpecPath("my_api.yaml")).toBe("my_api");
+    expect(labelFromSpecPath("/x/petstore-v1.2/openapi.yaml")).toBe("petstore-v1.2");
   });
 
-  it("rejects reserved parents, including mixed-case spellings", () => {
+  it("allows long folder names that are not reserved", () => {
+    const long = `svc-${"a".repeat(80)}`;
+    expect(labelFromSpecPath(`/x/${long}/openapi.yaml`)).toBe(long);
+  });
+
+  it("rejects reserved parents after NFKC / lower / underscore normalisation", () => {
     expect(() => labelFromSpecPath("/x/clawql-memory/openapi.yaml")).toThrow(/reserved/i);
     expect(() => labelFromSpecPath("/x/ClawQL-Memory/openapi.yaml")).toThrow(/reserved/i);
+    expect(() => labelFromSpecPath("/x/Clawql_Memory/openapi.yaml")).toThrow(/reserved/i);
     expect(() => labelFromSpecPath("/x/public/openapi.json")).toThrow(/reserved/i);
     expect(() => labelFromSpecPath("/x/clawql/spec.yaml")).toThrow(/reserved/i);
     expect(() => labelFromSpecPath("/x/source-github/openapi.yaml")).toThrow(/reserved/i);
-  });
-
-  it("rejects labels that are not safe source ids", () => {
-    expect(() => labelFromSpecPath("/x/my_api/openapi.yaml")).toThrow(/invalid source id/i);
   });
 
   it("labelFromSpecPathEffect is the same check", async () => {
@@ -42,8 +47,8 @@ describe("labelFromSpecPath", () => {
       Effect.runPromise(labelFromSpecPathEffect("/x/clawql-memory/openapi.yaml"))
     ).rejects.toThrow(/reserved/i);
     await expect(
-      Effect.runPromise(labelFromSpecPathEffect("/x/my-api/openapi.yaml"))
-    ).resolves.toBe("my-api");
+      Effect.runPromise(labelFromSpecPathEffect("/x/my_api/openapi.yaml"))
+    ).resolves.toBe("my_api");
   });
 });
 
@@ -90,13 +95,13 @@ describe("CLAWQL_SPEC_PATHS reserved labels", () => {
     await expect(loadSpec()).rejects.toThrow(/reserved/i);
   });
 
-  it("loads a spec whose parent directory is a safe source id", async () => {
-    const dir = join(home, "my-api");
+  it("loads a spec whose parent directory uses underscores", async () => {
+    const dir = join(home, "my_api");
     mkdirSync(dir);
     copyFileSync(petstore, join(dir, "openapi.json"));
     process.env.CLAWQL_SPEC_PATHS = join(dir, "openapi.json");
     resetSpecCache();
     const loaded = await loadSpec();
-    expect(loaded.operations.some((op) => op.specLabel === "my-api")).toBe(true);
+    expect(loaded.operations.some((op) => op.specLabel === "my_api")).toBe(true);
   });
 });
