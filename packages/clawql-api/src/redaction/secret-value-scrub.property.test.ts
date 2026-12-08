@@ -133,4 +133,19 @@ describe("P8 secret-value-scrub properties (C17 / 7006995e1)", () => {
     const text = `leak ${secret} end`;
     expect(scrubTextWithEnvSecretsSync(text, env)).toBe(scrubWith(text, [secret]));
   });
+
+  it("Basic auth username lengths 0–5 scrub the secret at every base64 alignment", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 0, max: 5 }), secretArb, (userLen, secret) => {
+        const user = "u".repeat(userLen);
+        const token = Buffer.from(`${user}:${secret}`, "utf8").toString("base64");
+        const text = `Authorization: Basic ${token}`;
+        const out = scrubWith(text, [secret]);
+        expect(out).not.toContain(secret);
+        expect(out).not.toContain(token);
+        expect(out).toContain(VAULT_SECRET_REDACTED);
+      }),
+      { numRuns: 80 }
+    );
+  });
 });

@@ -54,7 +54,7 @@ import {
   type BundledOpenApiProvider,
   type ProviderGroupItem,
 } from "./provider-registry.js";
-import { assertSafeSourceIdEffect } from "./custom-sources-security.js";
+import { isReservedSourceId } from "./custom-sources-security.js";
 
 export type { Operation, ParameterInfo } from "./operation-types.js";
 
@@ -620,13 +620,25 @@ function deriveSpecPathLabel(relOrAbs: string): string {
 
 /**
  * IFC source id for one `CLAWQL_SPEC_PATHS` file.
- * The label is lowercased, then {@link assertSafeSourceIdEffect}, so a path such as
- * `/x/clawql-memory/openapi.yaml` cannot join the first-party family.
+ * Keeps the derived folder/stem spelling (underscores, dots, mixed case, length).
+ * Refuses only when the *normalised* form (NFKC, lower-case, `_`→`-`) is a
+ * reserved IFC id — so `Clawql_Memory` is caught without rejecting `my_api`.
  */
 export function labelFromSpecPathEffect(relOrAbs: string): Effect.Effect<string, Error> {
-  return Effect.gen(function* () {
-    const raw = deriveSpecPathLabel(relOrAbs).trim().toLowerCase();
-    return yield* assertSafeSourceIdEffect(raw);
+  return Effect.try({
+    try: () => {
+      const label = deriveSpecPathLabel(relOrAbs).trim();
+      if (!label) {
+        throw new Error("Invalid SPEC_PATHS label: empty after deriving from path.");
+      }
+      if (isReservedSourceId(label)) {
+        throw new Error(
+          `Invalid source id: "${label}" is reserved (ClawQL native / IFC). Choose another id.`
+        );
+      }
+      return label;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 }
 

@@ -29,11 +29,19 @@ export {
 };
 
 /**
+ * Canonical form for reserved-id checks: NFKC, lower-case, `_` → `-`.
+ * Used so `Clawql_Memory` / `CLAWQL-memory` collide with `clawql-memory`.
+ */
+export function normalizeSourceIdForReservedCheck(id: string): string {
+  return id.trim().normalize("NFKC").toLowerCase().replace(/_/g, "-");
+}
+
+/**
  * Source ids reserved for ClawQL IFC / native tools — agents and custom
  * OpenAPI/GraphQL/gRPC sources must not register them (label squatting).
  */
 export function isReservedSourceId(id: string): boolean {
-  const s = id.trim().toLowerCase();
+  const s = normalizeSourceIdForReservedCheck(id);
   if (!s) return false;
   if (s === "public" || s === "clawql") return true;
   if (s.startsWith("clawql-")) return true;

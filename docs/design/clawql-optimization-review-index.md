@@ -22,7 +22,7 @@
    - [x] CX6 follow-up 3: ontology deletes persist before `VACUUM`; a failed `VACUUM` reports incomplete without discarding rows; `provider-index.ts` uses the shared scan-root helpers (#1649).
    - [x] Recall bench evidence: 10,000-note e2e numbers in `docs/benchmarks/memory-recall-lexical/`; warm `runMemoryRecall` case in `scripts/benchmarks/hotpath-micro.mts`.
    - [x] Ledger ids: review counterexamples in ledger text are CX1–CX8. Ledger claims stay C1–C19.
-   - [x] CX1 operator-path residual: `labelFromSpecPath` runs `assertSafeSourceId`, so `CLAWQL_SPEC_PATHS` cannot use a reserved parent directory (`clawql-memory`, `public`, …) as an IFC label.
+   - [x] CX1 operator-path residual: `labelFromSpecPath` keeps path spelling and refuses only when the normalised form (NFKC, lower-case, `_`→`-`) is reserved — so `Clawql_Memory` is blocked without rejecting `my_api` / `Compute-V1`.
 
 ## Counterexamples
 
@@ -30,7 +30,7 @@
 
 | Id  | Severity             | Issue                                                                                                                                              | Landed                            | Residual                                                                                                                                                                 |
 | --- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`)                                                                                        | #1607                             | None. `CLAWQL_SPEC_PATHS` labels pass `assertSafeSourceId` (`labelFromSpecPath`).                                                                                        |
+| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`)                                                                                        | #1607                             | None. `CLAWQL_SPEC_PATHS` labels refuse reserved ids after NFKC/lower/`_`→`-` normalisation; spelling is otherwise unchanged.                                            |
 | C2  | high (claims ledger) | Lean IFC model lacked the first-party family rule                                                                                                  | #1607                             | None. Lean models the _prefix_ family and the code uses the registry, which is a subset of it, so Lean's "never flows" theorems still hold for the code.                 |
 | C3  | medium, latent       | Seals collapse `Date`, `Error`, `Map` and `Set` to `{}`; a `Date` reload re-seals differently; a `Uint8Array` collides with the index-keyed object | #1613, #1618                      | None. Non-plain objects are rejected at append, and the error names the field.                                                                                           |
 | C4  | low                  | Lone surrogates collide with U+FFFD                                                                                                                | #1613, #1618                      | None. Ill-formed strings are rejected at append. Verify still re-hashes legacy rows without throwing (#1618).                                                            |
@@ -106,13 +106,13 @@ Evidence:
   - Each update lists paths (no decryption), keeps known titles, and decrypts only paths it hasn't seen.
   - Notes added or removed in Obsidian, by sync or by git show up again, and erase deletes are honored.
 - **S2(b), `memory.db`:** `memory_ingest` and external ingest sync only the written documents. Wikilinks still resolve, because existing titles are merged into the slug map from `vault_document`. Nothing outside the batch is deleted.
-- **Full rebuild:** `clawql memory rebuild` calls `updateProviderIndexPage(vaultRoot)` with no mutations and `syncMemoryDbForVaultScanRoot`.
+- **Full rebuild:** `clawql memory rebuild` builds a fresh `memory.db` (temp → sync → atomic rename) under the vault lock, then `updateProviderIndexPage(vaultRoot)` with no mutations.
 
 **Not yet 100×, and known limits:**
 
 - A warm recall still lists the vault and `stat`s every file to compute the fingerprint, so it is O(files) syscalls per query. Reaching 100× needs a change feed or a cheaper fingerprint (directory mtimes plus a periodic full check). Claims and README wording should say about 4× end-to-end.
 - **Titles edited outside ClawQL:** the catalog keeps the old title until `clawql memory rebuild`.
-- **Notes edited outside ClawQL:** they aren't re-embedded on ingest. `clawql memory rebuild` refreshes `memory.db` (`syncMemoryDbForVaultScanRoot`). See [okf.md](../memory/okf.md).
+- **Notes edited outside ClawQL:** they aren't re-embedded on ingest. `clawql memory rebuild` rebuilds `memory.db` from scratch (not an incremental hash-skip sync). See [okf.md](../memory/okf.md).
 - **Very large vaults:** consider persisting the lexical snapshot to SQLite rather than holding decrypted bodies in memory. With crypto-shredding on, an erased note's plaintext stays in process memory until the next walk misses the cache.
 
 ## Delete
@@ -215,9 +215,9 @@ Evidence:
 
 **Deferred nits** (accepted as non-blocking during review; pick up opportunistically):
 
-- [x] P1: on a tip-ahead `ChainGap`, call `chain.loadTip` before failing and say the entry was written; add `BEFORE UPDATE`/`BEFORE DELETE` abort triggers on local `worm_entries`; move `stop()`/`close()` into `finally` in the tip-ahead test.
+- [x] P1: on a tip-ahead `ChainGap`, call `chain.loadTip` before failing and say the entry was written (`AuditError.retryable: false`); add `BEFORE UPDATE`/`BEFORE DELETE` abort triggers on local `worm_entries` (Postgres: `CREATE OR REPLACE TRIGGER`, owner/`TRIGGER` privilege); move `stop()`/`close()` into `finally` in the tip-ahead test.
 - [x] P7: decode local-use NAT64 (`64:ff9b:1::/48`) with every RFC 6052 prefix length and refuse if any is private; rename upstream `fetchFn` options (`detectSourceFromUrl`, `ProposeSourceParams`) to `unsafeFetchForTests`.
-- [x] P8: base64 (Basic-auth) secret variants; object keys stay unscrubbed by design (pinned in a test).
+- [x] P8: base64 (Basic-auth) secret variants including 0/1/2-byte shifted cores (username length % 3 === 1); object keys stay unscrubbed by design (pinned in a test).
 - [x] P9: single `GET` returning body + `ETag` when adopting a leftover object.
 - [x] P5: reject blank entries in EMA connector `audience` arrays and ignore blank values in `idJagAudienceMatches`.
 

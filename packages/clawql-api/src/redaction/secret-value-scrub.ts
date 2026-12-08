@@ -55,9 +55,34 @@ function addBase64ScrubVariants(out: Set<string>, raw: string): void {
 }
 
 /**
+ * Base64 needles for every 3-byte alignment of `secret` inside a larger blob
+ * (e.g. Basic `username:password`). Encode with 0/1/2 leading filler bytes,
+ * then drop leading chars the filler affects and trailing chars that depend on
+ * what follows — the remaining core matches as a substring at that shift.
+ */
+function addShiftedBase64ScrubVariants(out: Set<string>, secret: string): void {
+  const secretBuf = Buffer.from(secret, "utf8");
+  if (secretBuf.length === 0) return;
+  for (let shift = 0; shift < 3; shift++) {
+    const encoded = Buffer.concat([Buffer.alloc(shift, 0), secretBuf]).toString("base64");
+    // Filler consumes ceil(shift * 4 / 3) base64 chars: 0, 2, 3 for shift 0/1/2.
+    const lead = Math.ceil((shift * 4) / 3);
+    let core = encoded.slice(lead).replace(/=+$/, "");
+    // Incomplete final quantum depends on bytes after the secret.
+    const rem = (shift + secretBuf.length) % 3;
+    if (rem === 1) core = core.slice(0, -2);
+    else if (rem === 2) core = core.slice(0, -3);
+    // Short cores false-positive too easily in random base64.
+    if (core.length >= 8) out.add(core);
+  }
+}
+
+/**
  * Expand a raw secret into scrub needles: raw, JSON-string body escape
- * (`JSON.stringify(s).slice(1, -1)`), URL-encoded form, and Basic-auth base64
- * (`base64(secret)`, `base64(":" + secret)`, `base64(secret + ":")`).
+ * (`JSON.stringify(s).slice(1, -1)`), URL-encoded form, Basic-auth base64
+ * (`base64(secret)`, `base64(":" + secret)`, `base64(secret + ":")`), and
+ * 0/1/2-byte-shifted base64 cores so `user:secret` (username length % 3 === 1)
+ * still matches inside `Authorization: Basic …`.
  * Longest first. Object keys are not scrubbed; only these value needles are.
  */
 export function expandSecretScrubVariants(secret: string): readonly string[] {
@@ -78,6 +103,7 @@ export function expandSecretScrubVariants(secret: string): readonly string[] {
   addBase64ScrubVariants(out, secret);
   addBase64ScrubVariants(out, `:${secret}`);
   addBase64ScrubVariants(out, `${secret}:`);
+  addShiftedBase64ScrubVariants(out, secret);
   return [...out].sort((a, b) => b.length - a.length);
 }
 

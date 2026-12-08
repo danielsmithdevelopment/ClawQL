@@ -321,11 +321,14 @@ const makeWORMAuditTrailLayerWithMeta = (
                     : Effect.gen(function* () {
                         // The row is already durable. Resync the in-memory tip, then
                         // fail so the caller knows the write landed under a stale view.
+                        // retryable: false — do not re-append; a blind AuditError retry
+                        // would duplicate the entry that already committed.
                         yield* chain.loadTip(config.local);
                         return yield* Effect.fail(
                           new AuditError({
                             reason: `Chain gap: in-memory tip ahead of durable (expected ${g.expected}, got ${g.got}); entry was written`,
                             cause: g,
+                            retryable: false,
                           })
                         );
                       })

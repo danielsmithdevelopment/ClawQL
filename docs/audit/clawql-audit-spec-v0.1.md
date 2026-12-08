@@ -310,7 +310,20 @@ CREATE INDEX IF NOT EXISTS idx_timestamp ON worm_entries
 
 UNIQUE on `seq` rejects duplicate appends of the same index.
 
-### 6.2 S3 / R2 (remote)
+### 6.2 Postgres (local)
+
+Schema init creates `worm_entries` / outbox / merkle tables and installs append-only
+`BEFORE UPDATE` / `BEFORE DELETE` triggers via `CREATE OR REPLACE TRIGGER` (PostgreSQL 14+).
+The role that runs schema init must own `worm_entries` or hold `TRIGGER` privilege on it —
+a DML-only least-privilege app role will fail at startup. Prefer running init once as the
+table owner (migration) rather than on every replica boot; `CREATE OR REPLACE TRIGGER`
+avoids a drop/recreate exclusive lock when the triggers already exist.
+
+Tip-ahead `ChainGap` after a successful insert is mapped to `AuditError` with
+`retryable: false` and reason text that the entry was written — callers must not retry
+the same append (a retry would duplicate the durable row).
+
+### 6.3 S3 / R2 (remote)
 
 Key: `{prefix}{seq padded to 12}/{id}.json`. Unique keys; never reuse `id`.
 
@@ -324,7 +337,7 @@ Send `IfNoneMatch: '*'` (create-once tip) and `Content-MD5` (required by Object 
 
 Queries throw: read path is local only. Full bucket scan is disaster recovery, not `query()`.
 
-### 6.3 DualAckReplicator
+### 6.4 DualAckReplicator
 
 ```typescript
 export class DualAckReplicator {

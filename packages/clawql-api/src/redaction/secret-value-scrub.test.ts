@@ -72,6 +72,18 @@ describe("secret-value-scrub (C17)", () => {
     );
   });
 
+  it("scrubs Basic auth when username length % 3 === 1 (e.g. user)", () => {
+    const secret = "c17-canary-basic-secret-xx";
+    const env = { CLAWQL_GITHUB_TOKEN: secret };
+    for (const user of ["user", "bob1", "a", "admin", "ab", "abc", ""]) {
+      const token = Buffer.from(`${user}:${secret}`, "utf8").toString("base64");
+      const out = scrubTextWithEnvSecretsSync(`Authorization: Basic ${token}`, env);
+      expect(out, `username=${JSON.stringify(user)}`).not.toContain(secret);
+      expect(out, `username=${JSON.stringify(user)}`).not.toContain(token);
+      expect(out, `username=${JSON.stringify(user)}`).toContain(VAULT_SECRET_REDACTED);
+    }
+  });
+
   it("preserves toJSON serialization (Date) instead of collapsing to {}", () => {
     const when = new Date("2024-06-01T12:00:00.000Z");
     const out = scrubUnknownWithEnvSecretsSync({ when }, {}) as { when: string };

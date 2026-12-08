@@ -65,6 +65,10 @@ CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sess
 CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
 CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
 
+-- Append-only guards (PG14+ CREATE OR REPLACE TRIGGER).
+-- Requires table ownership or TRIGGER privilege on worm_entries; a
+-- least-privilege DML-only role cannot install these — run schema init
+-- once as the owner (migration) or grant TRIGGER to the app role.
 CREATE OR REPLACE FUNCTION worm_entries_append_only()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -74,14 +78,12 @@ BEGIN
 END;
 $$;
 
-DROP TRIGGER IF EXISTS worm_entries_abort_update ON worm_entries;
-CREATE TRIGGER worm_entries_abort_update
+CREATE OR REPLACE TRIGGER worm_entries_abort_update
   BEFORE UPDATE ON worm_entries
   FOR EACH ROW
   EXECUTE FUNCTION worm_entries_append_only();
 
-DROP TRIGGER IF EXISTS worm_entries_abort_delete ON worm_entries;
-CREATE TRIGGER worm_entries_abort_delete
+CREATE OR REPLACE TRIGGER worm_entries_abort_delete
   BEFORE DELETE ON worm_entries
   FOR EACH ROW
   EXECUTE FUNCTION worm_entries_append_only();
