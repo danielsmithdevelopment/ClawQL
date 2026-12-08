@@ -264,6 +264,7 @@ describe("P1 ChainGap typed as AuditError", () => {
       ).rejects.toMatchObject({
         _tag: "AuditError",
         reason: expect.stringMatching(/in-memory tip ahead of durable.*entry was written/),
+        retryable: false,
       });
 
       const rows = await worm.query({});
