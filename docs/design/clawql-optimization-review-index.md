@@ -20,7 +20,7 @@
    - [x] CX6 follow-up: strengthen title probe (per-store before asserts, raw `.db`/`-wal` + `_INDEX_*`); move helper to `src/testing/`; erase re-syncs catalog into memory.db + VACUUM (#1643). This found a real bug: scrubbed `log.md` left titled chunks in `memory.db`.
    - [x] CX6 follow-up 2: resync via `CLAWQL_MEMORY_RECALL_SCAN_ROOT` helpers; ontology seed + `secure_delete`/`VACUUM` on ontology erase (#1646).
    - [x] CX6 follow-up 3: ontology deletes persist before `VACUUM`; a failed `VACUUM` reports incomplete without discarding rows; `provider-index.ts` uses the shared scan-root helpers (#1649).
-   - Recall bench evidence: commit the 10,000-note e2e numbers under `docs/benchmarks/`, and add a recall case to `scripts/benchmarks/hotpath-micro.mts`.
+   - [x] Recall bench evidence: 10,000-note e2e numbers in `docs/benchmarks/memory-recall-lexical/`; warm `runMemoryRecall` case in `scripts/benchmarks/hotpath-micro.mts`.
    - Ledger ids: rename the review items to CX1–CX8 wherever they appear in ledger text.
    - C1 operator-path residual (optional): labels from `CLAWQL_SPEC_PATHS` come from the spec file's parent directory (`labelFromSpecPath`) and skip `assertSafeSourceId`. A spec at `/x/clawql-memory/openapi.yaml` would therefore join the first-party family. This is operator-controlled, so the risk is low.
 
@@ -96,7 +96,7 @@ Evidence:
 - **S1 option 2 and C7 (#1611):** trigram candidates with exact `keywordScore` parity, plus an uncapped, sorted listing.
 - **Incremental warm-cache updates on ingest and erase (#1612):** includes the EE1 index read-back (`a275eedc5`).
 - **Parity gate:** `lexical-index.parity.test.ts` checks that indexed scores are bit-identical to the full scan.
-- **Measured** (PR descriptions, not yet committed as evidence):
+- **Measured** (`docs/benchmarks/memory-recall-lexical/`, from `lexical-index.bench.test.ts` / #1611; archived evidence, optional to re-run):
   - End-to-end `memory_recall` at 10,000 notes went from 1314 ms to 308 ms, **about 4.3×**.
   - The score step went from 42 to 7 ms at 2,000 notes, and from 81 to 31 ms at 10,000.
 
@@ -207,7 +207,7 @@ Evidence:
 - [x] D3 step 1 (#1666): Astro prebuild stops reading `apps/docs` (committed content + `skills/product`).
 - [x] D3 step 2: drop `apps/docs` from the repo; keep OpenNext Worker `clawql-docs` deployed for rollback.
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
-- [ ] Commit the recall bench evidence, and add the recall case to `hotpath-micro.mts`.
+- [x] Commit the recall bench evidence (`docs/benchmarks/memory-recall-lexical/`), and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.
 - [ ] An operator command for a full catalog and `memory.db` rebuild.
 - [ ] Rename the review ids to CX1–CX8 in ledger text.
