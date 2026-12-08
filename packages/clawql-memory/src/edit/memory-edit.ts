@@ -4,10 +4,7 @@
  */
 
 import { Effect, Exit } from "effect";
-import {
-  getSessionLabelsSync,
-  resolveSessionLabelKey,
-} from "clawql-api";
+import { getSessionLabelsSync, resolveSessionLabelKey } from "clawql-api";
 import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { keyedWormHashRef, sha256Hex, upsertPathMapEntryEffect } from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
@@ -31,9 +28,7 @@ import { stampIfcLabelsOnMarkdownEffect } from "./ifc-note-labels.js";
  * BB5: gateway session key — transport ALS / env, never caller `args.sessionId`.
  * Matches `gateNativeToolBeforeInvoke` / `wrapRegisteredMcpToolHandler`.
  */
-export function resolveGatewayMemorySessionKey(
-  env: NodeJS.ProcessEnv = process.env
-): string {
+export function resolveGatewayMemorySessionKey(env: NodeJS.ProcessEnv = process.env): string {
   const fromTransport = tenantScopedSessionId(getMcpRequestContext());
   if (fromTransport?.trim()) return fromTransport.trim();
   return resolveSessionLabelKey(undefined, env);
