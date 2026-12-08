@@ -51,10 +51,7 @@ export const POLICY_PROTECTED_OKF_TYPES = new Set([
 ]);
 
 export type PolicyPathRefuseReason =
-  | "policy_path_prefix"
-  | "policy_basename"
-  | "policy_okf_type"
-  | "duplicate_type_key";
+  "policy_path_prefix" | "policy_basename" | "policy_okf_type" | "duplicate_type_key";
 
 export type PolicyPathCheck = {
   readonly protected: boolean;
@@ -135,10 +132,7 @@ function matchPolicyPath(relRaw: string): PolicyPathCheck {
  * Collect vault-relative path forms to denylist-check: the spelling-normalized
  * input, plus the realpath-relative form when `vaultRoot` is set and resolvable.
  */
-export function collectPolicyPathCandidates(
-  path: string,
-  vaultRoot?: string
-): readonly string[] {
+export function collectPolicyPathCandidates(path: string, vaultRoot?: string): readonly string[] {
   const normalized = normalizeVaultRelForPolicy(path);
   const out: string[] = [];
   if (normalized) out.push(normalized);

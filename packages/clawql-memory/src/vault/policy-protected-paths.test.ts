@@ -34,9 +34,9 @@ describe("policy-protected vault paths (C19)", () => {
     // Case
     expect((await isPolicyProtectedVaultPath("memory/PANGUARD/block.md")).protected).toBe(true);
     // Underscore spelling of agent-instructions
-    expect(
-      (await isPolicyProtectedVaultPath("Memory/agent_instructions/rule.md")).protected
-    ).toBe(true);
+    expect((await isPolicyProtectedVaultPath("Memory/agent_instructions/rule.md")).protected).toBe(
+      true
+    );
     // NFKC compatibility (fullwidth solidus / letters fold via normalize)
     const nfkc = normalizeVaultRelForPolicy("Memory／panguard／x.md".normalize("NFKC"));
     expect(nfkc.toLowerCase().startsWith("memory/panguard/")).toBe(true);
@@ -55,9 +55,7 @@ describe("policy-protected vault paths (C19)", () => {
     expect(check.protected).toBe(true);
     expect(check.reason).toBe("policy_path_prefix");
 
-    await expect(
-      writeVault(root, "Memory/notes/sneak.md", "# sneak\n")
-    ).rejects.toThrow(/policy/i);
+    await expect(writeVault(root, "Memory/notes/sneak.md", "# sneak\n")).rejects.toThrow(/policy/i);
   });
 
   it("refuses policy OKF types", () => {
