@@ -21,8 +21,8 @@
    - [x] CX6 follow-up 2: resync via `CLAWQL_MEMORY_RECALL_SCAN_ROOT` helpers; ontology seed + `secure_delete`/`VACUUM` on ontology erase (#1646).
    - [x] CX6 follow-up 3: ontology deletes persist before `VACUUM`; a failed `VACUUM` reports incomplete without discarding rows; `provider-index.ts` uses the shared scan-root helpers (#1649).
    - [x] Recall bench evidence: 10,000-note e2e numbers in `docs/benchmarks/memory-recall-lexical/`; warm `runMemoryRecall` case in `scripts/benchmarks/hotpath-micro.mts`.
-   - Ledger ids: rename the review items to CX1–CX8 wherever they appear in ledger text.
-   - C1 operator-path residual (optional): labels from `CLAWQL_SPEC_PATHS` come from the spec file's parent directory (`labelFromSpecPath`) and skip `assertSafeSourceId`. A spec at `/x/clawql-memory/openapi.yaml` would therefore join the first-party family. This is operator-controlled, so the risk is low.
+   - [x] Ledger ids: review counterexamples in ledger text are CX1–CX8. Ledger claims stay C1–C19.
+   - [x] CX1 operator-path residual: `labelFromSpecPath` runs `assertSafeSourceId`, so `CLAWQL_SPEC_PATHS` cannot use a reserved parent directory (`clawql-memory`, `public`, …) as an IFC label.
 
 ## Counterexamples
 
@@ -30,7 +30,7 @@
 
 | Id  | Severity             | Issue                                                                                                                                              | Landed                            | Residual                                                                                                                                                                 |
 | --- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`)                                                                                        | #1607                             | Operator-path labels only (see pickup item 3 small follow-ups).                                                                                                          |
+| C1  | high                 | IFC label squatting via source names (`clawql-*`, `public`)                                                                                        | #1607                             | None. `CLAWQL_SPEC_PATHS` labels pass `assertSafeSourceId` (`labelFromSpecPath`).                                                                                        |
 | C2  | high (claims ledger) | Lean IFC model lacked the first-party family rule                                                                                                  | #1607                             | None. Lean models the _prefix_ family and the code uses the registry, which is a subset of it, so Lean's "never flows" theorems still hold for the code.                 |
 | C3  | medium, latent       | Seals collapse `Date`, `Error`, `Map` and `Set` to `{}`; a `Date` reload re-seals differently; a `Uint8Array` collides with the index-keyed object | #1613, #1618                      | None. Non-plain objects are rejected at append, and the error names the field.                                                                                           |
 | C4  | low                  | Lone surrogates collide with U+FFFD                                                                                                                | #1613, #1618                      | None. Ill-formed strings are rejected at append. Verify still re-hashes legacy rows without throwing (#1618).                                                            |
@@ -209,9 +209,9 @@ Evidence:
 - [x] Commit the recall bench evidence (`docs/benchmarks/memory-recall-lexical/`), and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.
 - [x] An operator command for a full catalog and `memory.db` rebuild (`clawql memory rebuild`).
-- [ ] Rename the review ids to CX1–CX8 in ledger text.
-- [ ] Optional: validate `CLAWQL_SPEC_PATHS` labels against reserved ids.
-- [x] C19 CC3/BB4/CC4/BB3/BB5 closed (`MEMORY_EDITED` erasable-safe WORM closed in #1661).
+- [x] Rename the review ids to CX1–CX8 in ledger text.
+- [x] Optional: validate `CLAWQL_SPEC_PATHS` labels against reserved ids.
+- [x] C19 CC3/BB4/CC4/BB3/BB5 closed. `MEMORY_EDITED` seals an opaque `pathId` and keyed HMACs (ADR 0019), not a readable path or capped plaintext diff.
 
 **Deferred nits** (accepted as non-blocking during review; pick up opportunistically):
 
