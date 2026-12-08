@@ -114,6 +114,7 @@ Bulk CLI:
 clawql memory migrate --okf-version 0.2 [--vault DIR] [--dry-run]
 clawql memory lint [--vault DIR] [--check-stale] [--open-prs]
 clawql memory query --filter 'verified.by != human AND type == decision'
+clawql memory rebuild [--vault DIR] [--scan-root REL] [--json]
 ```
 
 ```ts
@@ -161,7 +162,7 @@ Successful `memory_ingest` refreshes `index.md` / `_INDEX_*` incrementally:
 - Rows are stored in a `clawql-catalog-json` HTML comment (titles with `]` / `-->` and paths with `)` round-trip; `<`/`>` are `\u`-escaped so comments stay intact).
 - Each update **lists** Markdown paths under the recall subtree (no decrypt), merges known titles from the prior catalog + this write, and decrypts **only new paths** (e.g. notes added in Obsidian or via sync).
 - **Title edits in Obsidian** for an already-indexed path keep the old catalog title until a full rebuild (known titles are reused on purpose).
-- **Full rebuild (internal):** product code can call `updateProviderIndexPage(vaultRoot)` with no `lexicalUpserts` / `lexicalDeletes` to re-read every note title. There is no operator CLI flag for that yet. Partial `memory.db` sync similarly does not re-embed unchanged outside edits — `syncMemoryDbForVaultScanRoot` is the matching full DB refresh API.
+- **Full rebuild (operator):** `clawql memory rebuild` refreshes `memory.db` for the recall subtree and re-reads every note title into `index.md` / `_INDEX_*`. Vault is `--vault DIR` or `CLAWQL_OBSIDIAN_VAULT_PATH`. Optional `--scan-root` sets `CLAWQL_MEMORY_RECALL_SCAN_ROOT` for that command (default `Memory/`). It calls `syncMemoryDbForVaultScanRoot`, then `updateProviderIndexPage(vaultRoot)` with no `lexicalUpserts` / `lexicalDeletes` (catalog write takes the vault lock). `CLAWQL_MEMORY_INDEX_PAGE=0` still skips the catalog write; `CLAWQL_MEMORY_DB=0` still skips the database. Partial ingest sync does not re-embed unchanged notes edited outside ClawQL — this command is the full refresh.
 
 ## Backward compatibility
 
@@ -176,6 +177,7 @@ Successful `memory_ingest` refreshes `index.md` / `_INDEX_*` incrementally:
 - `packages/clawql-memory/src/ingest/ingest.ts` — writer
 - `packages/clawql-memory/src/effect/memory-recall-effect.ts` — retracted/stale handling
 - `packages/clawql-memory/src/vault/provider-index.ts` — index pages
+- `src/onboarding/memory-cli.ts` — `clawql memory rebuild` (catalog + `memory.db`)
 
 ## See also
 

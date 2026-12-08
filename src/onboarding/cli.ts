@@ -178,7 +178,7 @@ import {
   runOntologyScaffold,
   runOntologyMeta,
 } from "./ontology-cli.js";
-import { runMemoryLint, runMemoryMigrate, runMemoryQuery } from "./memory-cli.js";
+import { runMemoryLint, runMemoryMigrate, runMemoryQuery, runMemoryRebuild } from "./memory-cli.js";
 import { runSecurityCelld, runSecurityInject } from "./security-cli.js";
 import { runWormRepairDialect } from "./worm-cli.js";
 
@@ -313,6 +313,7 @@ function parse(argv: string[]): {
     else if (a === "--okf-status") flags.okfStatus = argv[++i] ?? "";
     else if (a === "--vault-ref") flags.vaultRef = argv[++i] ?? "";
     else if (a === "--vault") flags.vault = argv[++i] ?? "";
+    else if (a === "--scan-root") flags.scanRoot = argv[++i] ?? "";
     else if (a === "--okf-version") flags.okfVersion = argv[++i] ?? "";
     else if (a === "--check-stale") flags.checkStale = true;
     else if (a === "--no-check-stale") flags.checkStale = false;
@@ -515,6 +516,7 @@ Usage:
   clawql memory lint [--vault DIR] [--check-stale] [--open-prs] [--json]
   clawql memory migrate --okf-version 0.2 [--vault DIR] [--dry-run]
   clawql memory query --filter 'type == decision' [--vault DIR]
+  clawql memory rebuild [--vault DIR] [--scan-root REL] [--json]
   clawql sync init | ensure | push | pull | status [--dry-run] [--force]
   clawql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
   clawql network init | verify | status [--home DIR] [--offer-derp]
@@ -598,6 +600,9 @@ memory (OKF v0.2 vault):
   lint            Validate OKF trust signals (--check-stale, --open-prs)
   migrate         Non-destructive migrate to okf_version 0.2
   query           Filter notes by verified.by / type / status
+  rebuild         Full catalog (index.md / _INDEX_*) and memory.db rebuild
+                  Vault: --vault or CLAWQL_OBSIDIAN_VAULT_PATH
+                  Titles edited outside ClawQL are re-read (no partial mutations)
 
 operator:
   status          List ClawQLInstance CRs and tier-spec ConfigMaps (requires kubeconfig)
@@ -2158,8 +2163,12 @@ async function main(): Promise<void> {
       process.exitCode = await runMemoryQuery(memoryOpts);
       return;
     }
+    if (subcmd === "rebuild") {
+      process.exitCode = await runMemoryRebuild(memoryOpts);
+      return;
+    }
     console.error(
-      "Usage: clawql memory lint [--check-stale] [--open-prs] | migrate --okf-version 0.2 | query --filter EXPR"
+      "Usage: clawql memory lint [--check-stale] [--open-prs] | migrate --okf-version 0.2 | query --filter EXPR | rebuild [--vault DIR]"
     );
     process.exitCode = 1;
     return;
