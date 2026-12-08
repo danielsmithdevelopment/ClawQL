@@ -53,6 +53,14 @@ export function tryLoadableSourceId(id: string): string | null {
   }
 }
 
+/** Effect form of {@link assertSafeSourceId}. Fails with the thrown `Error`. */
+export function assertSafeSourceIdEffect(id: string): Effect.Effect<string, Error> {
+  return Effect.try({
+    try: () => assertSafeSourceId(id),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
 /** Reject path traversal, reserved IFC names, and unsafe characters in source ids. */
 export function assertSafeSourceId(id: string): string {
   const s = id.trim();

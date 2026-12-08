@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { Effect } from "effect";
 import {
   assertSafeSourceFetchUrl,
   assertSafeSourceId,
+  assertSafeSourceIdEffect,
   resolveSafePathUnder,
   resolveSafeSourceCachePath,
 } from "./custom-sources-security.js";
@@ -21,6 +23,13 @@ describe("custom-sources-security", () => {
     expect(() => assertSafeSourceId("clawql-notes")).toThrow(/reserved/i);
     expect(() => assertSafeSourceId("clawql-web-scraper")).toThrow(/reserved/i);
     expect(() => assertSafeSourceId("source-github")).toThrow(/reserved/i);
+  });
+
+  it("assertSafeSourceIdEffect fails on reserved ids and succeeds on safe ids", async () => {
+    await expect(Effect.runPromise(assertSafeSourceIdEffect("clawql-memory"))).rejects.toThrow(
+      /reserved/i
+    );
+    await expect(Effect.runPromise(assertSafeSourceIdEffect("my-api"))).resolves.toBe("my-api");
   });
 
   it("slugifySourceId returns safe ids", () => {

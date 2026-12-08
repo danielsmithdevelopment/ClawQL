@@ -108,9 +108,9 @@ With C15, C17, C18 and C19 on the wire, that series is done apart from C16 (TEE)
 
 **Order:** CC1–CC4 and BB3–BB5 closed; C19 is wire-tested.
 
-## Review: #1607 (IFC squatting, C1 + C2) and #1608 (erase scrub, C6)
+## Review: #1607 (IFC squatting, CX1 + CX2) and #1608 (erase scrub, CX6)
 
-These come from the optimization review of 3 December. The `clawql-*` half of C1 and all of C2 are fixed. The `public` half of C1 is only closed for new custom sources, and the erase scrub can be undone by a race. Fix DD1 and DD3 before merge.
+These come from the optimization review of 3 December. The `clawql-*` half of CX1 and all of CX2 are fixed. The `public` half of CX1 is only closed for new custom sources, and the erase scrub can be undone by a race. Fix DD1 and DD3 before merge.
 
 **Verified**
 
@@ -155,3 +155,5 @@ These come from the optimization review of 3 December. The `clawql-*` half of C1
 | DD5  | Fixed on #1608 | `incomplete` + `incompleteReasons` on erase result; WORM `incompleteCatalog`.                                                            |
 | DD6  | Documented     | `memory-obsidian` erasure section + WORM `okfCatalogHistoryMayRetainTitles`.                                                             |
 | DD7  | Fixed on #1608 | `vaultProviderIndexEffect` takes vault write lock; concurrent erase vs post-sync rebuild test.                                           |
+
+**CX1 operator path:** `CLAWQL_SPEC_PATHS` labels come from `labelFromSpecPath` and must pass `assertSafeSourceId`. A parent directory named `clawql-memory`, `public`, or another reserved id is refused, so that path cannot join the first-party family.
