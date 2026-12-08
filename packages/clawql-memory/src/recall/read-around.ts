@@ -4,6 +4,7 @@
  */
 
 import { Context, Effect, Layer } from "effect";
+import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import { MemoryError } from "../effect/memory-errors.js";
 import { assertSafeVaultMemoryRead } from "../vault/read-guard.js";
@@ -46,6 +47,14 @@ export type ReadAroundResult = {
   content?: string;
   truncated?: boolean;
   sections_available?: { id: string; title: string }[];
+  /**
+   * BB3: IFC labels from the note frontmatter when the body was read from a
+   * vault path (or caller-supplied markdown). Gateway post-invoke accumulates
+   * these into the session via `extraLabels`.
+   */
+  ifcLabels?: string[];
+  /** Alias of {@link ifcLabels} for the same MCP wrap parser as memory_recall. */
+  sessionIfcLabels?: string[];
   error?: string;
 };
 
@@ -218,7 +227,9 @@ export function selectSection(
     const hit = sections.find((s) => s.content.includes(needle));
     if (hit) return hit;
   }
-  return undefined;
+  // Path-only / markdown-only reads: return the first section so a guessed vault
+  // path still yields content (and BB3 can carry that note's IFC labels).
+  return sections[0];
 }
 
 export function readAroundFromMarkdown(markdown: string, input: ReadAroundInput): ReadAroundResult {
@@ -240,6 +251,7 @@ export function readAroundFromMarkdown(markdown: string, input: ReadAroundInput)
     sectionCount: sections.length,
   });
   const { text, truncated } = truncateToBudget(headed, budget);
+  const ifcLabels = readIfcLabelsFromMarkdown(markdown);
   return {
     ok: true,
     section_id: section.id,
@@ -247,6 +259,7 @@ export function readAroundFromMarkdown(markdown: string, input: ReadAroundInput)
     content: text,
     truncated,
     sections_available: sections.map((s) => ({ id: s.id, title: s.title })),
+    ...(ifcLabels.length > 0 ? { ifcLabels, sessionIfcLabels: ifcLabels } : {}),
   };
 }
 

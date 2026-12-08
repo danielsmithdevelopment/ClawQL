@@ -36,6 +36,23 @@ describe("extractRecallIfcLabelsFromToolResult (C19 BB3)", () => {
     expect(extractRecallIfcLabelsFromToolResult(result)).toEqual(["source:untrusted-email"]);
   });
 
+  it("reads ifcLabels from read_around tool JSON", () => {
+    const result = {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: true,
+            path: "Memory/x.md",
+            ifcLabels: ["source:untrusted-web"],
+            content: "section body",
+          }),
+        },
+      ],
+    };
+    expect(extractRecallIfcLabelsFromToolResult(result)).toEqual(["source:untrusted-web"]);
+  });
+
   it("returns empty on malformed results", () => {
     expect(extractRecallIfcLabelsFromToolResult(null)).toEqual([]);
     expect(extractRecallIfcLabelsFromToolResult({ content: [{ text: "not-json" }] })).toEqual([]);

@@ -107,6 +107,24 @@ Validation steps follow.
     expect(r.section_id).toBe("sec-protocols");
   });
 
+  it("returns note ifc_labels as sessionIfcLabels (C19 BB3)", () => {
+    const md = [
+      "---",
+      'title: "Tainted"',
+      'ifc_labels: ["source:untrusted-web", "source:untrusted"]',
+      "---",
+      "",
+      "# Body",
+      "",
+      "orchid-77 detail",
+      "",
+    ].join("\n");
+    const r = readAroundFromMarkdown(md, { chunkText: "orchid-77", tokenBudget: 200 });
+    expect(r.ok).toBe(true);
+    expect(r.ifcLabels).toEqual(["source:untrusted-web", "source:untrusted"]);
+    expect(r.sessionIfcLabels).toEqual(["source:untrusted-web", "source:untrusted"]);
+  });
+
   it("prefixes evidence with doc title, heading, and percent position", () => {
     const r = readAroundFromMarkdown(DOC, { sectionId: "sec-protocols", tokenBudget: 400 });
     expect(r.ok).toBe(true);

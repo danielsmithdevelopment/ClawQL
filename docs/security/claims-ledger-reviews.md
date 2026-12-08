@@ -100,10 +100,10 @@ With C15, C17, C18 and C19 on the wire, that series is done apart from C16 (TEE)
 
 **C18** may stay **Tested on the wire**.
 
-**C19** is **Tested on the wire** (CC1–CC4, BB3–BB5). **CC1:** write natives with `requireMandatePark` park under risk enforce. **CC3/BB4:** path+type spelling normalize + symlink realpath. **CC4:** sync-pull fail-closed on the real gate. **BB5:** gateway session key (not caller `sessionId`). **BB3:** clean-session recall carries note `ifc_labels` into the session via wrap `extraLabels`.
+**C19** is **Tested on the wire** (CC1–CC4, BB3–BB5). **CC1:** write natives with `requireMandatePark` park under risk enforce. **CC3/BB4:** path+type spelling normalize + symlink realpath. **CC4:** sync-pull fail-closed on the real gate. **BB5:** gateway session key (not caller `sessionId`). **BB3:** clean-session `memory_recall` and `read_around` carry note `ifc_labels` into the session via wrap `extraLabels` (note-read tool allowlist).
 
-| #   | Severity | Finding                                                                                                                                                    | Fix                                    |
-| --- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| #   | Severity | Finding                                                                                                                                                    | Fix   |
+| --- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
 | CC1 | High     | ~~Native `kind: "write"` skips mandate park after IFC~~ **Closed** — `requireMandatePark` write tools park via `parkMandateExecute`; wire + unit coverage. | Done. |
 
 **Order:** CC1–CC4 and BB3–BB5 closed; C19 is wire-tested.

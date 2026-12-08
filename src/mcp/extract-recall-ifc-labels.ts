@@ -1,7 +1,11 @@
 /**
- * BB3: pull IFC labels from a memory_recall MCP tool result so session taint
- * accumulates after recalling a tainted note.
+ * BB3: pull IFC labels from note-reading MCP tool results (`memory_recall`,
+ * `read_around`) so session taint accumulates after reading a tainted note.
  */
+
+/** Native tools that return vault-note IFC labels in their JSON body. */
+export const NOTE_READ_IFC_LABEL_TOOLS = new Set(["memory_recall", "read_around"]);
+
 export function extractRecallIfcLabelsFromToolResult(result: unknown): string[] {
   if (!result || typeof result !== "object") return [];
   const content = (result as { content?: unknown }).content;
@@ -13,12 +17,16 @@ export function extractRecallIfcLabelsFromToolResult(result: unknown): string[] 
   try {
     const parsed = JSON.parse(text) as {
       sessionIfcLabels?: unknown;
+      ifcLabels?: unknown;
       hits?: Array<{ meta?: { ifcLabels?: unknown } }>;
     };
     if (Array.isArray(parsed.sessionIfcLabels)) {
       return parsed.sessionIfcLabels.filter(
         (l): l is string => typeof l === "string" && !!l.trim()
       );
+    }
+    if (Array.isArray(parsed.ifcLabels)) {
+      return parsed.ifcLabels.filter((l): l is string => typeof l === "string" && !!l.trim());
     }
     const fromHits: string[] = [];
     for (const h of parsed.hits ?? []) {

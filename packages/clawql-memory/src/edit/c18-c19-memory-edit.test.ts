@@ -6,7 +6,7 @@
  *
  * BB1: ingest (and shared write path) refuse policy paths — not only memory_edit.
  * BB2: post-edit OKF type that becomes policy is refused.
- * BB3: clean-session recall of a tainted note taints the session → write refused.
+ * BB3: clean-session recall / read_around of a tainted note taints the session → write refused.
  * BB5: gateway session key (not caller sessionId); stamp session labels without caller sourceLabels.
  *
  * Evidence for docs/security/claims-ledger.md.
@@ -24,8 +24,10 @@ import {
   resolveNativeToolPolicy,
   taintSessionFromUntrustedChannel,
 } from "clawql-api";
+import { Effect } from "effect";
 import { runMemoryIngest } from "../ingest/ingest.js";
 import { runMemoryRecall } from "../recall/recall.js";
+import { executeReadAroundEffect } from "../recall/read-around.js";
 import { registerMemoryWormSink } from "../okf/worm-events.js";
 import {
   assertVaultWriteAllowed,
@@ -267,8 +269,8 @@ describe("C18/C19 memory write suite", () => {
         "---",
         'title: "BB3 tainted"',
         'type: "context"',
-        "ifc_labels: [\"source:untrusted-web\", \"source:untrusted\"]",
-        "tags: [\"clawql-tainted\"]",
+        'ifc_labels: ["source:untrusted-web", "source:untrusted"]',
+        'tags: ["clawql-tainted"]',
         "---",
         "",
         "BB3_CLEAN_RECALL_TOKEN lives here.",
@@ -308,6 +310,63 @@ describe("C18/C19 memory write suite", () => {
       toolName: "memory_ingest",
       args: { title: "after-recall", insights: "should block" },
       sessionId: "bb3-clean",
+    });
+    expect(after.blocked).toBe(true);
+  });
+
+  it("C19 BB3: clean session read_around of tainted note taints session", async () => {
+    await writeFile(
+      join(dir, "Memory", "bb3-ra-tainted.md"),
+      [
+        "---",
+        'title: "BB3 read_around tainted"',
+        'type: "context"',
+        'ifc_labels: ["source:untrusted-web", "source:untrusted"]',
+        'tags: ["clawql-tainted"]',
+        "---",
+        "",
+        "# Body",
+        "",
+        "BB3_READ_AROUND_TOKEN lives here.",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "0";
+    process.env.CLAWQL_SESSION_ID = "bb3-ra-clean";
+    clearAllSessionLabelsSync();
+
+    const control = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "ra-control", insights: "ok" },
+      sessionId: "bb3-ra-clean",
+    });
+    expect(control.blocked).toBe(false);
+
+    const around = await Effect.runPromise(
+      executeReadAroundEffect(dir, {
+        path: "Memory/bb3-ra-tainted.md",
+        tokenBudget: 800,
+      })
+    );
+    expect(around.ok).toBe(true);
+    expect(around.sessionIfcLabels).toEqual(
+      expect.arrayContaining(["source:untrusted-web", "source:untrusted"])
+    );
+
+    accumulateNativeToolReadAfterSuccess({
+      toolName: "read_around",
+      success: true,
+      sessionId: "bb3-ra-clean",
+      extraLabels: around.sessionIfcLabels,
+    });
+
+    const after = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "after-read-around", insights: "should block" },
+      sessionId: "bb3-ra-clean",
     });
     expect(after.blocked).toBe(true);
   });

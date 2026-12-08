@@ -96,6 +96,11 @@ describeC18("C18/C19 taint-policy wire", () => {
     expect(report.rows?.bb3_controlAllowed, "BB3: clean session write before recall").toBe(true);
     expect(report.rows?.bb3_recallCarriedTaint, "BB3: recall returns note IFC labels").toBe(true);
     expect(report.rows?.bb3_afterBlocked, "BB3: write after recall refused").toBe(true);
+    expect(report.rows?.bb3_ra_controlAllowed, "BB3: clean session write before read_around").toBe(
+      true
+    );
+    expect(report.rows?.bb3_ra_carriedTaint, "BB3: read_around returns note IFC labels").toBe(true);
+    expect(report.rows?.bb3_ra_afterBlocked, "BB3: write after read_around refused").toBe(true);
     expect(report.rows?.bb5_labelsStillOnDisk, "BB5: labels remain on disk").toBe(true);
     expect(report.rows?.bb5_noWriteLanded, "BB5: clear-edit did not land").toBe(true);
     expect(report.ok).toBe(true);

@@ -13,10 +13,16 @@ import { wrapMcpToolHandler } from "../observability/otel-tracing.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import { decideAtrToolScope } from "./atr-tool-scope.js";
 import { scrubDetailJsonSlice } from "./scrub-detail-json-slice.js";
-import { extractRecallIfcLabelsFromToolResult } from "./extract-recall-ifc-labels.js";
+import {
+  extractRecallIfcLabelsFromToolResult,
+  NOTE_READ_IFC_LABEL_TOOLS,
+} from "./extract-recall-ifc-labels.js";
 
 export { scrubDetailJsonSlice } from "./scrub-detail-json-slice.js";
-export { extractRecallIfcLabelsFromToolResult } from "./extract-recall-ifc-labels.js";
+export {
+  extractRecallIfcLabelsFromToolResult,
+  NOTE_READ_IFC_LABEL_TOOLS,
+} from "./extract-recall-ifc-labels.js";
 
 /** Meta tools — ring buffer only; skip durable WORM to avoid noise/recursion. */
 export const WORM_AUDIT_SKIP_TOOLS = new Set(["audit", "cache"]);
@@ -265,8 +271,9 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       }
       const mcpCtxAfter = getMcpRequestContext();
       if (ok) {
-        const extraLabels =
-          toolName === "memory_recall" ? extractRecallIfcLabelsFromToolResult(result) : undefined;
+        const extraLabels = NOTE_READ_IFC_LABEL_TOOLS.has(toolName)
+          ? extractRecallIfcLabelsFromToolResult(result)
+          : undefined;
         accumulateNativeToolReadAfterSuccess({
           toolName,
           success: true,
