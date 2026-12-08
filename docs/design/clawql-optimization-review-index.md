@@ -106,14 +106,13 @@ Evidence:
   - Each update lists paths (no decryption), keeps known titles, and decrypts only paths it hasn't seen.
   - Notes added or removed in Obsidian, by sync or by git show up again, and erase deletes are honored.
 - **S2(b), `memory.db`:** `memory_ingest` and external ingest sync only the written documents. Wikilinks still resolve, because existing titles are merged into the slug map from `vault_document`. Nothing outside the batch is deleted.
-- **Full rebuild:** call `updateProviderIndexPage(vaultRoot)` with no mutations, or `syncMemoryDbForVaultScanRoot`.
+- **Full rebuild:** `clawql memory rebuild` calls `updateProviderIndexPage(vaultRoot)` with no mutations and `syncMemoryDbForVaultScanRoot`.
 
 **Not yet 100×, and known limits:**
 
 - A warm recall still lists the vault and `stat`s every file to compute the fingerprint, so it is O(files) syscalls per query. Reaching 100× needs a change feed or a cheaper fingerprint (directory mtimes plus a periodic full check). Claims and README wording should say about 4× end-to-end.
-- **Titles edited outside ClawQL:** the catalog keeps the old title until a full rebuild.
-- **Notes edited outside ClawQL:** they aren't re-embedded on ingest.
-- **Full rebuild is internal only:** there is no operator CLI for it yet.
+- **Titles edited outside ClawQL:** the catalog keeps the old title until `clawql memory rebuild`.
+- **Notes edited outside ClawQL:** they aren't re-embedded on ingest. `clawql memory rebuild` refreshes `memory.db` (`syncMemoryDbForVaultScanRoot`). See [okf.md](../memory/okf.md).
 - **Very large vaults:** consider persisting the lexical snapshot to SQLite rather than holding decrypted bodies in memory. With crypto-shredding on, an erased note's plaintext stays in process memory until the next walk misses the cache.
 
 ## Delete
@@ -209,7 +208,7 @@ Evidence:
 - [x] C6 follow-up (#1639): TLA+ `MemoryErase` + `erase.store-enumeration.property.test.ts`.
 - [x] Commit the recall bench evidence (`docs/benchmarks/memory-recall-lexical/`), and add the recall case to `hotpath-micro.mts`.
 - [ ] A warm recall below O(files) (change feed or cheaper fingerprint), if the 100× target still matters.
-- [ ] An operator command for a full catalog and `memory.db` rebuild.
+- [x] An operator command for a full catalog and `memory.db` rebuild (`clawql memory rebuild`).
 - [ ] Rename the review ids to CX1–CX8 in ledger text.
 - [ ] Optional: validate `CLAWQL_SPEC_PATHS` labels against reserved ids.
 - [x] C19 CC3/BB4/CC4/BB3/BB5 closed (`MEMORY_EDITED` erasable-safe WORM closed in #1661).
