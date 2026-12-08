@@ -38,7 +38,9 @@ describe("policy-protected vault paths (C19)", () => {
       true
     );
     // NFKC via the gate itself (fullwidth solidus + letters) — do not pre-normalize.
-    expect((await isPolicyProtectedVaultPath("Memory／ｐａｎｇｕａｒｄ／x.md")).protected).toBe(true);
+    expect((await isPolicyProtectedVaultPath("Memory／ｐａｎｇｕａｒｄ／x.md")).protected).toBe(
+      true
+    );
   });
 
   it("CC3: refuses path containing .. without relying on resolveVaultPath", async () => {
@@ -56,9 +58,7 @@ describe("policy-protected vault paths (C19)", () => {
       "ｐｏｌｉｃｙ",
       "PANGUARD_RULES",
     ]) {
-      const r = Effect.runSync(
-        assertEditableVaultNoteEffect({ path: "Memory/ok.md", okfType })
-      );
+      const r = Effect.runSync(assertEditableVaultNoteEffect({ path: "Memory/ok.md", okfType }));
       expect(r.protected, okfType).toBe(true);
       expect(r.reason, okfType).toBe("policy_okf_type");
     }
