@@ -14,7 +14,7 @@ const CORE_TOOL_NAMES = new Set(["cache", "docs_search", "audit", "resume", "con
  * Resolve the ATR family for a tool name.
  * - execute / proxy_call → execute
  * - search → search
- * - memory_* → memory
+ * - memory_* / read_around → memory (vault note companions)
  * - data_* → data
  * - document tools → documents
  * - web_* → web
@@ -28,7 +28,7 @@ export function atrScopeFamilyForTool(toolName: string): string {
   if (toolName === "search" || toolName.startsWith("search_")) {
     return "search";
   }
-  if (toolName.startsWith("memory_")) {
+  if (toolName.startsWith("memory_") || toolName === "read_around") {
     return "memory";
   }
   if (toolName.startsWith("data_") || toolName === "clawql_sql") {
