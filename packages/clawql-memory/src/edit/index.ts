@@ -27,6 +27,7 @@ export {
 export {
   POLICY_PROTECTED_BASENAME_RE,
   POLICY_PROTECTED_OKF_TYPES,
+  POLICY_PROTECTED_OKF_TYPES_NORMALIZED,
   POLICY_PROTECTED_VAULT_PREFIXES,
   PolicyVaultWriteRefusedError,
   assertEditableVaultNoteEffect,
@@ -38,7 +39,9 @@ export {
   isPolicyProtectedOkfTypeEffect,
   isPolicyProtectedVaultPath,
   isPolicyProtectedVaultPathEffect,
+  normalizeOkfTypeForPolicy,
   normalizeVaultRelForPolicy,
+  vaultRelHasDotDot,
   type PolicyPathCheck,
   type PolicyPathOptions,
   type PolicyPathRefuseReason,

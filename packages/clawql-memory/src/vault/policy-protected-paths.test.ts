@@ -37,9 +37,31 @@ describe("policy-protected vault paths (C19)", () => {
     expect((await isPolicyProtectedVaultPath("Memory/agent_instructions/rule.md")).protected).toBe(
       true
     );
-    // NFKC compatibility (fullwidth solidus / letters fold via normalize)
-    const nfkc = normalizeVaultRelForPolicy("Memory／panguard／x.md".normalize("NFKC"));
-    expect(nfkc.toLowerCase().startsWith("memory/panguard/")).toBe(true);
+    // NFKC via the gate itself (fullwidth solidus + letters) — do not pre-normalize.
+    expect((await isPolicyProtectedVaultPath("Memory／ｐａｎｇｕａｒｄ／x.md")).protected).toBe(true);
+  });
+
+  it("CC3: refuses path containing .. without relying on resolveVaultPath", async () => {
+    const r = await isPolicyProtectedVaultPath("Memory/../panguard/x.md");
+    expect(r.protected).toBe(true);
+    expect(r.detail).toMatch(/\.\./);
+  });
+
+  it("CC3: refuses OKF type spelling variants (hyphen/case/plural/NFKC)", () => {
+    for (const okfType of [
+      "panguard-rule",
+      "Agent-Instruction",
+      "mandate-template",
+      "atr-rule",
+      "ｐｏｌｉｃｙ",
+      "PANGUARD_RULES",
+    ]) {
+      const r = Effect.runSync(
+        assertEditableVaultNoteEffect({ path: "Memory/ok.md", okfType })
+      );
+      expect(r.protected, okfType).toBe(true);
+      expect(r.reason, okfType).toBe("policy_okf_type");
+    }
   });
 
   it("BB4: refuses write through a symlink into a policy prefix", async () => {

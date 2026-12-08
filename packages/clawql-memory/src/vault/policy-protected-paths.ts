@@ -10,15 +10,15 @@
  * so escape decoding and last-key semantics stay aligned. Repeated top-level
  * `type:` keys are refused outright (CC1).
  *
- * CC3/BB4: path spelling (NFKC, `_`→`-`), case, and symlink resolution are
- * applied before the denylist match so alternate spellings / case / link
- * aliases cannot slip past.
+ * CC3/BB4: path and OKF-type spelling (NFKC, `_`→`-`, case, trailing `s`)
+ * plus symlink resolution are applied before the denylist match so alternate
+ * spellings / case / link aliases cannot slip past.
  *
  * Effect-primary predicates; keep the list small and explicit.
  */
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import { join, posix, relative, resolve, sep } from "node:path";
 import { Effect } from "effect";
 import { parseVaultFrontmatter, splitFrontmatter } from "../okf/frontmatter.js";
 
@@ -38,7 +38,10 @@ export const POLICY_PROTECTED_VAULT_PREFIXES = [
 export const POLICY_PROTECTED_BASENAME_RE =
   /^(panguard|mandate|mandates|agent-instructions?|atr-rules?|policy-rules?)\b/i;
 
-/** OKF `type` values that mark a note as policy-feeding even outside prefix paths. */
+/**
+ * Canonical OKF `type` spellings (pre-normalize). Matching uses
+ * {@link normalizeOkfTypeForPolicy} against {@link POLICY_PROTECTED_OKF_TYPES_NORMALIZED}.
+ */
 export const POLICY_PROTECTED_OKF_TYPES = new Set([
   "policy",
   "panguard_rule",
@@ -50,6 +53,20 @@ export const POLICY_PROTECTED_OKF_TYPES = new Set([
   "atr_rule",
 ]);
 
+/**
+ * CC3 spelling normalize for OKF types: NFKC, lower-case, `_`→`-`, drop one trailing `s`
+ * so `panguard-rule` / `Panguard_Rules` / fullwidth letters all collide.
+ */
+export function normalizeOkfTypeForPolicy(type: string): string {
+  let t = type.normalize("NFKC").trim().toLowerCase().replace(/_/g, "-");
+  if (t.endsWith("s") && t.length > 1) t = t.slice(0, -1);
+  return t;
+}
+
+/** Denylist set after {@link normalizeOkfTypeForPolicy}. */
+export const POLICY_PROTECTED_OKF_TYPES_NORMALIZED: ReadonlySet<string> = new Set(
+  [...POLICY_PROTECTED_OKF_TYPES].map(normalizeOkfTypeForPolicy)
+);
 export type PolicyPathRefuseReason =
   "policy_path_prefix" | "policy_basename" | "policy_okf_type" | "duplicate_type_key";
 
@@ -80,21 +97,27 @@ export class PolicyVaultWriteRefusedError extends Error {
   }
 }
 
+/** True when the path contains a `..` segment (before or after posix.normalize). */
+export function vaultRelHasDotDot(path: string): boolean {
+  const slashy = path.normalize("NFKC").replace(/\\/g, "/");
+  if (slashy.split("/").includes("..")) return true;
+  const norm = posix.normalize(slashy.replace(/^\/+/, ""));
+  return norm === ".." || norm.startsWith("../") || norm.split("/").includes("..");
+}
+
 /**
  * CC3 spelling + path cleanup before denylist match:
  * NFKC, slash unify, strip leading `/`, posix.normalize, `_`→`-` per segment.
  * Does not lower-case (matching is case-insensitive separately).
+ * Returns `""` when the path is empty after cleanup; callers must refuse `..`
+ * via {@link vaultRelHasDotDot} before treating empty as unprotected.
  */
 export function normalizeVaultRelForPolicy(path: string): string {
+  if (vaultRelHasDotDot(path)) return "";
   const nfkc = path.normalize("NFKC");
   let rel = nfkc.replace(/\\/g, "/").replace(/^\/+/, "");
-  // Collapse `.` / `//` without allowing `..` to escape — reject `..` segments.
   rel = posix.normalize(rel);
-  if (rel === ".." || rel.startsWith("../") || rel.split("/").includes("..")) {
-    // Leave a sentinel that will not match ordinary notes; resolveVaultPath
-    // still rejects `..`. Treat as empty so callers don't invent paths.
-    return "";
-  }
+  if (!rel || rel === ".") return "";
   rel = rel
     .split("/")
     .map((seg) => seg.replace(/_/g, "-"))
@@ -103,6 +126,14 @@ export function normalizeVaultRelForPolicy(path: string): string {
 }
 
 function matchPolicyPath(relRaw: string): PolicyPathCheck {
+  // Fail closed on `..` here — do not depend on resolveVaultPath later (CC3 nit).
+  if (vaultRelHasDotDot(relRaw)) {
+    return {
+      protected: true,
+      reason: "policy_path_prefix" as const,
+      detail: "Refusing vault path containing .. (C19)",
+    };
+  }
   const rel = normalizeVaultRelForPolicy(relRaw);
   if (!rel) return { protected: false };
   const lower = rel.toLowerCase();
@@ -224,7 +255,12 @@ export function isPolicyProtectedVaultPathEffect(
   opts?: PolicyPathOptions
 ): Effect.Effect<PolicyPathCheck> {
   return Effect.sync(() => {
+    // Check the raw caller path first so `..` is refused even when normalize
+    // yields no candidates (CC3 fail-closed).
+    const raw = matchPolicyPath(path);
+    if (raw.protected) return raw;
     for (const candidate of collectPolicyPathCandidates(path, opts?.vaultRoot)) {
+      if (candidate === normalizeVaultRelForPolicy(path)) continue; // already checked
       const check = matchPolicyPath(candidate);
       if (check.protected) return check;
     }
@@ -240,14 +276,15 @@ export async function isPolicyProtectedVaultPath(
   return Effect.runPromise(isPolicyProtectedVaultPathEffect(path, opts));
 }
 
-/** True when OKF type marks the note as policy-feeding. */
+/** True when OKF type marks the note as policy-feeding (CC3 spelling-normalized). */
 export function isPolicyProtectedOkfTypeEffect(
   type: string | undefined
 ): Effect.Effect<PolicyPathCheck> {
   return Effect.sync(() => {
-    const t = type?.trim().toLowerCase();
+    if (type == null || !type.trim()) return { protected: false };
+    const t = normalizeOkfTypeForPolicy(type);
     if (!t) return { protected: false };
-    if (POLICY_PROTECTED_OKF_TYPES.has(t)) {
+    if (POLICY_PROTECTED_OKF_TYPES_NORMALIZED.has(t)) {
       return {
         protected: true,
         reason: "policy_okf_type" as const,
