@@ -56,6 +56,12 @@ describe("policy-protected vault paths (C19)", () => {
       "atr-rule",
       "ｐｏｌｉｃｙ",
       "PANGUARD_RULES",
+      "policies",
+      "panguard\u2014rule",
+      "panguard\u2010rules",
+      "agent\u2013instructions",
+      "panguard rule",
+      "policy\u2014",
     ]) {
       const r = Effect.runSync(assertEditableVaultNoteEffect({ path: "Memory/ok.md", okfType }));
       expect(r.protected, okfType).toBe(true);
