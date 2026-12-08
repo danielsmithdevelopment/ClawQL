@@ -8,7 +8,6 @@ import {
   assertVaultWriteAllowedEffect,
   extractOkfTypeFromMarkdownEffect,
   isPolicyProtectedVaultPath,
-  normalizeVaultRelForPolicy,
 } from "./policy-protected-paths.js";
 import { writeVaultTextFileAtomic as writeVault } from "./utils.js";
 

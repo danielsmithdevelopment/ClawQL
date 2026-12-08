@@ -176,7 +176,6 @@ export function collectPolicyPathCandidates(path: string, vaultRoot?: string): r
     const cleaned = path.replace(/\\/g, "/").replace(/^\/+/, "");
     if (!cleaned || cleaned.split("/").some((p) => p === "..")) return out;
 
-    const abs = resolve(rootAbs, cleaned);
     // Resolve the deepest existing ancestor (file or parent dir), then append
     // the remaining segments so a symlink dir (Memory/notes → Memory/panguard)
     // is caught before the write lands.
