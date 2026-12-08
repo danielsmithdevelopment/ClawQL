@@ -54,6 +54,7 @@ import {
   type BundledOpenApiProvider,
   type ProviderGroupItem,
 } from "./provider-registry.js";
+import { assertSafeSourceIdEffect } from "./custom-sources-security.js";
 
 export type { Operation, ParameterInfo } from "./operation-types.js";
 
@@ -600,8 +601,8 @@ async function loadBundledGraphqlShellSpec(entry: BundledGraphqlProvider): Promi
   };
 }
 
-/** Derive a short label from a spec path (e.g. .../compute-v1/discovery.json → compute-v1). */
-export function labelFromSpecPath(relOrAbs: string): string {
+/** Directory or file stem before the IFC id check (`.../compute-v1/discovery.json` → `compute-v1`). */
+function deriveSpecPathLabel(relOrAbs: string): string {
   const normalized = relOrAbs.replace(/\\/g, "/");
   const parts = normalized.split("/").filter(Boolean);
   const last = parts[parts.length - 1] ?? "spec";
@@ -615,6 +616,23 @@ export function labelFromSpecPath(relOrAbs: string): string {
     if (parent) return parent;
   }
   return last.replace(/\.(yaml|yml|json)$/i, "");
+}
+
+/**
+ * IFC source id for one `CLAWQL_SPEC_PATHS` file.
+ * The label is lowercased, then {@link assertSafeSourceIdEffect}, so a path such as
+ * `/x/clawql-memory/openapi.yaml` cannot join the first-party family.
+ */
+export function labelFromSpecPathEffect(relOrAbs: string): Effect.Effect<string, Error> {
+  return Effect.gen(function* () {
+    const raw = deriveSpecPathLabel(relOrAbs).trim().toLowerCase();
+    return yield* assertSafeSourceIdEffect(raw);
+  });
+}
+
+/** Sync façade — prefer {@link labelFromSpecPathEffect}. */
+export function labelFromSpecPath(relOrAbs: string): string {
+  return Effect.runSync(labelFromSpecPathEffect(relOrAbs));
 }
 
 async function resolveItemsFromProvidersComposition(
@@ -675,11 +693,20 @@ async function resolveMultiSpecItems(): Promise<ProviderGroupItem[] | "empty" | 
       .split(/[,;\n]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    return parts.map((p) => ({
-      kind: "openapi" as const,
-      abs: resolvePath(process.cwd(), p),
-      label: labelFromSpecPath(p),
-    }));
+    return await Effect.runPromise(
+      Effect.gen(function* () {
+        const items: ProviderGroupItem[] = [];
+        for (const p of parts) {
+          const label = yield* labelFromSpecPathEffect(p);
+          items.push({
+            kind: "openapi",
+            abs: resolvePath(process.cwd(), p),
+            label,
+          });
+        }
+        return items;
+      })
+    );
   }
   if (bundledListEnv) {
     return await resolveItemsFromBundledProviderEnvList(bundledListEnv);
