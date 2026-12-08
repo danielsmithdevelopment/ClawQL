@@ -86,8 +86,9 @@ See [memory-obsidian.md § Erasure](./memory-obsidian.md#erasure-crypto-shreddin
   - _Sync pull:_ skips protected notes.
   - _OKF migration:_ skips protected notes and reports them.
   - _CC1 closed:_ write natives with `requireMandatePark` (e.g. `clawql_settings_update`) park under risk enforce; ordinary writes like `memory_ingest` do not.
-  - _CC3 / BB4 closed:_ denylist matches after NFKC + `_`→`-` spelling normalize, case-insensitive prefix compare, and realpath of symlink aliases when `vaultRoot` is set.
-  - _Still open:_ CC4 (fallback path checks paths only) and BB3–BB5. C19 stays "Partly assessed" in the claims ledger.
+  - _CC3 / BB4 closed:_ denylist matches after NFKC + `_`→`-` spelling normalize (paths and OKF types), case-insensitive prefix compare, refuse `..` in-gate, and realpath of symlink aliases when `vaultRoot` is set.
+  - _CC4 closed:_ sync-pull uses only the real clawql-memory gate; import failure or gate throw fails closed (no hand-copied denylist).
+  - _Still open:_ BB3–BB5. C19 stays "Partly assessed" in the claims ledger.
 
 ### Optimization campaign (#1604)
 

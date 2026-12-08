@@ -260,9 +260,10 @@ async function applyDownloads(
       assertManifestSha256(a.path, body, expected);
     }
     // C19: refuse pulling policy-feeding vault notes (same denylist as writeVaultTextFileAtomic).
-    if (await isPolicyProtectedSyncDownload(a.path, body)) {
+    const policy = await isPolicyProtectedSyncDownload(a.path, body, home);
+    if (policy.protected) {
       a.action = "skip";
-      a.reason = "policy path refused (C19)";
+      a.reason = policy.reason ?? "policy path refused (C19)";
       continue;
     }
     const abs = absPathForRel(home, a.path);
@@ -275,29 +276,48 @@ async function applyDownloads(
   return count;
 }
 
-/** True when a sync download would write a C19-protected Memory note. */
-async function isPolicyProtectedSyncDownload(
+export type SyncPolicyDownloadCheck = {
+  readonly protected: boolean;
+  readonly reason?: string;
+};
+
+/**
+ * C19 CC4: use the real clawql-memory gate only. No hand-copied denylist.
+ * - Import failure → fail closed for every Memory/*.md|cqk ("policy gate unavailable").
+ * - Gate throw → refuse that file ("policy gate error").
+ */
+export async function isPolicyProtectedSyncDownload(
   relPath: string,
-  body: Buffer | Uint8Array
-): Promise<boolean> {
+  body: Buffer | Uint8Array,
+  home?: string
+): Promise<SyncPolicyDownloadCheck> {
   const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
   if (!normalized.startsWith("Memory/") || !/\.(md|cqk)$/i.test(normalized)) {
-    return false;
+    return { protected: false };
   }
+
+  let assertVaultWriteAllowed: (typeof import("clawql-memory/vault/policy-protected-paths"))["assertVaultWriteAllowed"];
   try {
-    const { assertVaultWriteAllowed } = await import("clawql-memory/vault/policy-protected-paths");
-    const text = Buffer.from(body).toString("utf8");
-    const check = await assertVaultWriteAllowed({ path: normalized, content: text });
-    return check.protected;
+    ({ assertVaultWriteAllowed } = await import("clawql-memory/vault/policy-protected-paths"));
   } catch {
-    // If the memory package export is unavailable, fail closed for Memory/*.md only
-    // by treating known prefixes as protected (path-only).
-    return (
-      /Memory\/(policy|panguard|mandates?|agent-instructions?|rules|atr)\//i.test(normalized) ||
-      /(^|\/)(panguard|mandate|mandates|agent-instructions?|atr-rules?|policy-rules?)\b/i.test(
-        normalized
-      )
-    );
+    // Declared dependency — a failed import is a packaging bug. Skip all Memory notes.
+    return { protected: true, reason: "policy gate unavailable" };
+  }
+
+  try {
+    const text = Buffer.from(body).toString("utf8");
+    const check = await assertVaultWriteAllowed({
+      path: normalized,
+      content: text,
+      vaultRoot: home,
+    });
+    if (check.protected) {
+      return { protected: true, reason: "policy path refused (C19)" };
+    }
+    return { protected: false };
+  } catch {
+    // Gate threw — refuse this file (do not fall back to a weaker path-only copy).
+    return { protected: true, reason: "policy gate error" };
   }
 }
 
