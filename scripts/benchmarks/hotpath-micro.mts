@@ -1,7 +1,10 @@
 import { performance } from "node:perf_hooks";
 import { createServer } from "node:http";
-import { writeFile, mkdir } from "node:fs/promises";
+import { writeFile, mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
+import { runMemoryRecall } from "/workspace/packages/clawql-memory/src/recall/recall.ts";
 import { decodeExecuteInput } from "/workspace/packages/clawql-api/src/schema/search-execute-schema.ts";
 import { loadSpec, resetSpecCache } from "/workspace/packages/clawql-api/src/spec/spec-loader.ts";
 import { executeOperationGraphQL } from "/workspace/packages/clawql-api/src/graphql/in-process-execute.ts";
@@ -154,6 +157,39 @@ results.push(
   await bench("handleClawqlExecuteToolInput_no_wrap", 60, () =>
     handleClawqlExecuteToolInput({ operationId: "listPets", args: {}, fields: ["pets"] })
   )
+);
+
+const recallVault = await mkdtemp(join(tmpdir(), "clawql-micro-recall-"));
+await mkdir(join(recallVault, "Memory"), { recursive: true });
+for (let i = 0; i < 8; i++) {
+  const rare = i === 0 ? " gomaxprocs cpu" : "";
+  await writeFile(
+    join(recallVault, "Memory", `note-${String(i).padStart(2, "0")}.md`),
+    `---\ntype: context\n---\n# Note ${i}\n\nchainlink network feed oracle docs${rare}.\n`
+  );
+}
+process.env.CLAWQL_OBSIDIAN_VAULT_PATH = recallVault;
+process.env.CLAWQL_VECTOR_BACKEND = "none";
+process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+process.env.CLAWQL_MEMORY_DB = "0";
+process.env.CLAWQL_MEMORY_RECALL_MAX_FILES = "0";
+const recallInput = {
+  query: "chainlink gomaxprocs cpu",
+  sources: ["vault"] as Array<"vault">,
+  limit: 5,
+};
+const primed = await runMemoryRecall(recallInput);
+if (!primed.ok || (primed.results?.length ?? 0) === 0) {
+  throw new Error(primed.error ?? "memory_recall returned no hits");
+}
+results.push(
+  await bench("runMemoryRecall_warm_small_vault", 40, async () => {
+    const r = await runMemoryRecall(recallInput);
+    if (!r.ok) throw new Error(r.error ?? "memory_recall failed");
+    if (r.sourceNotes?.vault !== "lexical warm cache hit (S1 option 1)") {
+      throw new Error(`expected warm lexical cache, got ${r.sourceNotes?.vault ?? "none"}`);
+    }
+  })
 );
 
 console.log(JSON.stringify({ results }, null, 2));
