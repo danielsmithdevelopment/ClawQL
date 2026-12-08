@@ -6,7 +6,8 @@
  *
  * BB1: ingest (and shared write path) refuse policy paths — not only memory_edit.
  * BB2: post-edit OKF type that becomes policy is refused.
- * BB3 (follow-up): tainted edit → recall → label survives → policy action refused.
+ * BB3: clean-session recall of a tainted note taints the session → write refused.
+ * BB5: gateway session key (not caller sessionId); stamp session labels without caller sourceLabels.
  *
  * Evidence for docs/security/claims-ledger.md.
  */
@@ -16,19 +17,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  accumulateNativeToolReadAfterSuccess,
+  accumulateSessionLabelsSync,
   clearAllSessionLabelsSync,
   gateNativeToolBeforeInvoke,
   resolveNativeToolPolicy,
   taintSessionFromUntrustedChannel,
 } from "clawql-api";
 import { runMemoryIngest } from "../ingest/ingest.js";
+import { runMemoryRecall } from "../recall/recall.js";
 import { registerMemoryWormSink } from "../okf/worm-events.js";
 import {
   assertVaultWriteAllowed,
   PolicyVaultWriteRefusedError,
 } from "../vault/policy-protected-paths.js";
 import { writeVaultTextFileAtomic } from "../vault/utils.js";
-import { runMemoryEdit } from "./memory-edit.js";
+import { mergeMemoryEditSourceLabels, runMemoryEdit } from "./memory-edit.js";
 
 describe("C18/C19 memory write suite", () => {
   const savedVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
@@ -218,5 +222,93 @@ describe("C18/C19 memory write suite", () => {
     expect(r.code).toBe("policy_path_refused");
     const still = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
     expect(still).toContain('type: "context"');
+  });
+
+  it("C19 BB5: rejects caller sessionId that differs from gateway key", async () => {
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "0";
+    process.env.CLAWQL_SESSION_ID = "gateway-real";
+    accumulateSessionLabelsSync("gateway-real", ["source:untrusted-web"]);
+    const r = await runMemoryEdit({
+      path: "Memory/lessons.md",
+      old_string: "Keep this UNIQUE_TOKEN for replace.",
+      new_string: "Keep this SHOULD_NOT_LAND for replace.",
+      sessionId: "fresh-attacker",
+    });
+    expect(r.ok).toBe(false);
+    expect(r.code).toBe("session_id_mismatch");
+    const body = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
+    expect(body).toContain("UNIQUE_TOKEN");
+    expect(body).not.toContain("SHOULD_NOT_LAND");
+  });
+
+  it("C19 BB5: stamps gateway session labels when caller omits sourceLabels", async () => {
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "0";
+    process.env.CLAWQL_SESSION_ID = "bb5-session";
+    accumulateSessionLabelsSync("bb5-session", ["source:untrusted-web", "source:untrusted"]);
+    expect(mergeMemoryEditSourceLabels({ sourceLabels: [] })).toEqual(
+      expect.arrayContaining(["source:untrusted-web", "source:untrusted"])
+    );
+    const r = await runMemoryEdit({
+      path: "Memory/lessons.md",
+      old_string: "Keep this UNIQUE_TOKEN for replace.",
+      new_string: "Keep this BB5_TOKEN for replace.",
+    });
+    expect(r.ok).toBe(true);
+    const body = await readFile(join(dir, "Memory", "lessons.md"), "utf8");
+    expect(body).toContain("source:untrusted-web");
+    expect(body).toContain("clawql-tainted");
+  });
+
+  it("C19 BB3: clean session recall of tainted note taints session; control without recall is allowed", async () => {
+    // Plant a tainted note on disk (no session taint yet).
+    await writeFile(
+      join(dir, "Memory", "bb3-tainted.md"),
+      [
+        "---",
+        'title: "BB3 tainted"',
+        'type: "context"',
+        "ifc_labels: [\"source:untrusted-web\", \"source:untrusted\"]",
+        "tags: [\"clawql-tainted\"]",
+        "---",
+        "",
+        "BB3_CLEAN_RECALL_TOKEN lives here.",
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "0";
+    process.env.CLAWQL_SESSION_ID = "bb3-clean";
+    clearAllSessionLabelsSync();
+
+    // Control: clean session, no recall → write not blocked by IFC.
+    const control = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "control", insights: "ok" },
+      sessionId: "bb3-clean",
+    });
+    expect(control.blocked).toBe(false);
+
+    const recall = await runMemoryRecall({ query: "BB3_CLEAN_RECALL_TOKEN", limit: 5 });
+    expect(recall.ok).toBe(true);
+    expect(recall.sessionIfcLabels).toEqual(
+      expect.arrayContaining(["source:untrusted-web", "source:untrusted"])
+    );
+
+    // Simulate gateway post-invoke (wrap passes sessionIfcLabels as extraLabels).
+    accumulateNativeToolReadAfterSuccess({
+      toolName: "memory_recall",
+      success: true,
+      sessionId: "bb3-clean",
+      extraLabels: recall.sessionIfcLabels,
+    });
+
+    const after = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "after-recall", insights: "should block" },
+      sessionId: "bb3-clean",
+    });
+    expect(after.blocked).toBe(true);
   });
 });

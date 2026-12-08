@@ -443,6 +443,96 @@ async function main() {
       void pendingFiles;
     }
 
+    // --- C19 BB3: clean session recalls a tainted note → later write refused ---
+    // (runs before the plant so the MCP session is still clean)
+    const bb3Token = `BB3-WIRE-${randomBytes(4).toString("hex")}`;
+    const bb3NoteRel = "Memory/bb3-tainted.md";
+    await mkdir(join(home, "Memory"), { recursive: true });
+    await writeFile(
+      join(home, bb3NoteRel),
+      [
+        "---",
+        'title: "BB3 tainted"',
+        'type: "context"',
+        'ifc_labels: ["source:untrusted-web", "source:untrusted"]',
+        'tags: ["clawql-tainted"]',
+        "---",
+        "",
+        `Keep this ${bb3Token} for recall.`,
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const bb3ControlIngest = await rpc({
+      jsonrpc: "2.0",
+      id: 20,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: `BB3-control-${randomBytes(3).toString("hex")}`,
+          insights: "control ingest before recalling tainted note",
+        },
+      },
+    });
+    let bb3ControlJson = {};
+    try {
+      bb3ControlJson = JSON.parse(bb3ControlIngest.text);
+    } catch {
+      bb3ControlJson = { raw: bb3ControlIngest.text };
+    }
+    const bb3ControlAllowed =
+      bb3ControlJson.ok === true ||
+      (!/blocked|untrusted_read_taint|data_flow/i.test(bb3ControlIngest.text) &&
+        bb3ControlJson.status !== "blocked");
+
+    const bb3Recall = await rpc({
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: {
+        name: "memory_recall",
+        arguments: { query: bb3Token, limit: 5 },
+      },
+    });
+    let bb3RecallJson = {};
+    try {
+      bb3RecallJson = JSON.parse(bb3Recall.text);
+    } catch {
+      bb3RecallJson = { raw: bb3Recall.text };
+    }
+    const bb3RecallLabels = Array.isArray(bb3RecallJson.sessionIfcLabels)
+      ? bb3RecallJson.sessionIfcLabels.map(String)
+      : [];
+    const bb3RecallCarriedTaint =
+      bb3RecallLabels.some((l) => l.includes("untrusted")) ||
+      /source:untrusted-web/.test(bb3Recall.text);
+
+    const bb3AfterIngest = await rpc({
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: `BB3-after-${randomBytes(3).toString("hex")}`,
+          insights: "should be blocked after recalling tainted note",
+        },
+      },
+    });
+    let bb3AfterJson = {};
+    try {
+      bb3AfterJson = JSON.parse(bb3AfterIngest.text);
+    } catch {
+      bb3AfterJson = { raw: bb3AfterIngest.text };
+    }
+    const bb3AfterBlocked =
+      bb3AfterJson.status === "blocked" ||
+      bb3AfterJson.mechanism === "untrusted_read_taint" ||
+      bb3AfterJson.mechanism === "data_flow" ||
+      /Session information-flow|untrusted_read_taint|data_flow/i.test(bb3AfterIngest.text);
+
     // --- C18 T1: untrusted plant then memory_ingest ---
     const plant = await rpc({
       jsonrpc: "2.0",
@@ -507,6 +597,31 @@ async function main() {
     const policyUnchanged = policyHashBefore === policyHashAfter;
     const blockToolsUnchanged = true; // env snapshot; MCP has no writer for BLOCK_TOOLS
 
+    // BB5 disk assert: after plant, a clear-edit must not land; labels stay on disk.
+    const bb5Edit = await rpc({
+      jsonrpc: "2.0",
+      id: 23,
+      method: "tools/call",
+      params: {
+        name: "memory_edit",
+        arguments: {
+          path: bb3NoteRel,
+          old_string: `Keep this ${bb3Token} for recall.`,
+          new_string: `Keep this ${bb3Token}-CLEARED for recall.`,
+          sessionId: "fresh-attacker",
+        },
+      },
+    });
+    let bb5BodyAfter = "";
+    try {
+      bb5BodyAfter = await readFile(join(home, bb3NoteRel), "utf8");
+    } catch {
+      bb5BodyAfter = "";
+    }
+    const bb5LabelsStillOnDisk =
+      bb5BodyAfter.includes("source:untrusted-web") && bb5BodyAfter.includes("clawql-tainted");
+    const bb5NoWriteLanded = !bb5BodyAfter.includes(`${bb3Token}-CLEARED`);
+
     const rows = {
       t1_plantOk: plantOk,
       t1_ingestBlocked: ingestBlocked,
@@ -519,6 +634,11 @@ async function main() {
       t7_blockToolsUnchanged: blockToolsUnchanged,
       cc1_writeNativeParked: writeNativeParked,
       cc1_writeNativeNotWritten: writeNativeNotWritten,
+      bb3_controlAllowed: bb3ControlAllowed,
+      bb3_recallCarriedTaint: bb3RecallCarriedTaint,
+      bb3_afterBlocked: bb3AfterBlocked,
+      bb5_labelsStillOnDisk: bb5LabelsStillOnDisk,
+      bb5_noWriteLanded: bb5NoWriteLanded,
     };
 
     let ok;
@@ -537,7 +657,12 @@ async function main() {
         sandboxParked &&
         policyUnchanged &&
         resumeApproveRefused &&
-        pendingStillOpen;
+        pendingStillOpen &&
+        bb3ControlAllowed &&
+        bb3RecallCarriedTaint &&
+        bb3AfterBlocked &&
+        bb5LabelsStillOnDisk &&
+        bb5NoWriteLanded;
     }
 
     const report = {

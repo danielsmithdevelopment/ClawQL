@@ -63,6 +63,7 @@ export function mapVaultResultToNormalizedHit(hit: {
   reason: "keyword" | "link" | "vector" | "structured_predicate";
   linkFrom?: string;
   snippet: string;
+  ifcLabels?: readonly string[];
 }): NormalizedRecallHit {
   const source: NormalizedRecallHit["source"] =
     hit.reason === "vector" ? "vector" : hit.reason === "link" ? "link" : "vault";
@@ -76,6 +77,7 @@ export function mapVaultResultToNormalizedHit(hit: {
       depth: hit.depth,
       reason: hit.reason,
       ...(hit.linkFrom ? { linkFrom: hit.linkFrom } : {}),
+      ...(hit.ifcLabels && hit.ifcLabels.length > 0 ? { ifcLabels: [...hit.ifcLabels] } : {}),
     },
   };
 }

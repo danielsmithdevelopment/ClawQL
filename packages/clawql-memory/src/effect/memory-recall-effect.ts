@@ -33,6 +33,7 @@ import {
   recallWikilinkEdgesEffect,
 } from "./memory-recall-vector-effect.js";
 import { recallOnyxSupplement } from "../recall/onyx-recall.js";
+import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
 import {
   catalogCandidatePaths,
   indexFirstBodyLoadThreshold,
@@ -590,6 +591,7 @@ export function executeMemoryRecallCoreEffect(
           const inherited = (scoreByRel.get(cur.from) ?? 0) * linkInherit;
           if (inherited > score) score = inherited;
         }
+        const ifcLabels = readIfcLabelsFromMarkdown(t);
         scoredHits.push({
           path: cur.rel,
           score,
@@ -597,6 +599,7 @@ export function executeMemoryRecallCoreEffect(
           reason: cur.reason,
           linkFrom: cur.from,
           snippet: buildSnippet(t, query, snippetChars),
+          ...(ifcLabels.length > 0 ? { ifcLabels } : {}),
         });
       }
 
@@ -660,11 +663,24 @@ export function executeMemoryRecallCoreEffect(
         }).slice(0, Math.max(limit, normalizedHits.length))
       : normalizedHits;
 
+    const sessionIfcLabels = [
+      ...new Set(
+        rankedHits.flatMap((h) => {
+          const fromMeta = h.meta?.ifcLabels;
+          if (Array.isArray(fromMeta)) {
+            return fromMeta.filter((l): l is string => typeof l === "string" && !!l.trim());
+          }
+          return [] as string[];
+        })
+      ),
+    ];
+
     const result: MemoryRecallResult = {
       ok: true,
       query,
       results: vaultHits,
       hits: rankedHits,
+      ...(sessionIfcLabels.length > 0 ? { sessionIfcLabels } : {}),
       followUps: followUps.length > 0 ? dedupeFollowUps(followUps) : undefined,
       sourcesUsed,
       vaultRanker: wantVault ? vaultRankerMode : undefined,
