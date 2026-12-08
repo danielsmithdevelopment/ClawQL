@@ -19,10 +19,7 @@ describe("C19 CC4 sync-pull policy gate (fail-closed)", () => {
 
   it("fail-closed: gate throw refuses the file (no path-only fallback)", async () => {
     const spy = vi
-      .spyOn(
-        await import("clawql-memory/vault/policy-protected-paths"),
-        "assertVaultWriteAllowed"
-      )
+      .spyOn(await import("clawql-memory/vault/policy-protected-paths"), "assertVaultWriteAllowed")
       .mockRejectedValueOnce(new Error("boom"));
     try {
       const r = await isPolicyProtectedSyncDownload(
