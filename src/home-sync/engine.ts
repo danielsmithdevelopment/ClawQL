@@ -155,10 +155,11 @@ export type ApplyUploadsResult = {
  * If-None-Match *; overwrites use If-Match with the recorded (or live) ETag.
  * A 412 becomes a byte conflict — that path is not committed to the manifest.
  *
- * Create-only leftovers (object exists, no manifest entry): on 412, if remote
- * bytes match local, treat as uploaded and record the live ETag. With `--force`
- * and no manifest entry, use If-Match on the live ETag (or unconditional put
- * if the object is gone) so leftovers can be overwritten on purpose.
+ * Create-only leftovers (object exists, no manifest entry): on 412, one GET
+ * returns the remote bytes and ETag. If the bytes match local, treat as
+ * uploaded and record that ETag. With `--force` and no manifest entry, use
+ * If-Match on the live ETag (or unconditional put if the object is gone) so
+ * leftovers can be overwritten on purpose.
  */
 export async function applyUploads(
   client: ObjectStorageClient,
@@ -218,9 +219,9 @@ export async function applyUploads(
       if (e instanceof ObjectStoragePreconditionError) {
         // Create-only 412 with identical leftover bytes: adopt, do not stuck-conflict.
         if (!prior && !force) {
-          const existing = await client.getBytes(key);
-          if (existing && sha256HexBuffer(existing) === sha256HexBuffer(body)) {
-            const live = (await client.getEtag(key))?.trim();
+          const existing = await client.getBytesWithEtag(key);
+          if (existing && sha256HexBuffer(existing.body) === sha256HexBuffer(body)) {
+            const live = existing.etag?.trim();
             if (live) etagsByPath.set(a.path, live);
             uploaded += 1;
             continue;
