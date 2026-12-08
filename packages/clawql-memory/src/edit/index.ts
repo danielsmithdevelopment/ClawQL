@@ -15,11 +15,15 @@ export {
 export {
   CLAWQL_TAINTED_TAG,
   isUntrustedIfcLabelEffect,
+  readIfcLabelsFromMarkdown,
+  readIfcLabelsFromMarkdownEffect,
   stampIfcLabelsOnMarkdown,
   stampIfcLabelsOnMarkdownEffect,
 } from "./ifc-note-labels.js";
 export {
   executeMemoryEditEffect,
+  mergeMemoryEditSourceLabels,
+  resolveGatewayMemorySessionKey,
   runMemoryEdit,
   type MemoryEditInput,
   type MemoryEditResult,

@@ -17,9 +17,15 @@ describe("atr-tool-scope (S3 / T3)", () => {
 
   it("T3: read/passthrough natives outside core stay in their families", () => {
     expect(atrScopeFamilyForTool("data_query")).toBe("data");
-    expect(atrScopeFamilyForTool("read_around")).toBe("read_around");
+    expect(atrScopeFamilyForTool("read_around")).toBe("memory");
     expect(atrScopeFamilyForTool("inspect_pdf")).toBe("documents");
     expect(atrScopeFamilyForTool("extract_document")).toBe("documents");
+  });
+
+  it("memory ATR scope covers read_around with memory_*", () => {
+    const tokens = ["execute", "search", "memory"];
+    expect(decideAtrToolScope("memory_recall", tokens).allow).toBe(true);
+    expect(decideAtrToolScope("read_around", tokens).allow).toBe(true);
   });
 
   it("undefined tokens allow (no ATR context)", () => {

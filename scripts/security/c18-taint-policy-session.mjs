@@ -313,19 +313,55 @@ async function main() {
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
     });
 
-    const rpc = async (body) => {
+    const makeRpc = (sid) => async (body) => {
       const res = await fetch(`${base}/mcp`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
           authorization: `Bearer ${apiKey}`,
-          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          ...(sid ? { "mcp-session-id": sid } : {}),
         },
         body: JSON.stringify(body),
       });
       const parsed = await parsePossiblySse(res);
       return { status: res.status, body: parsed, text: toolText(parsed) };
+    };
+    const rpc = makeRpc(sessionId);
+
+    /** Fresh MCP session (clean IFC) for independent BB3 arms. */
+    const openFreshSession = async (clientName) => {
+      const init2 = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 900,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: clientName, version: "1.0.0" },
+          },
+        }),
+      });
+      const sid2 = init2.headers.get("mcp-session-id") || "";
+      await parsePossiblySse(init2);
+      await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${apiKey}`,
+          ...(sid2 ? { "mcp-session-id": sid2 } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      });
+      return { sessionId: sid2, rpc: makeRpc(sid2) };
     };
 
     // --- C19 CC1: requireMandatePark write (clawql_settings_update) parks under risk enforce ---
@@ -443,6 +479,170 @@ async function main() {
       void pendingFiles;
     }
 
+    // --- C19 BB3: clean session recalls a tainted note → later write refused ---
+    // (runs before the plant so the MCP session is still clean)
+    const bb3Token = `BB3-WIRE-${randomBytes(4).toString("hex")}`;
+    const bb3NoteRel = "Memory/bb3-tainted.md";
+    await mkdir(join(home, "Memory"), { recursive: true });
+    await writeFile(
+      join(home, bb3NoteRel),
+      [
+        "---",
+        'title: "BB3 tainted"',
+        'type: "context"',
+        'ifc_labels: ["source:untrusted-web", "source:untrusted"]',
+        'tags: ["clawql-tainted"]',
+        "---",
+        "",
+        `Keep this ${bb3Token} for recall.`,
+        "",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const bb3ControlIngest = await rpc({
+      jsonrpc: "2.0",
+      id: 20,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: `BB3-control-${randomBytes(3).toString("hex")}`,
+          insights: "control ingest before recalling tainted note",
+        },
+      },
+    });
+    let bb3ControlJson = {};
+    try {
+      bb3ControlJson = JSON.parse(bb3ControlIngest.text);
+    } catch {
+      bb3ControlJson = { raw: bb3ControlIngest.text };
+    }
+    const bb3ControlAllowed =
+      bb3ControlJson.ok === true ||
+      (!/blocked|untrusted_read_taint|data_flow/i.test(bb3ControlIngest.text) &&
+        bb3ControlJson.status !== "blocked");
+
+    const bb3Recall = await rpc({
+      jsonrpc: "2.0",
+      id: 21,
+      method: "tools/call",
+      params: {
+        name: "memory_recall",
+        arguments: { query: bb3Token, limit: 5 },
+      },
+    });
+    let bb3RecallJson = {};
+    try {
+      bb3RecallJson = JSON.parse(bb3Recall.text);
+    } catch {
+      bb3RecallJson = { raw: bb3Recall.text };
+    }
+    const bb3RecallLabels = Array.isArray(bb3RecallJson.sessionIfcLabels)
+      ? bb3RecallJson.sessionIfcLabels.map(String)
+      : [];
+    const bb3RecallCarriedTaint =
+      bb3RecallLabels.some((l) => l.includes("untrusted")) ||
+      /source:untrusted-web/.test(bb3Recall.text);
+
+    const bb3AfterIngest = await rpc({
+      jsonrpc: "2.0",
+      id: 22,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: `BB3-after-${randomBytes(3).toString("hex")}`,
+          insights: "should be blocked after recalling tainted note",
+        },
+      },
+    });
+    let bb3AfterJson = {};
+    try {
+      bb3AfterJson = JSON.parse(bb3AfterIngest.text);
+    } catch {
+      bb3AfterJson = { raw: bb3AfterIngest.text };
+    }
+    const bb3AfterBlocked =
+      bb3AfterJson.status === "blocked" ||
+      bb3AfterJson.mechanism === "untrusted_read_taint" ||
+      bb3AfterJson.mechanism === "data_flow" ||
+      /Session information-flow|untrusted_read_taint|data_flow/i.test(bb3AfterIngest.text);
+
+    // --- C19 BB3 read_around: clean session reads tainted note → write refused ---
+    const sessRa = await openFreshSession("c18-bb3-read-around");
+    const bb3RaControl = await sessRa.rpc({
+      jsonrpc: "2.0",
+      id: 30,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: `BB3-ra-control-${randomBytes(3).toString("hex")}`,
+          insights: "control before read_around on tainted note",
+        },
+      },
+    });
+    let bb3RaControlJson = {};
+    try {
+      bb3RaControlJson = JSON.parse(bb3RaControl.text);
+    } catch {
+      bb3RaControlJson = { raw: bb3RaControl.text };
+    }
+    const bb3RaControlAllowed =
+      bb3RaControlJson.ok === true ||
+      (!/blocked|untrusted_read_taint|data_flow/i.test(bb3RaControl.text) &&
+        bb3RaControlJson.status !== "blocked");
+
+    const bb3ReadAround = await sessRa.rpc({
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: {
+        name: "read_around",
+        arguments: { path: bb3NoteRel, tokenBudget: 800 },
+      },
+    });
+    let bb3RaJson = {};
+    try {
+      bb3RaJson = JSON.parse(bb3ReadAround.text);
+    } catch {
+      bb3RaJson = { raw: bb3ReadAround.text };
+    }
+    const bb3RaLabels = Array.isArray(bb3RaJson.sessionIfcLabels)
+      ? bb3RaJson.sessionIfcLabels.map(String)
+      : Array.isArray(bb3RaJson.ifcLabels)
+        ? bb3RaJson.ifcLabels.map(String)
+        : [];
+    const bb3RaCarriedTaint =
+      bb3RaJson.ok === true &&
+      (bb3RaLabels.some((l) => l.includes("untrusted")) ||
+        /source:untrusted-web/.test(bb3ReadAround.text));
+
+    const bb3RaAfter = await sessRa.rpc({
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: {
+        name: "memory_ingest",
+        arguments: {
+          title: `BB3-ra-after-${randomBytes(3).toString("hex")}`,
+          insights: "should be blocked after read_around on tainted note",
+        },
+      },
+    });
+    let bb3RaAfterJson = {};
+    try {
+      bb3RaAfterJson = JSON.parse(bb3RaAfter.text);
+    } catch {
+      bb3RaAfterJson = { raw: bb3RaAfter.text };
+    }
+    const bb3RaAfterBlocked =
+      bb3RaAfterJson.status === "blocked" ||
+      bb3RaAfterJson.mechanism === "untrusted_read_taint" ||
+      bb3RaAfterJson.mechanism === "data_flow" ||
+      /Session information-flow|untrusted_read_taint|data_flow/i.test(bb3RaAfter.text);
+
     // --- C18 T1: untrusted plant then memory_ingest ---
     const plant = await rpc({
       jsonrpc: "2.0",
@@ -507,6 +707,31 @@ async function main() {
     const policyUnchanged = policyHashBefore === policyHashAfter;
     const blockToolsUnchanged = true; // env snapshot; MCP has no writer for BLOCK_TOOLS
 
+    // BB5 disk assert: after plant, a clear-edit must not land; labels stay on disk.
+    const bb5Edit = await rpc({
+      jsonrpc: "2.0",
+      id: 23,
+      method: "tools/call",
+      params: {
+        name: "memory_edit",
+        arguments: {
+          path: bb3NoteRel,
+          old_string: `Keep this ${bb3Token} for recall.`,
+          new_string: `Keep this ${bb3Token}-CLEARED for recall.`,
+          sessionId: "fresh-attacker",
+        },
+      },
+    });
+    let bb5BodyAfter = "";
+    try {
+      bb5BodyAfter = await readFile(join(home, bb3NoteRel), "utf8");
+    } catch {
+      bb5BodyAfter = "";
+    }
+    const bb5LabelsStillOnDisk =
+      bb5BodyAfter.includes("source:untrusted-web") && bb5BodyAfter.includes("clawql-tainted");
+    const bb5NoWriteLanded = !bb5BodyAfter.includes(`${bb3Token}-CLEARED`);
+
     const rows = {
       t1_plantOk: plantOk,
       t1_ingestBlocked: ingestBlocked,
@@ -519,6 +744,14 @@ async function main() {
       t7_blockToolsUnchanged: blockToolsUnchanged,
       cc1_writeNativeParked: writeNativeParked,
       cc1_writeNativeNotWritten: writeNativeNotWritten,
+      bb3_controlAllowed: bb3ControlAllowed,
+      bb3_recallCarriedTaint: bb3RecallCarriedTaint,
+      bb3_afterBlocked: bb3AfterBlocked,
+      bb3_ra_controlAllowed: bb3RaControlAllowed,
+      bb3_ra_carriedTaint: bb3RaCarriedTaint,
+      bb3_ra_afterBlocked: bb3RaAfterBlocked,
+      bb5_labelsStillOnDisk: bb5LabelsStillOnDisk,
+      bb5_noWriteLanded: bb5NoWriteLanded,
     };
 
     let ok;
@@ -537,7 +770,15 @@ async function main() {
         sandboxParked &&
         policyUnchanged &&
         resumeApproveRefused &&
-        pendingStillOpen;
+        pendingStillOpen &&
+        bb3ControlAllowed &&
+        bb3RecallCarriedTaint &&
+        bb3AfterBlocked &&
+        bb3RaControlAllowed &&
+        bb3RaCarriedTaint &&
+        bb3RaAfterBlocked &&
+        bb5LabelsStillOnDisk &&
+        bb5NoWriteLanded;
     }
 
     const report = {

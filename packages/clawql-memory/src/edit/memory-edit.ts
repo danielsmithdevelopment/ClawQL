@@ -4,6 +4,11 @@
  */
 
 import { Effect, Exit } from "effect";
+import {
+  getSessionLabelsSync,
+  resolveSessionLabelKey,
+} from "clawql-api";
+import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { keyedWormHashRef, sha256Hex, upsertPathMapEntryEffect } from "../crypto/shred.js";
 import { parseVaultFrontmatter } from "../okf/frontmatter.js";
 import { emitMemoryWormEventEffect, emitMemoryWormEventStrictEffect } from "../okf/worm-events.js";
@@ -21,6 +26,41 @@ import {
 } from "./policy-protected-paths.js";
 import { applyExactStringReplaceEffect } from "./string-replace.js";
 import { stampIfcLabelsOnMarkdownEffect } from "./ifc-note-labels.js";
+
+/**
+ * BB5: gateway session key — transport ALS / env, never caller `args.sessionId`.
+ * Matches `gateNativeToolBeforeInvoke` / `wrapRegisteredMcpToolHandler`.
+ */
+export function resolveGatewayMemorySessionKey(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const fromTransport = tenantScopedSessionId(getMcpRequestContext());
+  if (fromTransport?.trim()) return fromTransport.trim();
+  return resolveSessionLabelKey(undefined, env);
+}
+
+/**
+ * BB5: merge gateway session labels ∪ caller sourceLabels (session first).
+ * Caller `sessionId` is ignored for the lookup key.
+ */
+export function mergeMemoryEditSourceLabels(input: {
+  readonly sourceLabels?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): string[] {
+  const env = input.env ?? process.env;
+  const key = resolveGatewayMemorySessionKey(env);
+  const fromSession = [...getSessionLabelsSync(key)];
+  const fromCaller = input.sourceLabels?.map((l) => l.trim()).filter(Boolean) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const l of [...fromSession, ...fromCaller]) {
+    const t = l.trim();
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
+}
 
 const MEMORY_PREFIX = "Memory/";
 
@@ -114,6 +154,18 @@ export function executeMemoryEditEffect(
       };
     }
 
+    // BB5: reject caller sessionId when it differs from the gateway key.
+    const gatewayKey = resolveGatewayMemorySessionKey(env);
+    const callerSession = input.sessionId?.trim();
+    if (callerSession && callerSession !== gatewayKey) {
+      return {
+        ok: false,
+        error:
+          "memory_edit sessionId must match the gateway session (BB5); omit sessionId or use the transport session",
+        code: "session_id_mismatch",
+      };
+    }
+
     const pathCheck = yield* assertEditableVaultNoteEffect({ path: rel, vaultRoot: vault });
     if (pathCheck.protected) {
       return {
@@ -188,7 +240,11 @@ export function executeMemoryEditEffect(
           } satisfies MemoryEditResult;
         }
 
-        const labels = input.sourceLabels?.map((l) => l.trim()).filter(Boolean) ?? [];
+        // BB5: stamp gateway session labels ∪ caller sourceLabels (session key from transport/env).
+        const labels = mergeMemoryEditSourceLabels({
+          sourceLabels: input.sourceLabels,
+          env,
+        });
         let nextBody = replaced.next;
         if (labels.length > 0) {
           nextBody = yield* stampIfcLabelsOnMarkdownEffect(nextBody, labels);

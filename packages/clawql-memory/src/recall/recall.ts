@@ -52,6 +52,8 @@ export type RecallHit = {
   reason: "keyword" | "link" | "vector" | "structured_predicate";
   linkFrom?: string;
   snippet: string;
+  /** IFC labels from note frontmatter (BB3). */
+  ifcLabels?: string[];
 };
 
 export type {
@@ -81,6 +83,11 @@ export type MemoryRecallResult = {
    * Prefer this for new agent workflows; `results` remains for compatibility.
    */
   hits?: NormalizedRecallHit[];
+  /**
+   * BB3: union of `ifc_labels` from vault hit notes (for session IFC accumulation).
+   * Gateway post-invoke passes these as `extraLabels`.
+   */
+  sessionIfcLabels?: string[];
   /** Specialist tool hints when deeper ops are useful. */
   followUps?: RecallFollowUpHint[];
   /** Sources that were actually queried (after default resolution). */

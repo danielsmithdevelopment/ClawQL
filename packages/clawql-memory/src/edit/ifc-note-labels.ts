@@ -18,6 +18,20 @@ function asTags(v: unknown): string[] {
   return [];
 }
 
+/**
+ * Read IFC labels stamped on a note (C18/C19 BB3). Same `asTags` rules as stamp.
+ */
+export function readIfcLabelsFromMarkdown(markdown: string): string[] {
+  const { frontmatter } = splitFrontmatter(markdown);
+  if (!frontmatter) return [];
+  const parsed = parseFrontmatterBlock(frontmatter);
+  return asTags(parsed.ifc_labels);
+}
+
+export function readIfcLabelsFromMarkdownEffect(markdown: string): Effect.Effect<string[]> {
+  return Effect.sync(() => readIfcLabelsFromMarkdown(markdown));
+}
+
 function yamlScalar(value: string): string {
   return JSON.stringify(value);
 }

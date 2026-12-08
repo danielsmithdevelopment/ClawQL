@@ -88,7 +88,8 @@ See [memory-obsidian.md § Erasure](./memory-obsidian.md#erasure-crypto-shreddin
   - _CC1 closed:_ write natives with `requireMandatePark` (e.g. `clawql_settings_update`) park under risk enforce; ordinary writes like `memory_ingest` do not.
   - _CC3 / BB4 closed:_ denylist matches after NFKC + `_`→`-` spelling normalize (paths and OKF types), case-insensitive prefix compare, refuse `..` in-gate, and realpath of symlink aliases when `vaultRoot` is set.
   - _CC4 closed:_ sync-pull uses only the real clawql-memory gate; import failure or gate throw fails closed (no hand-copied denylist).
-  - _Still open:_ BB3–BB5. C19 stays "Partly assessed" in the claims ledger.
+  - _BB5 closed:_ `memory_edit` stamps gateway session labels (transport/env key — never caller `sessionId`); mismatched `sessionId` is refused.
+  - _BB3 closed:_ `memory_recall` and `read_around` return note `ifc_labels` (`sessionIfcLabels`); the MCP wrap passes them as `extraLabels` for both note-read tools so a clean session that reads a tainted note becomes tainted.
 
 ### Optimization campaign (#1604)
 

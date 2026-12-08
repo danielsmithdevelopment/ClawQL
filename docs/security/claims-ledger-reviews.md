@@ -100,13 +100,13 @@ With C15, C17, C18 and C19 on the wire, that series is done apart from C16 (TEE)
 
 **C18** may stay **Tested on the wire**.
 
-**C19** stays **Partly assessed** for CC4 and BB3–BB5 (**CC1**, **CC3**, and **BB4** are closed). **CC1:** write natives with `requireMandatePark` (e.g. `clawql_settings_update`) park under risk enforce; ordinary writes like `memory_ingest` / `network_gateway_heartbeat` do not. The C18/C19 wire session asserts `cc1_writeNativeParked` / `cc1_writeNativeNotWritten`. The IFC fault preload also clears risk-enforce so the C18 fault still isolates taint. **CC3/BB4:** policy-path denylist runs after spelling/case normalize and symlink realpath.
+**C19** is **Tested on the wire** (CC1–CC4, BB3–BB5). **CC1:** write natives with `requireMandatePark` park under risk enforce. **CC3/BB4:** path+type spelling normalize + symlink realpath. **CC4:** sync-pull fail-closed on the real gate. **BB5:** gateway session key (not caller `sessionId`). **BB3:** clean-session `memory_recall` and `read_around` carry note `ifc_labels` into the session via wrap `extraLabels` (note-read tool allowlist).
 
-| #   | Severity | Finding                                                                                                                                                    | Fix                                    |
-| --- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| CC1 | High     | ~~Native `kind: "write"` skips mandate park after IFC~~ **Closed** — `requireMandatePark` write tools park via `parkMandateExecute`; wire + unit coverage. | Done. Remaining C19: CC3/CC4, BB3–BB5. |
+| #   | Severity | Finding                                                                                                                                                    | Fix   |
+| --- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| CC1 | High     | ~~Native `kind: "write"` skips mandate park after IFC~~ **Closed** — `requireMandatePark` write tools park via `parkMandateExecute`; wire + unit coverage. | Done. |
 
-**Order:** CC1 landed; keep C19 partly assessed until CC3/CC4 and BB3–BB5 close.
+**Order:** CC1–CC4 and BB3–BB5 closed; C19 is wire-tested.
 
 ## Review: #1607 (IFC squatting, C1 + C2) and #1608 (erase scrub, C6)
 
