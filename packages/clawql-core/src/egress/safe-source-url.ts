@@ -119,13 +119,64 @@ function bytesMatchPrefix(bytes: Uint8Array, prefix: number[]): boolean {
   return true;
 }
 
+/** Local-use NAT64 allocation `64:ff9b:1::/48` (RFC 8215). */
+const LOCAL_USE_NAT64_PREFIX = [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01];
+
+/**
+ * RFC 6052 prefix lengths that can sit inside `64:ff9b:1::/48`.
+ * 32 and 40 are shorter than the allocation: PL=32 would read the reserved
+ * hextet `0001` as `0.1.0.0/16` (always inside `0.0.0.0/8`) and refuse every
+ * address, including public DNS64 embeds. PL=40's first IPv4 octet is stuck
+ * at 1, which is not in the private set, so it never changes the decision.
+ */
+const LOCAL_USE_NAT64_PREFIX_LENGTHS = [48, 56, 64, 96] as const;
+
+/**
+ * Embedded IPv4 at one RFC 6052 prefix length.
+ * Returns null when that length's `u` octet (bits 64–71) is not 0.
+ * PL=96 has no `u` octet.
+ */
+function extractRfc6052Ipv4(bytes: Uint8Array, prefixLength: number): string | null {
+  const u = bytes[8]!;
+  switch (prefixLength) {
+    case 48:
+      if (u !== 0) return null;
+      return octetsToDotted(bytes[6]!, bytes[7]!, bytes[9]!, bytes[10]!);
+    case 56:
+      if (u !== 0) return null;
+      return octetsToDotted(bytes[7]!, bytes[9]!, bytes[10]!, bytes[11]!);
+    case 64:
+      if (u !== 0) return null;
+      return octetsToDotted(bytes[9]!, bytes[10]!, bytes[11]!, bytes[12]!);
+    case 96:
+      return octetsToDotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+    default:
+      return null;
+  }
+}
+
+function isLocalUseNat64Prefix(bytes: Uint8Array): boolean {
+  return bytesMatchPrefix(bytes, LOCAL_USE_NAT64_PREFIX);
+}
+
+/** Every well-formed RFC 6052 embedding under the local-use prefix. */
+function localUseNat64EmbeddedIpv4s(bytes: Uint8Array): string[] {
+  const out: string[] = [];
+  for (const pl of LOCAL_USE_NAT64_PREFIX_LENGTHS) {
+    const v4 = extractRfc6052Ipv4(bytes, pl);
+    if (v4) out.push(v4);
+  }
+  return out;
+}
+
 /**
  * If `bytes` is an IPv6 embedding of an IPv4 address, return the dotted IPv4.
  * Returns `"malformed"` when the form is recognized but structurally invalid
  * (refuse). Returns `null` when the address is not an embedding form.
  *
  * Covers: IPv4-mapped, IPv4-translated, IPv4-compatible, well-known NAT64
- * `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48` (RFC 6052), and 6to4 `2002::/16`.
+ * `64:ff9b::/96`, local-use NAT64 `64:ff9b:1::/48` (RFC 6052 prefix lengths
+ * 48, 56, 64, and 96 — refuse if any embedding is private), and 6to4 `2002::/16`.
  */
 export function extractEmbeddedIpv4FromBytes(bytes: Uint8Array): string | "malformed" | null {
   if (bytes.length !== 16) return "malformed";
@@ -145,11 +196,12 @@ export function extractEmbeddedIpv4FromBytes(bytes: Uint8Array): string | "malfo
     return octetsToDotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
   }
 
-  // Local-use NAT64 64:ff9b:1::/48 (RFC 6052 PL=48):
-  // prefix(48) | v4(16) | u(8)=0 | v4(16) | suffix(32)
-  if (bytesMatchPrefix(bytes, [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01])) {
-    if (bytes[8] !== 0) return "malformed";
-    return octetsToDotted(bytes[6]!, bytes[7]!, bytes[9]!, bytes[10]!);
+  // Local-use NAT64 64:ff9b:1::/48. Single-value callers see the PL=48
+  // embedding when its `u` octet is 0. Private classification uses every
+  // applicable prefix length — see {@link isPrivateOrLoopbackIp}.
+  if (isLocalUseNat64Prefix(bytes)) {
+    const pl48 = extractRfc6052Ipv4(bytes, 48);
+    return pl48 ?? "malformed";
   }
 
   // 6to4 2002::/16 — IPv4 in bytes 2..5
@@ -236,7 +288,14 @@ export function isPrivateOrLoopbackIp(host: string): boolean {
   if (v === 4) return IPV4_BLOCK.check(h, "ipv4");
   if (v === 6) {
     if (IPV6_NATIVE_BLOCK.check(h, "ipv6")) return true;
-    const embedded = extractEmbeddedIpv4(h);
+    const bytes = ipv6LiteralToBytes(h);
+    if (!bytes) return true;
+    if (isLocalUseNat64Prefix(bytes)) {
+      const candidates = localUseNat64EmbeddedIpv4s(bytes);
+      if (candidates.length === 0) return true;
+      return candidates.some((ip) => IPV4_BLOCK.check(ip, "ipv4"));
+    }
+    const embedded = extractEmbeddedIpv4FromBytes(bytes);
     if (embedded === "malformed") return true;
     if (embedded) return IPV4_BLOCK.check(embedded, "ipv4");
     return false;
