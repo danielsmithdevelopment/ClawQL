@@ -44,6 +44,7 @@ export const POLICY_PROTECTED_BASENAME_RE =
  */
 export const POLICY_PROTECTED_OKF_TYPES = new Set([
   "policy",
+  "policies",
   "panguard_rule",
   "panguard-rules",
   "mandate",
@@ -54,11 +55,26 @@ export const POLICY_PROTECTED_OKF_TYPES = new Set([
 ]);
 
 /**
- * CC3 spelling normalize for OKF types: NFKC, lower-case, `_`→`-`, drop one trailing `s`
- * so `panguard-rule` / `Panguard_Rules` / fullwidth letters all collide.
+ * Unicode dashes folded onto ASCII `-` before the denylist match.
+ * U+2010 HYPHEN, U+2011 NON-BREAKING HYPHEN, U+2012 FIGURE DASH,
+ * U+2013 EN DASH, U+2014 EM DASH, U+2015 HORIZONTAL BAR, U+2212 MINUS SIGN.
+ * The review named U+2010 / U+2013 / U+2014; the adjacent dashes are the same bypass.
+ */
+const OKF_TYPE_DASH_OR_SPACE = /[\u2010\u2011\u2012\u2013\u2014\u2015\u2212_\s]+/g;
+
+/**
+ * CC3 spelling normalize for OKF types: NFKC, lower-case, `_` / Unicode dashes /
+ * whitespace → `-` (runs collapsed), drop one trailing `s`
+ * so `panguard-rule` / `Panguard_Rules` / `panguard—rule` / `policies` collide.
  */
 export function normalizeOkfTypeForPolicy(type: string): string {
-  let t = type.normalize("NFKC").trim().toLowerCase().replace(/_/g, "-");
+  let t = type
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(OKF_TYPE_DASH_OR_SPACE, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
   if (t.endsWith("s") && t.length > 1) t = t.slice(0, -1);
   return t;
 }

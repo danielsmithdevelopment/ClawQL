@@ -160,6 +160,33 @@ Validation steps follow.
     expect(r.section_id).toBe("sec-protocols");
   });
 
+  it("falls back to the first section only when neither selector is given", () => {
+    const r = readAroundFromMarkdown(DOC, {});
+    expect(r.ok).toBe(true);
+    expect(r.section_id).toBe("sec-handbook");
+  });
+
+  it("missed sectionId is section_not_found (no first-section fallback)", () => {
+    const r = readAroundFromMarkdown(DOC, { sectionId: "sec-missing" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe("section_not_found");
+  });
+
+  it("missed chunkText is section_not_found (no first-section fallback)", () => {
+    const r = readAroundFromMarkdown(DOC, { chunkText: "no-such-orchid" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toBe("section_not_found");
+  });
+
+  it("uses chunkText when sectionId misses", () => {
+    const r = readAroundFromMarkdown(DOC, {
+      sectionId: "sec-missing",
+      chunkText: "orchid-77",
+    });
+    expect(r.ok).toBe(true);
+    expect(r.section_id).toBe("sec-protocols");
+  });
+
   it("executeReadAroundEffect refuses vault/providers.json (4.01)", async () => {
     const root = await mkdtemp(join(tmpdir(), "clawql-ra-secret-"));
     await mkdir(join(root, "vault"), { recursive: true });

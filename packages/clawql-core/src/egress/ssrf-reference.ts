@@ -113,6 +113,41 @@ function prefixEq(bytes: Uint8Array, prefix: number[]): boolean {
   return true;
 }
 
+const LOCAL_USE_NAT64_PREFIX = [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01];
+
+/** Prefix lengths that fit inside 64:ff9b:1::/48. PL 32/40 do not — see production comment. */
+const LOCAL_USE_NAT64_PREFIX_LENGTHS = [48, 56, 64, 96] as const;
+
+function extractRfc6052Ipv4(bytes: Uint8Array, prefixLength: number): string | null {
+  const u = bytes[8]!;
+  const dotted = (a: number, b: number, c: number, d: number) => `${a}.${b}.${c}.${d}`;
+  switch (prefixLength) {
+    case 48:
+      if (u !== 0) return null;
+      return dotted(bytes[6]!, bytes[7]!, bytes[9]!, bytes[10]!);
+    case 56:
+      if (u !== 0) return null;
+      return dotted(bytes[7]!, bytes[9]!, bytes[10]!, bytes[11]!);
+    case 64:
+      if (u !== 0) return null;
+      return dotted(bytes[9]!, bytes[10]!, bytes[11]!, bytes[12]!);
+    case 96:
+      return dotted(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+    default:
+      return null;
+  }
+}
+
+function localUseNat64EmbeddedIpv4s(bytes: Uint8Array): string[] {
+  if (!prefixEq(bytes, LOCAL_USE_NAT64_PREFIX)) return [];
+  const out: string[] = [];
+  for (const pl of LOCAL_USE_NAT64_PREFIX_LENGTHS) {
+    const v4 = extractRfc6052Ipv4(bytes, pl);
+    if (v4) out.push(v4);
+  }
+  return out;
+}
+
 /** Slice embedded IPv4 from known embedding layouts (independent of production). */
 function referenceExtractEmbeddedIpv4(bytes: Uint8Array): string | "malformed" | null {
   if (bytes.length !== 16) return "malformed";
@@ -126,9 +161,9 @@ function referenceExtractEmbeddedIpv4(bytes: Uint8Array): string | "malformed" |
   if (prefixEq(bytes, [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0])) {
     return `${bytes[12]}.${bytes[13]}.${bytes[14]}.${bytes[15]}`;
   }
-  if (prefixEq(bytes, [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01])) {
-    if (bytes[8] !== 0) return "malformed";
-    return `${bytes[6]}.${bytes[7]}.${bytes[9]}.${bytes[10]}`;
+  if (prefixEq(bytes, LOCAL_USE_NAT64_PREFIX)) {
+    const pl48 = extractRfc6052Ipv4(bytes, 48);
+    return pl48 ?? "malformed";
   }
   if (bytes[0] === 0x20 && bytes[1] === 0x02) {
     return `${bytes[2]}.${bytes[3]}.${bytes[4]}.${bytes[5]}`;
@@ -155,6 +190,11 @@ export function referenceIpBlocked(host: string): boolean {
     if (REF_V6_NATIVE.check(h, "ipv6")) return true;
     const bytes = referenceIpv6ToBytes(h);
     if (!bytes) return true;
+    if (prefixEq(bytes, LOCAL_USE_NAT64_PREFIX)) {
+      const candidates = localUseNat64EmbeddedIpv4s(bytes);
+      if (candidates.length === 0) return true;
+      return candidates.some((ip) => REF_V4.check(ip, "ipv4"));
+    }
     const embedded = referenceExtractEmbeddedIpv4(bytes);
     if (embedded === "malformed") return true;
     if (embedded) return REF_V4.check(embedded, "ipv4");

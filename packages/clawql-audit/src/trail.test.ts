@@ -221,9 +221,10 @@ describe("P1 ChainGap typed as AuditError", () => {
   it("append fails with AuditError when durable tip is rolled back under in-memory tip", async () => {
     const dir = mkdtempSync(join(tmpdir(), "worm-gap-ahead-"));
     const path = join(dir, "w.sqlite");
+    const local = new SQLiteBackend({ path });
+    let worm: WORMAuditTrail | undefined;
     try {
-      const local = new SQLiteBackend({ path });
-      const worm = await WORMAuditTrail.create({
+      worm = await WORMAuditTrail.create({
         writeDialectFixedOnBoot: false,
         local,
         remote: new MemoryBackend(),
@@ -236,7 +237,8 @@ describe("P1 ChainGap typed as AuditError", () => {
       });
       expect(first.chainIndex).toBe(0);
 
-      // Simulate durable rollback / file replace: delete last row while this trail's tip stays.
+      // Simulate durable rollback / file replace. SQL triggers block UPDATE/DELETE;
+      // this side connection drops them only to inject the out-of-band gap.
       const { createRequire } = await import("node:module");
       const require = createRequire(import.meta.url);
       const { DatabaseSync } = require("node:sqlite") as {
@@ -247,6 +249,8 @@ describe("P1 ChainGap typed as AuditError", () => {
         };
       };
       const raw = new DatabaseSync(path);
+      raw.exec(`DROP TRIGGER IF EXISTS worm_entries_abort_update`);
+      raw.exec(`DROP TRIGGER IF EXISTS worm_entries_abort_delete`);
       raw.prepare(`DELETE FROM worm_entries WHERE chain_index = ?`).run(first.chainIndex);
       raw.prepare(`DELETE FROM worm_outbox WHERE id = ?`).run(first.id);
       raw.close();
@@ -259,12 +263,44 @@ describe("P1 ChainGap typed as AuditError", () => {
         })
       ).rejects.toMatchObject({
         _tag: "AuditError",
-        reason: expect.stringMatching(/in-memory tip ahead of durable/),
+        reason: expect.stringMatching(/in-memory tip ahead of durable.*entry was written/),
       });
 
-      await worm.stop();
-      local.close();
+      const rows = await worm.query({});
+      expect(rows.map((e) => e.type)).toEqual(["SESSION_END"]);
     } finally {
+      if (worm) await worm.stop();
+      local.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("BEFORE UPDATE and BEFORE DELETE on worm_entries abort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "worm-append-only-"));
+    const path = join(dir, "w.sqlite");
+    const local = new SQLiteBackend({ path });
+    try {
+      const { createRequire } = await import("node:module");
+      const require = createRequire(import.meta.url);
+      const { DatabaseSync } = require("node:sqlite") as {
+        DatabaseSync: new (p: string) => {
+          exec(sql: string): void;
+          prepare(sql: string): { run(...params: unknown[]): unknown };
+          close(): void;
+        };
+      };
+      const raw = new DatabaseSync(path);
+      raw.exec(
+        `INSERT INTO worm_entries (id, chain_index, hash, prev_hash, written_at, entry_json)
+         VALUES ('id-1', 0, 'hash-1', 'prev', '2026-12-04T00:00:00.000Z', '{}')`
+      );
+      expect(() => raw.exec(`UPDATE worm_entries SET hash = 'mutated' WHERE id = 'id-1'`)).toThrow(
+        /append-only/
+      );
+      expect(() => raw.exec(`DELETE FROM worm_entries WHERE id = 'id-1'`)).toThrow(/append-only/);
+      raw.close();
+    } finally {
+      local.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -214,7 +214,9 @@ export function selectSection(
   sections: DocSection[],
   input: Pick<ReadAroundInput, "sectionId" | "chunkText">
 ): DocSection | undefined {
-  if (input.sectionId) {
+  const sectionGiven = typeof input.sectionId === "string" && input.sectionId.length > 0;
+  const chunkGiven = typeof input.chunkText === "string" && input.chunkText.length > 0;
+  if (sectionGiven) {
     const exact = sections.find((s) => s.id === input.sectionId);
     if (exact) return exact;
     const byTitle = sections.find(
@@ -222,14 +224,19 @@ export function selectSection(
     );
     if (byTitle) return byTitle;
   }
-  if (input.chunkText && input.chunkText.trim()) {
-    const needle = input.chunkText.trim().slice(0, 200);
-    const hit = sections.find((s) => s.content.includes(needle));
-    if (hit) return hit;
+  if (chunkGiven) {
+    const needle = input.chunkText!.trim().slice(0, 200);
+    // Whitespace-only chunk text is a miss, not a match-all (`includes("")`).
+    if (needle) {
+      const hit = sections.find((s) => s.content.includes(needle));
+      if (hit) return hit;
+    }
   }
   // Path-only / markdown-only reads: return the first section so a guessed vault
   // path still yields content (and BB3 can carry that note's IFC labels).
-  return sections[0];
+  // A provided sectionId or chunkText that misses is section_not_found.
+  if (!sectionGiven && !chunkGiven) return sections[0];
+  return undefined;
 }
 
 export function readAroundFromMarkdown(markdown: string, input: ReadAroundInput): ReadAroundResult {

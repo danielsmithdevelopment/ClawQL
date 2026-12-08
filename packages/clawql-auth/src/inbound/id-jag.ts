@@ -110,14 +110,27 @@ function readClaim(payload: JWTPayload, claim: string): unknown {
   return cur;
 }
 
-/** True when JWT `aud` intersects the expected resource audience (ID-JAG / EMA). */
+function nonBlankAudienceValues(values: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    const text = value.trim();
+    if (text) out.push(text);
+  }
+  return out;
+}
+
+/** True when JWT `aud` intersects the expected resource audience (ID-JAG / EMA). Blank values are ignored. */
 export function idJagAudienceMatches(
   payload: Pick<JWTPayload, "aud">,
   expected: string | string[]
 ): boolean {
   const aud = payload.aud;
-  const expectedList = Array.isArray(expected) ? expected : [expected];
-  const audList = aud === undefined ? [] : Array.isArray(aud) ? aud : [aud];
+  const expectedList = nonBlankAudienceValues(Array.isArray(expected) ? expected : [expected]);
+  const audRaw = aud === undefined ? [] : Array.isArray(aud) ? aud : [aud];
+  const audList = nonBlankAudienceValues(
+    audRaw.filter((value): value is string => typeof value === "string")
+  );
+  if (expectedList.length === 0 || audList.length === 0) return false;
   return expectedList.some((want) => audList.some((got) => got === want));
 }
 

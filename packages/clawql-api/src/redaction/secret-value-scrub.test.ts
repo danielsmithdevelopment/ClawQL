@@ -54,6 +54,24 @@ describe("secret-value-scrub (C17)", () => {
     expect(expandSecretScrubVariants(secret).length).toBeGreaterThan(1);
   });
 
+  it("scrubs base64 Basic-auth variants of the secret", () => {
+    const secret = "c17-canary-basic-secret";
+    const env = { CLAWQL_GITHUB_TOKEN: secret };
+    const asPassword = Buffer.from(`:${secret}`, "utf8").toString("base64");
+    const asUser = Buffer.from(`${secret}:`, "utf8").toString("base64");
+    const raw = Buffer.from(secret, "utf8").toString("base64");
+    const text = `Authorization: Basic ${asPassword} user ${asUser} raw ${raw}`;
+    const out = scrubTextWithEnvSecretsSync(text, env);
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain(asPassword);
+    expect(out).not.toContain(asUser);
+    expect(out).not.toContain(raw);
+    expect(out).toContain(VAULT_SECRET_REDACTED);
+    expect(expandSecretScrubVariants(secret)).toEqual(
+      expect.arrayContaining([secret, raw, asPassword, asUser])
+    );
+  });
+
   it("preserves toJSON serialization (Date) instead of collapsing to {}", () => {
     const when = new Date("2024-06-01T12:00:00.000Z");
     const out = scrubUnknownWithEnvSecretsSync({ when }, {}) as { when: string };

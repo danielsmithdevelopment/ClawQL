@@ -60,6 +60,11 @@ export type ObjectStorageClient = {
   getJsonWithEtag<T>(key: string): Promise<{ value: T; etag: string } | null>;
   /** Head-style ETag for an object key (null if missing). */
   getEtag(key: string): Promise<string | null>;
+  /**
+   * One GET of an object: body plus the provider ETag.
+   * `etag` is null when the provider omits it. Null return means the key is missing.
+   */
+  getBytesWithEtag(key: string): Promise<{ body: Buffer; etag: string | null } | null>;
   putJson(key: string, body: unknown, opts?: PutJsonOptions): Promise<void>;
   getBytes(key: string): Promise<Buffer | null>;
   /** Returns the new object ETag when the provider supplies one. */
@@ -142,6 +147,20 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
   const client = new S3Client(clientConfig);
   const providerLabel = profile.label;
 
+  async function getBytesWithEtag(
+    key: string
+  ): Promise<{ body: Buffer; etag: string | null } | null> {
+    try {
+      const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
+      const body = await streamToBuffer(res.Body);
+      const etag = res.ETag?.trim() || null;
+      return { body, etag };
+    } catch (e: unknown) {
+      if (isNoSuchKey(e)) return null;
+      throw e;
+    }
+  }
+
   return {
     async getJson<T>(key: string): Promise<T | null> {
       try {
@@ -199,15 +218,10 @@ export function createObjectStorageClient(config: ResolvedHomeSyncConfig): Objec
         throw e;
       }
     },
-    async getBytes(key: string): Promise<Buffer | null> {
-      try {
-        const res = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
-        return await streamToBuffer(res.Body);
-      } catch (e: unknown) {
-        if (isNoSuchKey(e)) return null;
-        throw e;
-      }
+    getBytes(key: string): Promise<Buffer | null> {
+      return getBytesWithEtag(key).then((got) => (got ? got.body : null));
     },
+    getBytesWithEtag,
     async putBytes(
       key: string,
       body: Buffer,

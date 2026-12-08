@@ -59,7 +59,8 @@ export type ProposeSourceParams = {
   /** Default true — preview only. Set false to park a proposal for human approve. */
   readonly dryRun?: boolean;
   readonly home?: string;
-  readonly fetchFn?: typeof fetch;
+  /** Test double forwarded to {@link detectSourceFromUrl}. */
+  readonly unsafeFetchForTests?: typeof fetch;
   readonly sampleLimit?: number;
   /** Required when parking (`dryRun: false`). MCP uses `agent:`; CLI uses `operator:`. */
   readonly proposedBy?: SourceProposalPrincipal;
@@ -163,7 +164,7 @@ export function proposeSourceEffect(
       try: () =>
         detectSourceFromUrl(params.url, {
           kindHint: params.kind,
-          fetchFn: params.fetchFn,
+          unsafeFetchForTests: params.unsafeFetchForTests,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });

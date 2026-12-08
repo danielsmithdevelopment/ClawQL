@@ -71,6 +71,11 @@ export function createMemoryObjectStorageClient(opts?: {
       const slot = bytes.get(key);
       return slot ? Buffer.from(slot.body) : null;
     },
+    async getBytesWithEtag(key: string): Promise<{ body: Buffer; etag: string | null } | null> {
+      const slot = bytes.get(key);
+      if (!slot) return null;
+      return { body: Buffer.from(slot.body), etag: omitEtag ? null : slot.etag };
+    },
     async putBytes(
       key: string,
       body: Buffer,

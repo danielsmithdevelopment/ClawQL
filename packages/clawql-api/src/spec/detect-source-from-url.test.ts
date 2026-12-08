@@ -9,7 +9,7 @@ describe("detectSourceFromUrl", () => {
       paths: {},
     });
     const out = await detectSourceFromUrl("https://example.com/openapi.json", {
-      fetchFn: async () =>
+      unsafeFetchForTests: async () =>
         new Response(body, { status: 200, headers: { "content-type": "application/json" } }),
     });
     expect(out.kind).toBe("openapi");
@@ -22,14 +22,14 @@ describe("detectSourceFromUrl", () => {
       resources: { pets: { methods: {} } },
     });
     const out = await detectSourceFromUrl("https://example.com/discovery.json", {
-      fetchFn: async () => new Response(body, { status: 200 }),
+      unsafeFetchForTests: async () => new Response(body, { status: 200 }),
     });
     expect(out.kind).toBe("discovery");
   });
 
   it("detects MCP from /mcp URL without body", async () => {
     const out = await detectSourceFromUrl("https://api.example.com/mcp", {
-      fetchFn: async () => new Response("", { status: 200 }),
+      unsafeFetchForTests: async () => new Response("", { status: 200 }),
     });
     expect(out.kind).toBe("mcp");
   });
@@ -37,7 +37,7 @@ describe("detectSourceFromUrl", () => {
   it("detects GraphQL SDL", async () => {
     const body = "type Query { hello: String }";
     const out = await detectSourceFromUrl("https://example.com/schema.graphql", {
-      fetchFn: async () => new Response(body, { status: 200 }),
+      unsafeFetchForTests: async () => new Response(body, { status: 200 }),
     });
     expect(out.kind).toBe("graphql");
   });

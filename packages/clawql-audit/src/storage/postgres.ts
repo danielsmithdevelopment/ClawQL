@@ -64,6 +64,27 @@ CREATE TABLE IF NOT EXISTS worm_merkle_roots (
 CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sessionId'));
 CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
 CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
+
+CREATE OR REPLACE FUNCTION worm_entries_append_only()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'worm_entries is append-only';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS worm_entries_abort_update ON worm_entries;
+CREATE TRIGGER worm_entries_abort_update
+  BEFORE UPDATE ON worm_entries
+  FOR EACH ROW
+  EXECUTE FUNCTION worm_entries_append_only();
+
+DROP TRIGGER IF EXISTS worm_entries_abort_delete ON worm_entries;
+CREATE TRIGGER worm_entries_abort_delete
+  BEFORE DELETE ON worm_entries
+  FOR EACH ROW
+  EXECUTE FUNCTION worm_entries_append_only();
 `;
 
 export type PostgresBackendOptions = {

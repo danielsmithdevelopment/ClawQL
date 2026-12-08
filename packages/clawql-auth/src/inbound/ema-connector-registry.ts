@@ -32,18 +32,34 @@ export type EmaConnectorRegistry = {
 
 export type SecretStoreEmaConnectorRegistry = EmaConnectorRegistry;
 
+/**
+ * Reject a missing audience and any blank array entry.
+ * Non-blank entries are trimmed. A blank entry is not dropped silently.
+ */
+function normalizeConnectorAudience(
+  audience: EmaConnectorRegistration["audience"]
+): string | string[] {
+  if (Array.isArray(audience)) {
+    if (audience.length === 0) throw new Error("ema_connector_missing_audience");
+    const cleaned: string[] = [];
+    for (const entry of audience) {
+      const text = typeof entry === "string" ? entry.trim() : "";
+      if (!text) throw new Error("ema_connector_blank_audience");
+      cleaned.push(text);
+    }
+    return cleaned;
+  }
+  const text = audience === undefined ? "" : String(audience).trim();
+  if (!text) throw new Error("ema_connector_missing_audience");
+  return text;
+}
+
 function normalizeRegistration(input: EmaConnectorRegistration): EmaConnectorRegistration {
   const orgId = input.orgId?.trim();
   const connectorId = input.connectorId?.trim();
   if (!orgId) throw new Error("ema_connector_missing_org_id");
   if (!connectorId) throw new Error("ema_connector_missing_connector_id");
-  const audience = input.audience;
-  if (
-    audience === undefined ||
-    (Array.isArray(audience) ? audience.length === 0 : !String(audience).trim())
-  ) {
-    throw new Error("ema_connector_missing_audience");
-  }
+  const audience = normalizeConnectorAudience(input.audience);
   return {
     connectorId,
     orgId,

@@ -359,10 +359,29 @@ describe("P9 concurrent pushers (8ece734d4 / #1605)", () => {
       const home = await mkdtemp(join(tmpdir(), "clawql-p9-same-"));
       await mkdir(join(home, "Memory"), { recursive: true });
       await writeFile(join(home, path), "same-body");
-      const result = await applyUploads(store, config, home, actions, false, null, true, false);
+      let bodyGets = 0;
+      let etagGets = 0;
+      const counting = {
+        ...store,
+        getBytesWithEtag: async (k: string) => {
+          bodyGets += 1;
+          return store.getBytesWithEtag(k);
+        },
+        getEtag: async (k: string) => {
+          etagGets += 1;
+          return store.getEtag(k);
+        },
+        getBytes: async (k: string) => {
+          bodyGets += 1;
+          return store.getBytes(k);
+        },
+      };
+      const result = await applyUploads(counting, config, home, actions, false, null, true, false);
       expect(result.uploaded).toBe(1);
       expect(result.byteConflicts).toEqual([]);
       expect(result.etagsByPath.get(path)).toBe(put.etag);
+      expect(bodyGets).toBe(1);
+      expect(etagGets).toBe(0);
       const bytes = await store.getBytes(key);
       expect(sha256Hex(bytes!)).toBe(sha256Hex("same-body"));
     }

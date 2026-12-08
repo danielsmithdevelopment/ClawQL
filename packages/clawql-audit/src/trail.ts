@@ -318,12 +318,17 @@ const makeWORMAuditTrailLayerWithMeta = (
                 Effect.catchTag("ChainGap", (g) =>
                   g.got > g.expected
                     ? chain.loadTip(config.local)
-                    : Effect.fail(
-                        new AuditError({
-                          reason: `Chain gap: in-memory tip ahead of durable (expected ${g.expected}, got ${g.got})`,
-                          cause: g,
-                        })
-                      )
+                    : Effect.gen(function* () {
+                        // The row is already durable. Resync the in-memory tip, then
+                        // fail so the caller knows the write landed under a stale view.
+                        yield* chain.loadTip(config.local);
+                        return yield* Effect.fail(
+                          new AuditError({
+                            reason: `Chain gap: in-memory tip ahead of durable (expected ${g.expected}, got ${g.got}); entry was written`,
+                            cause: g,
+                          })
+                        );
+                      })
                 )
               );
               sinceLastRoot += 1;

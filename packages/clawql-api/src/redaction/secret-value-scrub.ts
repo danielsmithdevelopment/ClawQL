@@ -46,10 +46,19 @@ const SECRET_KEY_HINT = /(?:TOKEN|SECRET|PASSWORD|API[_-]?KEY|BEARER|CREDENTIAL)
 /** Minimum secret length to scrub (avoid wiping short env noise). */
 const MIN_SECRET_LEN = 12;
 
+/** Standard base64 and the unpadded form used by some Basic-auth emitters. */
+function addBase64ScrubVariants(out: Set<string>, raw: string): void {
+  const padded = Buffer.from(raw, "utf8").toString("base64");
+  if (padded) out.add(padded);
+  const unpadded = padded.replace(/=+$/, "");
+  if (unpadded && unpadded !== padded) out.add(unpadded);
+}
+
 /**
  * Expand a raw secret into scrub needles: raw, JSON-string body escape
- * (`JSON.stringify(s).slice(1, -1)`), and URL-encoded form. Longest first.
- * Catches secrets that only appear after `JSON.stringify` or in query URLs.
+ * (`JSON.stringify(s).slice(1, -1)`), URL-encoded form, and Basic-auth base64
+ * (`base64(secret)`, `base64(":" + secret)`, `base64(secret + ":")`).
+ * Longest first. Object keys are not scrubbed; only these value needles are.
  */
 export function expandSecretScrubVariants(secret: string): readonly string[] {
   if (!secret) return [];
@@ -66,6 +75,9 @@ export function expandSecretScrubVariants(secret: string): readonly string[] {
   } catch {
     // ignore
   }
+  addBase64ScrubVariants(out, secret);
+  addBase64ScrubVariants(out, `:${secret}`);
+  addBase64ScrubVariants(out, `${secret}:`);
   return [...out].sort((a, b) => b.length - a.length);
 }
 

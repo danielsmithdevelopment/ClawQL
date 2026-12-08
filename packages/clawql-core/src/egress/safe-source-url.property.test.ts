@@ -205,6 +205,86 @@ describe("P7 SSRF classification (668993eb8 / cbee1f52c / 37bed3d7a / 559c1645d)
     expect(isPrivateOrLoopbackIp("172.32.0.1")).toBe(false);
   });
 
+  it("local-use NAT64: every applicable RFC 6052 PL, refuse if any is private", () => {
+    const ipv6 = (bytes: readonly number[]) => {
+      const parts: string[] = [];
+      for (let i = 0; i < 16; i += 2) {
+        parts.push(((bytes[i]! << 8) | bytes[i + 1]!).toString(16));
+      }
+      return parts.join(":");
+    };
+    const prefix = [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01];
+    // PL 48/56/64/96 all embed 8.8.8.8.
+    const allPublic = ipv6([...prefix, 0x08, 0x08, 0x00, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08]);
+    // PL=48 is 8.8.8.8; PL=96 is 127.0.0.1.
+    const pl96Private = ipv6([
+      ...prefix,
+      0x08,
+      0x08,
+      0x00,
+      0x08,
+      0x08,
+      0x08,
+      0x7f,
+      0x00,
+      0x00,
+      0x01,
+    ]);
+    // PL=64 is 10.0.1.1; PL=48 is 8.8.10.0; PL=96 is 1.1.1.1.
+    const pl64Private = ipv6([
+      ...prefix,
+      0x08,
+      0x08,
+      0x00,
+      0x0a,
+      0x00,
+      0x01,
+      0x01,
+      0x01,
+      0x01,
+      0x01,
+    ]);
+    // PL=56 is 10.8.8.1; PL=48 is 8.10.8.8.
+    const pl56Private = ipv6([
+      ...prefix,
+      0x08,
+      0x0a,
+      0x00,
+      0x08,
+      0x08,
+      0x01,
+      0x01,
+      0x01,
+      0x01,
+      0x01,
+    ]);
+    // u octet nonzero: only PL=96 applies, and it is public.
+    const pl96OnlyPublic = ipv6([
+      ...prefix,
+      0x08,
+      0x08,
+      0x01,
+      0x08,
+      0x08,
+      0x08,
+      0x08,
+      0x08,
+      0x08,
+      0x08,
+    ]);
+
+    for (const host of [allPublic, pl96OnlyPublic]) {
+      expect(isPrivateOrLoopbackIp(host)).toBe(false);
+      expect(referenceHostnameBlocked(host)).toBe(false);
+      expect(assertSafeSourceFetchUrl(httpsUrlForHost(host)).hostname).toBeTruthy();
+    }
+    for (const host of [pl96Private, pl64Private, pl56Private]) {
+      expect(isPrivateOrLoopbackIp(host)).toBe(true);
+      expect(referenceHostnameBlocked(host)).toBe(true);
+      expect(() => assertSafeSourceFetchUrl(httpsUrlForHost(host))).toThrow();
+    }
+  });
+
   it("NAT64 / mapped: decode embedded IPv4 (public embeds allowed for DNS64)", () => {
     expect(expandIpv4MappedIpv6("::ffff:7f00:1")).toBe("127.0.0.1");
     expect(expandNat64Ipv4("64:ff9b::7f00:1")).toBe("127.0.0.1");

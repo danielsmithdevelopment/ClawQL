@@ -176,6 +176,18 @@ describe("P5 audience fails closed", () => {
     );
   });
 
+  it("ignores blank audience values on either side", () => {
+    expect(idJagAudienceMatches({ aud: "" }, "")).toBe(false);
+    expect(idJagAudienceMatches({ aud: "   " }, ["", "  "])).toBe(false);
+    expect(
+      idJagAudienceMatches({ aud: ["", "https://mcp.test/"] }, ["", "https://mcp.test/"])
+    ).toBe(true);
+    expect(idJagAudienceMatches({ aud: "https://mcp.test/" }, ["  ", "https://mcp.test/"])).toBe(
+      true
+    );
+    expect(idJagAudienceMatches({ aud: " https://mcp.test/ " }, "https://mcp.test/")).toBe(true);
+  });
+
   it("empty expected audience never matches", () => {
     fc.assert(
       fc.property(

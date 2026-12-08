@@ -75,15 +75,24 @@ function looksLikeMcpEndpoint(url: string): boolean {
   return u.endsWith("/mcp") || u.includes("/mcp/") || u.includes("mcp.");
 }
 
+export type DetectSourceFromUrlOptions = {
+  kindHint?: CustomSourceKind;
+  /**
+   * Test double for the spec GET. Omit it in production so the guarded
+   * `fetchSafeSourceUrl` path runs. A custom function skips connect-time
+   * rebinding protection.
+   */
+  unsafeFetchForTests?: typeof fetch;
+};
+
 /**
  * Fetch URL and infer source kind. Throws on HTTP errors.
  * Pass `kindHint` to skip auto-detection (mcp, cli, grpc).
  */
 async function detectSourceFromUrlImpl(
   url: string,
-  options: { kindHint?: CustomSourceKind; fetchFn?: typeof fetch } = {}
+  options: DetectSourceFromUrlOptions = {}
 ): Promise<DetectedSource> {
-  const fetchFn = options.fetchFn ?? fetch;
   const kindHint = options.kindHint;
 
   if (kindHint === "webmcp") {
@@ -108,7 +117,9 @@ async function detectSourceFromUrlImpl(
     throw new Error("CLI sources require --command; URL detection is not supported for cli kind.");
   }
 
-  const { url: safeUrl, response: res } = await fetchSafeSourceUrl(url, fetchFn);
+  const { url: safeUrl, response: res } = options.unsafeFetchForTests
+    ? await fetchSafeSourceUrl(url, options.unsafeFetchForTests)
+    : await fetchSafeSourceUrl(url);
   if (!res.ok) {
     throw new Error(`Failed to fetch source URL (${res.status}): ${safeUrl.href}`);
   }
@@ -193,7 +204,7 @@ async function detectSourceFromUrlImpl(
 
 export function detectSourceFromUrlEffect(
   url: string,
-  options: { kindHint?: CustomSourceKind; fetchFn?: typeof fetch } = {}
+  options: DetectSourceFromUrlOptions = {}
 ): Effect.Effect<DetectedSource, Error> {
   return Effect.tryPromise({
     try: () => detectSourceFromUrlImpl(url, options),
@@ -204,7 +215,7 @@ export function detectSourceFromUrlEffect(
 /** Promise façade — prefer {@link detectSourceFromUrlEffect} for Effect callers. */
 export async function detectSourceFromUrl(
   url: string,
-  options: { kindHint?: CustomSourceKind; fetchFn?: typeof fetch } = {}
+  options: DetectSourceFromUrlOptions = {}
 ): Promise<DetectedSource> {
   return Effect.runPromise(detectSourceFromUrlEffect(url, options));
 }

@@ -59,7 +59,7 @@ describe("sources propose / approve", () => {
         url: "http://example.com/openapi.json",
         dryRun: true,
         home,
-        fetchFn: stubFetch(MINIMAL_OPENAPI),
+        unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
       })
     );
 
@@ -87,7 +87,7 @@ describe("sources propose / approve", () => {
           url: "http://example.com/openapi.json",
           dryRun: false,
           home,
-          fetchFn: stubFetch(MINIMAL_OPENAPI),
+          unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
         })
       )
     );
@@ -113,7 +113,7 @@ describe("sources propose / approve", () => {
         name: "Pet Propose",
         dryRun: false,
         home,
-        fetchFn: stubFetch(MINIMAL_OPENAPI),
+        unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
         proposedBy: { kind: "agent", id: "mcp" },
       })
     );
@@ -162,7 +162,7 @@ describe("sources propose / approve", () => {
         url: "http://example.com/openapi.json",
         dryRun: false,
         home,
-        fetchFn: stubFetch(MINIMAL_OPENAPI),
+        unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
         proposedBy: { kind: "agent", id: "mcp" },
       })
     );
@@ -190,7 +190,7 @@ describe("sources propose / approve", () => {
         url: "http://example.com/openapi.json",
         dryRun: false,
         home,
-        fetchFn: stubFetch(MINIMAL_OPENAPI),
+        unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
         proposedBy: { kind: "agent", id: "mcp-session-1" },
       })
     );
@@ -239,7 +239,7 @@ describe("sources propose / approve", () => {
         url: "http://example.com/openapi.json",
         dryRun: false,
         home,
-        fetchFn: stubFetch(MINIMAL_OPENAPI),
+        unsafeFetchForTests: stubFetch(MINIMAL_OPENAPI),
         proposedBy: { kind: "operator", id: "alice" },
       })
     );
