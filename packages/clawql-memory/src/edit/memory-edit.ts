@@ -114,7 +114,7 @@ export function executeMemoryEditEffect(
       };
     }
 
-    const pathCheck = yield* assertEditableVaultNoteEffect({ path: rel });
+    const pathCheck = yield* assertEditableVaultNoteEffect({ path: rel, vaultRoot: vault });
     if (pathCheck.protected) {
       return {
         ok: false,
@@ -149,6 +149,7 @@ export function executeMemoryEditEffect(
         const typeCheck = yield* assertEditableVaultNoteEffect({
           path: rel,
           okfType: typeof fm.type === "string" ? fm.type : undefined,
+          vaultRoot: vault,
         });
         if (typeCheck.protected) {
           return {
@@ -208,6 +209,7 @@ export function executeMemoryEditEffect(
         const postCheck = yield* assertVaultWriteAllowedEffect({
           path: rel,
           content: nextBody,
+          vaultRoot: vault,
         });
         if (postCheck.protected) {
           return {

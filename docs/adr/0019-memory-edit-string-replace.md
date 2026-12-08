@@ -28,4 +28,4 @@ Ship an MCP tool **`memory_edit`** that edits an existing vault note **in place*
 - Agents can surgically update durable notes without full rewrites.
 - Policy-feeding notes are refused for **ingest, edit, import, and sync pull** via one denylist (BB1). C19 stays **partly assessed** until recall-chain coverage (BB3) and remaining write surfaces are complete.
 - apply-patch reuses the same matching guards, WORM shape, policy refuse, and taint stamp — only the argument schema changes.
-- Follow-ups: case-insensitive / symlink-safe path checks (BB4); gateway attaches session taint without trusting caller `sourceLabels` alone (BB5); tainted edit → recall → refuse policy action (BB3).
+- Follow-ups: ~~case-insensitive / symlink-safe path checks (BB4)~~ **done** with CC3 spelling normalize; gateway attaches session taint without trusting caller `sourceLabels` alone (BB5); tainted edit → recall → refuse policy action (BB3); CC4 sync-pull fallback fail-closed on type/target.
