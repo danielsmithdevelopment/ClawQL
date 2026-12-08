@@ -32,12 +32,15 @@ export {
   assertEditableVaultNoteEffect,
   assertVaultWriteAllowed,
   assertVaultWriteAllowedEffect,
+  collectPolicyPathCandidates,
   countTopLevelFrontmatterTypeKeysEffect,
   extractOkfTypeFromMarkdownEffect,
   isPolicyProtectedOkfTypeEffect,
   isPolicyProtectedVaultPath,
   isPolicyProtectedVaultPathEffect,
+  normalizeVaultRelForPolicy,
   type PolicyPathCheck,
+  type PolicyPathOptions,
   type PolicyPathRefuseReason,
 } from "./policy-protected-paths.js";
 export {

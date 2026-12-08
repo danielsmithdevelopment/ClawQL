@@ -10,9 +10,15 @@
  * so escape decoding and last-key semantics stay aligned. Repeated top-level
  * `type:` keys are refused outright (CC1).
  *
+ * CC3/BB4: path spelling (NFKC, `_`→`-`), case, and symlink resolution are
+ * applied before the denylist match so alternate spellings / case / link
+ * aliases cannot slip past.
+ *
  * Effect-primary predicates; keep the list small and explicit.
  */
 
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { Effect } from "effect";
 import { parseVaultFrontmatter, splitFrontmatter } from "../okf/frontmatter.js";
 
@@ -45,12 +51,24 @@ export const POLICY_PROTECTED_OKF_TYPES = new Set([
 ]);
 
 export type PolicyPathRefuseReason =
-  "policy_path_prefix" | "policy_basename" | "policy_okf_type" | "duplicate_type_key";
+  | "policy_path_prefix"
+  | "policy_basename"
+  | "policy_okf_type"
+  | "duplicate_type_key";
 
 export type PolicyPathCheck = {
   readonly protected: boolean;
   readonly reason?: PolicyPathRefuseReason;
   readonly detail?: string;
+};
+
+export type PolicyPathOptions = {
+  /**
+   * When set, also resolve symlinks under this vault root and re-check the
+   * realpath-relative form (BB4). Path-only callers (sync preview without a
+   * vault) omit this.
+   */
+  readonly vaultRoot?: string;
 };
 
 /** Thrown by {@link writeVaultTextFileAtomicEffect} when C19 refuses the write. */
@@ -65,8 +83,110 @@ export class PolicyVaultWriteRefusedError extends Error {
   }
 }
 
-function normalizeVaultRel(path: string): string {
-  return path.replace(/\\/g, "/").replace(/^\/+/, "");
+/**
+ * CC3 spelling + path cleanup before denylist match:
+ * NFKC, slash unify, strip leading `/`, posix.normalize, `_`→`-` per segment.
+ * Does not lower-case (matching is case-insensitive separately).
+ */
+export function normalizeVaultRelForPolicy(path: string): string {
+  const nfkc = path.normalize("NFKC");
+  let rel = nfkc.replace(/\\/g, "/").replace(/^\/+/, "");
+  // Collapse `.` / `//` without allowing `..` to escape — reject `..` segments.
+  rel = posix.normalize(rel);
+  if (rel === ".." || rel.startsWith("../") || rel.split("/").includes("..")) {
+    // Leave a sentinel that will not match ordinary notes; resolveVaultPath
+    // still rejects `..`. Treat as empty so callers don't invent paths.
+    return "";
+  }
+  rel = rel
+    .split("/")
+    .map((seg) => seg.replace(/_/g, "-"))
+    .join("/");
+  return rel.replace(/^\/+/, "");
+}
+
+function matchPolicyPath(relRaw: string): PolicyPathCheck {
+  const rel = normalizeVaultRelForPolicy(relRaw);
+  if (!rel) return { protected: false };
+  const lower = rel.toLowerCase();
+  for (const prefix of POLICY_PROTECTED_VAULT_PREFIXES) {
+    const p = normalizeVaultRelForPolicy(prefix).toLowerCase();
+    if (lower === p.slice(0, -1) || lower.startsWith(p)) {
+      return {
+        protected: true,
+        reason: "policy_path_prefix" as const,
+        detail: `Refusing write under policy path prefix ${prefix}`,
+      };
+    }
+  }
+  const base = rel.split("/").pop() ?? "";
+  const stem = base.replace(/\.(md|cqk)$/i, "");
+  if (POLICY_PROTECTED_BASENAME_RE.test(stem)) {
+    return {
+      protected: true,
+      reason: "policy_basename" as const,
+      detail: `Refusing write of policy basename ${stem}`,
+    };
+  }
+  return { protected: false };
+}
+
+/**
+ * Collect vault-relative path forms to denylist-check: the spelling-normalized
+ * input, plus the realpath-relative form when `vaultRoot` is set and resolvable.
+ */
+export function collectPolicyPathCandidates(
+  path: string,
+  vaultRoot?: string
+): readonly string[] {
+  const normalized = normalizeVaultRelForPolicy(path);
+  const out: string[] = [];
+  if (normalized) out.push(normalized);
+
+  if (!vaultRoot || !normalized) return out;
+
+  try {
+    const rootAbs = resolve(vaultRoot);
+    const rootReal = existsSync(rootAbs) ? realpathSync(rootAbs) : rootAbs;
+    const cleaned = path.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!cleaned || cleaned.split("/").some((p) => p === "..")) return out;
+
+    const abs = resolve(rootAbs, cleaned);
+    // Resolve the deepest existing ancestor (file or parent dir), then append
+    // the remaining segments so a symlink dir (Memory/notes → Memory/panguard)
+    // is caught before the write lands.
+    const parts = cleaned.split("/");
+    let existingAbs = rootAbs;
+    let resolvedUpTo = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const candidate = join(existingAbs, parts[i]!);
+      if (!existsSync(candidate)) break;
+      try {
+        const st = lstatSync(candidate);
+        if (st.isSymbolicLink() || st.isDirectory() || st.isFile()) {
+          existingAbs = realpathSync(candidate);
+          resolvedUpTo = i + 1;
+          continue;
+        }
+      } catch {
+        break;
+      }
+      break;
+    }
+    const remainder = parts.slice(resolvedUpTo);
+    const targetAbs = remainder.length === 0 ? existingAbs : join(existingAbs, ...remainder);
+    let relFromRoot = relative(rootReal, targetAbs).split(sep).join("/");
+    if (relFromRoot.startsWith("..")) {
+      // Escapes vault after symlink — treat as protected (fail closed).
+      out.push("Memory/panguard/__symlink_escape__");
+      return out;
+    }
+    relFromRoot = normalizeVaultRelForPolicy(relFromRoot);
+    if (relFromRoot && !out.includes(relFromRoot)) out.push(relFromRoot);
+  } catch {
+    // realpath failures: keep the string-normalized candidate only
+  }
+  return out;
 }
 
 /**
@@ -105,34 +225,25 @@ export function extractOkfTypeFromMarkdownEffect(
 }
 
 /** True when the vault-relative path is under a policy prefix or basename. */
-export function isPolicyProtectedVaultPathEffect(path: string): Effect.Effect<PolicyPathCheck> {
+export function isPolicyProtectedVaultPathEffect(
+  path: string,
+  opts?: PolicyPathOptions
+): Effect.Effect<PolicyPathCheck> {
   return Effect.sync(() => {
-    const rel = normalizeVaultRel(path);
-    for (const prefix of POLICY_PROTECTED_VAULT_PREFIXES) {
-      if (rel === prefix.slice(0, -1) || rel.startsWith(prefix)) {
-        return {
-          protected: true,
-          reason: "policy_path_prefix" as const,
-          detail: `Refusing write under policy path prefix ${prefix}`,
-        };
-      }
-    }
-    const base = rel.split("/").pop() ?? "";
-    const stem = base.replace(/\.(md|cqk)$/i, "");
-    if (POLICY_PROTECTED_BASENAME_RE.test(stem)) {
-      return {
-        protected: true,
-        reason: "policy_basename" as const,
-        detail: `Refusing write of policy basename ${stem}`,
-      };
+    for (const candidate of collectPolicyPathCandidates(path, opts?.vaultRoot)) {
+      const check = matchPolicyPath(candidate);
+      if (check.protected) return check;
     }
     return { protected: false };
   });
 }
 
 /** Promise façade. */
-export async function isPolicyProtectedVaultPath(path: string): Promise<PolicyPathCheck> {
-  return Effect.runPromise(isPolicyProtectedVaultPathEffect(path));
+export async function isPolicyProtectedVaultPath(
+  path: string,
+  opts?: PolicyPathOptions
+): Promise<PolicyPathCheck> {
+  return Effect.runPromise(isPolicyProtectedVaultPathEffect(path, opts));
 }
 
 /** True when OKF type marks the note as policy-feeding. */
@@ -157,9 +268,12 @@ export function isPolicyProtectedOkfTypeEffect(
 export function assertEditableVaultNoteEffect(input: {
   readonly path: string;
   readonly okfType?: string;
+  readonly vaultRoot?: string;
 }): Effect.Effect<PolicyPathCheck> {
   return Effect.gen(function* () {
-    const byPath = yield* isPolicyProtectedVaultPathEffect(input.path);
+    const byPath = yield* isPolicyProtectedVaultPathEffect(input.path, {
+      vaultRoot: input.vaultRoot,
+    });
     if (byPath.protected) return byPath;
     return yield* isPolicyProtectedOkfTypeEffect(input.okfType);
   });
@@ -172,9 +286,12 @@ export function assertEditableVaultNoteEffect(input: {
 export function assertVaultWriteAllowedEffect(input: {
   readonly path: string;
   readonly content?: string;
+  readonly vaultRoot?: string;
 }): Effect.Effect<PolicyPathCheck> {
   return Effect.gen(function* () {
-    const byPath = yield* isPolicyProtectedVaultPathEffect(input.path);
+    const byPath = yield* isPolicyProtectedVaultPathEffect(input.path, {
+      vaultRoot: input.vaultRoot,
+    });
     if (byPath.protected) return byPath;
     if (input.content == null) return { protected: false };
 
@@ -196,6 +313,7 @@ export function assertVaultWriteAllowedEffect(input: {
 export async function assertVaultWriteAllowed(input: {
   readonly path: string;
   readonly content?: string;
+  readonly vaultRoot?: string;
 }): Promise<PolicyPathCheck> {
   return Effect.runPromise(assertVaultWriteAllowedEffect(input));
 }

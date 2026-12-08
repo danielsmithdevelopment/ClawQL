@@ -59,7 +59,7 @@ Evidence:
 - The C18 fault preload switches off session IFC only.
 - Regulated wire row 11 asserts the real SSRF refusal again (ledger C7/C8).
 
-**Ledger:** C19 is still **Partly assessed**. CC1 is closed; CC3, CC4 and BB3–BB5 remain (`docs/memory/README.md` §C19). Adding more rule-rewriting writes to `requireMandatePark` is a policy decision, made per tool.
+**Ledger:** C19 is still **Partly assessed**. CC1 and CC3/BB4 are closed; CC4 and BB3–BB5 remain (`docs/memory/README.md` §C19). Adding more rule-rewriting writes to `requireMandatePark` is a policy decision, made per tool.
 
 ## Property tests
 
@@ -212,7 +212,7 @@ Evidence:
 - [ ] An operator command for a full catalog and `memory.db` rebuild.
 - [ ] Rename the review ids to CX1–CX8 in ledger text.
 - [ ] Optional: validate `CLAWQL_SPEC_PATHS` labels against reserved ids.
-- [ ] Open from the invariant inventory: `MEMORY_EDITED` keeps erasable content in WORM (blocks #1597); C19 items CC3, CC4 and BB3–BB5.
+- [ ] Open from the invariant inventory: C19 items CC4 and BB3–BB5 (`MEMORY_EDITED` erasable-safe WORM closed in #1661; CC3/BB4 path normalize closed).
 
 **Deferred nits** (accepted as non-blocking during review; pick up opportunistically):
 

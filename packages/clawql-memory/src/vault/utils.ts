@@ -224,9 +224,11 @@ export function writeVaultTextFileAtomicEffect(
 ): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
     // C19: shared choke point — ingest / edit / import all go through here.
+    // Pass vaultRoot so CC3/BB4 can realpath symlink aliases before the denylist.
     const policy = yield* assertVaultWriteAllowedEffect({
       path: relativePath,
       content,
+      vaultRoot,
     });
     if (policy.protected) {
       return yield* Effect.fail(new PolicyVaultWriteRefusedError(policy));
