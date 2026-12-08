@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { Effect } from "effect";
 import {
   memoryDbSyncEnabled,
-  syncMemoryDbForVaultScanRootEffect,
+  rebuildMemoryDbForVaultScanRootEffect,
 } from "clawql-memory/db/memory-db";
 import { updateProviderIndexPageEffect } from "clawql-memory/vault/provider-index";
 import { withVaultWriteLockEffect } from "clawql-memory/vault/utils";
@@ -167,8 +167,8 @@ function withRebuildEnv<A, E, R>(
 
 /**
  * Full catalog + `memory.db` rebuild.
- * `syncMemoryDbForVaultScanRoot` refreshes the recall subtree, then
- * `updateProviderIndexPage` with no mutations re-reads every note title.
+ * Builds a fresh `memory.db` (temp → full sync → atomic rename) under the vault
+ * lock, then `updateProviderIndexPage` with no mutations re-reads every note title.
  */
 export function rebuildMemoryCatalogAndDbEffect(
   opts: MemoryCliOptions
@@ -203,14 +203,18 @@ export function rebuildMemoryCatalogAndDbEffect(
           : "skipped";
         const catalog: MemoryRebuildReport["catalog"] =
           process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0" ? "skipped" : "rebuilt";
-        yield* syncMemoryDbForVaultScanRootEffect(vault).pipe(
-          Effect.mapError((err) => memoryRebuildError(err))
-        );
-        // No lexicalUpserts / lexicalDeletes — cold title re-read (S2 full rebuild).
-        // Lock matches ingest (DD7); the lock is not reentrant.
-        yield* withVaultWriteLockEffect(vault, () => updateProviderIndexPageEffect(vault)).pipe(
-          Effect.mapError((err) => memoryRebuildError(err))
-        );
+        // Fresh DB + catalog under one vault lock (DD7; lock is not reentrant).
+        yield* withVaultWriteLockEffect(vault, () =>
+          Effect.gen(function* () {
+            if (memoryDb === "rebuilt") {
+              yield* rebuildMemoryDbForVaultScanRootEffect(vault).pipe(
+                Effect.mapError((err) => memoryRebuildError(err))
+              );
+            }
+            // No lexicalUpserts / lexicalDeletes — cold title re-read (S2 full rebuild).
+            yield* updateProviderIndexPageEffect(vault);
+          })
+        ).pipe(Effect.mapError((err) => memoryRebuildError(err)));
         const report: MemoryRebuildReport = { ok: true, vault, catalog, memoryDb };
         return report;
       })

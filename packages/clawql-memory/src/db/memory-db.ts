@@ -10,7 +10,7 @@ import { Effect } from "effect";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import { createRequire } from "node:module";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
 import { getObsidianVaultPath } from "../vault/config.js";
@@ -610,12 +610,13 @@ function mergeSlugMapWithExistingTitles(
 
 export function syncMemoryDbFromDocumentsEffect(
   vaultRoot: string,
-  documents: { path: string; text: string; mtimeMs: number }[]
+  documents: { path: string; text: string; mtimeMs: number }[],
+  options?: { readonly databasePath?: string }
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
     if (!memoryDbSyncEnabled() || documents.length === 0) return;
 
-    const absDb = resolveMemoryDatabasePath(vaultRoot);
+    const absDb = options?.databasePath ?? resolveMemoryDatabasePath(vaultRoot);
     const db = await openOrCreateDb(absDb);
     try {
       db.exec("PRAGMA foreign_keys = ON;");
@@ -884,31 +885,39 @@ export async function syncMemoryDbFromDocuments(
   return Effect.runPromise(syncMemoryDbFromDocumentsEffect(vaultRoot, documents));
 }
 
+async function collectVaultScanRootDocuments(
+  vaultRoot: string
+): Promise<{ path: string; text: string; mtimeMs: number }[]> {
+  // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
+  const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
+  const scanRoot = defaultScanRoot();
+  let rels: string[];
+  try {
+    rels = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
+  } catch {
+    return [];
+  }
+  const documents: { path: string; text: string; mtimeMs: number }[] = [];
+  const now = Date.now();
+  for (const rel of rels) {
+    try {
+      const text = await readVaultTextFile(vaultRoot, rel);
+      documents.push({ path: rel, text, mtimeMs: now });
+    } catch {
+      /* skip */
+    }
+  }
+  return documents;
+}
+
 /** Full scan of the configured recall subtree — for `memory_ingest` refresh after writes. */
 export function syncMemoryDbForVaultScanRootEffect(
   vaultRoot: string
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
     if (!memoryDbSyncEnabled()) return;
-    // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
-    const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
-    const scanRoot = defaultScanRoot();
-    let rels: string[];
-    try {
-      rels = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
-    } catch {
-      return;
-    }
-    const documents: { path: string; text: string; mtimeMs: number }[] = [];
-    const now = Date.now();
-    for (const rel of rels) {
-      try {
-        const text = await readVaultTextFile(vaultRoot, rel);
-        documents.push({ path: rel, text, mtimeMs: now });
-      } catch {
-        /* skip */
-      }
-    }
+    const documents = await collectVaultScanRootDocuments(vaultRoot);
+    if (documents.length === 0) return;
     await syncMemoryDbFromDocuments(vaultRoot, documents);
   });
 }
@@ -916,6 +925,54 @@ export function syncMemoryDbForVaultScanRootEffect(
 /** Promise façade. */
 export async function syncMemoryDbForVaultScanRoot(vaultRoot: string): Promise<void> {
   return Effect.runPromise(syncMemoryDbForVaultScanRootEffect(vaultRoot));
+}
+
+/**
+ * Operator recovery rebuild: write a fresh `memory.db` (temp → full sync → atomic rename).
+ * Does not reuse body_sha256 short-circuit — damaged chunks / stale embeddings still match
+ * hashes on incremental sync, so rebuild must start from an empty database.
+ */
+export function rebuildMemoryDbForVaultScanRootEffect(
+  vaultRoot: string
+): Effect.Effect<void, MemoryError> {
+  return memoryFromPromise(async () => {
+    if (!memoryDbSyncEnabled()) return;
+    const absDb = resolveMemoryDatabasePath(vaultRoot);
+    const documents = await collectVaultScanRootDocuments(vaultRoot);
+    const tmp = `${absDb}.rebuild-${process.pid}-${Date.now()}.tmp`;
+    try {
+      if (documents.length === 0) {
+        const SQL = await loadSqlJs();
+        const db = new SQL.Database();
+        try {
+          db.exec("PRAGMA foreign_keys = ON;");
+          migrate(db);
+          await persistDb(db, tmp);
+        } finally {
+          db.close();
+        }
+      } else {
+        await Effect.runPromise(
+          syncMemoryDbFromDocumentsEffect(vaultRoot, documents, { databasePath: tmp })
+        );
+      }
+      await mkdir(dirname(absDb), { recursive: true });
+      await rename(tmp, absDb);
+      invalidateMemoryDbArtifactCaches(absDb);
+    } catch (err) {
+      try {
+        await unlink(tmp);
+      } catch {
+        /* ignore missing tmp */
+      }
+      throw err;
+    }
+  });
+}
+
+/** Promise façade. */
+export async function rebuildMemoryDbForVaultScanRoot(vaultRoot: string): Promise<void> {
+  return Effect.runPromise(rebuildMemoryDbForVaultScanRootEffect(vaultRoot));
 }
 
 /** Load chunk rows with non-null embeddings for `memory_recall` vector KNN. */

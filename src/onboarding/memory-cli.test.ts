@@ -115,6 +115,53 @@ describe("clawql memory rebuild", () => {
     expect(report.vault).toBe(dir);
   });
 
+  it("rebuilds chunks even when body_sha256 already matches", async () => {
+    stashEnv();
+    dir = await mkdtemp(join(tmpdir(), "clawql-memory-rebuild-fresh-"));
+    await mkdir(join(dir, "Memory"), { recursive: true });
+    delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    delete process.env.CLAWQL_MEMORY_DB;
+    delete process.env.CLAWQL_MEMORY_DB_PATH;
+    delete process.env.CLAWQL_MEMORY_INDEX_PAGE;
+    delete process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT;
+    process.env.CLAWQL_VECTOR_BACKEND = "off";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_EMBEDDING_PROVIDER = "off";
+
+    const note = join(dir, "Memory", "stable.md");
+    await writeFile(note, "# Stable\n\nunchanged body\n", "utf8");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await runMemoryRebuild({ vault: dir })).toBe(0);
+
+    const dbPath = resolveMemoryDatabasePath(dir);
+    const raw = await readFile(dbPath);
+    const sqlEntry = require.resolve("sql.js");
+    const wasmPath = join(dirname(sqlEntry), "sql-wasm.wasm");
+    const SQL = await initSqlJs({ locateFile: () => wasmPath });
+    const db = new SQL.Database(raw);
+    try {
+      db.run("DELETE FROM vault_chunk");
+      const data = db.export();
+      await writeFile(dbPath, Buffer.from(data));
+    } finally {
+      db.close();
+    }
+
+    expect(await runMemoryRebuild({ vault: dir })).toBe(0);
+
+    const rebuilt = await readFile(dbPath);
+    const db2 = new SQL.Database(rebuilt);
+    try {
+      const row = db2.exec("SELECT COUNT(*) AS n FROM vault_chunk");
+      const n = Number((row[0]?.values[0] as unknown[])?.[0] ?? 0);
+      expect(n).toBeGreaterThan(0);
+    } finally {
+      db2.close();
+    }
+  });
+
   it("uses CLAWQL_OBSIDIAN_VAULT_PATH and reports a skipped database when sync is off", async () => {
     stashEnv();
     dir = await mkdtemp(join(tmpdir(), "clawql-memory-rebuild-env-"));
