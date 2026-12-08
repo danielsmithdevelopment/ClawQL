@@ -118,6 +118,16 @@ export class SQLiteBackend implements LocalStorageBackend {
         ((json_extract(entry_json, '$.type')));
       CREATE INDEX IF NOT EXISTS idx_timestamp ON worm_entries
         ((json_extract(entry_json, '$.timestamp')));
+      CREATE TRIGGER IF NOT EXISTS worm_entries_abort_update
+      BEFORE UPDATE ON worm_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'worm_entries is append-only');
+      END;
+      CREATE TRIGGER IF NOT EXISTS worm_entries_abort_delete
+      BEFORE DELETE ON worm_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'worm_entries is append-only');
+      END;
     `);
   }
 
