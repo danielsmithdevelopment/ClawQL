@@ -94,11 +94,17 @@ describe.skipIf(!ownerUrl)("PostgresBackend least-privilege app role (real Postg
          VALUES ('lp-1', 0, 'h0', 'genesis', NOW(), '{"type":"SESSION_START"}'::jsonb)
          ON CONFLICT (id) DO NOTHING`
       );
+      // DML-only role has no UPDATE privilege — ACL denies before the trigger runs.
       await expect(
         app.query(`UPDATE worm_entries SET hash = 'tampered' WHERE id = 'lp-1'`)
-      ).rejects.toThrow(/append-only/i);
+      ).rejects.toThrow(/permission denied/i);
     } finally {
       await app.end();
     }
+
+    // Owner has UPDATE; trigger must still refuse mutations.
+    await expect(
+      owner.query(`UPDATE worm_entries SET hash = 'tampered' WHERE id = 'lp-1'`)
+    ).rejects.toThrow(/append-only/i);
   }, 60_000);
 });
