@@ -143,10 +143,13 @@ describe("P5 regression seeds", () => {
 
 describe("P5 audience fails closed", () => {
   it("matching audience allow → remove/corrupt every match → deny", () => {
+    // Blank/whitespace audiences are ignored by idJagAudienceMatches (covered below);
+    // this property needs non-blank shared values so the initial allow is meaningful.
+    const nonBlank = fc.string({ minLength: 1, maxLength: 20 }).filter((s) => s.trim().length > 0);
     fc.assert(
       fc.property(
-        fc.array(fc.string({ minLength: 1, maxLength: 20 }), { minLength: 1, maxLength: 4 }),
-        fc.array(fc.string({ minLength: 1, maxLength: 20 }), { minLength: 0, maxLength: 3 }),
+        fc.array(nonBlank, { minLength: 1, maxLength: 4 }),
+        fc.array(nonBlank, { minLength: 0, maxLength: 3 }),
         fc.string({ minLength: 1, maxLength: 8 }),
         (shared, extras, salt) => {
           const expected = [...shared];
