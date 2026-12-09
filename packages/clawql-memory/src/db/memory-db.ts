@@ -885,29 +885,58 @@ export async function syncMemoryDbFromDocuments(
   return Effect.runPromise(syncMemoryDbFromDocumentsEffect(vaultRoot, documents));
 }
 
+export type VaultScanDocument = { path: string; text: string; mtimeMs: number };
+
+export type VaultScanCollectResult = {
+  readonly documents: VaultScanDocument[];
+  /** Paths returned by the listing walk (before per-note reads). */
+  readonly listed: number;
+  /** Notes listed but unreadable (permissions, decrypt, etc.). */
+  readonly skipped: readonly string[];
+};
+
+/**
+ * Walk the recall scan root.
+ * Incremental sync (`strict: false`) swallows listing failures as an empty set.
+ * Rebuild (`strict: true`) fails the listing and tracks skipped note reads.
+ */
 async function collectVaultScanRootDocuments(
-  vaultRoot: string
-): Promise<{ path: string; text: string; mtimeMs: number }[]> {
+  vaultRoot: string,
+  options?: { readonly strict?: boolean }
+): Promise<VaultScanCollectResult> {
+  const strict = options?.strict === true;
   // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
   const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
   const scanRoot = defaultScanRoot();
   let rels: string[];
   try {
     rels = await listVaultMarkdownRelPaths(vaultRoot, scanRoot, maxFiles);
-  } catch {
-    return [];
+  } catch (cause) {
+    if (!strict) return { documents: [], listed: 0, skipped: [] };
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(
+      `memory rebuild: failed to list scan root "${scanRoot}" under ${vaultRoot}: ${detail}`,
+      { cause }
+    );
   }
-  const documents: { path: string; text: string; mtimeMs: number }[] = [];
+  const documents: VaultScanDocument[] = [];
+  const skipped: string[] = [];
   const now = Date.now();
   for (const rel of rels) {
     try {
       const text = await readVaultTextFile(vaultRoot, rel);
       documents.push({ path: rel, text, mtimeMs: now });
     } catch {
-      /* skip */
+      if (strict) skipped.push(rel);
+      /* incremental sync still swallows per-note read errors */
     }
   }
-  return documents;
+  if (strict && rels.length > 0 && documents.length === 0) {
+    throw new Error(
+      `memory rebuild: listed ${rels.length} note(s) under "${scanRoot}" but none were readable`
+    );
+  }
+  return { documents, listed: rels.length, skipped };
 }
 
 /** Full scan of the configured recall subtree — for `memory_ingest` refresh after writes. */
@@ -916,7 +945,7 @@ export function syncMemoryDbForVaultScanRootEffect(
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
     if (!memoryDbSyncEnabled()) return;
-    const documents = await collectVaultScanRootDocuments(vaultRoot);
+    const { documents } = await collectVaultScanRootDocuments(vaultRoot, { strict: false });
     if (documents.length === 0) return;
     await syncMemoryDbFromDocuments(vaultRoot, documents);
   });
@@ -927,51 +956,83 @@ export async function syncMemoryDbForVaultScanRoot(vaultRoot: string): Promise<v
   return Effect.runPromise(syncMemoryDbForVaultScanRootEffect(vaultRoot));
 }
 
+export type RebuildMemoryDbResult = {
+  /** Notes listed but skipped because they could not be read. */
+  readonly skipped: number;
+  readonly listed: number;
+};
+
 /**
  * Operator recovery rebuild: write a fresh `memory.db` (temp → full sync → atomic rename).
  * Does not reuse body_sha256 short-circuit — damaged chunks / stale embeddings still match
  * hashes on incremental sync, so rebuild must start from an empty database.
+ * Listing failures abort (no empty overwrite). A truly empty scan root may still write
+ * an empty database. Unreadable notes are counted in `skipped` and omitted from the DB.
  */
 export function rebuildMemoryDbForVaultScanRootEffect(
   vaultRoot: string
-): Effect.Effect<void, MemoryError> {
-  return memoryFromPromise(async () => {
-    if (!memoryDbSyncEnabled()) return;
+): Effect.Effect<RebuildMemoryDbResult, MemoryError> {
+  return Effect.gen(function* () {
+    if (!memoryDbSyncEnabled()) return { skipped: 0, listed: 0 };
+
+    const collected = yield* Effect.tryPromise({
+      try: () => collectVaultScanRootDocuments(vaultRoot, { strict: true }),
+      catch: (cause) =>
+        new MemoryError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+
     const absDb = resolveMemoryDatabasePath(vaultRoot);
-    const documents = await collectVaultScanRootDocuments(vaultRoot);
     const tmp = `${absDb}.rebuild-${process.pid}-${Date.now()}.tmp`;
-    try {
-      if (documents.length === 0) {
-        const SQL = await loadSqlJs();
-        const db = new SQL.Database();
+    yield* Effect.tryPromise({
+      try: async () => {
         try {
-          db.exec("PRAGMA foreign_keys = ON;");
-          migrate(db);
-          await persistDb(db, tmp);
-        } finally {
-          db.close();
+          if (collected.documents.length === 0) {
+            const SQL = await loadSqlJs();
+            const db = new SQL.Database();
+            try {
+              db.exec("PRAGMA foreign_keys = ON;");
+              migrate(db);
+              await persistDb(db, tmp);
+            } finally {
+              db.close();
+            }
+          } else {
+            await Effect.runPromise(
+              syncMemoryDbFromDocumentsEffect(vaultRoot, collected.documents, {
+                databasePath: tmp,
+              })
+            );
+          }
+          await mkdir(dirname(absDb), { recursive: true });
+          await rename(tmp, absDb);
+          invalidateMemoryDbArtifactCaches(absDb);
+        } catch (err) {
+          try {
+            await unlink(tmp);
+          } catch {
+            /* ignore missing tmp */
+          }
+          throw err;
         }
-      } else {
-        await Effect.runPromise(
-          syncMemoryDbFromDocumentsEffect(vaultRoot, documents, { databasePath: tmp })
-        );
-      }
-      await mkdir(dirname(absDb), { recursive: true });
-      await rename(tmp, absDb);
-      invalidateMemoryDbArtifactCaches(absDb);
-    } catch (err) {
-      try {
-        await unlink(tmp);
-      } catch {
-        /* ignore missing tmp */
-      }
-      throw err;
-    }
+      },
+      catch: (cause) =>
+        new MemoryError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
+
+    return { skipped: collected.skipped.length, listed: collected.listed };
   });
 }
 
 /** Promise façade. */
-export async function rebuildMemoryDbForVaultScanRoot(vaultRoot: string): Promise<void> {
+export async function rebuildMemoryDbForVaultScanRoot(
+  vaultRoot: string
+): Promise<RebuildMemoryDbResult> {
   return Effect.runPromise(rebuildMemoryDbForVaultScanRootEffect(vaultRoot));
 }
 

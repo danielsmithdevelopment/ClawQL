@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 import { Effect } from "effect";
 import { AuditError } from "./errors.js";
 import { MemoryBackend, memoryBackendMaxEntriesFromEnv } from "./storage/memory.js";
-import { PostgresBackend } from "./storage/postgres.js";
+import { PostgresBackend, type PostgresAppendOnlyTriggersStatus } from "./storage/postgres.js";
 import { S3Backend, type S3ObjectLockMode } from "./storage/s3.js";
 import { SQLiteBackend } from "./storage/sqlite.js";
 import type { LocalStorageBackend, StorageBackend } from "./storage/types.js";
@@ -36,6 +36,12 @@ export type WormBackendStatus = {
   readonly remote: WormBackendKind;
   /** True when local is sqlite or postgres (survives process restart). */
   readonly localDurable: boolean;
+  /**
+   * Postgres local only: whether UPDATE/DELETE abort triggers are installed.
+   * `unknown` before the first schema touch; `missing` is warned (or refused when
+   * `CLAWQL_TIER=regulated`).
+   */
+  readonly appendOnlyTriggers?: PostgresAppendOnlyTriggersStatus;
 };
 
 function parseObjectLockMode(raw: string | undefined): S3ObjectLockMode | undefined {
@@ -84,11 +90,18 @@ function backendKind(backend: StorageBackend): WormBackendKind {
 export const wormBackendStatusFromConfig = (config: WORMAuditTrailConfig): WormBackendStatus => {
   const local = backendKind(config.local);
   const remote = backendKind(config.remote);
-  return {
+  const status: WormBackendStatus = {
     local,
     remote,
     localDurable: local === "sqlite" || local === "postgres",
   };
+  if (config.local instanceof PostgresBackend) {
+    return {
+      ...status,
+      appendOnlyTriggers: config.local.getAppendOnlyTriggersStatus(),
+    };
+  }
+  return status;
 };
 
 /** True unless explicitly disabled (`0` / `false` / `off` / `no`). */

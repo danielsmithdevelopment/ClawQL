@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -160,6 +160,66 @@ describe("clawql memory rebuild", () => {
     } finally {
       db2.close();
     }
+  });
+
+  it("fails when the scan root cannot be listed (does not overwrite memory.db with empty)", async () => {
+    stashEnv();
+    dir = await mkdtemp(join(tmpdir(), "clawql-memory-rebuild-listfail-"));
+    await mkdir(join(dir, "Memory"), { recursive: true });
+    delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    delete process.env.CLAWQL_MEMORY_DB;
+    delete process.env.CLAWQL_MEMORY_DB_PATH;
+    delete process.env.CLAWQL_MEMORY_INDEX_PAGE;
+    process.env.CLAWQL_VECTOR_BACKEND = "off";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_EMBEDDING_PROVIDER = "off";
+
+    await writeFile(join(dir, "Memory", "keep.md"), "# Keep\n\nbody\n", "utf8");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await runMemoryRebuild({ vault: dir })).toBe(0);
+    const dbPath = resolveMemoryDatabasePath(dir);
+    const before = await readFile(dbPath);
+
+    expect(await runMemoryRebuild({ vault: dir, scanRoot: "DoesNotExist/" })).toBe(1);
+    expect(err.mock.calls.some((c) => String(c[0]).includes("failed to list scan root"))).toBe(
+      true
+    );
+    const after = await readFile(dbPath);
+    expect(Buffer.compare(before, after)).toBe(0);
+  });
+
+  it("reports skipped notes that cannot be read during rebuild", async () => {
+    stashEnv();
+    dir = await mkdtemp(join(tmpdir(), "clawql-memory-rebuild-skip-"));
+    await mkdir(join(dir, "Memory"), { recursive: true });
+    delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    delete process.env.CLAWQL_MEMORY_DB;
+    delete process.env.CLAWQL_MEMORY_DB_PATH;
+    delete process.env.CLAWQL_MEMORY_INDEX_PAGE;
+    delete process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT;
+    process.env.CLAWQL_VECTOR_BACKEND = "off";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_EMBEDDING_PROVIDER = "off";
+
+    await writeFile(join(dir, "Memory", "ok.md"), "# Ok\n\nok\n", "utf8");
+    await writeFile(join(dir, "Memory", "bad.md"), "# Bad\n\nbad\n", "utf8");
+    await chmod(join(dir, "Memory", "bad.md"), 0);
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await runMemoryRebuild({ vault: dir, json: true })).toBe(0);
+    const jsonLine = log.mock.calls
+      .map((c) => String(c[0]))
+      .find((line) => line.includes('"skippedNotes"'));
+    expect(jsonLine).toBeDefined();
+    const report = JSON.parse(jsonLine!) as { skippedNotes?: number; memoryDb: string };
+    expect(report.memoryDb).toBe("rebuilt");
+    expect(report.skippedNotes).toBe(1);
+
+    await chmod(join(dir, "Memory", "bad.md"), 0o644);
   });
 
   it("uses CLAWQL_OBSIDIAN_VAULT_PATH and reports a skipped database when sync is off", async () => {

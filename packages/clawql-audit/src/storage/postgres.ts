@@ -39,7 +39,8 @@ function loadPg(): PgModule {
   }
 }
 
-const DDL = `
+/** Tables + indexes + append-only function. Triggers are installed separately (soft). */
+const DDL_TABLES = `
 CREATE TABLE IF NOT EXISTS worm_entries (
   id TEXT PRIMARY KEY,
   chain_index BIGINT UNIQUE NOT NULL,
@@ -65,10 +66,6 @@ CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sess
 CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
 CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
 
--- Append-only guards (PG14+ CREATE OR REPLACE TRIGGER).
--- Requires table ownership or TRIGGER privilege on worm_entries; a
--- least-privilege DML-only role cannot install these — run schema init
--- once as the owner (migration) or grant TRIGGER to the app role.
 CREATE OR REPLACE FUNCTION worm_entries_append_only()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -77,7 +74,10 @@ BEGIN
   RAISE EXCEPTION 'worm_entries is append-only';
 END;
 $$;
+`;
 
+/** PostgreSQL 14+ — no exclusive DROP. Needs table owner or TRIGGER privilege. */
+const TRIGGER_DDL_REPLACE = `
 CREATE OR REPLACE TRIGGER worm_entries_abort_update
   BEFORE UPDATE ON worm_entries
   FOR EACH ROW
@@ -89,14 +89,58 @@ CREATE OR REPLACE TRIGGER worm_entries_abort_delete
   EXECUTE FUNCTION worm_entries_append_only();
 `;
 
+/** Pre-14 fallback (still needs owner/TRIGGER). */
+const TRIGGER_DDL_LEGACY = `
+DROP TRIGGER IF EXISTS worm_entries_abort_update ON worm_entries;
+CREATE TRIGGER worm_entries_abort_update
+  BEFORE UPDATE ON worm_entries
+  FOR EACH ROW
+  EXECUTE PROCEDURE worm_entries_append_only();
+
+DROP TRIGGER IF EXISTS worm_entries_abort_delete ON worm_entries;
+CREATE TRIGGER worm_entries_abort_delete
+  BEFORE DELETE ON worm_entries
+  FOR EACH ROW
+  EXECUTE PROCEDURE worm_entries_append_only();
+`;
+
+const APPEND_ONLY_TRIGGER_NAMES = [
+  "worm_entries_abort_update",
+  "worm_entries_abort_delete",
+] as const;
+
+async function queryAppendOnlyTriggersPresent(pool: PgPool): Promise<boolean> {
+  const result = await pool.query(
+    `SELECT tgname FROM pg_trigger t
+     JOIN pg_class c ON c.oid = t.tgrelid
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE c.relname = 'worm_entries'
+       AND n.nspname = current_schema()
+       AND NOT t.tgisinternal
+       AND tgname = ANY($1::text[])`,
+    [[...APPEND_ONLY_TRIGGER_NAMES]]
+  );
+  const names = new Set(
+    (result.rows as { tgname?: string }[]).map((r) => r.tgname).filter(Boolean)
+  );
+  return APPEND_ONLY_TRIGGER_NAMES.every((n) => names.has(n));
+}
+
+function tierIsRegulated(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CLAWQL_TIER?.trim().toLowerCase() === "regulated";
+}
+
 export type PostgresBackendOptions = {
   connectionString: string;
   max?: number;
 };
 
+export type PostgresAppendOnlyTriggersStatus = "present" | "missing" | "unknown";
+
 export class PostgresBackend implements LocalStorageBackend {
   private readonly pool: PgPool;
   private schemaReady = false;
+  private appendOnlyTriggers: PostgresAppendOnlyTriggersStatus = "unknown";
 
   constructor(options: PostgresBackendOptions) {
     const pg = loadPg();
@@ -106,16 +150,56 @@ export class PostgresBackend implements LocalStorageBackend {
     });
   }
 
+  /** Whether both abort UPDATE/DELETE triggers are installed (after schema init). */
+  getAppendOnlyTriggersStatus(): PostgresAppendOnlyTriggersStatus {
+    return this.appendOnlyTriggers;
+  }
+
   private ensureSchema(): Effect.Effect<void, AuditError> {
     const pool = this.pool;
     const ready = () => this.schemaReady;
     const markReady = () => {
       this.schemaReady = true;
     };
+    const setTriggers = (status: PostgresAppendOnlyTriggersStatus) => {
+      this.appendOnlyTriggers = status;
+    };
     return Effect.tryPromise({
       try: async () => {
         if (ready()) return;
-        await pool.query(DDL);
+        await pool.query(DDL_TABLES);
+
+        // Soft install: failure must not abort table schema (PG13 / least-privilege roles).
+        const installed = await (async (): Promise<boolean> => {
+          try {
+            await pool.query(TRIGGER_DDL_REPLACE);
+            return true;
+          } catch {
+            try {
+              await pool.query(TRIGGER_DDL_LEGACY);
+              return true;
+            } catch {
+              return false;
+            }
+          }
+        })();
+
+        const present = installed || (await queryAppendOnlyTriggersPresent(pool));
+        if (present) {
+          setTriggers("present");
+        } else {
+          setTriggers("missing");
+          const hint =
+            "worm_entries append-only triggers are missing " +
+            "(need PostgreSQL 14+ CREATE OR REPLACE TRIGGER, or owner/TRIGGER privilege). " +
+            "Run schema init as the table owner or GRANT TRIGGER ON worm_entries.";
+          if (tierIsRegulated()) {
+            throw new Error(
+              `CLAWQL_TIER=regulated refuses Postgres WORM without append-only triggers. ${hint}`
+            );
+          }
+          process.stderr.write(`[clawql-audit] warning: ${hint}\n`);
+        }
         markReady();
       },
       catch: (cause) => new AuditError({ reason: "Postgres schema init failed", cause }),

@@ -13,7 +13,11 @@ import {
   wormBackendStatusFromConfig,
   type WormBackendStatus,
 } from "./env-config.js";
-import { createWORMAuditTrailEffect, WORMAuditTrailService } from "./trail.js";
+import {
+  createWORMAuditTrailEffect,
+  WORMAuditTrailService,
+  type WORMAuditTrailConfig,
+} from "./trail.js";
 
 type TrailSvc = Context.Service.Shape<typeof WORMAuditTrailService>;
 
@@ -23,6 +27,7 @@ let bootState: "idle" | "booting" | "ready" | "disabled" | "failed" = "idle";
 let bootFiber: Promise<TrailSvc | null> | null = null;
 let defaultSession = "clawql-host";
 let defaultAgent: string | undefined;
+let trailConfig: WORMAuditTrailConfig | null = null;
 let backendStatus: WormBackendStatus | null = null;
 /** Count of swallowed or required-failed appends (exposed on health). */
 let appendFailureCount = 0;
@@ -50,9 +55,11 @@ export const processWormReady = (): Effect.Effect<boolean> =>
 
 /** Local/remote backend kinds after a successful boot (null when disabled / not booted). */
 export const processWormBackendStatus = (): Effect.Effect<WormBackendStatus | null> =>
-  Effect.sync(() => backendStatus);
+  Effect.sync(() => getProcessWormBackendStatus());
 
 export function getProcessWormBackendStatus(): WormBackendStatus | null {
+  // Recompute so Postgres append-only trigger status refreshes after schema init.
+  if (trailConfig) return wormBackendStatusFromConfig(trailConfig);
   return backendStatus;
 }
 
@@ -89,10 +96,12 @@ export const bootProcessWormFromEnvEffect = (
     const config = yield* createWormTrailConfigFromEnvEffect(env);
     if (!config) {
       bootState = "disabled";
+      trailConfig = null;
       backendStatus = null;
       return null;
     }
 
+    trailConfig = config;
     const status = wormBackendStatusFromConfig(config);
     backendStatus = status;
     process.stderr.write(
@@ -115,6 +124,7 @@ export const bootProcessWormFromEnvEffect = (
             bootState = "failed";
             trailSvc = null;
             appendSem = null;
+            trailConfig = null;
             backendStatus = null;
           })
         )
@@ -206,6 +216,7 @@ export const stopProcessWormEffect = (): Effect.Effect<void> =>
     trailSvc = null;
     appendSem = null;
     bootFiber = null;
+    trailConfig = null;
     backendStatus = null;
     bootState = "idle";
     if (svc) {
