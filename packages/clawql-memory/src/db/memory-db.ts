@@ -905,8 +905,10 @@ async function collectVaultScanRootDocuments(
   options?: { readonly strict?: boolean }
 ): Promise<VaultScanCollectResult> {
   const strict = options?.strict === true;
-  // 0 = uncapped (aligned with memory_recall S1 option 2 / C7).
-  const maxFiles = envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
+  // Incremental sync honors CLAWQL_MEMORY_RECALL_MAX_FILES (0 = uncapped / C7).
+  // Rebuild always walks the full scan root — a positive cap would drop notes from
+  // memory.db on recovery while incremental sync would have left those rows alone.
+  const maxFiles = strict ? 0 : envInt("CLAWQL_MEMORY_RECALL_MAX_FILES", 0);
   const scanRoot = defaultScanRoot();
   let rels: string[];
   try {
