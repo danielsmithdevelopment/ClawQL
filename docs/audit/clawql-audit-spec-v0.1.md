@@ -312,15 +312,18 @@ UNIQUE on `seq` rejects duplicate appends of the same index.
 
 ### 6.2 Postgres (local)
 
-Schema init creates `worm_entries` / outbox / merkle tables first, then **soft-installs**
-append-only `BEFORE UPDATE` / `BEFORE DELETE` triggers in a separate step
-(`CREATE OR REPLACE TRIGGER` on PostgreSQL 14+, with a `DROP`+`CREATE` fallback for older
-servers). Trigger install needs table ownership or `TRIGGER` privilege; a DML-only app
-role cannot create them.
+Schema init creates `worm_entries` / outbox / merkle tables first (**hard** path:
+`CREATE TABLE IF NOT EXISTS` / indexes only). The append-only **function** and
+`BEFORE UPDATE` / `BEFORE DELETE` triggers are **soft-installed** in a separate step
+(`CREATE OR REPLACE FUNCTION` + `CREATE OR REPLACE TRIGGER` on PostgreSQL 14+, with a
+`DROP`+`CREATE` fallback for older servers). Soft install needs table/function ownership
+or `TRIGGER` privilege; a DML-only app role cannot create them — and must not fail boot
+when the owner already ran the migration.
 
-After install (or on failure), ClawQL checks `pg_trigger`. If either trigger is missing:
+After soft install (or on failure), ClawQL checks `pg_trigger`. If either trigger is missing:
 
-- **`CLAWQL_TIER=regulated`** — schema init **fails closed** (startup / first write refuses).
+- **`CLAWQL_TIER=regulated`** — schema init **fails closed** during **process WORM boot**
+  (eager `ensureSchemaReady` before the trail is marked ready), not on the first write.
 - **Otherwise** — stderr warning; health exposes `worm.appendOnlyTriggers: "missing"`;
   tables still work. Prefer a one-time owner migration or `GRANT TRIGGER ON worm_entries`
   so guards are present.

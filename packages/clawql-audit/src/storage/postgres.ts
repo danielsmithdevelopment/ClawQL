@@ -39,7 +39,11 @@ function loadPg(): PgModule {
   }
 }
 
-/** Tables + indexes + append-only function. Triggers are installed separately (soft). */
+/**
+ * Tables + indexes only. Append-only FUNCTION + triggers are soft-installed
+ * separately so a DML-only app role (not the function/table owner) can still
+ * boot when the owner already ran the migration.
+ */
 const DDL_TABLES = `
 CREATE TABLE IF NOT EXISTS worm_entries (
   id TEXT PRIMARY KEY,
@@ -65,7 +69,10 @@ CREATE TABLE IF NOT EXISTS worm_merkle_roots (
 CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sessionId'));
 CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
 CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
+`;
 
+/** Soft: function + PG14+ triggers. Needs owner / TRIGGER privilege to create. */
+const APPEND_ONLY_DDL_REPLACE = `
 CREATE OR REPLACE FUNCTION worm_entries_append_only()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -74,10 +81,7 @@ BEGIN
   RAISE EXCEPTION 'worm_entries is append-only';
 END;
 $$;
-`;
 
-/** PostgreSQL 14+ — no exclusive DROP. Needs table owner or TRIGGER privilege. */
-const TRIGGER_DDL_REPLACE = `
 CREATE OR REPLACE TRIGGER worm_entries_abort_update
   BEFORE UPDATE ON worm_entries
   FOR EACH ROW
@@ -89,8 +93,17 @@ CREATE OR REPLACE TRIGGER worm_entries_abort_delete
   EXECUTE FUNCTION worm_entries_append_only();
 `;
 
-/** Pre-14 fallback (still needs owner/TRIGGER). */
-const TRIGGER_DDL_LEGACY = `
+/** Soft pre-14 fallback (still needs owner/TRIGGER). */
+const APPEND_ONLY_DDL_LEGACY = `
+CREATE OR REPLACE FUNCTION worm_entries_append_only()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'worm_entries is append-only';
+END;
+$$;
+
 DROP TRIGGER IF EXISTS worm_entries_abort_update ON worm_entries;
 CREATE TRIGGER worm_entries_abort_update
   BEFORE UPDATE ON worm_entries
@@ -155,6 +168,14 @@ export class PostgresBackend implements LocalStorageBackend {
     return this.appendOnlyTriggers;
   }
 
+  /**
+   * Ensure tables exist and soft-check append-only guards.
+   * Regulated boot calls this eagerly so missing triggers fail before ready.
+   */
+  ensureSchemaReady(): Effect.Effect<void, AuditError> {
+    return this.ensureSchema();
+  }
+
   private ensureSchema(): Effect.Effect<void, AuditError> {
     const pool = this.pool;
     const ready = () => this.schemaReady;
@@ -167,16 +188,20 @@ export class PostgresBackend implements LocalStorageBackend {
     return Effect.tryPromise({
       try: async () => {
         if (ready()) return;
+        // Hard: tables/indexes only (CREATE IF NOT EXISTS is safe for DML roles that
+        // already have the objects from an owner migration).
         await pool.query(DDL_TABLES);
 
-        // Soft install: failure must not abort table schema (PG13 / least-privilege roles).
+        // Soft: function + triggers. A least-privilege app role that does not own
+        // worm_entries_append_only / cannot CREATE TRIGGER still succeeds when the
+        // owner already installed them — we only require pg_trigger presence.
         const installed = await (async (): Promise<boolean> => {
           try {
-            await pool.query(TRIGGER_DDL_REPLACE);
+            await pool.query(APPEND_ONLY_DDL_REPLACE);
             return true;
           } catch {
             try {
-              await pool.query(TRIGGER_DDL_LEGACY);
+              await pool.query(APPEND_ONLY_DDL_LEGACY);
               return true;
             } catch {
               return false;
