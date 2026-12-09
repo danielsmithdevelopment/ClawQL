@@ -215,7 +215,7 @@ Evidence:
 
 **Deferred nits** (accepted as non-blocking during review; pick up opportunistically):
 
-- [x] P1: on a tip-ahead `ChainGap`, call `chain.loadTip` before failing and say the entry was written (`AuditError.retryable: false`); add `BEFORE UPDATE`/`BEFORE DELETE` abort triggers on local `worm_entries` (Postgres: `CREATE OR REPLACE TRIGGER`, owner/`TRIGGER` privilege); move `stop()`/`close()` into `finally` in the tip-ahead test.
+- [x] P1: on a tip-ahead `ChainGap`, call `chain.loadTip` before failing and say the entry was written (`AuditError.retryable: false`); add `BEFORE UPDATE`/`BEFORE DELETE` abort triggers on local `worm_entries` (Postgres: soft install + `pg_trigger` check; regulated fails closed, otherwise warn); move `stop()`/`close()` into `finally` in the tip-ahead test.
 - [x] P7: decode local-use NAT64 (`64:ff9b:1::/48`) with every RFC 6052 prefix length and refuse if any is private; rename upstream `fetchFn` options (`detectSourceFromUrl`, `ProposeSourceParams`) to `unsafeFetchForTests`.
 - [x] P8: base64 (Basic-auth) secret variants including 0/1/2-byte shifted cores (username length % 3 === 1); object keys stay unscrubbed by design (pinned in a test).
 - [x] P9: single `GET` returning body + `ETag` when adopting a leftover object.

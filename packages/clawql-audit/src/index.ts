@@ -88,7 +88,11 @@ export {
   type S3ObjectLockConfig,
   type S3ObjectLockMode,
 } from "./storage/s3.js";
-export { PostgresBackend, type PostgresBackendOptions } from "./storage/postgres.js";
+export {
+  PostgresBackend,
+  type PostgresAppendOnlyTriggersStatus,
+  type PostgresBackendOptions,
+} from "./storage/postgres.js";
 export {
   verifyTEESignature,
   createEcdsaTeeSigner,

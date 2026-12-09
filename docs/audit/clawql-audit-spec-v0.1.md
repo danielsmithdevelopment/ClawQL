@@ -312,12 +312,18 @@ UNIQUE on `seq` rejects duplicate appends of the same index.
 
 ### 6.2 Postgres (local)
 
-Schema init creates `worm_entries` / outbox / merkle tables and installs append-only
-`BEFORE UPDATE` / `BEFORE DELETE` triggers via `CREATE OR REPLACE TRIGGER` (PostgreSQL 14+).
-The role that runs schema init must own `worm_entries` or hold `TRIGGER` privilege on it —
-a DML-only least-privilege app role will fail at startup. Prefer running init once as the
-table owner (migration) rather than on every replica boot; `CREATE OR REPLACE TRIGGER`
-avoids a drop/recreate exclusive lock when the triggers already exist.
+Schema init creates `worm_entries` / outbox / merkle tables first, then **soft-installs**
+append-only `BEFORE UPDATE` / `BEFORE DELETE` triggers in a separate step
+(`CREATE OR REPLACE TRIGGER` on PostgreSQL 14+, with a `DROP`+`CREATE` fallback for older
+servers). Trigger install needs table ownership or `TRIGGER` privilege; a DML-only app
+role cannot create them.
+
+After install (or on failure), ClawQL checks `pg_trigger`. If either trigger is missing:
+
+- **`CLAWQL_TIER=regulated`** — schema init **fails closed** (startup / first write refuses).
+- **Otherwise** — stderr warning; health exposes `worm.appendOnlyTriggers: "missing"`;
+  tables still work. Prefer a one-time owner migration or `GRANT TRIGGER ON worm_entries`
+  so guards are present.
 
 Tip-ahead `ChainGap` after a successful insert is mapped to `AuditError` with
 `retryable: false` and reason text that the entry was written — callers must not retry
