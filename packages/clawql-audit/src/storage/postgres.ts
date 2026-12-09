@@ -170,20 +170,21 @@ export class PostgresBackend implements LocalStorageBackend {
         await pool.query(DDL_TABLES);
 
         // Soft install: failure must not abort table schema (PG13 / least-privilege roles).
-        let installed = false;
-        try {
-          await pool.query(TRIGGER_DDL_REPLACE);
-          installed = true;
-        } catch {
+        const installed = await (async (): Promise<boolean> => {
           try {
-            await pool.query(TRIGGER_DDL_LEGACY);
-            installed = true;
+            await pool.query(TRIGGER_DDL_REPLACE);
+            return true;
           } catch {
-            installed = false;
+            try {
+              await pool.query(TRIGGER_DDL_LEGACY);
+              return true;
+            } catch {
+              return false;
+            }
           }
-        }
+        })();
 
-        const present = installed ? true : await queryAppendOnlyTriggersPresent(pool);
+        const present = installed || (await queryAppendOnlyTriggersPresent(pool));
         if (present) {
           setTriggers("present");
         } else {

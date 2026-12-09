@@ -915,7 +915,8 @@ async function collectVaultScanRootDocuments(
     if (!strict) return { documents: [], listed: 0, skipped: [] };
     const detail = cause instanceof Error ? cause.message : String(cause);
     throw new Error(
-      `memory rebuild: failed to list scan root "${scanRoot}" under ${vaultRoot}: ${detail}`
+      `memory rebuild: failed to list scan root "${scanRoot}" under ${vaultRoot}: ${detail}`,
+      { cause }
     );
   }
   const documents: VaultScanDocument[] = [];
