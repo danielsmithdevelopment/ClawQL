@@ -312,13 +312,16 @@ UNIQUE on `seq` rejects duplicate appends of the same index.
 
 ### 6.2 Postgres (local)
 
-Schema init creates `worm_entries` / outbox / merkle tables first (**hard** path:
-`CREATE TABLE IF NOT EXISTS` / indexes only). The append-only **function** and
-`BEFORE UPDATE` / `BEFORE DELETE` triggers are **soft-installed** in a separate step
-(`CREATE OR REPLACE FUNCTION` + `CREATE OR REPLACE TRIGGER` on PostgreSQL 14+, with a
-`DROP`+`CREATE` fallback for older servers). Soft install needs table/function ownership
-or `TRIGGER` privilege; a DML-only app role cannot create them — and must not fail boot
-when the owner already ran the migration.
+Schema init probes `to_regclass` for the three tables and three indexes first. When
+they already exist it **skips** the hard `CREATE … IF NOT EXISTS` batch (those
+statements still require CREATE on the schema / table ownership even if the objects
+are present — a DML-only app role would fail). First-time setup still runs the hard
+DDL as the owner. The append-only **function** and `BEFORE UPDATE` / `BEFORE DELETE`
+triggers are **soft-installed** next (`CREATE OR REPLACE FUNCTION` +
+`CREATE OR REPLACE TRIGGER` on PostgreSQL 14+, with a `DROP`+`CREATE` fallback for
+older servers). Soft install needs ownership or `TRIGGER` privilege; a DML-only app
+role cannot create them — and must not fail boot when the owner already ran the
+migration (verified by `postgres-least-privilege.integration.test.ts` in CI).
 
 After soft install (or on failure), ClawQL checks `pg_trigger`. If either trigger is missing:
 

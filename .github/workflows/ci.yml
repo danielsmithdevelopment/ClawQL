@@ -338,7 +338,8 @@ jobs:
           npm run build -w clawql-merkle -w clawql-audit
           # Simulator encodes version-delete refusal; S3 Object Lock IT runs next (LocalStack).
           npx vitest run packages/clawql-merkle packages/clawql-audit \
-            --exclude '**/s3-object-lock.integration.test.ts'
+            --exclude '**/s3-object-lock.integration.test.ts' \
+            --exclude '**/postgres-least-privilege.integration.test.ts'
 
       # Q1: Bun's cbor.encodeCanonical is broken; goldens must pass under Bun, not only Node.
       # oven-sh/setup-bun@v2.0.2 — same pin as memory-plateau.yml
@@ -846,6 +847,47 @@ jobs:
           npx vitest run \
             packages/clawql-api/src/pending/postgres-consume.integration.test.ts \
             packages/clawql-api/src/pending/pending-store-backend.test.ts
+
+  worm-postgres-least-privilege:
+    name: WORM Postgres least-privilege app role
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: clawql
+          POSTGRES_PASSWORD: clawql
+          POSTGRES_DB: clawql_worm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clawql -d clawql_worm"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CLAWQL_WORM_POSTGRES_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_worm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build clawql-audit
+        run: npm run build -w clawql-merkle -w clawql-audit
+
+      - name: Run WORM Postgres least-privilege integration test
+        run: |
+          npx vitest run \
+            packages/clawql-audit/src/storage/postgres-least-privilege.integration.test.ts
 
   argo-workflows-integration-optional:
     name: Argo Workflows integration (optional)

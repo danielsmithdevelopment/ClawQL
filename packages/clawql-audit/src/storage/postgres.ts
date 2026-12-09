@@ -40,9 +40,12 @@ function loadPg(): PgModule {
 }
 
 /**
- * Tables + indexes only. Append-only FUNCTION + triggers are soft-installed
- * separately so a DML-only app role (not the function/table owner) can still
- * boot when the owner already ran the migration.
+ * Tables + indexes only (first-time owner setup). Append-only FUNCTION + triggers
+ * are soft-installed separately.
+ *
+ * `CREATE … IF NOT EXISTS` still requires CREATE on the schema (and index creates
+ * need table ownership), so a DML-only app role fails even when the objects already
+ * exist. Probe with `to_regclass` first and skip this batch when everything is present.
  */
 const DDL_TABLES = `
 CREATE TABLE IF NOT EXISTS worm_entries (
@@ -70,6 +73,27 @@ CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sess
 CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
 CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
 `;
+
+const HARD_SCHEMA_OBJECT_NAMES = [
+  "worm_entries",
+  "worm_outbox",
+  "worm_merkle_roots",
+  "idx_worm_session",
+  "idx_worm_type",
+  "idx_worm_timestamp",
+] as const;
+
+async function queryHardSchemaObjectsPresent(pool: PgPool): Promise<boolean> {
+  const result = await pool.query(
+    `SELECT bool_and(
+       to_regclass(format('%I.%I', current_schema(), n)) IS NOT NULL
+     ) AS ok
+     FROM unnest($1::text[]) AS n`,
+    [[...HARD_SCHEMA_OBJECT_NAMES]]
+  );
+  const row = (result.rows as { ok?: boolean | null }[])[0];
+  return row?.ok === true;
+}
 
 /** Soft: function + PG14+ triggers. Needs owner / TRIGGER privilege to create. */
 const APPEND_ONLY_DDL_REPLACE = `
@@ -188,9 +212,13 @@ export class PostgresBackend implements LocalStorageBackend {
     return Effect.tryPromise({
       try: async () => {
         if (ready()) return;
-        // Hard: tables/indexes only (CREATE IF NOT EXISTS is safe for DML roles that
-        // already have the objects from an owner migration).
-        await pool.query(DDL_TABLES);
+        // Hard: tables/indexes. Skip CREATE when all objects already exist so a
+        // DML-only app role (no CREATE on schema / not table owner) can boot after
+        // an owner migration. CREATE IF NOT EXISTS alone is not enough — Postgres
+        // checks CREATE privilege before noticing the table is already there.
+        if (!(await queryHardSchemaObjectsPresent(pool))) {
+          await pool.query(DDL_TABLES);
+        }
 
         // Soft: function + triggers. A least-privilege app role that does not own
         // worm_entries_append_only / cannot CREATE TRIGGER still succeeds when the
