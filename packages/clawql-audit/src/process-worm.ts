@@ -13,6 +13,7 @@ import {
   wormBackendStatusFromConfig,
   type WormBackendStatus,
 } from "./env-config.js";
+import { PostgresBackend } from "./storage/postgres.js";
 import {
   createWORMAuditTrailEffect,
   WORMAuditTrailService,
@@ -114,6 +115,14 @@ export const bootProcessWormFromEnvEffect = (
       Effect.gen(function* () {
         const sem = yield* Semaphore.make(1);
         const svc = yield* createWORMAuditTrailEffect(config);
+        // Fail-closed regulated: touch Postgres schema + append-only guards before ready
+        // so missing triggers never leave a "healthy" pod that only dies on first write.
+        if (
+          env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
+          config.local instanceof PostgresBackend
+        ) {
+          yield* config.local.ensureSchemaReady();
+        }
         appendSem = sem;
         trailSvc = svc;
         bootState = "ready";

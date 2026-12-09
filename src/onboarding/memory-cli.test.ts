@@ -39,6 +39,7 @@ describe("clawql memory rebuild", () => {
     "CLAWQL_MEMORY_INDEX_PAGE",
     "CLAWQL_MEMORY_OKF_INDEX",
     "CLAWQL_MEMORY_RECALL_SCAN_ROOT",
+    "CLAWQL_MEMORY_RECALL_MAX_FILES",
     "CLAWQL_MEMORY_INDEX_PROVIDER",
   ] as const;
 
@@ -160,6 +161,32 @@ describe("clawql memory rebuild", () => {
     } finally {
       db2.close();
     }
+  });
+
+  it("ignores CLAWQL_MEMORY_RECALL_MAX_FILES so rebuild does not drop notes", async () => {
+    stashEnv();
+    dir = await mkdtemp(join(tmpdir(), "clawql-memory-rebuild-uncap-"));
+    await mkdir(join(dir, "Memory"), { recursive: true });
+    delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    delete process.env.CLAWQL_MEMORY_DB;
+    delete process.env.CLAWQL_MEMORY_DB_PATH;
+    delete process.env.CLAWQL_MEMORY_INDEX_PAGE;
+    delete process.env.CLAWQL_MEMORY_RECALL_SCAN_ROOT;
+    process.env.CLAWQL_MEMORY_RECALL_MAX_FILES = "1";
+    process.env.CLAWQL_VECTOR_BACKEND = "off";
+    process.env.CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY = "1";
+    process.env.CLAWQL_EMBEDDING_PROVIDER = "off";
+
+    await writeFile(join(dir, "Memory", "a.md"), "# A\n\na\n", "utf8");
+    await writeFile(join(dir, "Memory", "b.md"), "# B\n\nb\n", "utf8");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await runMemoryRebuild({ vault: dir })).toBe(0);
+    const titleA = await readDocTitle(resolveMemoryDatabasePath(dir), "Memory/a.md");
+    const titleB = await readDocTitle(resolveMemoryDatabasePath(dir), "Memory/b.md");
+    expect(titleA).toBe("A");
+    expect(titleB).toBe("B");
   });
 
   it("fails when the scan root cannot be listed (does not overwrite memory.db with empty)", async () => {
