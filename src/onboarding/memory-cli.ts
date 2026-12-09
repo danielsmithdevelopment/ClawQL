@@ -106,6 +106,8 @@ export type MemoryRebuildReport = {
   vault: string;
   catalog: "rebuilt" | "skipped";
   memoryDb: "rebuilt" | "skipped";
+  /** Notes listed under the scan root but unreadable during rebuild (omitted from memory.db). */
+  skippedNotes?: number;
 };
 
 /** `--vault` wins; otherwise `CLAWQL_OBSIDIAN_VAULT_PATH`. */
@@ -118,11 +120,11 @@ export function resolveMemoryVaultRoot(opts: MemoryCliOptions): string {
 }
 
 function memoryRebuildError(cause: unknown): Error {
-  if (cause instanceof Error) return cause;
   if (cause && typeof cause === "object" && "reason" in cause) {
     const reason = (cause as { reason?: unknown }).reason;
     if (typeof reason === "string" && reason.trim()) return new Error(reason);
   }
+  if (cause instanceof Error) return cause;
   return new Error(String(cause));
 }
 
@@ -203,19 +205,27 @@ export function rebuildMemoryCatalogAndDbEffect(
           : "skipped";
         const catalog: MemoryRebuildReport["catalog"] =
           process.env.CLAWQL_MEMORY_INDEX_PAGE?.trim() === "0" ? "skipped" : "rebuilt";
+        let skippedNotes = 0;
         // Fresh DB + catalog under one vault lock (DD7; lock is not reentrant).
         yield* withVaultWriteLockEffect(vault, () =>
           Effect.gen(function* () {
             if (memoryDb === "rebuilt") {
-              yield* rebuildMemoryDbForVaultScanRootEffect(vault).pipe(
+              const rebuilt = yield* rebuildMemoryDbForVaultScanRootEffect(vault).pipe(
                 Effect.mapError((err) => memoryRebuildError(err))
               );
+              skippedNotes = rebuilt.skipped;
             }
             // No lexicalUpserts / lexicalDeletes — cold title re-read (S2 full rebuild).
             yield* updateProviderIndexPageEffect(vault);
           })
         ).pipe(Effect.mapError((err) => memoryRebuildError(err)));
-        const report: MemoryRebuildReport = { ok: true, vault, catalog, memoryDb };
+        const report: MemoryRebuildReport = {
+          ok: true,
+          vault,
+          catalog,
+          memoryDb,
+          ...(skippedNotes > 0 ? { skippedNotes } : {}),
+        };
         return report;
       })
     );
@@ -237,8 +247,12 @@ export async function runMemoryRebuild(opts: MemoryCliOptions): Promise<number> 
           } else {
             const catalogNote = report.catalog === "skipped" ? " (CLAWQL_MEMORY_INDEX_PAGE=0)" : "";
             const dbNote = report.memoryDb === "skipped" ? " (CLAWQL_MEMORY_DB=0)" : "";
+            const skippedNote =
+              report.skippedNotes && report.skippedNotes > 0
+                ? ` skipped=${report.skippedNotes}`
+                : "";
             console.log(
-              `memory rebuild: catalog=${report.catalog}${catalogNote} memory.db=${report.memoryDb}${dbNote}`
+              `memory rebuild: catalog=${report.catalog}${catalogNote} memory.db=${report.memoryDb}${dbNote}${skippedNote}`
             );
             console.log(`vault: ${report.vault}`);
           }
