@@ -2,9 +2,8 @@
  * Agent compensation ledger — internal credits + real funds held for cash-out.
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveAgentAccountsPath } from "../config/paths.js";
 import type { PayoutMethod } from "../payouts/preferences.js";
 
@@ -32,21 +31,17 @@ type AccountsFile = {
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<AccountsFile> {
   const path = resolveAgentAccountsPath(env);
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as AccountsFile;
-    if (!parsed || typeof parsed !== "object" || !parsed.agents) return { agents: {} };
-    return parsed;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { agents: {} };
-    throw err;
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { agents: {} };
+  if (!parsed.agents || typeof parsed.agents !== "object" || Array.isArray(parsed.agents)) {
+    throw new Error(`corrupt agent accounts store (expected agents object): ${path}`);
   }
+  return { agents: parsed.agents as AccountsFile["agents"] };
 }
 
 async function saveFile(file: AccountsFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolveAgentAccountsPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 function emptyAccount(agentId: string, tenantId?: string): AgentAccount {

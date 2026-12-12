@@ -4,9 +4,10 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { open, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { open, mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 
 /** Quote snapshot parked when HITL is required (audit Y3). */
 export type OutboundPendingQuote = {
@@ -50,39 +51,31 @@ type StoreFile = { approvals: OutboundOperatorApproval[] };
 type PendingStore = { quotes: OutboundPendingQuote[] };
 
 async function loadStore(home: string): Promise<StoreFile> {
-  try {
-    const raw = await readFile(approvalsPath(home), "utf8");
-    const parsed = JSON.parse(raw) as StoreFile;
-    return { approvals: Array.isArray(parsed.approvals) ? parsed.approvals : [] };
-  } catch {
-    return { approvals: [] };
+  const path = approvalsPath(home);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { approvals: [] };
+  if (!Array.isArray(parsed.approvals)) {
+    throw new Error(`corrupt outbound approvals store (expected approvals array): ${path}`);
   }
+  return { approvals: parsed.approvals as StoreFile["approvals"] };
 }
 
 async function saveStore(home: string, store: StoreFile): Promise<void> {
-  const dir = join(home, "Payments");
-  await mkdir(dir, { recursive: true });
-  await writeFile(approvalsPath(home), `${JSON.stringify(store, null, 2)}\n`, {
-    mode: 0o600,
-  });
+  await writeJsonObjectFileAtomic(approvalsPath(home), store, { mode: 0o600 });
 }
 
 async function loadPending(home: string): Promise<PendingStore> {
-  try {
-    const raw = await readFile(pendingQuotesPath(home), "utf8");
-    const parsed = JSON.parse(raw) as PendingStore;
-    return { quotes: Array.isArray(parsed.quotes) ? parsed.quotes : [] };
-  } catch {
-    return { quotes: [] };
+  const path = pendingQuotesPath(home);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { quotes: [] };
+  if (!Array.isArray(parsed.quotes)) {
+    throw new Error(`corrupt outbound pending quotes store (expected quotes array): ${path}`);
   }
+  return { quotes: parsed.quotes as PendingStore["quotes"] };
 }
 
 async function savePending(home: string, store: PendingStore): Promise<void> {
-  const dir = join(home, "Payments");
-  await mkdir(dir, { recursive: true });
-  await writeFile(pendingQuotesPath(home), `${JSON.stringify(store, null, 2)}\n`, {
-    mode: 0o600,
-  });
+  await writeJsonObjectFileAtomic(pendingQuotesPath(home), store, { mode: 0o600 });
 }
 
 /** Default TTL 15 minutes; override with CLAWQL_OUTBOUND_APPROVAL_TTL_SEC. */

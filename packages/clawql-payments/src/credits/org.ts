@@ -9,9 +9,8 @@
  * @see docs/payments/hosted-vs-self-hosted-compliance.md
  */
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveOrgCreditsPath } from "../config/paths.js";
 import { getCreditAccount, transferCredits, type CreditTransferResult } from "./ledger.js";
 import {
@@ -148,16 +147,15 @@ async function loadOrgCreditsFileImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgCreditsFile> {
   const path = resolveOrgCreditsPath(env);
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as OrgCreditsFile;
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return emptyFile();
-    return { version: 1, orgs: parsed.orgs ?? {} };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") return emptyFile();
-    throw err;
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return emptyFile();
+  if (parsed.version !== 1) {
+    throw new Error(`corrupt org credits store (expected version 1): ${path}`);
   }
+  if (!parsed.orgs || typeof parsed.orgs !== "object" || Array.isArray(parsed.orgs)) {
+    throw new Error(`corrupt org credits store (expected orgs object): ${path}`);
+  }
+  return { version: 1, orgs: parsed.orgs as OrgCreditsFile["orgs"] };
 }
 
 export function loadOrgCreditsFileEffect(
@@ -181,10 +179,7 @@ async function saveOrgCreditsFile(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const path = resolveOrgCreditsPath(env);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
-  await rename(tmp, path);
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 /** @deprecated Prefer OrgCreditsService.reset — Promise façade retained for legacy/test callers. */

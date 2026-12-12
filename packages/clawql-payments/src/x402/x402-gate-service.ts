@@ -1,7 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveX402GatesPath } from "../config/paths.js";
 import { X402Error } from "../errors/payment-errors.js";
 import { X402GateSchema, type X402Gate, type X402GateInput, type X402GatesFile } from "./gate.js";
@@ -29,15 +28,9 @@ function loadGatesFileEffect(env: NodeJS.ProcessEnv): Effect.Effect<X402GatesFil
   return Effect.tryPromise({
     try: async () => {
       const path = resolveX402GatesPath(env);
-      try {
-        const raw = await readFile(path, "utf8");
-        return { gates: z.array(X402GateSchema).parse(JSON.parse(raw).gates ?? []) };
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-          return { gates: [] };
-        }
-        throw err;
-      }
+      const parsed = await readJsonObjectFile(path);
+      if (!parsed) return { gates: [] };
+      return { gates: z.array(X402GateSchema).parse(parsed.gates ?? []) };
     },
     catch: (cause) =>
       new X402Error({
@@ -54,8 +47,7 @@ function saveGatesFileEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveX402GatesPath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+      await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
       return path;
     },
     catch: (cause) =>
