@@ -10,6 +10,7 @@ import {
   SETTINGS_ORG,
   SETTINGS_PRIVACY,
 } from "@/lib/managed/fixtures-ops";
+import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
 
 export type ManagedSettingsOrg = {
   readonly name: string;
@@ -79,6 +80,25 @@ const FIXTURE_SETTINGS: ManagedSettingsBundle = {
   retention: SETTINGS_PRIVACY.retention,
 };
 
+function applyStoredOverlay(
+  base: ManagedSettingsBundle,
+  stored: {
+    readonly name: string;
+    readonly timeZone: string;
+    readonly securityContact: string;
+  },
+): ManagedSettingsBundle {
+  return {
+    ...base,
+    org: {
+      ...base.org,
+      name: stored.name.trim() || base.org.name,
+      timeZone: stored.timeZone.trim() || base.org.timeZone,
+      securityContact: stored.securityContact,
+    },
+  };
+}
+
 export const getManagedSettingsEffect = (
   input: {
     readonly orgId?: string | null;
@@ -87,11 +107,20 @@ export const getManagedSettingsEffect = (
   } = {},
 ): Effect.Effect<ManagedSettingsBundle & { readonly source: "live" | "fixture" }> => {
   const env = input.env ?? process.env;
-  const live = emptySettings(env, input.orgId ?? undefined);
+  const orgId = (input.orgId ?? managedOrgId(env) ?? "").trim();
+  const shell = emptySettings(env, orgId || undefined);
   const withName =
     input.orgName?.trim()
-      ? { ...live, org: { ...live.org, name: input.orgName.trim() } }
-      : live;
+      ? { ...shell, org: { ...shell.org, name: input.orgName.trim() } }
+      : shell;
+
+  const liveLoad: Effect.Effect<ManagedSettingsBundle> = orgId
+    ? loadStoredSettingsEffect({ orgId, env }).pipe(
+        Effect.map((stored) => (stored ? applyStoredOverlay(withName, stored) : withName)),
+        Effect.orElseSucceed(() => withName),
+      )
+    : Effect.succeed(withName);
+
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
     fixture: FIXTURE_SETTINGS,
@@ -102,7 +131,7 @@ export const getManagedSettingsEffect = (
       s.webhookHosts.length > 0 ||
       s.egressDomains.length > 0 ||
       Boolean(s.org.securityContact.includes("@")),
-    // Fixtures removed for live orgs — empty hosts/settings until a settings backend exists.
-    live: Effect.succeed(withName),
+    // Prefer Dashboard/settings.json when saveManagedSettingsEffect wrote it.
+    live: liveLoad,
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };

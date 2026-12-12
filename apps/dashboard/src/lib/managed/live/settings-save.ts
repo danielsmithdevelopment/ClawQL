@@ -32,7 +32,7 @@ export type ManagedSettingsSaved = {
   readonly source: "live";
 };
 
-type StoredSettings = {
+export type StoredSettings = {
   version: 1;
   name: string;
   timeZone: string;
@@ -42,7 +42,7 @@ type StoredSettings = {
   updatedAt: string;
 };
 
-const resolvePathEffect = (input: {
+export const resolveSettingsPathEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<string, Error> =>
@@ -64,6 +64,19 @@ async function readStored(path: string): Promise<StoredSettings | null> {
   }
 }
 
+/** Load Dashboard/settings.json when present; null if missing or unreadable shape. */
+export const loadStoredSettingsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredSettings | null, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveSettingsPathEffect(input);
+    return yield* Effect.tryPromise({
+      try: () => readStored(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
 export const saveManagedSettingsEffect = (input: {
   readonly session: ManagedSession;
   readonly patch: ManagedSettingsPatch;
@@ -71,11 +84,8 @@ export const saveManagedSettingsEffect = (input: {
 }): Effect.Effect<ManagedSettingsSaved, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const path = yield* resolvePathEffect({ orgId: input.session.orgId, env });
-    const existing = yield* Effect.tryPromise({
-      try: () => readStored(path),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+    const path = yield* resolveSettingsPathEffect({ orgId: input.session.orgId, env });
+    const existing = yield* loadStoredSettingsEffect({ orgId: input.session.orgId, env });
     const next: StoredSettings = {
       version: 1,
       name: (input.patch.name ?? existing?.name ?? SETTINGS_ORG.name).trim() || SETTINGS_ORG.name,
