@@ -213,6 +213,20 @@ export default function Page() {
         Email <a href={site.urls.contactEmail}>hello@clawql.com</a> to access, correct, export, or delete your data.
         Security reports: same address with a clear security subject (see <Link href={SECURITY_MD}>SECURITY.md</Link>).
       </p>
+
+      <h2>How deletion works</h2>
+      <p>
+        <strong>Self-serve (managed console):</strong> Org admins use Settings → Advanced → Delete organization. The
+        server requires a recent sign-in and a verified passkey assertion (client-side “PIN verified” flags are not
+        trusted). Erasure runs as a resumable job: API keys → org record → Stripe customer → vault notes → identity.
+        Audit shows <em>Deletion requested</em> until the job completes; a certificate is issued only on success.
+      </p>
+      <p>
+        <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject
+        “Account deletion request.” We respond to verified requests within <strong>5 business days</strong> with
+        acknowledgment and next steps. Self-hosted deployments delete data on your infrastructure — ClawQL does not
+        hold a copy by default.
+      </p>
     </DocumentCentered>
   )
 }

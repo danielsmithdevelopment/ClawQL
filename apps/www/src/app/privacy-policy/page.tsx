@@ -18,7 +18,7 @@ export default function Page() {
       <DocumentCentered
         id="document"
         headline="Privacy Policy"
-        subheadline={<p>Last updated on November 24, 2026.</p>}
+        subheadline={<p>Last updated on December 12, 2026.</p>}
       >
         <p>
           ClawQL (&quot;<strong>we</strong>,&quot; &quot;<strong>us</strong>,&quot; or &quot;<strong>our</strong>&quot;)
@@ -117,6 +117,19 @@ export default function Page() {
           Depending on your location, you may have rights to access, correct, delete, restrict, or port personal
           information, and to withdraw consent. Contact{' '}
           <a href={site.urls.contactEmail}>hello@clawql.com</a> to exercise those rights.
+        </p>
+
+        <h2>Deletion requests</h2>
+        <p>
+          Managed Cloud org admins can start organization erasure in the console (Settings → Advanced) after a fresh
+          sign-in and a passkey assertion. That flow runs the account-deletion job (API keys → org → Stripe → vault →
+          identity). A completion certificate is issued only when every step finishes successfully.
+        </p>
+        <p>
+          You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}
+          <strong>Account deletion request</strong> for support-assisted deletion. We respond to verified deletion
+          requests within <strong>5 business days</strong> (acknowledgment and next steps; full erasure timing depends
+          on verification and system steps).
         </p>
 
         <h2>Security</h2>
