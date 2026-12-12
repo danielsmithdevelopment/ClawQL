@@ -8,12 +8,12 @@ This page is the **product path** once your org is provisioned. It does **not** 
 
 ## Path overview
 
-| Step | Where | Outcome |
-| ---- | ----- | ------- |
-| 1. Sign up | [clawql.com/signup](https://clawql.com/signup/) | Human account (Supabase Auth) + waitlist or self-serve checkout when configured |
-| 2. Open console | `https://cloud.clawql.com` (after provision) | Session on the managed console |
-| 3. Issue first key | **Connections & keys** | One-time `cqk_…` secret; scopes for `/mcp` (`search` / `execute`) |
-| 4. First MCP call | Client → `https://<gateway-host>/mcp` | Authenticated Streamable HTTP MCP tools/list or `search` |
+| Step               | Where                                           | Outcome                                                                         |
+| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1. Sign up         | [clawql.com/signup](https://clawql.com/signup/) | Human account (Supabase Auth) + waitlist or self-serve checkout when configured |
+| 2. Open console    | `https://cloud.clawql.com` (after provision)    | Session on the managed console                                                  |
+| 3. Issue first key | **Connections & keys**                          | One-time `cqk_…` secret; scopes for `/mcp` (`search` / `execute`)               |
+| 4. First MCP call  | Client → `https://<gateway-host>/mcp`           | Authenticated Streamable HTTP MCP tools/list or `search`                        |
 
 ClawQL is **not** an identity provider. Humans sign in via Supabase (or a customer identity provider for enterprise SSO). Agents use **API keys** (or customer OIDC JWTs) — never the human session JWT.
 
