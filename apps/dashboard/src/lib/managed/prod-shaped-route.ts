@@ -20,6 +20,7 @@ export const GATEWAY_PROXY_REQUEST_HEADER_ALLOWLIST = [
   "content-type",
   "accept",
   "mcp-session-id",
+  "mcp-protocol-version",
   "last-event-id",
 ] as const;
 

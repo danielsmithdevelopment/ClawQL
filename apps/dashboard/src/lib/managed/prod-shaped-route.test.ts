@@ -48,6 +48,7 @@ describe("prod-shaped-route", () => {
       "content-type": "application/json",
       accept: "application/json",
       "mcp-session-id": "sess-1",
+      "mcp-protocol-version": "2024-11-05",
       "last-event-id": "42",
       cookie: "session=secret",
       "x-forwarded-for": "1.2.3.4",
@@ -58,6 +59,7 @@ describe("prod-shaped-route", () => {
     const picked = pickAllowlistedHeaders(incoming, GATEWAY_PROXY_REQUEST_HEADER_ALLOWLIST);
     expect([...picked.keys()].sort()).toEqual([...GATEWAY_PROXY_REQUEST_HEADER_ALLOWLIST].sort());
     expect(picked.get("authorization")).toBe("Bearer t");
+    expect(picked.get("mcp-protocol-version")).toBe("2024-11-05");
     expect(picked.get("cookie")).toBeNull();
     expect(picked.get("x-forwarded-for")).toBeNull();
     expect(picked.get("x-forwarded-host")).toBeNull();
@@ -104,6 +106,7 @@ describe("prod-shaped-route", () => {
           cookie: "a=b",
           "x-forwarded-for": "9.9.9.9",
           accept: "application/json",
+          "mcp-protocol-version": "2024-11-05",
         },
         body: "{}",
       }),
@@ -117,6 +120,7 @@ describe("prod-shaped-route", () => {
     expect(sent.get("authorization")).toBe("Bearer abc");
     expect(sent.get("content-type")).toBe("application/json");
     expect(sent.get("accept")).toBe("application/json");
+    expect(sent.get("mcp-protocol-version")).toBe("2024-11-05");
     expect(sent.get("cookie")).toBeNull();
     expect(sent.get("x-forwarded-for")).toBeNull();
 
