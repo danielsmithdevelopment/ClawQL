@@ -7,25 +7,19 @@
 # GHSA-r28c-9q8g-f849, GHSA-fxqj-rqcc-2cmp) — osv-scanner:latest treats unused
 # IgnoredVulns as a hard failure (seen on PR #1173 run 36520048092).
 
-[[IgnoredVulns]]
-id = "GHSA-jmr9-qjv8-65gv"
-reason = "extract-zip@2.0.1 (symlink path traversal) is transitive via website lighthouse → puppeteer-core → @puppeteer/browsers; OSV lists no fixed version beyond 2.0.1. Dev-only browser download path, not production runtime. Remove when upstream ships a patched extract-zip or puppeteer drops it."
-
-[[IgnoredVulns]]
-id = "GHSA-7pqw-9j4j-h8q3"
-reason = "Same extract-zip@2.0.1 symlink path traversal as GHSA-jmr9-qjv8-65gv (new OSV id / CVE-2026-19693); transitive via website lighthouse → puppeteer-core → @puppeteer/browsers; no fixed version. Dev-only browser download path."
+# GHSA-jmr9-qjv8-65gv / GHSA-7pqw-9j4j-h8q3 (extract-zip@2.0.1 via lighthouse →
+# puppeteer) — removed unused ignores; osv-scanner:latest hard-fails when these
+# are no longer reported (go-live CI 2026-12-12). Re-add if OSV reports again.
 
 # GHSA-vfj7-8cjw-p6xm (braces@3.0.3) — removed unused ignore; OSV tip now reports
 # alias GHSA-q4gf-8mx6-v5v3 / CVE-2026-93687 (covered in .trivyignore). Unused
 # IgnoredVulns hard-fail osv-scanner:latest.
 
-[[IgnoredVulns]]
-id = "GHSA-qqmp-wf37-98f9"
-reason = "MODERATE (CVE-2026-104872): @opentelemetry/instrumentation-* db.user span attribute. Exact pins from lighthouse → @sentry/node; bumping those instrumentations independently is incompatible with Sentry's graph. Dev-only docs lighthouse path. Remove when lighthouse ships a Sentry that pulls patched instrumentations."
+# GHSA-qqmp-wf37-98f9 (@opentelemetry/instrumentation-* via lighthouse/Sentry) —
+# removed unused ignore (go-live CI 2026-12-12). Re-add if OSV reports again.
 
-[[IgnoredVulns]]
-id = "GHSA-238p-pmpm-9mq7"
-reason = "LOW (CVE-2026-103923): katex@0.16.47 prototype-pollution bypass; mermaid@11 pins katex ^0.16 (fixed only in 0.18.2). Docs diagram rendering, not MCP request path. Remove when mermaid accepts katex >=0.18.2."
+# GHSA-238p-pmpm-9mq7 (katex via mermaid) — removed unused ignore (go-live CI
+# 2026-12-12). Re-add if OSV reports again.
 
 # GHSA-86w9-cpqp-85rv (node-forge@1.4.0) — removed; apps/mobile overrides node-forge to 1.4.2.
 
