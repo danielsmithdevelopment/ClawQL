@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ClawQL docs site (Astro) \u2014 migrates docs.clawql.com off Next/OpenNext (ADR 0018)",
+  "description": "ClawQL docs site (Astro) — migrates docs.clawql.com off Next/OpenNext (ADR 0018)",
   "scripts": {
     "prebuild": "node scripts/sync-docs-sources.mjs && node scripts/generate-agent-skills-index.mjs && node scripts/generate-agent-markdown.mjs && node scripts/generate-well-known.mjs",
     "sync:docs": "node scripts/sync-docs-sources.mjs",
@@ -37,6 +37,7 @@
     "tar": "8.0.5",
     "glob": "14.0.6",
     "terser": "5.51.4",
-    "node-forge": "1.4.4"
+    "node-forge": "1.4.4",
+    "css-what": "8.1.0"
   }
 }
