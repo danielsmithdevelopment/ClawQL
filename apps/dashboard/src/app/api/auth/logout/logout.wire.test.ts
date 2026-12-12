@@ -1,7 +1,14 @@
 /**
  * Logout routes — POST revokes at Supabase then clears cookies; GET never clears.
+ * CSRF required on POST /logout and /api/auth/logout; expired access → refresh then revoke.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+function mintJwt(claims: Record<string, unknown>): string {
+  const hdr = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return `${hdr}.${payload}.sig`;
+}
 
 describe("logout wire", () => {
   const keys = [
@@ -43,6 +50,12 @@ describe("logout wire", () => {
     );
   }
 
+  const csrfHeaders = {
+    host: "cloud.clawql.com",
+    origin: "https://cloud.clawql.com",
+    "content-type": "application/json",
+  } as const;
+
   it("GET /logout does not clear session cookies", async () => {
     const { GET } = await import("@/app/logout/route");
     const res = await GET(
@@ -70,6 +83,29 @@ describe("logout wire", () => {
     expect(setCookie).toEqual([]);
   });
 
+  it("POST /logout without CSRF Origin is rejected and does not clear cookies", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 204 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { POST } = await import("@/app/logout/route");
+    const res = await POST(
+      new Request("https://cloud.clawql.com/logout", {
+        method: "POST",
+        headers: {
+          host: "cloud.clawql.com",
+          "content-type": "application/json",
+          cookie: "clawql-supabase-access-token=access-tok; clawql-supabase-refresh-token=rt",
+        },
+        body: "{}",
+      })
+    );
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+    const setCookie =
+      typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+    expect(cookieCleared(setCookie)).toBe(false);
+  });
+
   it("POST /api/auth/logout calls Supabase /auth/v1/logout then clears cookies", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -84,9 +120,7 @@ describe("logout wire", () => {
       new Request("https://cloud.clawql.com/api/auth/logout", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
-          origin: "https://cloud.clawql.com",
-          "content-type": "application/json",
+          ...csrfHeaders,
           cookie: "clawql-supabase-access-token=access-tok; clawql-supabase-refresh-token=rt",
         },
         body: "{}",
@@ -119,9 +153,10 @@ describe("logout wire", () => {
       new Request("https://cloud.clawql.com/logout", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
+          ...csrfHeaders,
           cookie: "clawql-supabase-access-token=access-tok",
         },
+        body: "{}",
       })
     );
     expect(res.status).toBe(307);
@@ -140,6 +175,93 @@ describe("logout wire", () => {
     expect(cookieCleared(setCookie)).toBe(true);
   });
 
+  it("POST /api/auth/logout refreshes then revokes when access JWT is expired", async () => {
+    const expired = mintJwt({ exp: Math.floor(Date.now() / 1000) - 60, sub: "u1" });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/token?grant_type=refresh_token")) {
+        return Response.json({
+          access_token: "fresh-access",
+          refresh_token: "fresh-rt",
+          expires_in: 3600,
+          user: { id: "usr_1", email: "a@example.com" },
+        });
+      }
+      if (url.includes("/auth/v1/logout")) {
+        expect(url).toContain("scope=global");
+        return new Response("{}", { status: 204 });
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { POST } = await import("./route");
+    const res = await POST(
+      new Request("https://cloud.clawql.com/api/auth/logout", {
+        method: "POST",
+        headers: {
+          ...csrfHeaders,
+          cookie: `clawql-supabase-access-token=${expired}; clawql-supabase-refresh-token=rt-old`,
+        },
+        body: "{}",
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("grant_type=refresh_token");
+    expect(String(fetchMock.mock.calls[1]![0])).toContain("/auth/v1/logout?scope=global");
+    const [, logoutInit] = fetchMock.mock.calls[1]!;
+    expect(logoutInit).toEqual(
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer fresh-access",
+        }),
+      })
+    );
+    const setCookie =
+      typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+    expect(cookieCleared(setCookie)).toBe(true);
+  });
+
+  it("POST /logout refreshes then revokes when access JWT is expired", async () => {
+    const expired = mintJwt({ exp: Math.floor(Date.now() / 1000) - 120, sub: "u1" });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("refresh_token")) {
+        return Response.json({
+          access_token: "fresh-from-refresh",
+          refresh_token: "rt2",
+          expires_in: 3600,
+          user: { id: "usr_2" },
+        });
+      }
+      return new Response("{}", { status: 204 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const { POST } = await import("@/app/logout/route");
+    const res = await POST(
+      new Request("https://cloud.clawql.com/logout", {
+        method: "POST",
+        headers: {
+          ...csrfHeaders,
+          cookie: `clawql-supabase-access-token=${expired}; clawql-supabase-refresh-token=rt-old`,
+        },
+        body: "{}",
+      })
+    );
+    expect(res.status).toBe(307);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("grant_type=refresh_token");
+    expect(fetchMock.mock.calls[1]![1]).toEqual(
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer fresh-from-refresh",
+        }),
+      })
+    );
+  });
+
   it("POST /api/auth/logout still clears cookies when Supabase logout fails", async () => {
     globalThis.fetch = vi.fn(async () =>
       Response.json({ msg: "upstream down" }, { status: 503 })
@@ -150,9 +272,7 @@ describe("logout wire", () => {
       new Request("https://cloud.clawql.com/api/auth/logout", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
-          origin: "https://cloud.clawql.com",
-          "content-type": "application/json",
+          ...csrfHeaders,
           cookie: "clawql-supabase-access-token=access-tok",
         },
         body: "{}",

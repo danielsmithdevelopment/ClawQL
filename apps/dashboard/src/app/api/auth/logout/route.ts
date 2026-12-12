@@ -8,8 +8,9 @@ import {
   ACCESS_TOKEN_COOKIE_LEGACY,
   clearSessionCookies,
   readCookieValue,
+  REFRESH_TOKEN_COOKIE,
 } from "@/lib/managed/auth-cookies";
-import { signOutAccessTokenEffect } from "@/lib/managed/supabase-client";
+import { signOutSessionEffect } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
 
@@ -36,11 +37,13 @@ export async function POST(req: Request) {
   const accessToken =
     readCookieValue(cookie, ACCESS_TOKEN_COOKIE) ??
     readCookieValue(cookie, ACCESS_TOKEN_COOKIE_LEGACY);
+  const refreshToken = readCookieValue(cookie, REFRESH_TOKEN_COOKIE);
 
   // Revoke at Supabase before/while clearing local cookies so refresh tokens die.
-  if (accessToken) {
+  // When access is expired, refresh first then logout?scope=global (Supabase rejects expired access).
+  if (accessToken || refreshToken) {
     await Effect.runPromise(
-      signOutAccessTokenEffect({ accessToken }).pipe(
+      signOutSessionEffect({ accessToken, refreshToken }).pipe(
         Effect.catchTag("SupabaseClientError", () => Effect.void)
       )
     );
