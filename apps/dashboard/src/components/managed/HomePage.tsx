@@ -39,18 +39,20 @@ export function HomePage() {
     ]).then(([review, usageRes, audit, gateway]) => {
       if (cancelled) return
       const usage = usageRes?.usage
+      const reviewItems = Array.isArray(review?.items) ? review.items : []
+      const auditEntries = Array.isArray(audit?.entries) ? audit.entries : []
       const cards: HomeStatusCard[] = [
         { id: 'inference', label: 'Inference', value: 'Healthy', tone: 'ok' },
         {
           id: 'review',
           label: 'Needs review',
           value:
-            review.items.length === 0
+            reviewItems.length === 0
               ? 'Nothing waiting'
-              : `${review.items.length} pending`,
-          tone: review.items.length === 0 ? 'ok' : 'warn',
+              : `${reviewItems.length} pending`,
+          tone: reviewItems.length === 0 ? 'ok' : 'warn',
           href: '/review',
-          linkLabel: review.items.length > 0 ? 'Open Review' : undefined,
+          linkLabel: reviewItems.length > 0 ? 'Open Review' : undefined,
         },
         {
           id: 'budget',
@@ -70,8 +72,8 @@ export function HomePage() {
         {
           id: 'audit',
           label: 'Audit chain',
-          value: audit.incident ? 'Needs attention' : audit.entries.length > 0 ? 'Recording' : 'Ready',
-          tone: audit.incident ? 'danger' : 'ok',
+          value: audit?.incident ? 'Needs attention' : auditEntries.length > 0 ? 'Recording' : 'Ready',
+          tone: audit?.incident ? 'danger' : 'ok',
           href: '/audit',
           linkLabel: 'Open audit log',
         },
@@ -86,7 +88,7 @@ export function HomePage() {
       ]
       setStatus(cards)
       setActions(
-        review.items.slice(0, 5).map((item) => ({
+        reviewItems.slice(0, 5).map((item) => ({
           id: item.id,
           title: item.title,
           badge: item.badge,
@@ -97,15 +99,16 @@ export function HomePage() {
         })),
       )
       setActivity(
-        audit.entries.slice(0, 8).map((e) => ({
+        auditEntries.slice(0, 8).map((e) => ({
           id: e.id,
           kind: e.action,
           summary: `${e.actor} · ${e.outcome}`,
         })),
       )
       if (gateway) {
-        setGatewayBase(gateway.base)
-        setEndpoints(gateway.endpoints)
+        setGatewayBase(gateway.base?.trim() || 'https://cloud.clawql.com')
+        // Live empty + anti-demo mocks must not leave endpoints undefined (`.map` crash).
+        setEndpoints(Array.isArray(gateway.endpoints) ? gateway.endpoints : [])
       }
       setLoading(false)
     })

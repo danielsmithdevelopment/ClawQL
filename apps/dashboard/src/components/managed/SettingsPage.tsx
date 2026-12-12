@@ -238,8 +238,8 @@ export function SettingsPage() {
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="text-sm font-semibold text-slate-900">Advanced</h2>
               <p className="mt-2 text-sm text-slate-500">
-                Feature flags and other org-wide toggles land here after provisioning. Nothing Acme-specific is shown for
-                a new org.
+                Destructive org actions and feature flags land here after provisioning. A new org starts with an empty
+                advanced panel until those controls are configured.
               </p>
             </section>
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

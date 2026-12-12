@@ -15,7 +15,9 @@
     "test:e2e:cloud": "CLAWQL_E2E_HARNESS=1 playwright test -c e2e-cloud/playwright.config.mjs --project=smoke",
     "test:e2e:cloud:nightly": "CLAWQL_E2E_HARNESS=1 playwright test -c e2e-cloud/playwright.config.mjs --project=nightly",
     "test:e2e:cloud:once": "CLAWQL_E2E_HARNESS=1 CLAWQL_CLOUD_E2E_REPEAT=1 playwright test -c e2e-cloud/playwright.config.mjs --project=smoke",
+    "test:e2e:cloud:anti-demo": "playwright test -c e2e-cloud/playwright.anti-demo.config.mjs --reporter=list",
     "test:e2e:cloud:catalog": "vitest run e2e-cloud/catalog/scenarios.test.ts",
+
     "test": "vitest run && npm run test:scripts",
     "test:unit": "vitest run",
     "test:d6b-wire": "vitest run --config vitest.d6b-wire.config.ts",
