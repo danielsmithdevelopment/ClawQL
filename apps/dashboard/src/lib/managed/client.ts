@@ -209,8 +209,12 @@ export async function inviteManagedTeamPerson(input: {
 }
 
 export async function signOutManagedConsole(): Promise<void> {
-  await fetch("/api/managed/auth/sign-out", { method: "POST" });
-  window.location.assign("/");
+  await fetch("/api/auth/logout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }).catch(() => undefined);
+  window.location.assign("/login");
 }
 
 export async function fetchManagedSecurityKeys(): Promise<{

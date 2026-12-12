@@ -33,6 +33,7 @@ export const DOC_SITE_ROUTES = {
   'docs/getting-started/inference.md': '/getting-started/inference',
   'docs/getting-started/custom-sources.md': '/getting-started/custom-sources',
   'docs/getting-started/migrate-to-8.0.md': '/getting-started/migrate-to-8.0',
+  'docs/getting-started/cloud.md': '/getting-started/cloud',
   'docs/deployment/clawql-deployment-operations-guide.md':
     '/deployment/operations-guide',
   'docs/deployment/helm.md': '/helm',

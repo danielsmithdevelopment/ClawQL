@@ -5,9 +5,8 @@
  * see ledger-lock.ts / PaymentsLedgerLock.tla).
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer, Result } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveCreditsLedgerPath } from "../config/paths.js";
 import {
   CreditHoldIllegalTransition,
@@ -111,25 +110,17 @@ async function withTenantLedgerLock<T>(tenantId: string, fn: () => Promise<T>): 
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<LedgerFile> {
   const path = resolveCreditsLedgerPath(env);
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as LedgerFile;
-    if (!parsed || typeof parsed !== "object" || !parsed.accounts) {
-      return { accounts: {} };
-    }
-    return parsed;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      return { accounts: {} };
-    }
-    throw err;
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { accounts: {} };
+  if (!parsed.accounts || typeof parsed.accounts !== "object" || Array.isArray(parsed.accounts)) {
+    throw new Error(`corrupt credits ledger (expected accounts object): ${path}`);
   }
+  return { accounts: parsed.accounts as LedgerFile["accounts"] };
 }
 
 async function saveFile(file: LedgerFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolveCreditsLedgerPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 function emptyAccount(tenantId: string): CreditAccount {

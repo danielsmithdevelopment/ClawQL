@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { writeJsonObjectFileAtomic } from "clawql-core";
 import type { PaymentWormEntry } from "../audit/events.js";
 import { listPaymentAuditEntries, verifyPaymentAuditLog } from "../audit/worm.js";
 import { resolvePaymentsDir } from "../config/paths.js";
@@ -148,7 +149,7 @@ async function writeTaxEvidencePackImpl(
   await mkdir(dir, { recursive: true });
   const jsonPath = join(dir, "evidence.json");
   const mdPath = join(dir, "evidence.md");
-  await writeFile(jsonPath, `${JSON.stringify(pack, null, 2)}\n`, "utf8");
+  await writeJsonObjectFileAtomic(jsonPath, pack, { mode: 0o600 });
   await writeFile(mdPath, formatTaxEvidenceMarkdown(pack), "utf8");
   return { jsonPath, mdPath };
 }
