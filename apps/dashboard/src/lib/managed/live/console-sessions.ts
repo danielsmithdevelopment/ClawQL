@@ -44,7 +44,12 @@ const resolveStorePathEffect = (input: {
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
 function sanitizeId(raw: string): string {
-  return raw.trim().replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 120) || "user";
+  return (
+    raw
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, "_")
+      .slice(0, 120) || "user"
+  );
 }
 
 function newSessionId(): string {
@@ -81,7 +86,7 @@ async function writeStore(path: string, store: ConsoleSessionStore): Promise<voi
 function ensureCurrentSession(
   store: ConsoleSessionStore,
   req: Request,
-  returnPath: string,
+  returnPath: string
 ): { store: ConsoleSessionStore; currentId: string } {
   const now = new Date().toISOString();
   let current = store.sessions.find((s) => !s.ended);
@@ -150,11 +155,7 @@ export const loadOrInitConsoleSessionsEffect = (input: {
         maxSessionMinutes: DEFAULT_MAX_MINUTES,
         sessions: [],
       } satisfies ConsoleSessionStore);
-    const { store, currentId } = ensureCurrentSession(
-      base,
-      input.req,
-      input.returnPath ?? "/home",
-    );
+    const { store, currentId } = ensureCurrentSession(base, input.req, input.returnPath ?? "/home");
     yield* Effect.tryPromise({
       try: () => writeStore(path, store),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -166,14 +167,17 @@ export const enforceConsoleSessionsEffect = (input: {
   readonly session: ManagedSession;
   readonly req: Request;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{
-  readonly ok: true;
-  readonly enforced: "idle" | "max" | null;
-  readonly signedIn: boolean;
-  readonly returnPath: string;
-  readonly sessions: ReturnType<typeof snapshot>["sessions"];
-  readonly source: "live";
-}> =>
+}): Effect.Effect<
+  {
+    readonly ok: true;
+    readonly enforced: "idle" | "max" | null;
+    readonly signedIn: boolean;
+    readonly returnPath: string;
+    readonly sessions: ReturnType<typeof snapshot>["sessions"];
+    readonly source: "live";
+  },
+  Error
+> =>
   Effect.gen(function* () {
     const loaded = yield* loadOrInitConsoleSessionsEffect(input);
     const { path, currentId } = loaded;
@@ -239,13 +243,16 @@ export const endOtherConsoleSessionsEffect = (input: {
   readonly session: ManagedSession;
   readonly req: Request;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{
-  readonly ok: true;
-  readonly ended: number;
-  readonly signedIn: boolean;
-  readonly sessions: ReturnType<typeof snapshot>["sessions"];
-  readonly source: "live";
-}> =>
+}): Effect.Effect<
+  {
+    readonly ok: true;
+    readonly ended: number;
+    readonly signedIn: boolean;
+    readonly sessions: ReturnType<typeof snapshot>["sessions"];
+    readonly source: "live";
+  },
+  Error
+> =>
   Effect.gen(function* () {
     const { store, path, currentId } = yield* loadOrInitConsoleSessionsEffect(input);
     let ended = 0;
