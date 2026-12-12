@@ -258,15 +258,18 @@ export function resolveManagedSessionSync(input: {
  * Root layout session for managed console.
  * Unauthenticated (no token, mock disallowed) must not throw — deleted routes and
  * other 404s still run root layout, and Docker smoke expects HTTP 404 not 500.
+ *
+ * Always async: a live access token verifies via Supabase (`fetch`), including the
+ * anti-demo stub. Sync `resolveManagedSessionSync` is mock-only.
  */
 export type ManagedLayoutSessionResult =
   | { readonly kind: "session"; readonly session: ManagedSession }
   | { readonly kind: "unauthenticated" };
 
-export function resolveManagedLayoutSession(input: {
+export async function resolveManagedLayoutSession(input: {
   readonly accessToken?: string | null;
   readonly env?: NodeJS.ProcessEnv;
-}): ManagedLayoutSessionResult {
+}): Promise<ManagedLayoutSessionResult> {
   const env = input.env ?? process.env;
   const cfg = Effect.runSync(loadManagedAuthConfigEffect(env));
   const token = input.accessToken?.trim();
@@ -275,6 +278,6 @@ export function resolveManagedLayoutSession(input: {
   }
   return {
     kind: "session",
-    session: resolveManagedSessionSync({ accessToken: token ?? null, env }),
+    session: await resolveManagedSession({ accessToken: token ?? null, env }),
   };
 }

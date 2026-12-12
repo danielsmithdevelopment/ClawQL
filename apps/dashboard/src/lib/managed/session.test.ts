@@ -183,8 +183,8 @@ describe("managed session", () => {
     expect(managedFailureReason(exit)).toMatch(/Supabase Auth is required/);
   });
 
-  it("layout path: prod managed, no supabase, no cookie → unauthenticated (no throw)", () => {
-    const result = resolveManagedLayoutSession({
+  it("layout path: prod managed, no supabase, no cookie → unauthenticated (no throw)", async () => {
+    const result = await resolveManagedLayoutSession({
       accessToken: null,
       env: {
         NODE_ENV: "production",
@@ -202,6 +202,45 @@ describe("managed session", () => {
         },
       })
     ).toThrow(/Authentication required/);
+  });
+
+  it("layout path: access token + Supabase URL uses async fetch (no AsyncFiberError)", async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          id: "user_empty",
+          email: "empty@example.com",
+          app_metadata: {
+            role: "Org admin",
+            org_id: "org_empty_anti_demo",
+            org_name: "Empty Org",
+          },
+          user_metadata: { full_name: "Empty Org Admin" },
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+
+    try {
+      const result = await resolveManagedLayoutSession({
+        accessToken: "anti-demo-tok",
+        env: {
+          NODE_ENV: "production",
+          CLAWQL_CONSOLE_SURFACE: "managed",
+          NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3099",
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: "anti-demo-anon",
+          CLAWQL_MANAGED_AUTH_MOCK: "0",
+        },
+      });
+      expect(result.kind).toBe("session");
+      if (result.kind === "session") {
+        expect(result.session.orgId).toBe("org_empty_anti_demo");
+        expect(result.session.orgName).toBe("Empty Org");
+        expect(result.session.mode).toBe("supabase");
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 
   it("builds initials from a display name", () => {
