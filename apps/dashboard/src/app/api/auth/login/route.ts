@@ -1,0 +1,60 @@
+import { Effect } from "effect";
+import { NextResponse } from "next/server";
+
+import { isManagedConsole } from "@/lib/console-surface";
+import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
+import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
+import { applySessionCookies, DEFAULT_ACCESS_MAX_AGE_SEC } from "@/lib/managed/auth-cookies";
+import { safeNextPath } from "@/lib/managed/auth-paths";
+import { signInWithPasswordEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
+
+export const runtime = "nodejs";
+
+export async function POST(req: Request) {
+  if (!isManagedConsole()) {
+    return NextResponse.json({ error: "Managed console only" }, { status: 404 });
+  }
+
+  const csrf = assertAuthPostCsrf(req);
+  if (csrf) return csrf;
+
+  const body = (await req.json().catch(() => ({}))) as {
+    email?: string;
+    password?: string;
+    next?: string;
+  };
+  const email = body.email?.trim() ?? "";
+  const password = body.password ?? "";
+  if (!email || !password) {
+    return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
+  }
+
+  const result = await Effect.runPromise(
+    signInWithPasswordEffect({ email, password }).pipe(
+      Effect.map((tokens) => ({ ok: true as const, tokens })),
+      Effect.catchTag("SupabaseClientError", (e: SupabaseClientError) =>
+        Effect.succeed({ ok: false as const, error: e.reason })
+      )
+    )
+  );
+
+  if (!result.ok) {
+    return NextResponse.json({ error: result.error }, { status: 401 });
+  }
+
+  const tokens = result.tokens;
+  const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);
+  const maxAgeSec = lifetime.ok
+    ? lifetime.maxAgeSec
+    : Math.min(tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC, DEFAULT_ACCESS_MAX_AGE_SEC);
+
+  const origin = new URL(req.url).origin;
+  const res = NextResponse.json({
+    ok: true,
+    next: safeNextPath(body.next, "/", origin),
+    userId: tokens.userId,
+    email: tokens.email,
+  });
+  applySessionCookies(res.cookies, tokens, { maxAgeSec });
+  return res;
+}

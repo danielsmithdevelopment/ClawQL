@@ -1,12 +1,23 @@
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   initialsFromName,
   loadManagedAuthConfigEffect,
+  ManagedSessionError,
   MOCK_MANAGED_SESSION,
+  resolveManagedLayoutSession,
   resolveManagedSessionEffect,
+  resolveManagedSessionSync,
 } from "./session";
+
+function managedFailureReason(
+  exit: Exit.Exit<unknown, ManagedSessionError>
+): string | undefined {
+  if (!Exit.isFailure(exit)) return undefined;
+  const opt = Cause.findErrorOption(exit.cause);
+  return opt._tag === "Some" ? opt.value.reason : undefined;
+}
 
 describe("managed session", () => {
   const keys = [
@@ -108,7 +119,44 @@ describe("managed session", () => {
         },
       })
     );
-    expect(exit._tag).toBe("Failure");
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(managedFailureReason(exit)).toBe("Authentication required");
+  });
+
+  it("reserves Supabase-required for token present without config", async () => {
+    const exit = await Effect.runPromiseExit(
+      resolveManagedSessionEffect({
+        accessToken: "tok",
+        env: {
+          NODE_ENV: "production",
+          CLAWQL_CONSOLE_SURFACE: "managed",
+          CLAWQL_MANAGED_AUTH_MOCK: "0",
+        },
+      })
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(managedFailureReason(exit)).toMatch(/Supabase Auth is required/);
+  });
+
+  it("layout path: prod managed, no supabase, no cookie → unauthenticated (no throw)", () => {
+    const result = resolveManagedLayoutSession({
+      accessToken: null,
+      env: {
+        NODE_ENV: "production",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+      },
+    });
+    expect(result).toEqual({ kind: "unauthenticated" });
+    // Sync resolve still dies if called; layout must use the layout helper instead.
+    expect(() =>
+      resolveManagedSessionSync({
+        accessToken: null,
+        env: {
+          NODE_ENV: "production",
+          CLAWQL_CONSOLE_SURFACE: "managed",
+        },
+      })
+    ).toThrow(/Authentication required/);
   });
 
   it("builds initials from a display name", () => {
