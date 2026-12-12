@@ -3,10 +3,12 @@
 import { useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { Button } from '@/components/ui/button'
+import { saveManagedSettings } from '@/lib/managed/client'
 import {
   SETTINGS_NETWORK,
   SETTINGS_ORG,
@@ -85,6 +87,12 @@ export function SettingsPage() {
 }
 
 function GeneralSection({ readOnly = false }: { readOnly?: boolean }) {
+  const [name, setName] = useState(SETTINGS_ORG.name)
+  const [timeZone, setTimeZone] = useState(SETTINGS_ORG.timeZone)
+  const [securityContact, setSecurityContact] = useState(SETTINGS_ORG.securityContact)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" data-testid="settings-general">
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Organization</p>
@@ -94,7 +102,8 @@ function GeneralSection({ readOnly = false }: { readOnly?: boolean }) {
           <span className="mt-0.5 block text-xs text-slate-500">Shown in the console and on invoices</span>
           <input
             type="text"
-            defaultValue={SETTINGS_ORG.name}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
             disabled={readOnly}
             readOnly={readOnly}
             className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
@@ -123,7 +132,12 @@ function GeneralSection({ readOnly = false }: { readOnly?: boolean }) {
           <span className="mt-0.5 block text-xs text-slate-500">
             For schedules and digests. People can set their own in their profile.
           </span>
-          <select className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-2">
+          <select
+            className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-2"
+            value={timeZone}
+            disabled={readOnly}
+            onChange={(e) => setTimeZone(e.target.value)}
+          >
             <option>{SETTINGS_ORG.timeZone}</option>
             <option>Eastern Time (New York)</option>
             <option>UTC</option>
@@ -136,13 +150,36 @@ function GeneralSection({ readOnly = false }: { readOnly?: boolean }) {
           </span>
           <input
             type="email"
-            defaultValue={SETTINGS_ORG.securityContact}
+            value={securityContact}
+            onChange={(e) => setSecurityContact(e.target.value)}
+            disabled={readOnly}
             className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3"
           />
         </label>
       </div>
-      <div className="mt-6 flex justify-end">
-        <Button type="button">Save changes</Button>
+      <div className="mt-6 flex items-center justify-end gap-3">
+        {message ? (
+          <p className="text-sm text-slate-600" data-testid="settings-save-message">
+            {message}
+          </p>
+        ) : null}
+        <Button
+          type="button"
+          data-testid="settings-save-changes"
+          disabled={readOnly || busy}
+          onClick={() => {
+            setBusy(true)
+            setMessage(null)
+            void saveManagedSettings({ name, timeZone, securityContact })
+              .then(() => setMessage('Saved'))
+              .catch((err: unknown) =>
+                setMessage(err instanceof Error ? err.message : 'Save failed'),
+              )
+              .finally(() => setBusy(false))
+          }}
+        >
+          {busy ? 'Saving…' : 'Save changes'}
+        </Button>
       </div>
     </section>
   )
@@ -159,9 +196,13 @@ function SignInSection({ orgLabel, email }: { orgLabel: string; email: string })
             <StatusDot tone="ok" /> Okta connected
           </span>
         </div>
-        <button type="button" className="mt-1 text-xs text-sky-700 hover:underline">
+        <DisabledAction
+          asLink
+          reason="SSO connection edits are managed in the identity provider admin"
+          className="mt-1 text-xs text-sky-400"
+        >
           Edit connection
-        </button>
+        </DisabledAction>
         <label className="mt-4 flex items-start gap-2 text-sm text-slate-700">
           <input type="checkbox" defaultChecked className="mt-1" />
           <span>
@@ -389,9 +430,13 @@ function PrivacySection() {
             <p className="font-medium text-slate-800">Erasure requests</p>
             <p className="mt-0.5 text-xs text-slate-500">{SETTINGS_PRIVACY.erasureSummary}</p>
           </div>
-          <button type="button" className="font-medium text-sky-700 hover:underline">
+          <DisabledAction
+            asLink
+            reason="Erasure request queue UI is not on the go-live surface — use Memory erase flow"
+            className="font-medium text-sky-400"
+          >
             See requests
-          </button>
+          </DisabledAction>
         </div>
       </section>
     </div>
@@ -459,7 +504,7 @@ function AdvancedSection({ readOnly = false }: { readOnly?: boolean }) {
                   const res = await fetch('/org/delete', {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ person: 'Dana Reyes' }),
+                    body: JSON.stringify({}),
                   })
                   const body = (await res.json().catch(() => ({}))) as { error?: string }
                   if (!res.ok) {
@@ -505,9 +550,13 @@ function NetworkSection() {
                   ({row.subscriptions} subscription{row.subscriptions === 1 ? '' : 's'})
                 </span>
               </span>
-              <button type="button" className="text-sky-700 hover:underline">
+              <DisabledAction
+                asLink
+                reason="Webhook host allowlist edits need Network admin API (post go-live)"
+                className="text-sky-400"
+              >
                 Remove
-              </button>
+              </DisabledAction>
             </li>
           ))}
         </ul>
@@ -517,9 +566,12 @@ function NetworkSection() {
             placeholder="hooks.example.com"
             className="h-9 min-w-[12rem] flex-1 rounded-lg border border-slate-200 px-3 text-sm"
           />
-          <Button type="button" variant="outline">
+          <DisabledAction
+            variant="outline"
+            reason="Webhook host allowlist edits need Network admin API (post go-live)"
+          >
             Add host
-          </Button>
+          </DisabledAction>
         </div>
       </section>
 
@@ -560,9 +612,14 @@ function NetworkSection() {
               Reach your gateway without the public internet, on a plan with private networking.
             </p>
           </div>
-          <button type="button" className="font-medium text-sky-700 hover:underline">
+          <a
+            href="https://docs.clawql.com"
+            className="font-medium text-sky-700 hover:underline"
+            target="_blank"
+            rel="noreferrer"
+          >
             Learn more
-          </button>
+          </a>
         </div>
       </section>
     </div>

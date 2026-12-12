@@ -3,12 +3,14 @@
 import Link from 'next/link'
 import { useState } from 'react'
 
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { SupportViewAsButton } from '@/components/managed/SupportViewAsButton'
 import { TabBar } from '@/components/managed/TabBar'
 import { Button } from '@/components/ui/button'
+import { inviteManagedTeamPerson } from '@/lib/managed/client'
 import {
   TEAM_APPROVERS,
   TEAM_GROUPS,
@@ -35,6 +37,8 @@ export function TeamPage() {
   const session = useManagedSession()
   const showViewAs = actorCanViewAs(session.role)
   const [tab, setTab] = useState<Tab>('people')
+  const [inviteBusy, setInviteBusy] = useState(false)
+  const [inviteMessage, setInviteMessage] = useState<string | null>(null)
 
   const orgName = session.orgName || 'your organization'
   const description =
@@ -49,8 +53,35 @@ export function TeamPage() {
       crumbs={tab === 'people' ? ['Team'] : ['Team', tab === 'groups' ? 'Groups' : 'Roles']}
       title="Team"
       description={description}
-      actions={tab === 'people' ? <Button type="button">Invite people</Button> : undefined}
+      actions={
+        tab === 'people' ? (
+          <Button
+            type="button"
+            data-testid="team-invite-people"
+            disabled={inviteBusy}
+            onClick={() => {
+              const email = window.prompt('Email to invite')
+              if (!email?.trim()) return
+              setInviteBusy(true)
+              setInviteMessage(null)
+              void inviteManagedTeamPerson({ email: email.trim() })
+                .then(() => setInviteMessage(`Invite recorded for ${email.trim()}`))
+                .catch((err: unknown) =>
+                  setInviteMessage(err instanceof Error ? err.message : 'Invite failed'),
+                )
+                .finally(() => setInviteBusy(false))
+            }}
+          >
+            {inviteBusy ? 'Inviting…' : 'Invite people'}
+          </Button>
+        ) : undefined
+      }
     >
+      {inviteMessage ? (
+        <p className="mb-3 text-sm text-slate-600" data-testid="team-invite-message">
+          {inviteMessage}
+        </p>
+      ) : null}
       {tab === 'people' ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950">
           <p>
@@ -127,9 +158,13 @@ export function TeamPage() {
                             targetDisplayName={person.name}
                           />
                         ) : null}
-                        <button type="button" className="text-sky-700 hover:underline">
+                        <DisabledAction
+                          asLink
+                          reason="Per-person role edits sync from the identity provider"
+                          className="text-sky-400"
+                        >
                           {person.action}
-                        </button>
+                        </DisabledAction>
                       </div>
                     </td>
                   </tr>
@@ -146,9 +181,13 @@ export function TeamPage() {
                   Who can approve what agents ask for. The rules themselves live in Review, Approval policies.
                 </p>
               </div>
-              <Button type="button" variant="outline" size="sm">
+              <DisabledAction
+                variant="outline"
+                size="sm"
+                reason="Approver lists are edited per rule in Review → Approval policies"
+              >
                 Edit approvers
-              </Button>
+              </DisabledAction>
             </div>
             <ul className="mt-4 space-y-3">
               {TEAM_APPROVERS.map((rule) => (
@@ -186,9 +225,13 @@ function GroupsPanel() {
           </span>
           Last synced from Okta 6 minutes ago. Edit membership in Okta; it lands here on the next sync.
         </p>
-        <button type="button" className="font-medium text-sky-700 hover:underline">
+        <DisabledAction
+          asLink
+          reason="Directory sync is triggered by the identity provider / SCIM — not a console push"
+          className="font-medium text-sky-400"
+        >
           Sync now
-        </button>
+        </DisabledAction>
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">

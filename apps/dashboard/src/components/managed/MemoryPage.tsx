@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { TabBar } from '@/components/managed/TabBar'
@@ -110,7 +111,13 @@ export function MemoryPage() {
                   her data.
                 </p>
               </div>
-              <Button type="button" variant="outline" size="sm" disabled>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled
+                title="Erasure certificate download ships with the evidence BFF"
+              >
                 Download
               </Button>
             </div>
@@ -149,7 +156,9 @@ export function MemoryPage() {
         }
         actions={
           tab === 'ontology' ? (
-            <Button type="button">Query with SQL</Button>
+            <DisabledAction reason="SQL explorer against org ontology ships with the query console (post go-live)">
+              Query with SQL
+            </DisabledAction>
           ) : (
             <>
               {tab === 'explorer' ? (
@@ -164,7 +173,12 @@ export function MemoryPage() {
                   </button>
                 </div>
               ) : null}
-              <Button type="button">Upload documents</Button>
+              <DisabledAction
+                data-testid="memory-upload-documents"
+                reason="Console document upload is deferred — ingest via gateway /memory or agent upload until the upload BFF lands"
+              >
+                Upload documents
+              </DisabledAction>
             </>
           )
         }
@@ -220,7 +234,7 @@ export function MemoryPage() {
                     {ontology.count.toLocaleString()} records, filled from the contracts pipeline and the CRM
                   </p>
                 </div>
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                   Add a field
                 </Button>
               </div>
@@ -271,10 +285,10 @@ export function MemoryPage() {
                       language in 71% of contracts. Adding the field lets them filter on it directly.
                     </p>
                     <div className="mt-3 flex gap-2">
-                      <Button type="button" variant="outline" size="sm">
+                      <Button type="button" variant="outline" size="sm" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                         Dismiss
                       </Button>
-                      <Button type="button" size="sm">
+                      <Button type="button" size="sm" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                         Review the suggestion
                       </Button>
                     </div>
@@ -373,12 +387,12 @@ export function MemoryPage() {
                   </blockquote>
                   <p className="mt-3 text-sm text-slate-700">{PIPELINE_DETAIL.fieldNeed.question}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <Button type="button">Yes, 10%</Button>
+                    <Button type="button" disabled title="Memory explorer actions beyond erase/search navigation are deferred">Yes, 10%</Button>
                     <input
                       placeholder="Correct value"
                       className="h-9 w-40 rounded-lg border border-slate-200 px-3 text-sm"
                     />
-                    <Button type="button" variant="outline">
+                    <Button type="button" variant="outline" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                       Leave empty
                     </Button>
                   </div>
@@ -400,7 +414,7 @@ export function MemoryPage() {
                 className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-slate-300"
                 aria-label="Search memory"
               />
-              <Button type="button">Search</Button>
+              <Button type="button" disabled title="Memory explorer actions beyond erase/search navigation are deferred">Search</Button>
             </div>
             <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
               {['All 4', 'Entities', 'Notes', 'Documents'].map((f, i) => (
@@ -411,20 +425,20 @@ export function MemoryPage() {
                     'rounded-full px-3 py-1',
                     i === 0 ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200',
                   )}
-                >
+                 disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                   {f}
                 </button>
               ))}
               <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">
                 Contract.counterparty = Northwind
-                <button type="button" className="text-slate-400 hover:text-slate-700">
+                <button type="button" className="text-slate-400 hover:text-slate-700" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                   ×
                 </button>
               </span>
               <button
                 type="button"
                 className="rounded-full border border-dashed border-slate-300 px-3 py-1 text-xs text-slate-500"
-              >
+               disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                 Add typed filter
               </button>
               <label className="ml-auto flex items-center gap-2 text-xs text-slate-600">
@@ -498,7 +512,7 @@ export function MemoryPage() {
                         <td className="py-2 font-medium text-slate-800">{row.field}</td>
                         <td className="py-2 text-slate-700">{row.value}</td>
                         <td className="py-2">
-                          <button type="button" className="text-sky-700 hover:underline">
+                          <button type="button" className="text-sky-700 hover:underline" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                             {row.source}
                           </button>
                         </td>
@@ -576,7 +590,7 @@ export function MemoryPage() {
                 <p className="font-semibold">One past training export included her.</p>
                 <p className="mt-1 text-xs">
                   The Sep 12 export is flagged to regenerate; she&apos;s blocked from future exports.{' '}
-                  <button type="button" className="text-sky-700 hover:underline">
+                  <button type="button" className="text-sky-700 hover:underline" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
                     See the export
                   </button>
                 </p>
@@ -650,9 +664,14 @@ function UploadsPanel({
         <p className="mt-1 max-w-md text-xs text-slate-500">
           PDF, Word, Excel, PowerPoint, images and .eml email. Personal data is redacted before anything is stored.
         </p>
-        <Button type="button" variant="outline" size="sm" className="mt-4">
+        <DisabledAction
+          variant="outline"
+          size="sm"
+          className="mt-4"
+          reason="Console document upload is deferred — ingest via gateway /memory until the upload BFF lands"
+        >
           Choose files
-        </Button>
+        </DisabledAction>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -730,7 +749,7 @@ function UploadsPanel({
         <p>
           Showing {rows.length} of 1,284
         </p>
-        <button type="button" className="font-medium text-sky-700 hover:underline">
+        <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Memory explorer actions beyond erase/search navigation are deferred">
           Show more
         </button>
       </div>

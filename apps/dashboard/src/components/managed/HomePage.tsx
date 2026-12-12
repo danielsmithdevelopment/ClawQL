@@ -88,8 +88,8 @@ export function HomePage() {
             aria-label="Ask memory"
           />
           <div className="flex gap-2">
-            <Button type="button">Ask</Button>
-            <Button type="button" variant="outline">
+            <Button type="button" disabled title="Home shortcuts use Review / Memory when those flows are live">Ask</Button>
+            <Button type="button" variant="outline" disabled title="Home shortcuts use Review / Memory when those flows are live">
               Upload
             </Button>
           </div>
@@ -126,10 +126,10 @@ export function HomePage() {
                 <p className="mt-1.5 text-sm text-slate-600">{item.body}</p>
                 <p className="mt-1 font-mono text-[11px] text-slate-500">{item.meta}</p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button type="button" size="sm">
+                  <Button type="button" size="sm" disabled title="Home shortcuts use Review / Memory when those flows are live">
                     Approve with security key
                   </Button>
-                  <Button type="button" size="sm" variant="outline">
+                  <Button type="button" size="sm" variant="outline" disabled title="Home shortcuts use Review / Memory when those flows are live">
                     Decline
                   </Button>
                   {item.evidenceHref ? (

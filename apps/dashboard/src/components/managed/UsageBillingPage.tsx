@@ -2,10 +2,15 @@
 
 import { useEffect, useMemo, useState } from 'react'
 
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { Button } from '@/components/ui/button'
-import { fetchManagedUsage, openManagedBillingPortal } from '@/lib/managed/client'
+import {
+  fetchManagedUsage,
+  openManagedBillingPortal,
+  saveManagedUsageLimits,
+} from '@/lib/managed/client'
 import { DAILY_SPEND, TEAM_SPEND, USAGE_SUMMARY } from '@/lib/managed/fixtures'
 import { PAYMENT_LIMITS, PLAN_CREDITS } from '@/lib/managed/fixtures-ops'
 import type { ManagedUsageSnapshot } from '@/lib/managed/live/usage'
@@ -406,9 +411,13 @@ function PlanCreditsPanel({
                     {inv.status}
                   </span>
                   {inv.extra === 'PDF' ? (
-                    <button type="button" className="ml-2 text-sky-700 hover:underline">
+                    <DisabledAction
+                      asLink
+                      reason="Invoice PDFs are downloaded from the Stripe customer portal"
+                      className="ml-2 text-sky-400"
+                    >
                       PDF
-                    </button>
+                    </DisabledAction>
                   ) : (
                     <span className="ml-2 text-xs text-slate-400">{inv.extra}</span>
                   )}
@@ -425,7 +434,7 @@ function PlanCreditsPanel({
 function PaymentLimitsPanel({
   portalBusy,
   onOpenPortal,
-  monthBudget,
+  monthBudget: initialBudget,
   forecast,
 }: {
   portalBusy: boolean
@@ -433,6 +442,14 @@ function PaymentLimitsPanel({
   monthBudget: number
   forecast: number
 }) {
+  const [monthBudget, setMonthBudget] = useState(initialBudget)
+  const [hardStop, setHardStop] = useState(false)
+  const [teamBudgets, setTeamBudgets] = useState(
+    () => PAYMENT_LIMITS.teamBudgets.map((r) => ({ team: r.team, amount: r.amount })),
+  )
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+
   return (
     <div className="space-y-4" data-testid="usage-payment">
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -494,7 +511,8 @@ function PaymentLimitsPanel({
             <span className="text-slate-500">$</span>
             <input
               type="number"
-              defaultValue={monthBudget}
+              value={monthBudget}
+              onChange={(e) => setMonthBudget(Number(e.target.value) || 0)}
               className="h-9 w-32 rounded-lg border border-slate-200 px-3"
             />
             <span className="text-xs text-slate-500">for the whole organization</span>
@@ -509,11 +527,24 @@ function PaymentLimitsPanel({
           <div className="mt-2 flex rounded-lg border border-slate-200 p-0.5 text-sm">
             <button
               type="button"
-              className="flex-1 rounded-md bg-slate-900 px-3 py-1.5 font-medium text-white"
+              className={
+                !hardStop
+                  ? 'flex-1 rounded-md bg-slate-900 px-3 py-1.5 font-medium text-white'
+                  : 'flex-1 rounded-md px-3 py-1.5 text-slate-600 hover:bg-slate-50'
+              }
+              onClick={() => setHardStop(false)}
             >
               Alert only
             </button>
-            <button type="button" className="flex-1 rounded-md px-3 py-1.5 text-slate-600 hover:bg-slate-50">
+            <button
+              type="button"
+              className={
+                hardStop
+                  ? 'flex-1 rounded-md bg-slate-900 px-3 py-1.5 font-medium text-white'
+                  : 'flex-1 rounded-md px-3 py-1.5 text-slate-600 hover:bg-slate-50'
+              }
+              onClick={() => setHardStop(true)}
+            >
               Hard stop
             </button>
           </div>
@@ -535,14 +566,20 @@ function PaymentLimitsPanel({
           </p>
         </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {PAYMENT_LIMITS.teamBudgets.map((row) => (
+          {teamBudgets.map((row, idx) => (
             <label key={row.team} className="block text-sm">
               <span className="font-medium text-slate-800">{row.team}</span>
               <div className="mt-1.5 flex items-center gap-2">
                 <span className="text-slate-500">$</span>
                 <input
                   type="number"
-                  defaultValue={row.amount}
+                  value={row.amount}
+                  onChange={(e) => {
+                    const amount = Number(e.target.value) || 0
+                    setTeamBudgets((prev) =>
+                      prev.map((r, i) => (i === idx ? { ...r, amount } : r)),
+                    )
+                  }}
                   className="h-9 w-full rounded-lg border border-slate-200 px-3"
                 />
               </div>
@@ -550,8 +587,30 @@ function PaymentLimitsPanel({
           ))}
         </div>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-slate-500">Changes to limits are recorded in the audit log.</p>
-          <Button type="button">Save limits</Button>
+          <p className="text-xs text-slate-500">
+            {message ?? 'Changes to limits are recorded in the audit log.'}
+          </p>
+          <Button
+            type="button"
+            data-testid="usage-save-limits"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true)
+              setMessage(null)
+              void saveManagedUsageLimits({
+                monthBudget,
+                hardStop,
+                teamBudgets,
+              })
+                .then(() => setMessage('Limits saved'))
+                .catch((err: unknown) =>
+                  setMessage(err instanceof Error ? err.message : 'Save failed'),
+                )
+                .finally(() => setBusy(false))
+            }}
+          >
+            {busy ? 'Saving…' : 'Save limits'}
+          </Button>
         </div>
       </section>
     </div>
