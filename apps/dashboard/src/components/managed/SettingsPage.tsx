@@ -169,7 +169,7 @@ export function SettingsPage() {
                 </span>
               </div>
               <p className="mt-3 text-sm text-slate-600">
-                Signed in as {session.email}. Org SSO and passkeys are managed outside this demo fixture.
+                Signed in as {session.email}. Org SSO and passkeys are managed by your identity provider.
               </p>
             </section>
           </div>
@@ -248,9 +248,44 @@ function AdvancedSection({
 }) {
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const enforcementOn =
+    typeof process !== 'undefined' &&
+    (process.env.NEXT_PUBLIC_CLAWQL_PANGUARD_ENFORCEMENT === '1' ||
+      process.env.NEXT_PUBLIC_CLAWQL_AI_ENFORCEMENT === '1')
 
   return (
     <div className="space-y-4" data-testid="settings-advanced">
+      <section
+        className={cn(
+          'rounded-xl border p-5 shadow-sm',
+          enforcementOn
+            ? 'border-emerald-200 bg-emerald-50/60'
+            : 'border-amber-300 bg-amber-50',
+        )}
+        data-testid="settings-ai-enforcement"
+      >
+        <h2 className="text-sm font-semibold text-slate-900">AI tool-scope enforcement</h2>
+        <p className="mt-1 text-sm text-slate-700">
+          {enforcementOn ? (
+            <>
+              Gateway enforcement is marked <strong>on</strong> for this deployment
+              (`CLAWQL_PANGUARD_PROXY_PLUGIN` / in-process hooks). Tool calls are gated before execute.
+            </>
+          ) : (
+            <>
+              <strong>Residual risk:</strong> managed Cloud defaults expect Panguard (or another blocking
+              pre-execute provider) to be enabled on the gateway. Until operators set{' '}
+              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_PANGUARD_PROXY_PLUGIN=1</code> and{' '}
+              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_PANGUARD_IN_PROCESS=1</code>, tool
+              calls may run without ATR/policy hooks. Do not set{' '}
+              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_ALLOW_NO_ENFORCEMENT=1</code> in
+              production. See{' '}
+              <span className="font-mono text-xs">docs/security/ai-enforcement-default-posture.md</span>.
+            </>
+          )}
+        </p>
+      </section>
+
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-sm font-semibold text-slate-900">Delete the organization</h2>
         <p className="mt-1 text-sm text-slate-500">
