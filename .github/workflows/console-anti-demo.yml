@@ -41,12 +41,12 @@ jobs:
       - name: Install dashboard deps
         run: npm install --prefix apps/dashboard
 
-      # Next production build resolves workspace packages from dist/ — same set as CI ontology lint.
+      # Mirror apps/dashboard/Dockerfile clawql-builder package set (payments needs supabase).
       - name: Build workspace packages for dashboard
         run: |
           npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
-            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-memory -w clawql-ontology \
-            -w clawql-payments
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network \
+            -w clawql-supabase -w clawql-memory -w clawql-payments
 
       - name: Install Playwright Chromium
         run: npx playwright install chromium --with-deps
