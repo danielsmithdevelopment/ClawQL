@@ -82,8 +82,8 @@ function idpPlans(billing: BillingPeriod) {
             badge={plan.badge}
             features={[...plan.features]}
             cta={
-              <ButtonLink href={site.urls.signup} size="lg">
-                Join early access
+              <ButtonLink href={site.urls.contact} size="lg">
+                Contact sales
               </ButtonLink>
             }
           />

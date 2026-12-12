@@ -1,6 +1,6 @@
 import { ButtonLink } from '@/components/elements/button'
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
-import { managedConsoleOrigin } from '@/lib/managed-console'
+import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
 
@@ -12,21 +12,21 @@ export const metadata = pageMetadata({
 })
 
 export default function Page() {
-  const consoleUrl = managedConsoleOrigin()
+  const consoleLoginUrl = managedConsoleLoginUrl(undefined, '/?checkout=complete')
   return (
     <HeroSimpleCentered
       id="signup-thanks"
       headline="Thanks — next step is your console."
       subheadline={
         <p>
-          If you just finished Stripe Checkout, open the managed console and sign in with the account you created — your
-          org provisions from the payment webhook. Waitlist requests are reviewed at hello@clawql.com; self-host anytime
+          If you just finished Stripe Checkout, sign in on the managed console with the account you created — your org
+          provisions from the payment webhook. Waitlist requests are reviewed at hello@clawql.com; self-host anytime
           with <code className="text-sm">npx clawql-mcp</code>.
         </p>
       }
       cta={
         <div className="flex flex-wrap items-center justify-center gap-4">
-          <ButtonLink href={consoleUrl}>Sign in to console</ButtonLink>
+          <ButtonLink href={consoleLoginUrl}>Sign in to console</ButtonLink>
           <ButtonLink href={site.urls.docs} color="light">
             Read the docs
           </ButtonLink>

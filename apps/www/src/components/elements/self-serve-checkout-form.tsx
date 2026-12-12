@@ -75,7 +75,7 @@ export function SelfServeCheckoutForm({
       <p className="text-sm/7 text-mist-700 dark:text-mist-300">
         Start {planLabel} ({price}
         {pricing.developer.period}) with Stripe Checkout. Org provisions after payment via webhook. After Checkout you
-        land on the managed console.
+        sign in on the managed console (httpOnly cookies are set there only).
       </p>
       <label className="flex flex-col gap-1.5 text-sm/7">
         <span className="font-medium text-mist-950 dark:text-white">

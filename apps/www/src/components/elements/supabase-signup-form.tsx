@@ -8,12 +8,12 @@ import {
   type SelfServeCheckoutPlan,
 } from '@/lib/checkout-plan'
 import { pricing } from '@/lib/pricing'
+import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import {
   isSelfServeCheckoutConfigured,
   selfServeCheckoutApiUrl,
   selfServeCheckoutRedirectUrls,
 } from '@/lib/self-serve-checkout'
-import { persistManagedAuthCookies } from '@/lib/managed-console'
 import { supabaseSignUpWithPassword } from '@/lib/supabase-auth'
 
 function planPrice(plan: SelfServeCheckoutPlan): string {
@@ -47,14 +47,9 @@ export function SupabaseSignupForm({
         password,
       })
 
-      persistManagedAuthCookies({
-        accessToken: session.accessToken,
-        refreshToken: session.refreshToken,
-      })
-
       if (!checkoutReady) {
         setCreatedMessage(
-          'Account created. We will email you when managed Checkout is available for your org.',
+          `Account created. Sign in at the managed console (${managedConsoleLoginUrl()}) — session cookies are set only by the console.`,
         )
         return
       }

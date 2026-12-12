@@ -21,11 +21,17 @@ export function resolveSelfServeCheckoutPlan(
   return MARKETING_TO_CHECKOUT[key] ?? null
 }
 
-/** Default when /signup has no ?plan= — Developer / Pro. */
+/**
+ * Resolve `?plan=` for self-serve Checkout.
+ * - Missing / blank → Developer (`pro`) default
+ * - Known gateway aliases → mapped plan
+ * - Anything else (Starter/Business/Professional/unknown) → `null` (contact sales; never silent pro)
+ */
 export function selfServeCheckoutPlanOrDefault(
   raw: string | null | undefined,
-): SelfServeCheckoutPlan {
-  return resolveSelfServeCheckoutPlan(raw) ?? 'pro'
+): SelfServeCheckoutPlan | null {
+  if (raw == null || raw.trim() === '') return 'pro'
+  return resolveSelfServeCheckoutPlan(raw)
 }
 
 export function checkoutPlanLabel(plan: SelfServeCheckoutPlan): string {
