@@ -4,7 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const baseURL = process.env.CLAWQL_CLOUD_E2E_BASE_URL ?? 'http://127.0.0.1:3042'
+// Pin before importing harness helpers (waitForServer defaults to :3040 otherwise).
+if (!process.env.CLAWQL_CLOUD_E2E_BASE_URL) {
+  process.env.CLAWQL_CLOUD_E2E_BASE_URL = 'http://127.0.0.1:3042'
+}
+if (!process.env.CLAWQL_ANTI_DEMO_PORT) {
+  process.env.CLAWQL_ANTI_DEMO_PORT = '3042'
+}
+const baseURL = process.env.CLAWQL_CLOUD_E2E_BASE_URL
 
 /**
  * Production empty-org anti-demo gate (launch blocker).

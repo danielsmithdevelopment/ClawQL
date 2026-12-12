@@ -19,7 +19,28 @@ import {
   PAGE_TABS,
   SIDEBAR_ROUTES,
 } from './console'
-import { waitForServer } from './harness'
+// Anti-demo listens on :3042; catalog harness defaults to :3040.
+const antiDemoBase = () => process.env.CLAWQL_CLOUD_E2E_BASE_URL ?? 'http://127.0.0.1:3042'
+
+/** Probe a no-auth health route (production `/` redirects to login without a cookie). */
+async function waitForAntiDemoServer(timeoutMs = 120_000): Promise<void> {
+  const start = Date.now()
+  let lastErr: unknown
+  const url = `${antiDemoBase()}/api/k8s/health`
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url)
+      if (res.ok || res.status === 304) return
+      lastErr = new Error(`health ${res.status}`)
+    } catch (err) {
+      lastErr = err
+    }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error(`anti-demo server not reachable at ${url} within ${timeoutMs}ms`)
+}
 
 export {
   assertNoBannedFixtureLeaks,
@@ -114,8 +135,8 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
 
 /** Cookie + wait so layout resolves EMPTY_ORG via the anti-demo Supabase stub. */
 export async function openEmptyOrgConsole(page: Page): Promise<void> {
-  await waitForServer()
-  const base = process.env.CLAWQL_CLOUD_E2E_BASE_URL ?? 'http://127.0.0.1:3042'
+  await waitForAntiDemoServer()
+  const base = antiDemoBase()
   const host = new URL(base).hostname
   await page.context().addCookies([
     {
@@ -167,7 +188,7 @@ export async function crawlManagedConsoleForFixtureLeaks(page: Page): Promise<vo
     let loaded = false
     for (let attempt = 0; attempt < 5 && !loaded; attempt++) {
       try {
-        await waitForServer(30_000)
+        await waitForAntiDemoServer(30_000)
         await page.goto(route.href, { waitUntil: 'domcontentloaded' })
         loaded = true
       } catch (err) {
