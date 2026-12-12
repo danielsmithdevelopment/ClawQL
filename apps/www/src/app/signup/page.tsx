@@ -20,6 +20,7 @@ export const metadata = pageMetadata({
   path: '/signup',
 })
 
+/** Static export (Lighthouse): plan query is read client-side in SignupCtaForm. */
 export default function Page() {
   const selfServe = isSelfServeCheckoutConfigured()
   return (
@@ -32,8 +33,8 @@ export default function Page() {
             {selfServe ? (
               <>
                 {hostedFreeTrial.subheadline} Gateway from {pricing.developer.monthlyPrice}/mo, Teams{' '}
-                {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo.
-                Real estate teams: see the{' '}
+                {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo. Real estate teams:
+                see the{' '}
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
                 </a>{' '}
@@ -43,12 +44,13 @@ export default function Page() {
               <>
                 ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI. Land with
                 OpenAI-compatible inference and MCP; expand into memory, Dedicated Virtual Gateway governance, and Edge
-                Gateways on every laptop. Self-host free on Apache 2.0, or join the managed waitlist for early access. Real
-                estate teams: see the{' '}
+                Gateways on every laptop. Self-host free on Apache 2.0, or join the managed waitlist for early access.
+                Real estate teams: see the{' '}
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
                 </a>{' '}
-                to forward before your demo. Hosted evaluation targets the Developer experience ({hostedFreeTrial.durationDays}
+                to forward before your demo. Hosted evaluation targets the Developer experience (
+                {hostedFreeTrial.durationDays}
                 -day window once provisioned). Gateway from {pricing.developer.monthlyPrice}/mo, Teams{' '}
                 {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo.
               </>

@@ -34,9 +34,9 @@ const hostedFreeTrialWaitlist = {
 
 const hostedFreeTrialSelfServe = {
   durationDays: 14,
-  headline: 'Start Pro with Stripe Checkout',
+  headline: 'Start with Stripe Checkout',
   subheadline:
-    'Subscribe to managed Developer (Pro) hosting — persistent vault memory, unlimited executions, global edge endpoint. Org provisions automatically after payment.',
+    'Subscribe to the managed gateway tier you picked on Pricing (Developer / Pro or Teams) — persistent vault memory, unlimited executions, global edge endpoint. After payment you land on the console; org provisions via webhook.',
   noCreditCard: false,
 } as const
 
