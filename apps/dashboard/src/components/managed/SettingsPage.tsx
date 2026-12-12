@@ -235,8 +235,8 @@ export function SettingsPage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" data-testid="settings-advanced">
             <h2 className="text-sm font-semibold text-slate-900">Advanced</h2>
             <p className="mt-2 text-sm text-slate-500">
-              Destructive org actions and feature flags land here after provisioning. Nothing Acme-specific is shown for
-              a new org.
+              Destructive org actions and feature flags land here after provisioning. A new org starts with an empty
+              advanced panel until those controls are configured.
             </p>
           </section>
         ) : null}
