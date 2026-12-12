@@ -11,19 +11,19 @@ import {
 import { resolveWithFallbackEffect } from "./data-source";
 
 describe("anti-demo fixture string gate", () => {
-  it("lists the launch-blocker markers (Acme, Northwind, 4242, acme.example, …)", () => {
-    const ids = BANNED_FIXTURE_STRINGS.map((b) => b.id);
-    expect(ids).toEqual(
-      expect.arrayContaining([
-        "acme",
-        "northwind",
-        "acme-example-domain",
-        "visa-4242",
-        "dana-reyes-fixture",
-        "org-acme",
-        "cqk-fixture",
-      ]),
+  it("derives banned markers from fixtures.ts / fixtures-ops.ts (ids, brands, emails)", () => {
+    expect(BANNED_FIXTURE_STRINGS.length).toBeGreaterThan(20);
+    const blob = BANNED_FIXTURE_STRINGS.map((b) => `${b.id}\n${b.note}\n${b.pattern.source}`).join(
+      "\n",
     );
+    // Distinctive fixture ids must be present — not only a short hand brand list.
+    expect(blob).toMatch(/sess_7f2a91c4/i);
+    expect(blob).toMatch(/ct_4471/i);
+    expect(blob).toMatch(/Acme/i);
+    expect(blob).toMatch(/Northwind/i);
+    expect(blob).toMatch(/acme\.example/i);
+    expect(blob).toMatch(/4242/);
+    expect(blob).toMatch(/Dana Reyes/i);
   });
 
   it("empty org session has no banned markers", () => {
@@ -33,7 +33,7 @@ describe("anti-demo fixture string gate", () => {
     expect(EMPTY_ORG_SESSION.email).not.toMatch(/acme/i);
   });
 
-  it("flags Acme / Northwind / acme.example / 4242 fixture copy", () => {
+  it("flags Acme / Northwind / acme.example / 4242 / fixture ids from derived list", () => {
     const sample = [
       "Welcome to Acme Robotics",
       "Northwind Partners renews Q4",
@@ -43,16 +43,18 @@ describe("anti-demo fixture string gate", () => {
       "cqk_fixture_legal_ops",
       "org_acme_robotics",
       "Dana Reyes",
+      "sess_7f2a91c4",
+      "ct_4471",
     ].join("\n");
     const hits = findBannedFixtureLeaks(sample);
-    const ids = new Set(hits.map((h) => h.id));
-    expect(ids.has("acme")).toBe(true);
-    expect(ids.has("northwind")).toBe(true);
-    expect(ids.has("acme-example-domain")).toBe(true);
-    expect(ids.has("visa-4242")).toBe(true);
-    expect(ids.has("cqk-fixture")).toBe(true);
-    expect(ids.has("org-acme")).toBe(true);
-    expect(ids.has("dana-reyes-fixture")).toBe(true);
+    const matchText = hits.map((h) => h.match).join("\n");
+    expect(matchText).toMatch(/Acme/i);
+    expect(matchText).toMatch(/Northwind/i);
+    expect(matchText).toMatch(/acme\.example/i);
+    expect(matchText).toMatch(/4242/);
+    expect(matchText).toMatch(/Dana Reyes/i);
+    expect(matchText).toMatch(/sess_7f2a91c4/i);
+    expect(matchText).toMatch(/ct_4471/i);
   });
 
   it("does not flag benign empty-org / product copy", () => {

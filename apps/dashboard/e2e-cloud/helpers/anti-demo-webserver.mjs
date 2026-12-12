@@ -6,6 +6,8 @@
  * - Ensures a Next production build exists
  * - Spawns `next start` with NODE_ENV=production, managed surface, live data,
  *   no CLAWQL_E2E_HARNESS / CLAWQL_MANAGED_AUTH_MOCK (V1 refuse)
+ * - No CLAWQL_ANTI_DEMO_EMPTY_ORG product bypass — layout resolves session via
+ *   the stub + Playwright cookie only
  *
  * Playwright sets clawql-supabase-access-token = anti-demo-empty-org-token.
  */
@@ -103,8 +105,6 @@ async function main() {
     CLAWQL_CONSOLE_SURFACE: 'managed',
     NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE: 'managed',
     CLAWQL_MANAGED_DATA_SOURCE: 'live',
-    // Sync empty-org session for layout (not Acme mock / E2E harness).
-    CLAWQL_ANTI_DEMO_EMPTY_ORG: '1',
     CLAWQL_SUPABASE_URL: stubUrl,
     CLAWQL_SUPABASE_ANON_KEY: 'anti-demo-anon',
     NEXT_PUBLIC_SUPABASE_URL: stubUrl,
@@ -122,10 +122,11 @@ async function main() {
   delete env.CLAWQL_DESKTOP_MANAGED_FIXTURE
   delete env.CLAWQL_DESKTOP_MODE
   delete env.CLAWQL_MANAGED_ORG_ID
+  delete env.CLAWQL_ANTI_DEMO_EMPTY_ORG
 
   // Docker runner still uses `next start` with output:standalone (warns, still serves).
   console.error(
-    `[anti-demo] next start on http://127.0.0.1:${port} (NODE_ENV=production, CLAWQL_ANTI_DEMO_EMPTY_ORG=1)`,
+    `[anti-demo] next start on http://127.0.0.1:${port} (NODE_ENV=production, supabase stub + cookie)`,
   )
   const child = spawn(
     'npx',

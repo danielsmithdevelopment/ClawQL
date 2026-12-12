@@ -5,7 +5,7 @@ import { Geist } from 'next/font/google'
 
 import { ManagedShell } from '@/components/managed/ManagedShell'
 import { isManagedConsole } from '@/lib/console-surface'
-import { resolveManagedSessionSync } from '@/lib/managed/session'
+import { resolveManagedSession } from '@/lib/managed/session'
 import { cn } from '@/lib/utils'
 
 import '@/styles/tailwind.css'
@@ -50,7 +50,8 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       cookieStore.get('sb-access-token')?.value ??
       cookieStore.get('clawql-supabase-access-token')?.value ??
       null
-    const session = resolveManagedSessionSync({ accessToken })
+    // Fake Supabase stub + cookie (anti-demo) or real Auth — never an env bypass.
+    const session = await resolveManagedSession({ accessToken })
     body = <ManagedShell session={session}>{children}</ManagedShell>
   }
 

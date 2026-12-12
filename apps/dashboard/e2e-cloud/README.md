@@ -53,16 +53,20 @@ CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud:nightly
 
 The 202 catalog scenarios seed the **Acme** fixture world, so they cannot catch
 demo-data leaks on a fresh managed console. The anti-demo project boots
-`NODE_ENV=production` with an empty new org (Supabase stub + live empty mocks)
-and fails if any banned fixture string renders on a managed page:
+`NODE_ENV=production` with an empty new org (**fake Supabase** `/auth/v1/user`
+stub + access-token cookie + live empty API mocks — **no**
+`CLAWQL_ANTI_DEMO_EMPTY_ORG` product bypass) and fails if any banned fixture
+string renders on a managed page.
 
-| Banned | Examples |
-|---|---|
-| Acme | `Acme Robotics`, workspace copy |
-| Northwind | MSA / CRM counterparty |
-| `acme.example` | emails / hosts |
-| 4242 | Stripe test PAN / “Visa ending 4242” |
-| related | `Dana Reyes`, `org_acme*`, `cqk_fixture_*` |
+**Banned list:** derived at module load from distinctive strings in
+`src/lib/managed/fixtures.ts` + `fixtures-ops.ts` (fixture ids like
+`sess_7f2a91c4` / `ct_4471`, `@acme.example` emails, hosts, Title-Case
+persona/org names, card copy, and Acme/Northwind tokens present in those
+files) — see `anti-demo-fixture-strings.ts`. Not a short hand-maintained list.
+
+**CI:** workflow `Console anti-demo` → job `Production empty-org anti-demo`
+(`.github/workflows/console-anti-demo.yml`). **Expected red until #1702**
+(live empty-org page wiring) lands; the check is still required fail-closed.
 
 ```bash
 # Builds (once) + next start on :3042 with empty-org stub — no E2E harness / auth mock
@@ -79,5 +83,6 @@ Unit matcher + production empty live-payload checks:
 npm run test --prefix apps/dashboard -- src/lib/managed/anti-demo-fixture-strings.test.ts
 ```
 
-Expected on main until W1 wires pages off hardcoded fixtures: the Playwright
-crawl **fails** when Home/Sessions/etc. still render Acme/Northwind copy.
+Expected on main until W1 (#1702) wires pages off hardcoded fixtures: the
+Playwright crawl **fails** when Home/Sessions/etc. still render Acme/Northwind
+or fixture ids.

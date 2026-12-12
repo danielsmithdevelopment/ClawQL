@@ -18,11 +18,13 @@ import {
   crawlManagedConsoleForFixtureLeaks,
 } from '../../helpers/anti-demo'
 
-test('anti-demo: banned fixture markers are documented', () => {
-  const ids = BANNED_FIXTURE_STRINGS.map((b) => b.id)
-  expect(ids).toEqual(
-    expect.arrayContaining(['acme', 'northwind', 'acme-example-domain', 'visa-4242']),
-  )
+test('anti-demo: banned fixture markers are derived from fixtures', () => {
+  expect(BANNED_FIXTURE_STRINGS.length).toBeGreaterThan(20)
+  const blob = BANNED_FIXTURE_STRINGS.map((b) => `${b.id} ${b.note} ${b.pattern.source}`).join('\n')
+  expect(blob).toMatch(/sess_7f2a91c4/i)
+  expect(blob).toMatch(/ct_4471/i)
+  expect(blob).toMatch(/Acme/i)
+  expect(blob).toMatch(/Northwind/i)
   expect(EMPTY_ORG_SESSION.orgName).toBe('New Organization')
   // UX-01 sidebar + profile
   expect(ANTI_DEMO_ROUTES.length).toBe(SIDEBAR_ROUTES.length + 1)

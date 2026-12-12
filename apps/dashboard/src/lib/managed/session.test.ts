@@ -1,13 +1,13 @@
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { EMPTY_ORG_SESSION } from "./anti-demo-fixture-strings";
 import {
-  ANTI_DEMO_EMPTY_ORG_SESSION,
   initialsFromName,
   loadManagedAuthConfigEffect,
   MOCK_MANAGED_SESSION,
+  resolveManagedSession,
   resolveManagedSessionEffect,
-  resolveManagedSessionSync,
 } from "./session";
 
 describe("managed session", () => {
@@ -100,17 +100,47 @@ describe("managed session", () => {
     expect(session.displayName).toBe("Dana Reyes");
   });
 
-  it("resolves empty-org anti-demo session (never Acme) under production managed", async () => {
-    const env = {
-      NODE_ENV: "production",
-      CLAWQL_CONSOLE_SURFACE: "managed",
-      CLAWQL_ANTI_DEMO_EMPTY_ORG: "1",
-    };
-    const session = await Effect.runPromise(resolveManagedSessionEffect({ env }));
-    expect(session).toEqual(ANTI_DEMO_EMPTY_ORG_SESSION);
-    expect(session.orgName).toBe("New Organization");
-    expect(session.email).not.toMatch(/acme/i);
-    expect(resolveManagedSessionSync({ env })).toEqual(ANTI_DEMO_EMPTY_ORG_SESSION);
+  it("resolves empty-org via fake Supabase + access token (no CLAWQL_ANTI_DEMO_EMPTY_ORG bypass)", async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          id: EMPTY_ORG_SESSION.userId,
+          email: EMPTY_ORG_SESSION.email,
+          app_metadata: {
+            role: EMPTY_ORG_SESSION.role,
+            org_id: EMPTY_ORG_SESSION.orgId,
+            org_name: EMPTY_ORG_SESSION.orgName,
+            plan_label: EMPTY_ORG_SESSION.planLabel,
+          },
+          user_metadata: { full_name: EMPTY_ORG_SESSION.displayName },
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+
+    try {
+      const env = {
+        NODE_ENV: "production",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+        NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3099",
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: "anti-demo-anon",
+      };
+      // Product bypass must not exist — identity comes from stub + cookie/token only.
+      expect(env).not.toHaveProperty("CLAWQL_ANTI_DEMO_EMPTY_ORG");
+
+      const session = await resolveManagedSession({
+        accessToken: "anti-demo-empty-org-token",
+        env,
+      });
+      expect(session.mode).toBe("supabase");
+      expect(session.orgName).toBe("New Organization");
+      expect(session.email).toBe("owner@neworg.test");
+      expect(session.email).not.toMatch(/acme/i);
+      expect(session.userId).toBe(EMPTY_ORG_SESSION.userId);
+      expect(session.orgId).toBe(EMPTY_ORG_SESSION.orgId);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 
   it("fails closed when Supabase is configured but no token and mock is off", async () => {

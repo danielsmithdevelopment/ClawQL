@@ -1,12 +1,15 @@
 /**
  * Banned Acme / Northwind fixture markers for the production empty-org gate.
  * Catalog E2E (~202 scenarios) runs against the Acme fixture world and cannot
- * catch demo-data leaks on a fresh managed console. This list is the launch
- * blocker: empty new org + NODE_ENV=production must not render these strings.
+ * catch demo-data leaks on a fresh managed console.
  *
- * Keep patterns specific enough to avoid false positives on generic UI copy
- * (e.g. bare "example.com" is not banned — `acme.example` is).
+ * The banned list is **derived at module load** from distinctive string values
+ * in `fixtures.ts` + `fixtures-ops.ts` (ids like `sess_7f2a91c4` / `ct_4471`,
+ * `@acme.example` emails, hosts, Title-Case persona/org names, card copy) —
+ * not a short hand-maintained pattern list.
  */
+import * as Fixtures from "@/lib/managed/fixtures";
+import * as FixturesOps from "@/lib/managed/fixtures-ops";
 
 /** Empty-org session shape used by the anti-demo harness (never Acme). */
 export const EMPTY_ORG_SESSION = {
@@ -21,6 +24,115 @@ export const EMPTY_ORG_SESSION = {
   planLabel: "Free plan",
 } as const;
 
+function collectStrings(value: unknown, out: Set<string>, seen: Set<unknown>): void {
+  if (value == null) return;
+  if (typeof value === "string") {
+    if (value.length > 0) out.add(value);
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out, seen);
+    return;
+  }
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    collectStrings(child, out, seen);
+  }
+}
+
+/** Whole fixture field values that are themselves distinctive demo markers. */
+function isDistinctiveWholeValue(raw: string): boolean {
+  const s = raw.trim();
+  if (s.length < 4 || s.length > 100) return false;
+  // Fixture ids with digits (sess_7f2a91c4, ct_4471, wrm_4912, doc_amend2, …)
+  if (/^[a-z][a-z0-9]*_[a-z0-9]*\d[a-z0-9]*$/i.test(s)) return true;
+  if (/^cqk_fixture_/i.test(s) || /^org_acme/i.test(s)) return true;
+  if (/@/.test(s) && /\.example\b/i.test(s)) return true;
+  if (/acme\.(?:example|cloud)/i.test(s)) return true;
+  if (/4242/.test(s) && /visa|ending|card|(?:\d{4}[\s-]*){3}\d{4}/i.test(s)) return true;
+  // Exact multi-word Title Case persona / org / counterparty names
+  if (/^[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+$/.test(s)) return true;
+  return false;
+}
+
+/**
+ * Pull id / email / host / card / demo-brand tokens out of longer fixture copy
+ * so leaks of embedded markers still fail the gate.
+ */
+function extractEmbeddedMarkers(raw: string): readonly string[] {
+  const found: string[] = [];
+  for (const m of raw.matchAll(/\b[a-z][a-z0-9]*_[a-z0-9]*\d[a-z0-9]*\b/gi)) {
+    found.push(m[0]);
+  }
+  for (const m of raw.matchAll(/\bcqk_fixture_[a-z0-9_]+\b/gi)) {
+    found.push(m[0]);
+  }
+  for (const m of raw.matchAll(/\borg_acme(?:_robotics)?\b/gi)) {
+    found.push(m[0]);
+  }
+  for (const m of raw.matchAll(/\b[^\s"'<>]+@[^\s"'<>]*\.example\b/gi)) {
+    found.push(m[0]);
+  }
+  for (const m of raw.matchAll(/\b(?:[a-z0-9-]+\.)*acme\.(?:example|cloud\.clawql\.com)\b/gi)) {
+    found.push(m[0]);
+  }
+  for (const m of raw.matchAll(/(?:4242[\s-]*){3}4242/g)) {
+    found.push(m[0]);
+  }
+  for (const m of raw.matchAll(/\bVisa\s+ending\s+4242\b/gi)) {
+    found.push(m[0]);
+  }
+  // Demo brands present in fixture prose (derived from occurrence, not a fixed roster)
+  if (/\bAcme\b/.test(raw)) found.push("Acme");
+  if (/\bNorthwind\b/.test(raw)) found.push("Northwind");
+  return found;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function markerToBan(marker: string): { id: string; pattern: RegExp; note: string } {
+  const id = marker
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  // Word-ish markers: keep word boundaries when the marker is a single token.
+  const wordish = /^[A-Za-z][A-Za-z0-9_-]*$/.test(marker);
+  const source = wordish ? `\\b${escapeRegExp(marker)}\\b` : escapeRegExp(marker);
+  return {
+    id: id || "fixture-marker",
+    pattern: new RegExp(source, "i"),
+    note: `Derived from fixtures.ts / fixtures-ops.ts (${marker})`,
+  };
+}
+
+function deriveBannedFixtureStrings(): readonly {
+  readonly id: string;
+  readonly pattern: RegExp;
+  readonly note: string;
+}[] {
+  const values = new Set<string>();
+  const seen = new Set<unknown>();
+  collectStrings(Fixtures, values, seen);
+  collectStrings(FixturesOps, values, seen);
+
+  const markers = new Set<string>();
+  for (const value of values) {
+    if (isDistinctiveWholeValue(value)) markers.add(value.trim());
+    for (const embedded of extractEmbeddedMarkers(value)) {
+      markers.add(embedded);
+    }
+  }
+
+  // Stable order for snapshots / expect.arrayContaining
+  const sorted = [...markers].sort((a, b) => a.localeCompare(b));
+  return sorted.map(markerToBan);
+}
+
 /**
  * Literal / regex markers that must not appear in managed console HTML for an
  * empty production org. Case-insensitive matching unless noted.
@@ -29,44 +141,7 @@ export const BANNED_FIXTURE_STRINGS: readonly {
   readonly id: string;
   readonly pattern: RegExp;
   readonly note: string;
-}[] = [
-  {
-    id: "acme",
-    pattern: /\bAcme\b/i,
-    note: "Acme Robotics fixture org / workspace copy",
-  },
-  {
-    id: "northwind",
-    pattern: /\bNorthwind\b/i,
-    note: "Northwind MSA / CRM fixture counterparty",
-  },
-  {
-    id: "acme-example-domain",
-    pattern: /acme\.example/i,
-    note: "Fixture emails and hosts (@acme.example, crm.acme.example)",
-  },
-  {
-    id: "visa-4242",
-    // Stripe test PAN fragment / "ending 4242" payment fixture — not any 4242.
-    pattern: /(?:4242[\s-]*){3}4242|ending\s+4242|Visa\s+ending\s+4242/i,
-    note: "Stripe test card 4242… / payment fixture",
-  },
-  {
-    id: "dana-reyes-fixture",
-    pattern: /\bDana\s+Reyes\b/i,
-    note: "Acme fixture owner persona",
-  },
-  {
-    id: "org-acme",
-    pattern: /\borg_acme(?:_robotics)?\b/i,
-    note: "Fixture org id",
-  },
-  {
-    id: "cqk-fixture",
-    pattern: /\bcqk_fixture_/i,
-    note: "Harness fixture API key prefixes",
-  },
-] as const;
+}[] = deriveBannedFixtureStrings();
 
 export type BannedFixtureHit = {
   readonly id: string;
@@ -79,7 +154,10 @@ export type BannedFixtureHit = {
 export function findBannedFixtureLeaks(text: string): readonly BannedFixtureHit[] {
   const hits: BannedFixtureHit[] = [];
   for (const ban of BANNED_FIXTURE_STRINGS) {
-    const re = new RegExp(ban.pattern.source, ban.pattern.flags.includes("g") ? ban.pattern.flags : `${ban.pattern.flags}g`);
+    const re = new RegExp(
+      ban.pattern.source,
+      ban.pattern.flags.includes("g") ? ban.pattern.flags : `${ban.pattern.flags}g`,
+    );
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
       hits.push({

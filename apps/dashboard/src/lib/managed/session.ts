@@ -2,10 +2,12 @@
  * Managed cloud.clawql.com console session.
  * Prefers Supabase Auth; falls back to Acme fixture when mock is allowed.
  * Production managed never honors harness / mock flags (V1 / audit 8.01).
+ *
+ * Anti-demo / empty-org Playwright drives identity via fake Supabase
+ * `/auth/v1/user` + access-token cookie only — no product env bypass.
  */
 import { Context, Data, Effect, Layer } from "effect";
 
-import { EMPTY_ORG_SESSION } from "@/lib/managed/anti-demo-fixture-strings";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 import {
   claimsFromSupabaseUserBody,
@@ -41,15 +43,6 @@ export const MOCK_MANAGED_SESSION: ManagedSession = {
   orgId: "org_acme_robotics",
   orgName: "Acme Robotics",
   planLabel: "Team plan",
-};
-
-/**
- * Anti-demo empty-org session (never Acme). Enabled only when
- * `CLAWQL_ANTI_DEMO_EMPTY_ORG=1` — used by the production empty-org Playwright
- * gate. Not an auth bypass for Acme fixtures; deploy tooling must not set this.
- */
-export const ANTI_DEMO_EMPTY_ORG_SESSION: ManagedSession = {
-  ...EMPTY_ORG_SESSION,
 };
 
 function envTruthy(v: string | undefined): boolean {
@@ -101,11 +94,6 @@ export const resolveManagedSessionEffect = (input: {
 }): Effect.Effect<ManagedSession, ManagedSessionError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    // Sync empty-org mock for the anti-demo gate (layout uses runSync; real
-    // Supabase user fetch is async). Never returns Acme fixture identity.
-    if (envTruthy(env.CLAWQL_ANTI_DEMO_EMPTY_ORG)) {
-      return ANTI_DEMO_EMPTY_ORG_SESSION;
-    }
     const cfg = yield* loadManagedAuthConfigEffect(env);
     const token = input.accessToken?.trim();
 
@@ -142,6 +130,23 @@ export const resolveManagedSessionEffect = (input: {
       })
     );
   });
+
+const recoverManagedSessionError = (
+  env: NodeJS.ProcessEnv,
+  e: ManagedSessionError
+): Effect.Effect<ManagedSession, never> => {
+  const prodManaged = isProdManagedConsole(env);
+  const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
+  const e2e = env.CLAWQL_E2E_HARNESS === "1";
+  const desktopFixture =
+    envTruthy(env.CLAWQL_DESKTOP_MODE) && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
+  // Never silently fixture an unauthenticated cloud prod session (V1).
+  // Non-production (or non-managed) may still use E2E / desktop fixture.
+  if (!prodManaged && (!isProd || e2e || desktopFixture)) {
+    return Effect.succeed(MOCK_MANAGED_SESSION);
+  }
+  return Effect.die(new Error(e.reason));
+};
 
 const fetchSupabaseUserEffect = (input: {
   readonly url: string;
@@ -207,30 +212,34 @@ export const ManagedSessionServiceLive = Layer.succeed(
   })
 );
 
-/** Host boundary for Next.js route handlers / server components. */
+/**
+ * Async host boundary for Next.js layouts / server components.
+ * Required when resolving via Supabase (anti-demo stub + cookie, real auth).
+ */
+export async function resolveManagedSession(input: {
+  readonly accessToken?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<ManagedSession> {
+  const env = input.env ?? process.env;
+  return Effect.runPromise(
+    resolveManagedSessionEffect(input).pipe(
+      Effect.catchTag("ManagedSessionError", (e) => recoverManagedSessionError(env, e))
+    )
+  );
+}
+
+/**
+ * Sync host boundary for mock-only / non-Promise paths.
+ * Do not call with a live Supabase token — use {@link resolveManagedSession}.
+ */
 export function resolveManagedSessionSync(input: {
   readonly accessToken?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): ManagedSession {
   const env = input.env ?? process.env;
-  if (envTruthy(env.CLAWQL_ANTI_DEMO_EMPTY_ORG)) {
-    return ANTI_DEMO_EMPTY_ORG_SESSION;
-  }
   return Effect.runSync(
     resolveManagedSessionEffect(input).pipe(
-      Effect.catchTag("ManagedSessionError", (e) => {
-        const prodManaged = isProdManagedConsole(env);
-        const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
-        const e2e = env.CLAWQL_E2E_HARNESS === "1";
-        const desktopFixture =
-          envTruthy(env.CLAWQL_DESKTOP_MODE) && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
-        // Never silently fixture an unauthenticated cloud prod session (V1).
-        // Non-production (or non-managed) may still use E2E / desktop fixture.
-        if (!prodManaged && (!isProd || e2e || desktopFixture)) {
-          return Effect.succeed(MOCK_MANAGED_SESSION);
-        }
-        return Effect.die(new Error(e.reason));
-      })
+      Effect.catchTag("ManagedSessionError", (e) => recoverManagedSessionError(env, e))
     )
   );
 }
