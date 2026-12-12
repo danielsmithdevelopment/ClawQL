@@ -71,7 +71,7 @@ describe("D6b desktop API auth wire (DT1–DT6) — Y1 middleware + providers", 
     const { GET } = await import("@/app/api/local/providers/route");
     const req = rawReq(init);
     const nextReq = new NextRequest(req.url, { headers: req.headers, method: "GET" });
-    const mw = middleware(nextReq);
+    const mw = await middleware(nextReq);
     if (!isMiddlewarePassThrough(mw)) return mw;
     return GET(req);
   }

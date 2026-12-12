@@ -3,6 +3,8 @@
  * (not the deleted `/api/e2e/webauthn` arrange surface).
  */
 
+import { managedFetch } from "@/lib/managed/managed-fetch";
+
 export type EnrolledKeySummary = {
   id: string;
   label: string;
@@ -15,7 +17,7 @@ async function postSecurityKeys(body: Record<string, unknown>): Promise<{
   status: number;
   json: Record<string, unknown>;
 }> {
-  const res = await fetch("/api/managed/security-keys", {
+  const res = await managedFetch("/api/managed/security-keys", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -25,7 +27,7 @@ async function postSecurityKeys(body: Record<string, unknown>): Promise<{
 }
 
 export async function listManagedSecurityKeys(): Promise<EnrolledKeySummary[]> {
-  const res = await fetch("/api/managed/security-keys", { cache: "no-store" });
+  const res = await managedFetch("/api/managed/security-keys", { cache: "no-store" });
   if (!res.ok) return [];
   const body = (await res.json().catch(() => ({}))) as { keys?: EnrolledKeySummary[] };
   return Array.isArray(body.keys) ? body.keys : [];
@@ -35,9 +37,7 @@ export async function listManagedSecurityKeys(): Promise<EnrolledKeySummary[]> {
  * Register a new passkey for the signed-in approver.
  * First key: recent auth_time required. Additional keys: prove an existing passkey first.
  */
-export async function enrollManagedPasskey(input: {
-  label?: string;
-}): Promise<EnrolledKeySummary> {
+export async function enrollManagedPasskey(input: { label?: string }): Promise<EnrolledKeySummary> {
   if (typeof window === "undefined" || !window.PublicKeyCredential) {
     throw new Error("WebAuthn is not available in this browser");
   }

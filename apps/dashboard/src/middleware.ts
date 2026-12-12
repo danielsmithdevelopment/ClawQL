@@ -1,8 +1,18 @@
+import { Effect } from "effect";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
+import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
+import {
+  applySessionCookies,
+  cookieHeaderHasAccessToken,
+  DEFAULT_ACCESS_MAX_AGE_SEC,
+  readCookieValue,
+  REFRESH_TOKEN_COOKIE,
+} from "@/lib/managed/auth-cookies";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
 import { managedUiSessionGate } from "@/lib/managed/session-gate";
+import { refreshSessionEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 
 /**
  * `/audit` document navigations rewrite to `/console/audit`.
@@ -10,6 +20,9 @@ import { managedUiSessionGate } from "@/lib/managed/session-gate";
  * Managed UI pages without a session redirect to `/login` when mock auth is off.
  * Full JWT / desktop-token verification runs in route handlers (Node runtime).
  */
+
+const AUTH_PUBLIC_HEADER = "x-clawql-auth-public";
+const PATHNAME_HEADER = "x-clawql-pathname";
 
 function hostnameFromHost(hostHeader: string | null): string {
   const host = (hostHeader ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
@@ -39,34 +52,72 @@ function hasApiCredential(request: NextRequest): boolean {
   );
 }
 
-function withAuthPublicHeader(request: NextRequest, response: NextResponse): NextResponse {
+/**
+ * Strip client-forgeable auth markers, then set pathname (+ public marker only when earned).
+ */
+function sanitizedRequestHeaders(request: NextRequest): Headers {
+  const headers = new Headers(request.headers);
+  headers.delete(AUTH_PUBLIC_HEADER);
+  headers.delete(PATHNAME_HEADER);
+  headers.set(PATHNAME_HEADER, request.nextUrl.pathname);
   if (isAuthPublicPath(request.nextUrl.pathname)) {
-    response.headers.set("x-clawql-auth-public", "1");
-    // Also expose to the RSC request via request headers when rewriting/next.
+    headers.set(AUTH_PUBLIC_HEADER, "1");
+  }
+  return headers;
+}
+
+function withAuthPublicHeader(request: NextRequest, response: NextResponse): NextResponse {
+  // Never leave a client-supplied value on the response; set only for public paths.
+  response.headers.delete(AUTH_PUBLIC_HEADER);
+  if (isAuthPublicPath(request.nextUrl.pathname)) {
+    response.headers.set(AUTH_PUBLIC_HEADER, "1");
   }
   return response;
 }
 
 function nextWithAuthHeader(request: NextRequest): NextResponse {
-  const requestHeaders = new Headers(request.headers);
-  if (isAuthPublicPath(request.nextUrl.pathname)) {
-    requestHeaders.set("x-clawql-auth-public", "1");
-  }
-  const res = NextResponse.next({ request: { headers: requestHeaders } });
+  const res = NextResponse.next({
+    request: { headers: sanitizedRequestHeaders(request) },
+  });
   return withAuthPublicHeader(request, res);
 }
 
-export function middleware(request: NextRequest) {
+async function tryRefreshSessionCookies(
+  request: NextRequest,
+  response: NextResponse
+): Promise<boolean> {
+  const refreshToken = readCookieValue(request.headers.get("cookie"), REFRESH_TOKEN_COOKIE);
+  if (!refreshToken) return false;
+
+  const result = await Effect.runPromise(
+    refreshSessionEffect({ refreshToken }).pipe(
+      Effect.map((tokens) => ({ ok: true as const, tokens })),
+      Effect.catchTag("SupabaseClientError", (_e: SupabaseClientError) =>
+        Effect.succeed({ ok: false as const })
+      )
+    )
+  );
+  if (!result.ok) return false;
+
+  const lifetime = accessTokenLifetimeFromJwt(result.tokens.accessToken);
+  const maxAgeSec = lifetime.ok
+    ? lifetime.maxAgeSec
+    : Math.min(result.tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC, DEFAULT_ACCESS_MAX_AGE_SEC);
+  applySessionCookies(response.cookies, result.tokens, { maxAgeSec });
+  return true;
+}
+
+export async function middleware(request: NextRequest) {
   const { pathname, searchParams, search } = request.nextUrl;
 
   if (pathname.startsWith("/api/")) {
     // E2E harness routes gate themselves with CLAWQL_E2E_HARNESS=1.
     if (pathname.startsWith("/api/e2e/")) {
-      return NextResponse.next();
+      return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
     }
     // Liveness for probes / desktop waitForHttp — no secrets.
     if (pathname === "/api/k8s/health" || pathname === "/api/runtime/dashboard") {
-      return NextResponse.next();
+      return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
     }
 
     if (!apiHostAllowed(request)) {
@@ -96,7 +147,7 @@ export function middleware(request: NextRequest) {
       }
     }
 
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
   }
 
   // Managed UI session gate (document navigations).
@@ -107,6 +158,15 @@ export function middleware(request: NextRequest) {
     search,
   });
   if (gate.action === "redirect") {
+    // Access cookie missing/expired but refresh present → renew before bouncing to login.
+    if (
+      !cookieHeaderHasAccessToken(request.headers.get("cookie")) &&
+      readCookieValue(request.headers.get("cookie"), REFRESH_TOKEN_COOKIE)
+    ) {
+      const refreshed = nextWithAuthHeader(request);
+      const ok = await tryRefreshSessionCookies(request, refreshed);
+      if (ok) return refreshed;
+    }
     return NextResponse.redirect(new URL(gate.loginPath, request.nextUrl.origin));
   }
 
@@ -129,13 +189,7 @@ export function middleware(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = "/console/audit";
     const rewritten = NextResponse.rewrite(url, {
-      request: {
-        headers: (() => {
-          const h = new Headers(request.headers);
-          if (isAuthPublicPath(pathname)) h.set("x-clawql-auth-public", "1");
-          return h;
-        })(),
-      },
+      request: { headers: sanitizedRequestHeaders(request) },
     });
     return withAuthPublicHeader(request, rewritten);
   }

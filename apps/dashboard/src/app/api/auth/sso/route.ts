@@ -27,10 +27,13 @@ export async function GET(req: Request) {
     .toLowerCase();
   const allowed = new Set(listSsoProviders());
   if (!allowed.has(provider)) {
-    return NextResponse.json({ error: `SSO provider "${provider}" is not enabled` }, { status: 400 });
+    return NextResponse.json(
+      { error: `SSO provider "${provider}" is not enabled` },
+      { status: 400 }
+    );
   }
 
-  const next = safeNextPath(url.searchParams.get("next"));
+  const next = safeNextPath(url.searchParams.get("next"), "/", url.origin);
   const callback = new URL("/auth/callback", url.origin);
   callback.searchParams.set("next", next);
 

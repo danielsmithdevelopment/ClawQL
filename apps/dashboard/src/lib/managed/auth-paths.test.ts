@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { isAuthPublicPath, safeNextPath } from "./auth-paths";
 
+const ORIGIN = "https://cloud.clawql.com";
+
 describe("auth-paths", () => {
   it("marks login / logout / reset / callback / confirm public", () => {
     expect(isAuthPublicPath("/login")).toBe(true);
@@ -14,10 +16,26 @@ describe("auth-paths", () => {
   });
 
   it("rejects open redirects in next=", () => {
-    expect(safeNextPath("https://evil.example/x")).toBe("/");
-    expect(safeNextPath("//evil.example")).toBe("/");
-    expect(safeNextPath("/login")).toBe("/");
-    expect(safeNextPath("/profile")).toBe("/profile");
-    expect(safeNextPath("/review?tab=1")).toBe("/review?tab=1");
+    expect(safeNextPath("https://evil.example/x", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("//evil.example", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/login", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/profile", "/", ORIGIN)).toBe("/profile");
+    expect(safeNextPath("/review?tab=1", "/", ORIGIN)).toBe("/review?tab=1");
+  });
+
+  it("rejects backslash, percent-encoded backslash, tab, and newline open redirects", () => {
+    expect(safeNextPath("/\\evil.com", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/\\\\evil.com", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/%5Cevil.com", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/%5c/evil.com", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/\t/evil.com", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/\n/evil.com", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("/%09/evil.com", "/", ORIGIN)).toBe("/");
+  });
+
+  it("rejects absolute foreign URLs and protocol-relative hosts", () => {
+    expect(safeNextPath("https://evil.com/phish", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("http://evil.com/", "/", ORIGIN)).toBe("/");
+    expect(safeNextPath("//evil.com", "/", ORIGIN)).toBe("/");
   });
 });

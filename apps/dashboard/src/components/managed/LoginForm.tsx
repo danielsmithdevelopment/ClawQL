@@ -1,48 +1,51 @@
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useRouter, useSearchParams } from 'next/navigation'
-import { useState, type FormEvent } from 'react'
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useState, type FormEvent } from "react";
 
-import { Button } from '@/components/ui/button'
+import { Button } from "@/components/ui/button";
+import { managedFetch } from "@/lib/managed/managed-fetch";
 
 export function LoginForm({
   supabaseConfigured,
   ssoProviders,
 }: {
-  supabaseConfigured: boolean
-  ssoProviders: { id: string; label: string }[]
+  supabaseConfigured: boolean;
+  ssoProviders: { id: string; label: string }[];
 }) {
-  const router = useRouter()
-  const params = useSearchParams()
-  const next = params.get('next') || '/'
-  const urlError = params.get('error')
+  const router = useRouter();
+  const params = useSearchParams();
+  const next = params.get("next") || "/";
+  const urlError = params.get("error");
 
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState<string | null>(urlError)
-  const [pending, setPending] = useState(false)
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(urlError);
+  const [pending, setPending] = useState(false);
 
   async function onSubmit(e: FormEvent) {
-    e.preventDefault()
-    setError(null)
-    setPending(true)
+    e.preventDefault();
+    setError(null);
+    setPending(true);
     try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const res = await managedFetch("/api/auth/login", {
+        method: "POST",
+        redirectOn401: false,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password, next }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string; next?: string }
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string; next?: string };
       if (!res.ok) {
-        throw new Error(body.error || `Sign-in failed (${res.status})`)
+        throw new Error(body.error || `Sign-in failed (${res.status})`);
       }
-      router.replace(body.next || next)
-      router.refresh()
+      // Prefer server-sanitized `next` only (never the raw query param).
+      router.replace(body.next || "/");
+      router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed')
+      setError(err instanceof Error ? err.message : "Sign-in failed");
     } finally {
-      setPending(false)
+      setPending(false);
     }
   }
 
@@ -60,8 +63,8 @@ export function LoginForm({
 
         {!supabaseConfigured ? (
           <p className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-            Supabase Auth is not configured on this deploy. Set{' '}
-            <code className="font-mono text-xs">NEXT_PUBLIC_SUPABASE_URL</code> and{' '}
+            Supabase Auth is not configured on this deploy. Set{" "}
+            <code className="font-mono text-xs">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
             <code className="font-mono text-xs">NEXT_PUBLIC_SUPABASE_ANON_KEY</code>.
           </p>
         ) : null}
@@ -74,8 +77,8 @@ export function LoginForm({
 
         <div className="mt-5 space-y-2">
           {ssoProviders.map((p) => {
-            const q = new URLSearchParams({ provider: p.id, next })
-            const href = `/api/auth/sso?${q.toString()}`
+            const q = new URLSearchParams({ provider: p.id, next });
+            const href = `/api/auth/sso?${q.toString()}`;
             return supabaseConfigured && !pending ? (
               <a
                 key={p.id}
@@ -96,7 +99,7 @@ export function LoginForm({
               >
                 Continue with {p.label}
               </Button>
-            )
+            );
           })}
         </div>
 
@@ -140,16 +143,20 @@ export function LoginForm({
             disabled={!supabaseConfigured || pending}
             data-testid="login-submit"
           >
-            {pending ? 'Signing in…' : 'Sign in'}
+            {pending ? "Signing in…" : "Sign in"}
           </Button>
         </form>
 
         <p className="mt-4 text-center text-sm text-slate-600">
-          <Link href="/auth/reset" className="text-sky-700 hover:underline" data-testid="login-forgot">
+          <Link
+            href="/auth/reset"
+            className="text-sky-700 hover:underline"
+            data-testid="login-forgot"
+          >
             Forgot password?
           </Link>
         </p>
       </div>
     </div>
-  )
+  );
 }

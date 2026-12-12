@@ -188,6 +188,135 @@ export const verifyRecoveryTokenEffect = (input: {
     return yield* tokensFromBody(body);
   });
 
+/**
+ * Verify an access token with Supabase before setting session cookies.
+ * Uses GET /auth/v1/user (must succeed before any cookie write).
+ */
+export const verifyAccessTokenEffect = (input: {
+  readonly accessToken: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly userId: string; readonly email?: string }, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const token = input.accessToken.trim();
+    if (!token) {
+      return yield* Effect.fail(new SupabaseClientError({ reason: "accessToken is required" }));
+    }
+    const body = yield* Effect.tryPromise({
+      try: async () => {
+        const res = await fetch(`${cfg.url}/auth/v1/user`, {
+          headers: {
+            apikey: cfg.anonKey,
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        const json = (await res.json().catch(() => ({}))) as AuthRestBody & {
+          id?: string;
+          email?: string;
+        };
+        if (!res.ok) {
+          throw new Error(
+            json.error_description ||
+              json.msg ||
+              json.message ||
+              json.error ||
+              `Supabase user lookup failed (${res.status})`
+          );
+        }
+        return json;
+      },
+      catch: (cause) =>
+        new SupabaseClientError({
+          reason: cause instanceof Error ? cause.message : "Supabase token verification failed",
+        }),
+    });
+    const userId = (body.user?.id ?? body.id)?.trim();
+    if (!userId) {
+      return yield* Effect.fail(
+        new SupabaseClientError({ reason: "Supabase user response missing id" })
+      );
+    }
+    return { userId, email: body.user?.email ?? body.email };
+  });
+
+/** Exchange a refresh token for a new access session. */
+export const refreshSessionEffect = (input: {
+  readonly refreshToken: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<SupabaseAuthTokens, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const refreshToken = input.refreshToken.trim();
+    if (!refreshToken) {
+      return yield* Effect.fail(new SupabaseClientError({ reason: "refreshToken is required" }));
+    }
+    const body = yield* authRest({
+      cfg,
+      path: "/token?grant_type=refresh_token",
+      body: { refresh_token: refreshToken },
+    });
+    return yield* tokensFromBody(body);
+  });
+
+/** Revoke the server-side session (best-effort; still clear cookies on failure). */
+export const signOutAccessTokenEffect = (input: {
+  readonly accessToken: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const token = input.accessToken.trim();
+    if (!token) return;
+    yield* Effect.tryPromise({
+      try: async () => {
+        const res = await fetch(`${cfg.url}/auth/v1/logout`, {
+          method: "POST",
+          headers: {
+            apikey: cfg.anonKey,
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: "{}",
+        });
+        if (!res.ok && res.status !== 401 && res.status !== 403) {
+          const json = (await res.json().catch(() => ({}))) as AuthRestBody;
+          throw new Error(
+            json.error_description ||
+              json.msg ||
+              json.message ||
+              json.error ||
+              `Supabase logout failed (${res.status})`
+          );
+        }
+      },
+      catch: (cause) =>
+        new SupabaseClientError({
+          reason: cause instanceof Error ? cause.message : "Supabase logout failed",
+        }),
+    });
+  });
+
 /** Build Supabase OAuth authorize URL for SSO (Okta / Azure / Google / …). */
 export function buildSsoAuthorizeUrl(input: {
   readonly provider: string;
@@ -267,4 +396,25 @@ export async function verifyRecoveryToken(input: {
   env?: NodeJS.ProcessEnv;
 }): Promise<SupabaseAuthTokens> {
   return Effect.runPromise(verifyRecoveryTokenEffect(input));
+}
+
+export async function verifyAccessToken(input: {
+  accessToken: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ userId: string; email?: string }> {
+  return Effect.runPromise(verifyAccessTokenEffect(input));
+}
+
+export async function refreshSession(input: {
+  refreshToken: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<SupabaseAuthTokens> {
+  return Effect.runPromise(refreshSessionEffect(input));
+}
+
+export async function signOutAccessToken(input: {
+  accessToken: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  return Effect.runPromise(signOutAccessTokenEffect(input));
 }

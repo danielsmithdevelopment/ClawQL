@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
+import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
 import {
   applySessionCookies,
   DEFAULT_ACCESS_MAX_AGE_SEC,
@@ -27,7 +28,7 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url);
-  const next = safeNextPath(url.searchParams.get("next"));
+  const next = safeNextPath(url.searchParams.get("next"), "/", url.origin);
   const code = url.searchParams.get("code")?.trim() ?? "";
   const tokenHash = url.searchParams.get("token_hash")?.trim() ?? "";
   const type = url.searchParams.get("type")?.trim() ?? "";
@@ -76,11 +77,14 @@ export async function GET(req: Request) {
     return NextResponse.redirect(fail);
   }
 
+  // `next` is already sanitized to pathname+search on this origin.
   const dest = new URL(next, url.origin);
   const res = NextResponse.redirect(dest);
-  applySessionCookies(res.cookies, result.tokens, {
-    maxAgeSec: result.tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC,
-  });
+  const lifetime = accessTokenLifetimeFromJwt(result.tokens.accessToken);
+  const maxAgeSec = lifetime.ok
+    ? lifetime.maxAgeSec
+    : Math.min(result.tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC, DEFAULT_ACCESS_MAX_AGE_SEC);
+  applySessionCookies(res.cookies, result.tokens, { maxAgeSec });
   res.cookies.set(SSO_CODE_VERIFIER_COOKIE, "", {
     httpOnly: true,
     path: "/",

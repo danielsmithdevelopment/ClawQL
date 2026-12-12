@@ -96,3 +96,27 @@ export function cookieHeaderHasAccessToken(cookieHeader: string | null | undefin
   const cookie = cookieHeader ?? "";
   return /(?:^|;\s*)(?:sb-access-token|clawql-supabase-access-token)=([^;]+)/.test(cookie);
 }
+
+/** Read a single cookie value from a Cookie header. */
+export function readCookieValue(
+  cookieHeader: string | null | undefined,
+  name: string
+): string | null {
+  const cookie = cookieHeader ?? "";
+  for (const part of cookie.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) {
+      const raw = rest.join("=");
+      try {
+        return decodeURIComponent(raw || "") || null;
+      } catch {
+        return raw || null;
+      }
+    }
+  }
+  return null;
+}
+
+export function cookieHeaderHasRefreshToken(cookieHeader: string | null | undefined): boolean {
+  return Boolean(readCookieValue(cookieHeader, REFRESH_TOKEN_COOKIE)?.trim());
+}

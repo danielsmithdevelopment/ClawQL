@@ -2,10 +2,9 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
-import {
-  applySessionCookies,
-  DEFAULT_ACCESS_MAX_AGE_SEC,
-} from "@/lib/managed/auth-cookies";
+import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
+import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
+import { applySessionCookies, DEFAULT_ACCESS_MAX_AGE_SEC } from "@/lib/managed/auth-cookies";
 import { safeNextPath } from "@/lib/managed/auth-paths";
 import { signInWithPasswordEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 
@@ -15,6 +14,9 @@ export async function POST(req: Request) {
   if (!isManagedConsole()) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
+
+  const csrf = assertAuthPostCsrf(req);
+  if (csrf) return csrf;
 
   const body = (await req.json().catch(() => ({}))) as {
     email?: string;
@@ -41,14 +43,18 @@ export async function POST(req: Request) {
   }
 
   const tokens = result.tokens;
+  const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);
+  const maxAgeSec = lifetime.ok
+    ? lifetime.maxAgeSec
+    : Math.min(tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC, DEFAULT_ACCESS_MAX_AGE_SEC);
+
+  const origin = new URL(req.url).origin;
   const res = NextResponse.json({
     ok: true,
-    next: safeNextPath(body.next),
+    next: safeNextPath(body.next, "/", origin),
     userId: tokens.userId,
     email: tokens.email,
   });
-  applySessionCookies(res.cookies, tokens, {
-    maxAgeSec: tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC,
-  });
+  applySessionCookies(res.cookies, tokens, { maxAgeSec });
   return res;
 }

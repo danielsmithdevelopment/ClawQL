@@ -1,151 +1,148 @@
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 
-import { PageChrome } from '@/components/managed/PageChrome'
-import { Button } from '@/components/ui/button'
-import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
-import {
-  enrollManagedPasskey,
-  listManagedSecurityKeys,
-} from '@/lib/managed/enroll-passkey.client'
+import { PageChrome } from "@/components/managed/PageChrome";
+import { Button } from "@/components/ui/button";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
+import { enrollManagedPasskey, listManagedSecurityKeys } from "@/lib/managed/enroll-passkey.client";
 
 type ProfileKey = {
-  name: string
-  badge: string
-  detail: string
-  ok: boolean
-}
+  name: string;
+  badge: string;
+  detail: string;
+  ok: boolean;
+};
 
 type ProfileSession = {
-  id: string
-  device: string
-  path: string
-  ended: boolean
-}
+  id: string;
+  device: string;
+  path: string;
+  ended: boolean;
+};
 
 const FIXTURE_KEYS: ProfileKey[] = [
   {
-    name: 'YubiKey 5 NFC',
-    badge: 'Can approve',
-    detail: 'Your everyday key. Added Mar 3, last used today at 09:12.',
+    name: "YubiKey 5 NFC",
+    badge: "Can approve",
+    detail: "Your everyday key. Added Mar 3, last used today at 09:12.",
     ok: true,
   },
   {
-    name: 'YubiKey 5C, backup',
-    badge: 'Can approve',
-    detail: 'Kept somewhere safe. Added Mar 3, last used Aug 21.',
+    name: "YubiKey 5C, backup",
+    badge: "Can approve",
+    detail: "Kept somewhere safe. Added Mar 3, last used Aug 21.",
     ok: true,
   },
   {
-    name: 'iCloud Keychain passkey',
-    badge: 'Sign-in only',
+    name: "iCloud Keychain passkey",
+    badge: "Sign-in only",
     detail: "Syncs across your Apple devices, so it can't approve. Last used today at 08:40.",
     ok: false,
   },
-]
+];
 
 export function ProfilePage() {
-  const session = useManagedSession()
-  const router = useRouter()
-  const [keys, setKeys] = useState<ProfileKey[]>(FIXTURE_KEYS)
-  const [signedIn, setSignedIn] = useState(true)
-  const [returnPath, setReturnPath] = useState('/home')
-  const [sessions, setSessions] = useState<ProfileSession[]>([])
-  const [endOthersBusy, setEndOthersBusy] = useState(false)
-  const [addKeyBusy, setAddKeyBusy] = useState(false)
-  const [addKeyError, setAddKeyError] = useState<string | null>(null)
+  const session = useManagedSession();
+  const router = useRouter();
+  const [keys, setKeys] = useState<ProfileKey[]>(FIXTURE_KEYS);
+  const [signedIn, setSignedIn] = useState(true);
+  const [returnPath, setReturnPath] = useState("/home");
+  const [sessions, setSessions] = useState<ProfileSession[]>([]);
+  const [endOthersBusy, setEndOthersBusy] = useState(false);
+  const [addKeyBusy, setAddKeyBusy] = useState(false);
+  const [addKeyError, setAddKeyError] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void (async () => {
       try {
         // Production path first — live enrollments from /api/managed/security-keys.
-        const managed = await listManagedSecurityKeys()
+        const managed = await listManagedSecurityKeys();
         if (!cancelled && managed.length > 0) {
           setKeys(
             managed.map((k) => ({
               name: k.label,
-              badge: k.canApprove ? 'Can approve' : 'Sign-in only',
-              detail: 'Passkey (WebAuthn).',
+              badge: k.canApprove ? "Can approve" : "Sign-in only",
+              detail: "Passkey (WebAuthn).",
               ok: k.canApprove,
-            })),
-          )
-          return
+            }))
+          );
+          return;
         }
 
-        const res = await fetch('/api/e2e/keys', { cache: 'no-store' })
-        if (!res.ok) return
+        const res = await fetch("/api/e2e/keys", { cache: "no-store" });
+        if (!res.ok) return;
         const body = (await res.json()) as {
           people?: {
-            name: string
-            keys: { label: string; status: string; kind: string; revoked?: boolean }[]
-          }[]
-        }
-        const person = body.people?.find((p) => p.name === session.displayName) ?? body.people?.[0]
-        if (!person || cancelled) return
+            name: string;
+            keys: { label: string; status: string; kind: string; revoked?: boolean }[];
+          }[];
+        };
+        const person = body.people?.find((p) => p.name === session.displayName) ?? body.people?.[0];
+        if (!person || cancelled) return;
         const mapped = person.keys
           .filter((k) => !k.revoked)
           .map((k) => ({
             name: k.label,
             badge: k.status,
             detail:
-              k.kind === 'synced'
+              k.kind === "synced"
                 ? "Syncs across devices, so it can't approve."
-                : k.kind === 'totp'
-                  ? 'Authenticator app — sign-in only.'
-                  : 'Passkey (WebAuthn).',
-            ok: k.status === 'Can approve',
-          }))
-        if (mapped.length > 0) setKeys(mapped)
+                : k.kind === "totp"
+                  ? "Authenticator app — sign-in only."
+                  : "Passkey (WebAuthn).",
+            ok: k.status === "Can approve",
+          }));
+        if (mapped.length > 0) setKeys(mapped);
       } catch {
         /* keep fixtures */
       }
-    })()
+    })();
     return () => {
-      cancelled = true
-    }
-  }, [session.displayName])
+      cancelled = true;
+    };
+  }, [session.displayName]);
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void (async () => {
       try {
-        const res = await fetch('/session/enforce', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ person: session.displayName || 'Dana Reyes' }),
-        })
-        if (!res.ok || cancelled) return
+        const res = await fetch("/session/enforce", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
+        });
+        if (!res.ok || cancelled) return;
         const body = (await res.json()) as {
-          signedIn?: boolean
-          returnPath?: string
-          sessions?: ProfileSession[]
-        }
-        if (cancelled) return
-        setSignedIn(body.signedIn !== false)
-        setReturnPath(body.returnPath ?? '/home')
-        if (body.sessions) setSessions(body.sessions)
+          signedIn?: boolean;
+          returnPath?: string;
+          sessions?: ProfileSession[];
+        };
+        if (cancelled) return;
+        setSignedIn(body.signedIn !== false);
+        setReturnPath(body.returnPath ?? "/home");
+        if (body.sessions) setSessions(body.sessions);
       } catch {
         /* leave defaults */
       }
-    })()
+    })();
     return () => {
-      cancelled = true
-    }
-  }, [session.displayName])
+      cancelled = true;
+    };
+  }, [session.displayName]);
 
   return (
-    <PageChrome crumbs={['Your profile']} title={session.displayName} description="">
+    <PageChrome crumbs={["Your profile"]} title={session.displayName} description="">
       {!signedIn ? (
         <div
           className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
           data-testid="profile-signed-out"
           data-return-path={returnPath}
         >
-          Signed out. After you sign in again you&apos;ll return to{' '}
+          Signed out. After you sign in again you&apos;ll return to{" "}
           <span className="font-mono" data-testid="profile-return-path">
             {returnPath}
           </span>
@@ -161,7 +158,9 @@ export function ProfilePage() {
             <p className="text-sm text-slate-600">
               {session.email}, {session.role} in Engineering and Legal
             </p>
-            <p className="text-xs text-slate-500">Name and email come from Okta and update there.</p>
+            <p className="text-xs text-slate-500">
+              Name and email come from Okta and update there.
+            </p>
           </div>
         </div>
         <Button
@@ -170,10 +169,16 @@ export function ProfilePage() {
           data-testid="profile-sign-out"
           onClick={() => {
             void (async () => {
-              await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined)
-              router.replace('/login')
-              router.refresh()
-            })()
+              // Auth-only: Content-Type required by /api/auth CSRF guard. E2E keys / session
+              // enforce routes remain owned by #1699 and are unchanged here.
+              await fetch("/api/auth/logout", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: "{}",
+              }).catch(() => undefined);
+              router.replace("/login");
+              router.refresh();
+            })();
           }}
         >
           Sign out
@@ -191,41 +196,47 @@ export function ProfilePage() {
                 data-testid="profile-add-key"
                 disabled={addKeyBusy}
                 onClick={() => {
-                  setAddKeyError(null)
-                  setAddKeyBusy(true)
+                  setAddKeyError(null);
+                  setAddKeyBusy(true);
                   void (async () => {
                     try {
-                      const label = `Security key ${new Date().toLocaleDateString()}`
-                      const enrolled = await enrollManagedPasskey({ label })
+                      const label = `Security key ${new Date().toLocaleDateString()}`;
+                      const enrolled = await enrollManagedPasskey({ label });
                       const row: ProfileKey = {
                         name: enrolled.label,
-                        badge: enrolled.canApprove ? 'Can approve' : 'Sign-in only',
-                        detail: 'Passkey (WebAuthn).',
+                        badge: enrolled.canApprove ? "Can approve" : "Sign-in only",
+                        detail: "Passkey (WebAuthn).",
                         ok: enrolled.canApprove,
-                      }
+                      };
                       setKeys((prev) => {
                         const withoutFixtures = prev.filter(
-                          (k) => !FIXTURE_KEYS.some((f) => f.name === k.name),
-                        )
-                        return [row, ...withoutFixtures.filter((k) => k.name !== row.name)]
-                      })
+                          (k) => !FIXTURE_KEYS.some((f) => f.name === k.name)
+                        );
+                        return [row, ...withoutFixtures.filter((k) => k.name !== row.name)];
+                      });
                     } catch (err) {
-                      setAddKeyError(err instanceof Error ? err.message : 'Could not add key')
+                      setAddKeyError(err instanceof Error ? err.message : "Could not add key");
                     } finally {
-                      setAddKeyBusy(false)
+                      setAddKeyBusy(false);
                     }
-                  })()
+                  })();
                 }}
               >
-                {addKeyBusy ? 'Waiting for key…' : 'Add a key'}
+                {addKeyBusy ? "Waiting for key…" : "Add a key"}
               </Button>
             </div>
             {addKeyError ? (
-              <p className="mt-2 text-sm text-red-600" data-testid="profile-add-key-error" role="alert">
+              <p
+                className="mt-2 text-sm text-red-600"
+                data-testid="profile-add-key-error"
+                role="alert"
+              >
                 {addKeyError}
               </p>
             ) : null}
-            <p className="mt-1 text-sm text-slate-500">You meet the org rule: two keys that can approve.</p>
+            <p className="mt-1 text-sm text-slate-500">
+              You meet the org rule: two keys that can approve.
+            </p>
             <ul className="mt-4 space-y-3" data-testid="profile-security-keys">
               {keys.map((key) => (
                 <li
@@ -241,8 +252,8 @@ export function ProfilePage() {
                       <span
                         className={
                           key.ok
-                            ? 'mt-1 inline-block rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800'
-                            : 'mt-1 inline-block rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700'
+                            ? "mt-1 inline-block rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800"
+                            : "mt-1 inline-block rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700"
                         }
                       >
                         {key.badge}
@@ -268,19 +279,35 @@ export function ProfilePage() {
                   Make new codes
                 </Button>
               </div>
-              <p className="mt-1 text-xs text-slate-500">8 of 10 left. Each works once if you lose both keys.</p>
+              <p className="mt-1 text-xs text-slate-500">
+                8 of 10 left. Each works once if you lose both keys.
+              </p>
             </div>
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">When something needs you</h2>
-            <p className="mt-1 text-sm text-slate-500">How approval requests and alerts reach you.</p>
+            <p className="mt-1 text-sm text-slate-500">
+              How approval requests and alerts reach you.
+            </p>
             <ul className="mt-4 space-y-3 text-sm">
               {[
-                ['Push to the ClawQL app', 'Approve from your phone by tapping your YubiKey to it.', true],
-                ['Slack direct message', 'A link to the request. Approving still happens with your key.', true],
-                ['Email', 'For requests still waiting after 30 minutes.', false],
-                ['Morning digest', "What your agents did overnight, at 8:00 in your time zone.", true],
+                [
+                  "Push to the ClawQL app",
+                  "Approve from your phone by tapping your YubiKey to it.",
+                  true,
+                ],
+                [
+                  "Slack direct message",
+                  "A link to the request. Approving still happens with your key.",
+                  true,
+                ],
+                ["Email", "For requests still waiting after 30 minutes.", false],
+                [
+                  "Morning digest",
+                  "What your agents did overnight, at 8:00 in your time zone.",
+                  true,
+                ],
               ].map(([label, help, on]) => (
                 <label key={String(label)} className="flex items-start gap-2">
                   <input type="checkbox" defaultChecked={Boolean(on)} className="mt-1" />
@@ -301,18 +328,25 @@ export function ProfilePage() {
               {(sessions.length > 0
                 ? sessions
                 : [
-                    { id: 'fixture-1', device: 'MacBook Pro, Chrome', path: '/home', ended: false },
-                    { id: 'fixture-2', device: 'iPhone, ClawQL app', path: '/review', ended: false },
+                    { id: "fixture-1", device: "MacBook Pro, Chrome", path: "/home", ended: false },
+                    {
+                      id: "fixture-2",
+                      device: "iPhone, ClawQL app",
+                      path: "/review",
+                      ended: false,
+                    },
                   ]
               ).map((s, i) => (
                 <li
                   key={s.id}
                   className="flex justify-between gap-2"
                   data-testid="profile-session"
-                  data-session-ended={s.ended ? 'true' : 'false'}
+                  data-session-ended={s.ended ? "true" : "false"}
                   data-session-device={s.device}
                 >
-                  <span className={s.ended ? 'text-slate-400 line-through' : undefined}>{s.device}</span>
+                  <span className={s.ended ? "text-slate-400 line-through" : undefined}>
+                    {s.device}
+                  </span>
                   {i === 0 && !s.ended ? (
                     <span className="text-xs text-slate-500">This device</span>
                   ) : s.ended ? (
@@ -333,25 +367,25 @@ export function ProfilePage() {
               data-testid="profile-sign-out-everywhere-else"
               disabled={endOthersBusy || !signedIn}
               onClick={() => {
-                setEndOthersBusy(true)
+                setEndOthersBusy(true);
                 void (async () => {
                   try {
-                    const res = await fetch('/session/end-others', {
-                      method: 'POST',
-                      headers: { 'content-type': 'application/json' },
-                      body: JSON.stringify({ person: session.displayName || 'Dana Reyes' }),
-                    })
-                    if (!res.ok) return
+                    const res = await fetch("/session/end-others", {
+                      method: "POST",
+                      headers: { "content-type": "application/json" },
+                      body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
+                    });
+                    if (!res.ok) return;
                     const body = (await res.json()) as {
-                      signedIn?: boolean
-                      sessions?: ProfileSession[]
-                    }
-                    setSignedIn(body.signedIn !== false)
-                    if (body.sessions) setSessions(body.sessions)
+                      signedIn?: boolean;
+                      sessions?: ProfileSession[];
+                    };
+                    setSignedIn(body.signedIn !== false);
+                    if (body.sessions) setSessions(body.sessions);
                   } finally {
-                    setEndOthersBusy(false)
+                    setEndOthersBusy(false);
                   }
-                })()
+                })();
               }}
             >
               Sign out everywhere else
@@ -361,15 +395,19 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Your personal accounts</h2>
             <p className="mt-2 text-sm text-slate-700">
-              GitHub, danareyes{' '}
+              GitHub, danareyes{" "}
               <span className="rounded-md bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
                 Private to you
               </span>
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Only you see results from personal accounts. They stay out of org memory and shared audit content.
+              Only you see results from personal accounts. They stay out of org memory and shared
+              audit content.
             </p>
-            <Link href="/connections" className="mt-2 inline-block text-xs text-sky-700 hover:underline">
+            <Link
+              href="/connections"
+              className="mt-2 inline-block text-xs text-sky-700 hover:underline"
+            >
               Manage in Connections & keys
             </Link>
           </section>
@@ -384,14 +422,14 @@ export function ProfilePage() {
             </label>
             <p className="mt-3 text-sm text-slate-700">Appearance</p>
             <div className="mt-1.5 flex rounded-lg border border-slate-200 p-0.5 text-xs">
-              {['System', 'Light', 'Dark'].map((opt, i) => (
+              {["System", "Light", "Dark"].map((opt, i) => (
                 <button
                   key={opt}
                   type="button"
                   className={
                     i === 0
-                      ? 'flex-1 rounded-md bg-slate-900 px-2 py-1.5 text-white'
-                      : 'flex-1 rounded-md px-2 py-1.5 text-slate-600'
+                      ? "flex-1 rounded-md bg-slate-900 px-2 py-1.5 text-white"
+                      : "flex-1 rounded-md px-2 py-1.5 text-slate-600"
                   }
                 >
                   {opt}
@@ -405,5 +443,5 @@ export function ProfilePage() {
         </div>
       </div>
     </PageChrome>
-  )
+  );
 }

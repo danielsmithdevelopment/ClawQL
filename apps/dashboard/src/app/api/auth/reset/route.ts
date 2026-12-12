@@ -2,10 +2,8 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
-import {
-  requestPasswordResetEffect,
-  SupabaseClientError,
-} from "@/lib/managed/supabase-client";
+import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
+import { requestPasswordResetEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
 
@@ -13,6 +11,9 @@ export async function POST(req: Request) {
   if (!isManagedConsole()) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
+
+  const csrf = assertAuthPostCsrf(req);
+  if (csrf) return csrf;
 
   const body = (await req.json().catch(() => ({}))) as { email?: string };
   const email = body.email?.trim() ?? "";

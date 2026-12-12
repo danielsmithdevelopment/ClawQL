@@ -1,27 +1,30 @@
+import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
-import {
-  applySessionCookies,
-  DEFAULT_ACCESS_MAX_AGE_SEC,
-} from "@/lib/managed/auth-cookies";
+import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
+import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
+import { applySessionCookies } from "@/lib/managed/auth-cookies";
 import { safeNextPath } from "@/lib/managed/auth-paths";
+import { SupabaseClientError, verifyAccessTokenEffect } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
 
 /**
  * Accept tokens from the SSO / magic-link callback (hash fragment is client-only)
- * and set httpOnly session cookies.
+ * and set httpOnly session cookies — only after Supabase verifies the access token.
  */
 export async function POST(req: Request) {
   if (!isManagedConsole()) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
 
+  const csrf = assertAuthPostCsrf(req);
+  if (csrf) return csrf;
+
   const body = (await req.json().catch(() => ({}))) as {
     accessToken?: string;
     refreshToken?: string;
-    expiresIn?: number;
     next?: string;
   };
   const accessToken = body.accessToken?.trim() ?? "";
@@ -29,11 +32,33 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "accessToken is required" }, { status: 400 });
   }
 
-  const res = NextResponse.json({ ok: true, next: safeNextPath(body.next) });
+  const verified = await Effect.runPromise(
+    verifyAccessTokenEffect({ accessToken }).pipe(
+      Effect.map((user) => ({ ok: true as const, user })),
+      Effect.catchTag("SupabaseClientError", (e: SupabaseClientError) =>
+        Effect.succeed({ ok: false as const, error: e.reason })
+      )
+    )
+  );
+  if (!verified.ok) {
+    return NextResponse.json({ error: verified.error }, { status: 401 });
+  }
+
+  const lifetime = accessTokenLifetimeFromJwt(accessToken);
+  if (!lifetime.ok) {
+    return NextResponse.json({ error: lifetime.reason }, { status: 401 });
+  }
+
+  const origin = new URL(req.url).origin;
+  const res = NextResponse.json({
+    ok: true,
+    next: safeNextPath(body.next, "/", origin),
+    userId: verified.user.userId,
+  });
   applySessionCookies(
     res.cookies,
     { accessToken, refreshToken: body.refreshToken },
-    { maxAgeSec: body.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC }
+    { maxAgeSec: lifetime.maxAgeSec }
   );
   return res;
 }
