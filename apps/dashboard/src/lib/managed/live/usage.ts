@@ -1,4 +1,4 @@
-import { getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
+import { getOrg, getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
 import { Effect } from "effect";
 
 import { DAILY_SPEND, TEAM_SPEND, USAGE_SUMMARY } from "@/lib/managed/fixtures";
@@ -8,6 +8,40 @@ import {
   readManagedDataSource,
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
+
+export type ManagedUsagePlan = {
+  readonly planId: string;
+  readonly planName: string;
+  readonly renews: string;
+  readonly members: string;
+  readonly modelUsage: string;
+  readonly included: string;
+  readonly auditRetention: string;
+  readonly creditBalance: string;
+  readonly creditNote: string;
+  readonly autoTopUp: boolean;
+  readonly invoices: readonly {
+    readonly period: string;
+    readonly amount: string;
+    readonly status: string;
+    readonly statusTone: "ok" | "warn" | "danger" | "neutral";
+    readonly extra: string;
+  }[];
+};
+
+export type ManagedUsagePayment = {
+  readonly card: string;
+  readonly invoiceEmail: string;
+  readonly taxId: string;
+  readonly monthlyBudget: number;
+  readonly forecast: number;
+  readonly forecastNote: string;
+  readonly alerts: string;
+  readonly at100: "alert" | "hard-stop";
+  readonly teamBudgets: readonly { readonly team: string; readonly amount: number }[];
+  readonly stripeCustomerId: string | null;
+  readonly billingMode: string | null;
+};
 
 export type ManagedUsageSnapshot = {
   readonly monthSpent: number;
@@ -31,6 +65,8 @@ export type ManagedUsageSnapshot = {
     readonly weekend?: boolean;
     readonly today?: boolean;
   }[];
+  readonly plan: ManagedUsagePlan;
+  readonly payment: ManagedUsagePayment;
   readonly meta: {
     readonly orgId: string;
     readonly totalCreditsCents: number;
@@ -38,6 +74,50 @@ export type ManagedUsageSnapshot = {
     readonly memberCount: number;
     readonly generatedAt: string;
   };
+};
+
+function centsToDollars(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+function formatUsd(cents: number): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+  }).format(centsToDollars(cents));
+}
+
+function titleCasePlan(planId: string): string {
+  if (!planId) return "—";
+  return planId.charAt(0).toUpperCase() + planId.slice(1);
+}
+
+const EMPTY_PLAN: ManagedUsagePlan = {
+  planId: "",
+  planName: "—",
+  renews: "No billing cycle yet",
+  members: "No seats yet",
+  modelUsage: "Usage appears after metering is connected",
+  included: "Gateway, Review, Audit, Memory, Skills, Automations",
+  auditRetention: "1 year included",
+  creditBalance: "$0.00",
+  creditNote: "Prepaid credits appear after your first top-up or plan provision.",
+  autoTopUp: false,
+  invoices: [],
+};
+
+const EMPTY_PAYMENT: ManagedUsagePayment = {
+  card: "No payment method on file",
+  invoiceEmail: "",
+  taxId: "Not added",
+  monthlyBudget: 0,
+  forecast: 0,
+  forecastNote: "Forecasts appear once usage metering is connected.",
+  alerts: "Not configured",
+  at100: "alert",
+  teamBudgets: [],
+  stripeCustomerId: null,
+  billingMode: null,
 };
 
 const FIXTURE_USAGE: ManagedUsageSnapshot = {
@@ -50,6 +130,53 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
   planRenews: USAGE_SUMMARY.planRenews,
   teamRows: TEAM_SPEND,
   daily: DAILY_SPEND,
+  plan: {
+    planId: "team",
+    planName: "Team",
+    renews: "Billed monthly, renews Nov 1",
+    members: "5 seats · billed per member",
+    modelUsage: "Inference billed on usage after included credits",
+    included: "Gateway, Review, Audit, Memory, Skills, Automations",
+    auditRetention: "1 year included · extendable in Data & privacy",
+    creditBalance: "$250.00",
+    creditNote: "Used before your card is charged. At October's pace this covers about one day.",
+    autoTopUp: true,
+    invoices: [
+      {
+        period: "October 2026",
+        amount: "About $7,800, estimated",
+        status: "Due Nov 1",
+        statusTone: "neutral",
+        extra: "Not issued",
+      },
+      {
+        period: "September 2026",
+        amount: "$2,912.40",
+        status: "Paid",
+        statusTone: "ok",
+        extra: "PDF",
+      },
+    ],
+  },
+  payment: {
+    card: "Visa ending 4242, expires 08/28",
+    invoiceEmail: "billing@acme.example",
+    taxId: "Not added",
+    monthlyBudget: 3000,
+    forecast: 7800,
+    forecastNote:
+      "October is forecast at about $7,800. With alerts only, spending keeps going past the $3,000 budget. Turn on a hard stop if that shouldn't happen.",
+    alerts: "At 80% and 100%",
+    at100: "alert",
+    teamBudgets: [
+      { team: "documents", amount: 1200 },
+      { team: "support", amount: 800 },
+      { team: "operations", amount: 500 },
+      { team: "experiments", amount: 150 },
+    ],
+    stripeCustomerId: null,
+    billingMode: null,
+  },
   meta: {
     orgId: "fixture",
     totalCreditsCents: 0,
@@ -58,10 +185,6 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
     generatedAt: new Date(0).toISOString(),
   },
 };
-
-function centsToDollars(cents: number): number {
-  return Math.round(cents) / 100;
-}
 
 export const loadManagedUsageEffect = (
   input: {
@@ -83,6 +206,8 @@ export const loadManagedUsageEffect = (
     planRenews: "—",
     teamRows: [],
     daily: [],
+    plan: EMPTY_PLAN,
+    payment: EMPTY_PAYMENT,
     meta: {
       orgId: orgId ?? "",
       totalCreditsCents: 0,
@@ -107,25 +232,37 @@ export const loadManagedUsageEffect = (
         actorTenantId,
         includeWormSpend: true,
       });
+      const org = yield* Effect.tryPromise({
+        try: () => getOrg(orgId, env),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.catch(() => Effect.succeed(null)));
+
       const spentFromWorm = summary.wormSpend?.totalUsd ?? 0;
       const creditsDollars = centsToDollars(summary.totalCreditsCents);
       const teamRows = summary.members.map((m) => {
         const spent = centsToDollars(Math.max(0, -Math.min(0, m.balanceCents)));
-        // Show spendable as budget proxy until team budgets land.
         const budget = Math.max(centsToDollars(m.spendableCents) + spent, 1);
         return {
           team: m.displayName || m.email || m.memberTenantId,
-          spent: spent || centsToDollars(Math.max(0, m.balanceCents === 0 ? 0 : 0)),
+          spent: centsToDollars(m.balanceCents),
           budget,
           requests: 0,
           toolCalls: 0,
         };
       });
-      // Prefer WORM spend when present; otherwise surface credit pool as "available" context.
       const monthSpent = spentFromWorm > 0 ? spentFromWorm : 0;
+      const planId = org?.planId ?? "";
+      const planName = titleCasePlan(planId);
+      const memberCount = summary.members.length;
+      const creditBalance = formatUsd(summary.totalCreditsCents);
+      const invoiceEmail =
+        summary.members.find((m) => m.orgRole === "billing_admin")?.email?.trim() ||
+        summary.members[0]?.email?.trim() ||
+        "";
+
       return {
         monthSpent,
-        monthBudget: Math.max(creditsDollars, monthSpent, 1),
+        monthBudget: Math.max(creditsDollars, monthSpent, 0),
         forecast: monthSpent > 0 ? Math.round(monthSpent * 2.5) : 0,
         forecastNote:
           spentFromWorm > 0
@@ -133,20 +270,55 @@ export const loadManagedUsageEffect = (
             : "No WORM spend rows yet — showing credit balances by member.",
         todaySpent: 0,
         todayNote: "Daily spend series will appear when usage metering is connected.",
-        planRenews: `${summary.displayName ?? summary.orgId} · credits live`,
-        teamRows:
-          teamRows.length > 0
-            ? teamRows.map((row) => ({
-                ...row,
-                // Display spendable remaining as inverse of a soft budget bar.
-                spent: centsToDollars(
-                  summary.members.find(
-                    (m) => (m.displayName || m.email || m.memberTenantId) === row.team,
-                  )?.balanceCents ?? 0,
-                ),
-              }))
-            : FIXTURE_USAGE.teamRows,
-        daily: FIXTURE_USAGE.daily.map((d) => ({ ...d, amount: 0, today: d.today })),
+        planRenews:
+          planName !== "—"
+            ? `${summary.displayName ?? summary.orgId} · ${planName}`
+            : `${summary.displayName ?? summary.orgId} · credits live`,
+        // Never fall back to Acme fixture rows for empty orgs.
+        teamRows,
+        daily: [],
+        plan: {
+          planId,
+          planName: planName || "—",
+          renews: org?.billingMode
+            ? `Billing mode: ${org.billingMode.replace(/_/g, " ")}`
+            : "No billing cycle linked yet",
+          members:
+            memberCount > 0
+              ? `${memberCount} seat${memberCount === 1 ? "" : "s"}`
+              : "No seats yet",
+          modelUsage: "Inference billed on usage after included credits",
+          included: "Gateway, Review, Audit, Memory, Skills, Automations",
+          auditRetention: "1 year included · extendable in Data & privacy",
+          creditBalance,
+          creditNote:
+            summary.totalCreditsCents > 0
+              ? "Prepaid credits are used before your card is charged."
+              : "Prepaid credits appear after your first top-up or plan provision.",
+          autoTopUp: false,
+          invoices: [],
+        },
+        payment: {
+          card: org?.stripeCustomerId
+            ? "Managed in Stripe Customer Portal"
+            : "No payment method on file",
+          invoiceEmail,
+          taxId: "Not added",
+          monthlyBudget: Math.max(creditsDollars, 0),
+          forecast: monthSpent > 0 ? Math.round(monthSpent * 2.5) : 0,
+          forecastNote:
+            monthSpent > 0
+              ? `Projected from recent WORM spend (~$${Math.round(monthSpent * 2.5).toLocaleString()}).`
+              : "Forecasts appear once usage metering is connected.",
+          alerts: "Not configured",
+          at100: "alert",
+          teamBudgets: teamRows.map((row) => ({
+            team: row.team,
+            amount: Math.round(row.budget),
+          })),
+          stripeCustomerId: org?.stripeCustomerId ?? null,
+          billingMode: org?.billingMode ?? null,
+        },
         meta: {
           orgId: summary.orgId,
           totalCreditsCents: summary.totalCreditsCents,

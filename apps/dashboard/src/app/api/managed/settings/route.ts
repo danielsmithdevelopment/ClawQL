@@ -17,6 +17,11 @@ export async function GET(req: Request) {
   const deployScoped = refuseSharedMultiTenantDeployScoped();
   if (deployScoped) return deployScoped;
 
-  const result = await Effect.runPromise(getManagedSettingsEffect());
+  const result = await Effect.runPromise(
+    getManagedSettingsEffect({
+      orgId: auth.session.orgId,
+      orgName: auth.session.orgName,
+    }),
+  );
   return NextResponse.json(result);
 }

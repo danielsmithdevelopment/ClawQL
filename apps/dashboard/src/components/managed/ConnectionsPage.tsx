@@ -7,8 +7,8 @@ import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { Button } from '@/components/ui/button'
 import { fetchManagedConnections, fetchManagedKeys } from '@/lib/managed/client'
-import { API_KEYS, CONNECTIONS, type ApiKeyItem, type ConnectionItem } from '@/lib/managed/fixtures'
-import { KEY_GROUP_COLUMNS, KEY_GROUP_MATRIX } from '@/lib/managed/fixtures-ops'
+import { type ApiKeyItem, type ConnectionItem } from '@/lib/managed/fixtures'
+import { buildKeyGroupMatrix } from '@/lib/managed/key-groups'
 import { cn } from '@/lib/utils'
 
 type Tab = 'connections' | 'keys' | 'groups'
@@ -21,16 +21,17 @@ function statusTone(status: ConnectionItem['status']): 'ok' | 'warn' | 'danger' 
 
 export function ConnectionsPage() {
   const [tab, setTab] = useState<Tab>('connections')
-  const [connections, setConnections] = useState<ConnectionItem[]>(() => [...CONNECTIONS])
-  const [connectionsSource, setConnectionsSource] = useState<'live' | 'fixture'>('fixture')
-  const [selectedId, setSelectedId] = useState(CONNECTIONS[0]!.id)
+  const [connections, setConnections] = useState<ConnectionItem[]>([])
+  const [connectionsSource, setConnectionsSource] = useState<'live' | 'fixture' | 'loading'>('loading')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
-  const [keys, setKeys] = useState<ApiKeyItem[]>(() => [...API_KEYS])
-  const [keysSource, setKeysSource] = useState<'live' | 'fixture'>('fixture')
+  const [keys, setKeys] = useState<ApiKeyItem[]>([])
+  const [keysSource, setKeysSource] = useState<'live' | 'fixture' | 'loading'>('loading')
   const selected = useMemo(
-    () => connections.find((c) => c.id === selectedId) ?? connections[0] ?? CONNECTIONS[0]!,
+    () => connections.find((c) => c.id === selectedId) ?? connections[0] ?? null,
     [connections, selectedId],
   )
+  const keyGroups = useMemo(() => buildKeyGroupMatrix({ keys, connections }), [keys, connections])
 
   useEffect(() => {
     let cancelled = false
@@ -41,7 +42,9 @@ export function ConnectionsPage() {
         setKeysSource(res.source)
       })
       .catch(() => {
-        /* keep fixture seed */
+        if (cancelled) return
+        setKeys([])
+        setKeysSource('live')
       })
     void fetchManagedConnections()
       .then((res) => {
@@ -51,7 +54,9 @@ export function ConnectionsPage() {
         if (res.connections[0]) setSelectedId(res.connections[0].id)
       })
       .catch(() => {
-        /* keep fixture seed */
+        if (cancelled) return
+        setConnections([])
+        setConnectionsSource('live')
       })
     return () => {
       cancelled = true
@@ -105,7 +110,7 @@ export function ConnectionsPage() {
             [
               ['connections', `Connections ${connections.length}`],
               ['keys', `Keys ${keys.length}`],
-              ['groups', `Key groups ${KEY_GROUP_COLUMNS.length}`],
+              ['groups', `Key groups ${keyGroups.columns.length}`],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -126,10 +131,18 @@ export function ConnectionsPage() {
         </div>
 
         {tab === 'connections' ? (
+          connections.length === 0 ? (
+            <p
+              className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
+              data-testid="connections-empty"
+            >
+              No connections yet. Add a source so agents can reach external systems.
+            </p>
+          ) : (
           <div className="grid min-h-0 gap-4 lg:grid-cols-[minmax(16rem,20rem)_1fr]">
             <ul className="space-y-2">
               {connections.map((c) => {
-                const active = c.id === selected.id
+                const active = selected?.id === c.id
                 return (
                   <li key={c.id}>
                     <button
@@ -160,6 +173,7 @@ export function ConnectionsPage() {
               })}
             </ul>
 
+            {selected ? (
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-900/5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -255,10 +269,20 @@ export function ConnectionsPage() {
                 Tokens are kept in Vault and injected at call time. No agent ever sees them.
               </div>
             </div>
+            ) : null}
           </div>
+          )
         ) : null}
 
         {tab === 'keys' ? (
+          keys.length === 0 ? (
+            <p
+              className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
+              data-testid="keys-empty"
+            >
+              No API keys yet. Create a key so clients can reach this org&apos;s gateway.
+            </p>
+          ) : (
           <div className="space-y-3" data-testid="keys-table">
             {keys.some((k) => k.expiresHighlight) ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-950">
@@ -327,9 +351,12 @@ export function ConnectionsPage() {
               new one. Revoking takes effect within seconds.
             </p>
           </div>
+          )
         ) : null}
 
-        {tab === 'groups' ? <KeyGroupsMatrix /> : null}
+        {tab === 'groups' ? (
+          <KeyGroupsMatrix columns={keyGroups.columns} matrix={keyGroups.matrix} />
+        ) : null}
       </PageChrome>
 
       <CreateKeyModal
@@ -366,7 +393,26 @@ function permBadge(kind: 'none' | 'read' | 'read-write' | 'tag' | 'skills', labe
   )
 }
 
-function KeyGroupsMatrix() {
+function KeyGroupsMatrix({
+  columns,
+  matrix,
+}: {
+  columns: readonly { id: string; name: string; keys: number }[]
+  matrix: readonly {
+    reaches: string
+    cells: readonly { kind: 'none' | 'read' | 'read-write' | 'tag' | 'skills'; label: string }[]
+  }[]
+}) {
+  if (columns.length === 0) {
+    return (
+      <p
+        className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
+        data-testid="key-groups-empty"
+      >
+        No key groups yet. Groups appear from the teamId on issued keys.
+      </p>
+    )
+  }
   return (
     <div className="space-y-3" data-testid="key-groups-matrix">
       <div className="flex flex-col gap-2 text-xs text-slate-600 sm:flex-row sm:flex-wrap sm:items-center">
@@ -393,7 +439,7 @@ function KeyGroupsMatrix() {
           <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
             <tr>
               <th className="px-4 py-3 font-medium">Reaches</th>
-              {KEY_GROUP_COLUMNS.map((col) => (
+              {columns.map((col) => (
                 <th key={col.id} className="px-4 py-3 font-medium">
                   <button type="button" className="text-left text-sky-700 underline-offset-2 hover:underline">
                     {col.name}
@@ -406,11 +452,11 @@ function KeyGroupsMatrix() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {KEY_GROUP_MATRIX.map((row) => (
+            {matrix.map((row) => (
               <tr key={row.reaches}>
                 <td className="px-4 py-3 font-medium text-slate-900">{row.reaches}</td>
                 {row.cells.map((cell, i) => (
-                  <td key={`${row.reaches}-${KEY_GROUP_COLUMNS[i]!.id}`} className="px-4 py-3">
+                  <td key={`${row.reaches}-${columns[i]!.id}`} className="px-4 py-3">
                     {permBadge(cell.kind, cell.label)}
                   </td>
                 ))}
