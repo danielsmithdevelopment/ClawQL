@@ -70,8 +70,22 @@ export function UsageBillingPage() {
     void fetchManagedUsage()
       .then((res) => {
         if (cancelled) return
-        setUsage(res.usage)
-        setSource(res.source)
+        const next = res.usage
+        // Merge so partial live/mocked payloads never leave plan/payment/daily undefined.
+        setUsage({
+          ...EMPTY_USAGE,
+          ...next,
+          daily: Array.isArray(next?.daily) ? next.daily : [],
+          teamRows: Array.isArray(next?.teamRows) ? next.teamRows : [],
+          plan: { ...EMPTY_USAGE.plan, ...(next?.plan ?? {}), invoices: next?.plan?.invoices ?? [] },
+          payment: {
+            ...EMPTY_USAGE.payment,
+            ...(next?.payment ?? {}),
+            teamBudgets: next?.payment?.teamBudgets ?? [],
+          },
+          meta: { ...EMPTY_USAGE.meta, ...(next?.meta ?? {}) },
+        })
+        setSource(res.source ?? 'live')
       })
       .catch(() => {
         if (cancelled) return

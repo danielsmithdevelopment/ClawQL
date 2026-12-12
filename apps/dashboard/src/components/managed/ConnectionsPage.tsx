@@ -45,8 +45,8 @@ export function ConnectionsPage() {
     void fetchManagedKeys()
       .then((res) => {
         if (cancelled) return;
-        setKeys(res.keys);
-        setKeysSource(res.source);
+        setKeys(Array.isArray(res.keys) ? res.keys : []);
+        setKeysSource(res.source ?? "live");
       })
       .catch(() => {
         if (cancelled) return;
@@ -56,9 +56,10 @@ export function ConnectionsPage() {
     void fetchManagedConnections()
       .then((res) => {
         if (cancelled) return;
-        setConnections(res.connections);
-        setConnectionsSource(res.source);
-        if (res.connections[0]) setSelectedId(res.connections[0].id);
+        const next = Array.isArray(res.connections) ? res.connections : [];
+        setConnections(next);
+        setConnectionsSource(res.source ?? "live");
+        if (next[0]) setSelectedId(next[0].id);
       })
       .catch(() => {
         if (cancelled) return;
@@ -109,7 +110,7 @@ export function ConnectionsPage() {
         {tab === "keys" ? (
           <p className="mb-3 text-xs text-slate-500" data-testid="keys-data-source">
             Keys source:{" "}
-            {keysSource === "live" ? "IssuedApiKeyStore ($CLAWQL_HOME)" : "Acme fixture"}
+            {keysSource === "live" ? "IssuedApiKeyStore ($CLAWQL_HOME)" : "Demo fixture (local UI only)"}
           </p>
         ) : null}
         {tab === "connections" ? (
@@ -117,7 +118,7 @@ export function ConnectionsPage() {
             Connections source:{" "}
             {connectionsSource === "live"
               ? "sources.json + pending proposals ($CLAWQL_HOME)"
-              : "Acme fixture — empty sources.json falls back here"}
+              : "Demo fixture — empty sources.json falls back here (local UI only)"}
           </p>
         ) : null}
 
