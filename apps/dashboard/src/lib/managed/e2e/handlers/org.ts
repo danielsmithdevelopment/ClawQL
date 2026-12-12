@@ -4,7 +4,7 @@
  * Ignores client pinVerified; requires WebAuthn / e2e_passkey proof server-side.
  */
 import { Effect } from "effect";
-import { NextResponse } from "next/server";
+import type { NextResponse } from "next/server";
 
 import { isE2eApprovalProof, isWebAuthnApprovalProof } from "@/lib/api-auth";
 import { E2eHarness } from "@/lib/managed/e2e/service";
@@ -13,8 +13,9 @@ import { ORG_DELETE_FRESH_SIGN_IN_MS } from "@/lib/managed/org-delete-policy";
 
 export { ORG_DELETE_FRESH_SIGN_IN_MS };
 
+/** Use Response.json so unit tests (no next/server runtime) can import this module. */
 function json(body: unknown, init?: ResponseInit): NextResponse {
-  return NextResponse.json(body, init);
+  return Response.json(body, init) as NextResponse;
 }
 
 function activeSessionSignedInAt(personName: string): number | null {
