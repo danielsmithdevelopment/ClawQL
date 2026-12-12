@@ -24,9 +24,9 @@ export function SessionsPage() {
     void fetchManagedSessions()
       .then((res) => {
         if (cancelled) return
-        setSessions([...res.sessions])
-        setSource(res.source)
-        setSelectedId(res.sessions[0]?.id ?? null)
+        setSessions([...(res.sessions ?? [])])
+        setSource(res.source ?? 'live')
+        setSelectedId(res.sessions?.[0]?.id ?? null)
       })
       .catch(() => {
         if (cancelled) return

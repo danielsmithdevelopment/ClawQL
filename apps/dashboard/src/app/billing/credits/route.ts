@@ -1,8 +1,9 @@
-import { postBillingCredits, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postBillingCredits } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped credit top-up. Pass-when via /billing/usage + /audit. */
 export async function POST(req: Request) {
-  return runWitnessHandler(postBillingCredits, req);
+  return runHarnessOrGatewayProxy(req, postBillingCredits, "/billing/credits");
 }

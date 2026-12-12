@@ -1,12 +1,14 @@
 import { Cause, Effect, Exit } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { EMPTY_ORG_SESSION } from "./anti-demo-fixture-strings";
 import {
   initialsFromName,
   loadManagedAuthConfigEffect,
   ManagedSessionError,
   MOCK_MANAGED_SESSION,
   resolveManagedLayoutSession,
+  resolveManagedSession,
   resolveManagedSessionEffect,
   resolveManagedSessionSync,
 } from "./session";
@@ -109,6 +111,49 @@ describe("managed session", () => {
     expect(session.displayName).toBe("Dana Reyes");
   });
 
+  it("resolves empty-org via fake Supabase + access token (no CLAWQL_ANTI_DEMO_EMPTY_ORG bypass)", async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          id: EMPTY_ORG_SESSION.userId,
+          email: EMPTY_ORG_SESSION.email,
+          app_metadata: {
+            role: EMPTY_ORG_SESSION.role,
+            org_id: EMPTY_ORG_SESSION.orgId,
+            org_name: EMPTY_ORG_SESSION.orgName,
+            plan_label: EMPTY_ORG_SESSION.planLabel,
+          },
+          user_metadata: { full_name: EMPTY_ORG_SESSION.displayName },
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+
+    try {
+      const env = {
+        NODE_ENV: "production",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+        NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3099",
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: "anti-demo-anon",
+      };
+      // Product bypass must not exist — identity comes from stub + cookie/token only.
+      expect(env).not.toHaveProperty("CLAWQL_ANTI_DEMO_EMPTY_ORG");
+
+      const session = await resolveManagedSession({
+        accessToken: "anti-demo-empty-org-token",
+        env,
+      });
+      expect(session.mode).toBe("supabase");
+      expect(session.orgName).toBe("New Organization");
+      expect(session.email).toBe("owner@neworg.test");
+      expect(session.email).not.toMatch(/acme/i);
+      expect(session.userId).toBe(EMPTY_ORG_SESSION.userId);
+      expect(session.orgId).toBe(EMPTY_ORG_SESSION.orgId);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
   it("fails closed when Supabase is configured but no token and mock is off", async () => {
     const exit = await Effect.runPromiseExit(
       resolveManagedSessionEffect({
@@ -138,8 +183,8 @@ describe("managed session", () => {
     expect(managedFailureReason(exit)).toMatch(/Supabase Auth is required/);
   });
 
-  it("layout path: prod managed, no supabase, no cookie → unauthenticated (no throw)", () => {
-    const result = resolveManagedLayoutSession({
+  it("layout path: prod managed, no supabase, no cookie → unauthenticated (no throw)", async () => {
+    const result = await resolveManagedLayoutSession({
       accessToken: null,
       env: {
         NODE_ENV: "production",
@@ -157,6 +202,45 @@ describe("managed session", () => {
         },
       })
     ).toThrow(/Authentication required/);
+  });
+
+  it("layout path: access token + Supabase URL uses async fetch (no AsyncFiberError)", async () => {
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          id: "user_empty",
+          email: "empty@example.com",
+          app_metadata: {
+            role: "Org admin",
+            org_id: "org_empty_anti_demo",
+            org_name: "Empty Org",
+          },
+          user_metadata: { full_name: "Empty Org Admin" },
+        }),
+        { status: 200 }
+      )) as typeof fetch;
+
+    try {
+      const result = await resolveManagedLayoutSession({
+        accessToken: "anti-demo-tok",
+        env: {
+          NODE_ENV: "production",
+          CLAWQL_CONSOLE_SURFACE: "managed",
+          NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:3099",
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: "anti-demo-anon",
+          CLAWQL_MANAGED_AUTH_MOCK: "0",
+        },
+      });
+      expect(result.kind).toBe("session");
+      if (result.kind === "session") {
+        expect(result.session.orgId).toBe("org_empty_anti_demo");
+        expect(result.session.orgName).toBe("Empty Org");
+        expect(result.session.mode).toBe("supabase");
+      }
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
   });
 
   it("builds initials from a display name", () => {

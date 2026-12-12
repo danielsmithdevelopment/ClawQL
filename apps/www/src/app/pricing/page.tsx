@@ -48,7 +48,7 @@ function gatewayPlans(billing: BillingPeriod) {
             badge={plan.badge}
             features={[...plan.features]}
             cta={
-              <ButtonLink href={site.urls.signup} size="lg">
+              <ButtonLink href={`${site.urls.signup}?plan=${tier}`} size="lg">
                 {isDeveloper ? 'Request access' : 'Request early access'}
               </ButtonLink>
             }
@@ -82,8 +82,8 @@ function idpPlans(billing: BillingPeriod) {
             badge={plan.badge}
             features={[...plan.features]}
             cta={
-              <ButtonLink href={site.urls.signup} size="lg">
-                Join early access
+              <ButtonLink href={site.urls.contact} size="lg">
+                Contact sales
               </ButtonLink>
             }
           />

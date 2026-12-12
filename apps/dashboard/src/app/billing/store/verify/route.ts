@@ -1,6 +1,9 @@
-import { postBillingStoreVerify, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postBillingStoreVerify } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
-/** Production-shaped store IAP verify (fixture harness). Pass-when via /billing/entitlements + /audit. */
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
 export async function POST(req: Request) {
-  return runWitnessHandler(postBillingStoreVerify, req);
+  return runHarnessOrGatewayProxy(req, postBillingStoreVerify, "/billing/store/verify");
 }
