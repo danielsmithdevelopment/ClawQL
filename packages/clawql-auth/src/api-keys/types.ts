@@ -57,11 +57,6 @@ export type ValidateApiKeyResult =
   | {
       ok: false;
       reason:
-        | "not_found"
-        | "revoked"
-        | "expired"
-        | "bad_format"
-        | "hash_mismatch"
-        | "store_unavailable";
+        "not_found" | "revoked" | "expired" | "bad_format" | "hash_mismatch" | "store_unavailable";
       keyId?: string;
     };

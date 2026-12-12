@@ -152,9 +152,10 @@ export class IssuedApiKeyStore {
     return this.load().pipe(Effect.map((store) => store.keys.find((k) => k.id === id)));
   }
 
-  listActive(
-    filter?: { orgId?: string; teamId?: string }
-  ): Effect.Effect<IssuedApiKeyRecord[], ApiKeyStoreError> {
+  listActive(filter?: {
+    orgId?: string;
+    teamId?: string;
+  }): Effect.Effect<IssuedApiKeyRecord[], ApiKeyStoreError> {
     return this.load().pipe(
       Effect.map((store) => {
         const nowMs = this.now().getTime();
