@@ -48,3 +48,36 @@ The dashboard Dockerfile **deletes** `src/app/api/e2e` before `next build`. CI r
 CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud
 CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud:nightly
 ```
+
+## Anti-demo gate (production empty org)
+
+The 202 catalog scenarios seed the **Acme** fixture world, so they cannot catch
+demo-data leaks on a fresh managed console. The anti-demo project boots
+`NODE_ENV=production` with an empty new org (Supabase stub + live empty mocks)
+and fails if any banned fixture string renders on a managed page:
+
+| Banned | Examples |
+|---|---|
+| Acme | `Acme Robotics`, workspace copy |
+| Northwind | MSA / CRM counterparty |
+| `acme.example` | emails / hosts |
+| 4242 | Stripe test PAN / “Visa ending 4242” |
+| related | `Dana Reyes`, `org_acme*`, `cqk_fixture_*` |
+
+```bash
+# Builds (once) + next start on :3042 with empty-org stub — no E2E harness / auth mock
+npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
+
+# Reuse an already-running anti-demo server
+CLAWQL_ANTI_DEMO_START=0 CLAWQL_CLOUD_E2E_BASE_URL=http://127.0.0.1:3042 \
+  npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
+```
+
+Unit matcher + production empty live-payload checks:
+
+```bash
+npm run test --prefix apps/dashboard -- src/lib/managed/anti-demo-fixture-strings.test.ts
+```
+
+Expected on main until W1 wires pages off hardcoded fixtures: the Playwright
+crawl **fails** when Home/Sessions/etc. still render Acme/Northwind copy.

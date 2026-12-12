@@ -2,10 +2,12 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  ANTI_DEMO_EMPTY_ORG_SESSION,
   initialsFromName,
   loadManagedAuthConfigEffect,
   MOCK_MANAGED_SESSION,
   resolveManagedSessionEffect,
+  resolveManagedSessionSync,
 } from "./session";
 
 describe("managed session", () => {
@@ -96,6 +98,19 @@ describe("managed session", () => {
     );
     expect(session).toEqual(MOCK_MANAGED_SESSION);
     expect(session.displayName).toBe("Dana Reyes");
+  });
+
+  it("resolves empty-org anti-demo session (never Acme) under production managed", async () => {
+    const env = {
+      NODE_ENV: "production",
+      CLAWQL_CONSOLE_SURFACE: "managed",
+      CLAWQL_ANTI_DEMO_EMPTY_ORG: "1",
+    };
+    const session = await Effect.runPromise(resolveManagedSessionEffect({ env }));
+    expect(session).toEqual(ANTI_DEMO_EMPTY_ORG_SESSION);
+    expect(session.orgName).toBe("New Organization");
+    expect(session.email).not.toMatch(/acme/i);
+    expect(resolveManagedSessionSync({ env })).toEqual(ANTI_DEMO_EMPTY_ORG_SESSION);
   });
 
   it("fails closed when Supabase is configured but no token and mock is off", async () => {

@@ -5,6 +5,7 @@
  */
 import { Context, Data, Effect, Layer } from "effect";
 
+import { EMPTY_ORG_SESSION } from "@/lib/managed/anti-demo-fixture-strings";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 import {
   claimsFromSupabaseUserBody,
@@ -40,6 +41,15 @@ export const MOCK_MANAGED_SESSION: ManagedSession = {
   orgId: "org_acme_robotics",
   orgName: "Acme Robotics",
   planLabel: "Team plan",
+};
+
+/**
+ * Anti-demo empty-org session (never Acme). Enabled only when
+ * `CLAWQL_ANTI_DEMO_EMPTY_ORG=1` — used by the production empty-org Playwright
+ * gate. Not an auth bypass for Acme fixtures; deploy tooling must not set this.
+ */
+export const ANTI_DEMO_EMPTY_ORG_SESSION: ManagedSession = {
+  ...EMPTY_ORG_SESSION,
 };
 
 function envTruthy(v: string | undefined): boolean {
@@ -91,6 +101,11 @@ export const resolveManagedSessionEffect = (input: {
 }): Effect.Effect<ManagedSession, ManagedSessionError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    // Sync empty-org mock for the anti-demo gate (layout uses runSync; real
+    // Supabase user fetch is async). Never returns Acme fixture identity.
+    if (envTruthy(env.CLAWQL_ANTI_DEMO_EMPTY_ORG)) {
+      return ANTI_DEMO_EMPTY_ORG_SESSION;
+    }
     const cfg = yield* loadManagedAuthConfigEffect(env);
     const token = input.accessToken?.trim();
 
@@ -197,10 +212,13 @@ export function resolveManagedSessionSync(input: {
   readonly accessToken?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): ManagedSession {
+  const env = input.env ?? process.env;
+  if (envTruthy(env.CLAWQL_ANTI_DEMO_EMPTY_ORG)) {
+    return ANTI_DEMO_EMPTY_ORG_SESSION;
+  }
   return Effect.runSync(
     resolveManagedSessionEffect(input).pipe(
       Effect.catchTag("ManagedSessionError", (e) => {
-        const env = input.env ?? process.env;
         const prodManaged = isProdManagedConsole(env);
         const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
         const e2e = env.CLAWQL_E2E_HARNESS === "1";
