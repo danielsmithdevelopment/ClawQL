@@ -1,0 +1,253 @@
+/**
+ * Managed console org / account erasure — wires Settings → POST /org/delete
+ * to clawql-payments AccountDeletionService (keys → org → Stripe → vault → Supabase).
+ * Server verifies WebAuthn; client pinVerified is ignored.
+ */
+import {
+  AccountDeletionIncompleteError,
+  AccountDeletionService,
+  checkoutIdentityLayer,
+  resolveExistingSessionIdentityEffect,
+  type DeleteAccountResult,
+} from "clawql-payments";
+import { runPaymentsEffect } from "clawql-payments/plugin";
+import { Effect } from "effect";
+
+import {
+  accessTokenAuthTimeSec,
+  issueApproveChallengeEffect,
+  recentAuthSatisfied,
+  verifyApproveAssertionEffect,
+} from "@/lib/managed/approve-webauthn";
+import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import type { ManagedSession } from "@/lib/managed/session";
+
+/** Match KEY-09 / payments account-delete default (5 minutes). */
+export const ORG_DELETE_FRESH_SIGN_IN_SECONDS = 300;
+
+export const ORG_DELETE_REVIEW_ID = "__org_delete__";
+export const ORG_DELETE_KIND = "org_delete";
+export const ORG_DELETE_DECISION = "org_delete";
+export const ORG_DELETE_CHANGE_HASH = "org_delete";
+
+export type OrgDeleteChallengeResult = {
+  readonly options: Record<string, unknown>;
+  readonly challenge: string;
+};
+
+export type OrgDeleteCompleteResult = {
+  readonly ok: true;
+  readonly jobId: string;
+  readonly status: DeleteAccountResult["status"];
+  readonly deletionRef: string;
+  /** Present only when the erasure job finished successfully (WORM written). */
+  readonly deletionCertificate?: string;
+  readonly steps: DeleteAccountResult["steps"];
+  readonly resumable?: boolean;
+  readonly message: string;
+};
+
+export class OrgDeleteError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = "OrgDeleteError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const freshSignInOrFail = (session: ManagedSession, env: NodeJS.ProcessEnv): Effect.Effect<void, OrgDeleteError> =>
+  Effect.gen(function* () {
+    const authTime =
+      accessTokenAuthTimeSec(session.accessToken) ??
+      (session.mode === "mock" ? Math.floor(Date.now() / 1000) : undefined);
+    const maxAgeRaw = env.CLAWQL_ACCOUNT_DELETE_MAX_AUTH_AGE_SECONDS?.trim();
+    const maxAge = maxAgeRaw && Number.isFinite(Number(maxAgeRaw))
+      ? Math.floor(Number(maxAgeRaw))
+      : ORG_DELETE_FRESH_SIGN_IN_SECONDS;
+    if (!recentAuthSatisfied(authTime, maxAge)) {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: session.orgId,
+        actor: session.displayName || session.email,
+        action: "org.delete",
+        outcome: "Asked to sign in again before the key prompt",
+        tone: "warn",
+      });
+      return yield* Effect.fail(
+        new OrgDeleteError(
+          "sign in again before deleting the org",
+          401,
+          "reauthentication_required",
+        ),
+      );
+    }
+  });
+
+export const issueOrgDeleteChallengeEffect = (input: {
+  readonly session: ManagedSession;
+  readonly rpId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<OrgDeleteChallengeResult, OrgDeleteError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    yield* freshSignInOrFail(input.session, env);
+    const issued = yield* issueApproveChallengeEffect({
+      userId: input.session.userId,
+      reviewId: ORG_DELETE_REVIEW_ID,
+      kind: ORG_DELETE_KIND,
+      decision: ORG_DELETE_DECISION,
+      changeHash: ORG_DELETE_CHANGE_HASH,
+      rpId: input.rpId,
+      orgId: input.session.orgId,
+      env,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrgDeleteError(
+            cause instanceof Error && /no_passkey/i.test(cause.message)
+              ? "Register a passkey before deleting the organization"
+              : "Could not issue delete challenge",
+            403,
+            "challenge_failed",
+          ),
+      ),
+    );
+    return issued;
+  });
+
+export const verifyOrgDeleteAssertionEffect = (input: {
+  readonly session: ManagedSession;
+  readonly response: unknown;
+  readonly rpId: string;
+  readonly origin: string | string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly credentialId: string }, OrgDeleteError> =>
+  verifyApproveAssertionEffect({
+    userId: input.session.userId,
+    reviewId: ORG_DELETE_REVIEW_ID,
+    kind: ORG_DELETE_KIND,
+    decision: ORG_DELETE_DECISION,
+    changeHash: ORG_DELETE_CHANGE_HASH,
+    response: input.response,
+    rpId: input.rpId,
+    origin: input.origin,
+    orgId: input.session.orgId,
+    env: input.env,
+  }).pipe(
+    Effect.mapError(
+      () =>
+        new OrgDeleteError("Passkey assertion failed", 403, "webauthn_verify_failed"),
+    ),
+  );
+
+export const runOrgAccountDeletionEffect = (input: {
+  readonly session: ManagedSession;
+  readonly accessToken: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly correlationId?: string;
+}): Effect.Effect<OrgDeleteCompleteResult, OrgDeleteError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    yield* freshSignInOrFail(input.session, env);
+
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.session.orgId,
+      actor: input.session.displayName || input.session.email,
+      action: "org.delete",
+      outcome: "Deletion requested",
+      tone: "warn",
+    });
+
+    const identity = yield* Effect.tryPromise({
+      try: () =>
+        Effect.runPromise(
+          resolveExistingSessionIdentityEffect(input.accessToken, env).pipe(
+            Effect.provide(checkoutIdentityLayer(env)),
+          ),
+        ),
+      catch: (cause) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        if (/reauthentication required/i.test(message)) {
+          return new OrgDeleteError(
+            "sign in again before deleting the org",
+            401,
+            "reauthentication_required",
+          );
+        }
+        if (/unknown ClawQL user|JWT|anonymous/i.test(message)) {
+          return new OrgDeleteError(message, 401, "unauthorized");
+        }
+        return new OrgDeleteError(message, 500, "identity_failed");
+      },
+    });
+
+    const result = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await runPaymentsEffect(
+            Effect.gen(function* () {
+              const svc = yield* AccountDeletionService;
+              return yield* svc.deleteAccount({
+                clawqlUserId: identity.user.userId,
+                correlationId: input.correlationId,
+                env,
+              });
+            }),
+            env,
+          );
+        } catch (err) {
+          if (err instanceof AccountDeletionIncompleteError) {
+            return {
+              incomplete: true as const,
+              job: err.job,
+              reason: err.reason,
+            };
+          }
+          throw err;
+        }
+      },
+      catch: (cause) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        return new OrgDeleteError(message, 500, "deletion_failed");
+      },
+    });
+
+    if ("incomplete" in result && result.incomplete) {
+      return {
+        ok: true as const,
+        jobId: result.job.jobId,
+        status: result.job.status,
+        deletionRef: result.job.jobId,
+        steps: result.job.steps,
+        resumable: true,
+        message:
+          "Deletion requested — erasure is incomplete and resumable; no completion certificate until every step finishes",
+      };
+    }
+
+    const completed = result as DeleteAccountResult;
+    const finished = completed.status === "completed" && completed.wormWritten;
+    if (finished) {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "org.delete",
+        outcome: "Deletion complete",
+        tone: "danger",
+      });
+    }
+
+    return {
+      ok: true as const,
+      jobId: completed.jobId,
+      status: completed.status,
+      deletionRef: completed.deletionRef,
+      deletionCertificate: finished ? completed.deletionRef : undefined,
+      steps: completed.steps,
+      message: finished
+        ? "Deletion complete"
+        : "Deletion requested — waiting for erasure job to finish before issuing a certificate",
+    };
+  });

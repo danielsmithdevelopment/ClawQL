@@ -232,15 +232,105 @@ export function SettingsPage() {
         ) : null}
 
         {section === 'advanced' ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" data-testid="settings-advanced">
-            <h2 className="text-sm font-semibold text-slate-900">Advanced</h2>
-            <p className="mt-2 text-sm text-slate-500">
-              Destructive org actions and feature flags land here after provisioning. Nothing Acme-specific is shown for
-              a new org.
-            </p>
-          </section>
+          <AdvancedSection readOnly={memberReadOnly} orgName={orgName} />
         ) : null}
       </div>
     </PageChrome>
+  )
+}
+
+function AdvancedSection({
+  readOnly = false,
+  orgName,
+}: {
+  readOnly?: boolean
+  orgName: string
+}) {
+  const [message, setMessage] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  return (
+    <div className="space-y-4" data-testid="settings-advanced">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h2 className="text-sm font-semibold text-slate-900">Delete the organization</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Starts the managed erasure job for {orgName} (API keys → org record → Stripe customer →
+          vault notes → identity). Requires a passkey assertion and a sign-in within the last 5
+          minutes — before the key prompt. A completion certificate is issued only after every step
+          finishes.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={readOnly || busy}
+            data-testid="settings-delete-org"
+            onClick={() => {
+              setBusy(true)
+              setMessage(null)
+              void (async () => {
+                try {
+                  const challengeRes = await fetch('/org/delete', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ action: 'delete_challenge' }),
+                  })
+                  const challenged = (await challengeRes.json().catch(() => ({}))) as {
+                    options?: Record<string, unknown>
+                    error?: string
+                  }
+                  if (!challengeRes.ok || !challenged.options) {
+                    setMessage(challenged.error ?? `Delete refused (${challengeRes.status})`)
+                    return
+                  }
+                  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+                    setMessage('WebAuthn is not available in this browser')
+                    return
+                  }
+                  const { startAuthentication } = await import('@simplewebauthn/browser')
+                  const response = await startAuthentication({
+                    optionsJSON: challenged.options as unknown as Parameters<
+                      typeof startAuthentication
+                    >[0]['optionsJSON'],
+                  })
+                  const res = await fetch('/org/delete', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({
+                      approvalProof: { method: 'webauthn', response },
+                    }),
+                  })
+                  const body = (await res.json().catch(() => ({}))) as {
+                    error?: string
+                    message?: string
+                    deletionCertificate?: string
+                  }
+                  if (!res.ok) {
+                    setMessage(body.error ?? `Delete refused (${res.status})`)
+                    return
+                  }
+                  setMessage(
+                    body.deletionCertificate
+                      ? body.message ?? 'Deletion complete'
+                      : body.message ?? 'Deletion requested',
+                  )
+                } catch (err) {
+                  setMessage(err instanceof Error ? err.message : 'Delete failed')
+                } finally {
+                  setBusy(false)
+                }
+              })()
+            }}
+          >
+            Delete organization
+          </Button>
+          {message ? (
+            <p className="text-sm text-slate-700" data-testid="settings-delete-org-message">
+              {message}
+            </p>
+          ) : null}
+        </div>
+      </section>
+    </div>
   )
 }
