@@ -24,7 +24,7 @@ export const listManagedSessionsEffect = (
     empty: [],
     env,
     isLiveUseful: (rows) => rows.length > 0,
-    // Session transcript store is not wired yet — empty for new orgs (never Acme).
+    // Fixtures removed — empty state until a session transcript store exists (never Acme).
     live: Effect.succeed([] as ManagedSessionRow[]),
   }).pipe(Effect.map(({ data, source }) => ({ sessions: data, source })));
 };

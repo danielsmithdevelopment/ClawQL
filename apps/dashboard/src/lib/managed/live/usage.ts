@@ -92,6 +92,23 @@ function titleCasePlan(planId: string): string {
   return planId.charAt(0).toUpperCase() + planId.slice(1);
 }
 
+/**
+ * Honesty for the Payment tab: the live payload does not load Stripe payment-method
+ * digits. Never invent card last4. For billed/Stripe-linked orgs, say payments are
+ * managed in Stripe (Customer Portal) instead of claiming "No payment method on file".
+ */
+export function managedPaymentMethodLabel(input: {
+  readonly stripeCustomerId?: string | null;
+  readonly planId?: string | null;
+  readonly billingMode?: string | null;
+}): string {
+  const billed =
+    Boolean(input.stripeCustomerId?.trim()) ||
+    Boolean(input.planId?.trim()) ||
+    Boolean(input.billingMode?.trim());
+  return billed ? "Managed in Stripe" : "No payment method on file";
+}
+
 const EMPTY_PLAN: ManagedUsagePlan = {
   planId: "",
   planName: "—",
@@ -299,9 +316,11 @@ export const loadManagedUsageEffect = (
           invoices: [],
         },
         payment: {
-          card: org?.stripeCustomerId
-            ? "Managed in Stripe Customer Portal"
-            : "No payment method on file",
+          card: managedPaymentMethodLabel({
+            stripeCustomerId: org?.stripeCustomerId,
+            planId: org?.planId,
+            billingMode: org?.billingMode,
+          }),
           invoiceEmail,
           taxId: "Not added",
           monthlyBudget: Math.max(creditsDollars, 0),

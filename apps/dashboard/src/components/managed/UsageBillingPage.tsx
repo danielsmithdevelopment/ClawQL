@@ -479,14 +479,19 @@ function PaymentLimitsPanel({
         <h2 className="text-sm font-semibold text-slate-900">Payment</h2>
         <ul className="mt-4 space-y-3 text-sm">
           <li className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-slate-700">{payment.card}</span>
+            <span className="text-slate-700" data-testid="usage-payment-method">
+              {payment.card}
+            </span>
             <button
               type="button"
               className="font-medium text-sky-700 hover:underline"
               disabled={portalBusy}
               onClick={onOpenPortal}
+              data-testid="usage-payment-portal"
             >
-              {payment.stripeCustomerId ? 'Change' : 'Add in Stripe'}
+              {payment.card === 'Managed in Stripe' || payment.stripeCustomerId
+                ? 'Customer Portal'
+                : 'Add in Stripe'}
             </button>
           </li>
           <li className="flex flex-wrap items-center justify-between gap-2">

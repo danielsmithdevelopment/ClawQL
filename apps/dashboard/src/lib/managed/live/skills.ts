@@ -53,7 +53,7 @@ export const listManagedSkillsEffect = (
     empty: EMPTY_SKILLS,
     env,
     isLiveUseful: (b) => b.all.length > 0 || b.proposed.length > 0 || b.active.length > 0,
-    // Skills store not wired yet — empty for new orgs.
+    // Fixtures removed — empty state until a skills registry backend exists.
     live: Effect.succeed(EMPTY_SKILLS),
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };

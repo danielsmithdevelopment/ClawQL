@@ -49,6 +49,7 @@ export const listManagedAutomationsEffect = (
       b.watched.length > 0 ||
       b.webhooks.length > 0 ||
       b.schedules.length > 0,
+    // Fixtures removed for live orgs — empty state until an automations backend exists.
     live: Effect.succeed(EMPTY_AUTOMATIONS),
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };

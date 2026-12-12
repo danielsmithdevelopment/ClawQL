@@ -102,6 +102,7 @@ export const getManagedSettingsEffect = (
       s.webhookHosts.length > 0 ||
       s.egressDomains.length > 0 ||
       Boolean(s.org.securityContact.includes("@")),
+    // Fixtures removed for live orgs — empty hosts/settings until a settings backend exists.
     live: Effect.succeed(withName),
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };

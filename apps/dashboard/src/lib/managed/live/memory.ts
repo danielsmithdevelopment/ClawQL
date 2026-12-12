@@ -130,7 +130,7 @@ export const listManagedMemoryEffect = (
     empty: [],
     env,
     isLiveUseful: (rows) => rows.length > 0,
-    // Memory index not wired for managed console yet — empty for new orgs.
+    // Fixtures removed — empty state until a memory index backend exists for managed console.
     live: Effect.succeed([] as ManagedMemoryResult[]),
   }).pipe(Effect.map(({ data, source }) => ({ results: data, source })));
 };

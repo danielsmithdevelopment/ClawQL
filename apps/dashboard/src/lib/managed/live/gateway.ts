@@ -53,6 +53,7 @@ export const listManagedGatewayEffect = (
     env,
     // Endpoints alone are not "Acme demo" — require routes/sites/clients to count as useful demo.
     isLiveUseful: (g) => g.routes.length > 0 || g.sites.length > 0 || g.mcpClients.length > 0,
+    // Fixtures removed for live orgs — empty routes/sites until a gateway inventory backend exists.
     live: Effect.succeed(emptyLive),
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };
