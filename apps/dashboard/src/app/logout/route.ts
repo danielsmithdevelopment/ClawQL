@@ -2,13 +2,15 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
+import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
 import {
   ACCESS_TOKEN_COOKIE,
   ACCESS_TOKEN_COOKIE_LEGACY,
   clearSessionCookies,
   readCookieValue,
+  REFRESH_TOKEN_COOKIE,
 } from "@/lib/managed/auth-cookies";
-import { signOutAccessTokenEffect } from "@/lib/managed/supabase-client";
+import { signOutSessionEffect } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
 
@@ -29,16 +31,21 @@ export async function POST(req: Request) {
     return NextResponse.redirect(new URL("/", req.url));
   }
 
+  const csrf = assertAuthPostCsrf(req);
+  if (csrf) return csrf;
+
   const cookie = req.headers.get("cookie");
   const accessToken =
     readCookieValue(cookie, ACCESS_TOKEN_COOKIE) ??
     readCookieValue(cookie, ACCESS_TOKEN_COOKIE_LEGACY);
+  const refreshToken = readCookieValue(cookie, REFRESH_TOKEN_COOKIE);
 
-  if (accessToken) {
+  if (accessToken || refreshToken) {
     await Effect.runPromise(
-      signOutAccessTokenEffect({ accessToken }).pipe(
-        Effect.catchTag("SupabaseClientError", () => Effect.void)
-      )
+      signOutSessionEffect({
+        accessToken: accessToken ?? undefined,
+        refreshToken: refreshToken ?? undefined,
+      }).pipe(Effect.catchTag("SupabaseClientError", () => Effect.void))
     );
   }
 

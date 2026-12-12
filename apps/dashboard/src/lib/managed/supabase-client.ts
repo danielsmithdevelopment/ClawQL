@@ -4,6 +4,7 @@
  */
 import { Data, Effect } from "effect";
 
+import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
 import { loadManagedAuthConfigEffect } from "@/lib/managed/session";
 
 export class SupabaseClientError extends Data.TaggedError("SupabaseClientError")<{
@@ -318,6 +319,44 @@ export const signOutAccessTokenEffect = (input: {
     });
   });
 
+function accessTokenNeedsRefresh(accessToken: string): boolean {
+  if (!accessToken) return true;
+  const life = accessTokenLifetimeFromJwt(accessToken);
+  // Only treat confirmed JWT expiry as needing refresh. Opaque / non-exp tokens
+  // still go straight to logout; missing access alone triggers refresh when present.
+  return !life.ok && life.reason === "Access token expired";
+}
+
+/**
+ * Sign out with refresh-then-revoke when the access JWT is expired (or missing).
+ * Supabase rejects `/logout` with an expired access token, which would leave the
+ * refresh token alive; mint a fresh access token first, then revoke with `scope=global`.
+ */
+export const signOutSessionEffect = (input: {
+  readonly accessToken?: string;
+  readonly refreshToken?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, SupabaseClientError> =>
+  Effect.gen(function* () {
+    let accessToken = input.accessToken?.trim() ?? "";
+    const refreshToken = input.refreshToken?.trim() ?? "";
+
+    if (accessTokenNeedsRefresh(accessToken) && refreshToken) {
+      const tokens = yield* refreshSessionEffect({
+        refreshToken,
+        env: input.env,
+      });
+      accessToken = tokens.accessToken;
+    }
+
+    if (!accessToken) return;
+
+    yield* signOutAccessTokenEffect({
+      accessToken,
+      env: input.env,
+    });
+  });
+
 /** Build Supabase OAuth authorize URL for SSO (Okta / Azure / Google / …). */
 export function buildSsoAuthorizeUrl(input: {
   readonly provider: string;
@@ -418,4 +457,12 @@ export async function signOutAccessToken(input: {
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   return Effect.runPromise(signOutAccessTokenEffect(input));
+}
+
+export async function signOutSession(input: {
+  accessToken?: string;
+  refreshToken?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  return Effect.runPromise(signOutSessionEffect(input));
 }
