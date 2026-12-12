@@ -43,16 +43,26 @@ function fsyncDirBestEffort(dir: string): void {
   }
 }
 
+export type WriteJsonObjectFileAtomicOptions = {
+  /** File mode for the temp file (honored by rename on POSIX). Default `0o600`. */
+  readonly mode?: number;
+};
+
 /**
  * Atomically replace `path` with pretty-printed JSON + trailing newline.
  * Temp → fsync file → rename → fsync parent dir so the rename is durable.
  */
-export async function writeJsonObjectFileAtomic(path: string, value: unknown): Promise<void> {
+export async function writeJsonObjectFileAtomic(
+  path: string,
+  value: unknown,
+  options?: WriteJsonObjectFileAtomicOptions
+): Promise<void> {
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   const body = `${JSON.stringify(value, null, 2)}\n`;
+  const mode = options?.mode ?? 0o600;
   const tmp = join(dir, `.${basename(path)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
-  const fd = openSync(tmp, "w");
+  const fd = openSync(tmp, "w", mode);
   try {
     writeSync(fd, body, undefined, "utf8");
     fsyncSync(fd);

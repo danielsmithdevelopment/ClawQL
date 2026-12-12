@@ -5,9 +5,9 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
+import { writeJsonObjectFileAtomic } from "clawql-core";
 
 import type {
   ClawqlUserRecord,
@@ -50,18 +50,32 @@ export const defaultIdentitiesPathEffect = (
     return join(home, "Auth", "identities.json");
   });
 
+/**
+ * ENOENT → empty; corrupt / wrong shape throws (fail closed — never degrade to empty).
+ */
 function loadIdentityStoreSync(path: string): IdentityStoreFile {
+  if (!existsSync(path)) return emptyStore();
+  let raw: string;
   try {
-    if (!existsSync(path)) return emptyStore();
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as IdentityStoreFile;
-    if (!parsed || typeof parsed !== "object") return emptyStore();
-    return {
-      version: 1,
-      users: Array.isArray(parsed.users) ? parsed.users : [],
-    };
-  } catch {
-    return emptyStore();
+    raw = readFileSync(path, "utf8");
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return emptyStore();
+    throw e;
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`corrupt identity store: ${path}`, { cause });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`corrupt identity store (expected object): ${path}`);
+  }
+  const file = parsed as IdentityStoreFile;
+  if (!Array.isArray(file.users)) {
+    throw new Error(`corrupt identity store (expected users array): ${path}`);
+  }
+  return { version: 1, users: file.users };
 }
 
 function findByLinked(
@@ -80,7 +94,7 @@ export class IdentityStoreService extends Context.Service<
   IdentityStoreService,
   {
     readonly path: string;
-    readonly load: () => Effect.Effect<IdentityStoreFile>;
+    readonly load: () => Effect.Effect<IdentityStoreFile, IdentityStoreError>;
     readonly getByUserId: (
       userId: string
     ) => Effect.Effect<ClawqlUserRecord | undefined, IdentityStoreError>;
@@ -115,15 +129,16 @@ export function createIdentityStoreLayer(
 ): Layer.Layer<IdentityStoreService> {
   const mutex = Semaphore.makeUnsafe(1);
 
-  const load = (): Effect.Effect<IdentityStoreFile> =>
-    Effect.sync(() => loadIdentityStoreSync(options.path));
+  const load = (): Effect.Effect<IdentityStoreFile, IdentityStoreError> =>
+    Effect.try({
+      try: () => loadIdentityStoreSync(options.path),
+      catch: (cause) =>
+        new IdentityStoreError({ reason: `Failed to load identities: ${errMsg(cause)}`, cause }),
+    });
 
   const persist = (store: IdentityStoreFile): Effect.Effect<void, IdentityStoreError> =>
     Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(options.path), { recursive: true });
-        await writeFile(options.path, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
-      },
+      try: () => writeJsonObjectFileAtomic(options.path, store, { mode: 0o600 }),
       catch: (cause) =>
         new IdentityStoreError({ reason: `Failed to save identities: ${errMsg(cause)}`, cause }),
     });

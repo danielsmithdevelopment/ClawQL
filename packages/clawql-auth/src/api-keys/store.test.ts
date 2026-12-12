@@ -1,11 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { AuthEvent } from "../audit/auth-events.js";
-import { createIssuedApiKeyStore } from "./store.js";
+import { createIssuedApiKeyStore, loadIssuedApiKeyStoreEffect } from "./store.js";
 import { parseApiKeySecretEffect } from "./crypto.js";
 import { resolveAtrClaimsFromHeaders } from "../gateway.js";
 
@@ -153,5 +153,31 @@ describe("IssuedApiKeyStore", () => {
     );
     expect(new Set(results.map((r) => r.record.id)).size).toBe(20);
     expect(await Effect.runPromise(store.listActive({ orgId: "org" }))).toHaveLength(20);
+  });
+
+  it("fails closed on corrupt store (does not wipe keys on next save)", async () => {
+    const { store, path } = await tempStore();
+    const issued = await Effect.runPromise(
+      store.issue({ subjectId: "keep-me", orgId: "org-keep" })
+    );
+    const before = await readFile(path, "utf8");
+    expect(before).toContain(issued.record.id);
+
+    await writeFile(path, '{"version":1,"keys":', "utf8");
+
+    await expect(Effect.runPromise(loadIssuedApiKeyStoreEffect(path))).rejects.toMatchObject({
+      _tag: "ApiKeyStoreError",
+    });
+
+    const validated = await Effect.runPromise(store.validate(issued.secret));
+    expect(validated.ok).toBe(false);
+    if (!validated.ok) expect(validated.reason).toBe("store_unavailable");
+
+    await expect(
+      Effect.runPromise(store.issue({ subjectId: "should-fail", orgId: "org-keep" }))
+    ).rejects.toMatchObject({ _tag: "ApiKeyStoreError" });
+
+    // Corrupt bytes must still be on disk — a wipe would replace them with empty keys.
+    expect(await readFile(path, "utf8")).toBe('{"version":1,"keys":');
   });
 });

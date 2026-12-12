@@ -1,6 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveUsagePath } from "../config/paths.js";
 import { PaymentError } from "../errors/payment-errors.js";
 import type { ClawqlPlanId } from "../plans/tiers.js";
@@ -23,15 +22,12 @@ function loadUsageFileEffect(env: NodeJS.ProcessEnv): Effect.Effect<UsageFile, P
   return Effect.tryPromise({
     try: async () => {
       const path = resolveUsagePath(env);
-      try {
-        const raw = await readFile(path, "utf8");
-        return JSON.parse(raw) as UsageFile;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-          return { records: [] };
-        }
-        throw err;
+      const parsed = await readJsonObjectFile(path);
+      if (!parsed) return { records: [] };
+      if (!Array.isArray(parsed.records)) {
+        throw new Error(`corrupt usage store (expected records array): ${path}`);
       }
+      return { records: parsed.records as UsageFile["records"] };
     },
     catch: (cause) =>
       new PaymentError({
@@ -48,8 +44,7 @@ function saveUsageFileEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveUsagePath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+      await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
     },
     catch: (cause) =>
       new PaymentError({

@@ -10,9 +10,8 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
+import { writeJsonObjectFileAtomic } from "clawql-core";
 import type { Named, OrgId, PrincipalId } from "clawql-gdp";
 
 import {
@@ -53,33 +52,53 @@ function errMsg(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** Module-internal sync read; wrapped by {@link loadIssuedApiKeyStoreEffect}. */
+/**
+ * Module-internal sync read; wrapped by {@link loadIssuedApiKeyStoreEffect}.
+ * ENOENT → empty; corrupt / wrong shape throws (fail closed — never degrade to empty).
+ */
 function loadIssuedApiKeyStoreSync(path: string): IssuedApiKeyStoreFile {
+  if (!existsSync(path)) return emptyStore();
+  let raw: string;
   try {
-    if (!existsSync(path)) return emptyStore();
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as IssuedApiKeyStoreFile;
-    if (!parsed || typeof parsed !== "object") return emptyStore();
-    return { version: 1, keys: Array.isArray(parsed.keys) ? parsed.keys : [] };
-  } catch {
-    return emptyStore();
+    raw = readFileSync(path, "utf8");
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return emptyStore();
+    throw e;
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`corrupt API key store: ${path}`, { cause });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`corrupt API key store (expected object): ${path}`);
+  }
+  const file = parsed as IssuedApiKeyStoreFile;
+  if (!Array.isArray(file.keys)) {
+    throw new Error(`corrupt API key store (expected keys array): ${path}`);
+  }
+  return { version: 1, keys: file.keys };
 }
 
-/** Effect: load the store file (never fails — a missing/corrupt file degrades to empty). */
-export function loadIssuedApiKeyStoreEffect(path: string): Effect.Effect<IssuedApiKeyStoreFile> {
-  return Effect.sync(() => loadIssuedApiKeyStoreSync(path));
+/** Effect: load the store file. Missing → empty; corrupt → {@link ApiKeyStoreError}. */
+export function loadIssuedApiKeyStoreEffect(
+  path: string
+): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
+  return Effect.try({
+    try: () => loadIssuedApiKeyStoreSync(path),
+    catch: (cause) =>
+      new ApiKeyStoreError({ reason: `Failed to load API key store: ${errMsg(cause)}`, cause }),
+  });
 }
 
-/** Effect: persist the store file (`0o600`, parent directory created as needed). */
+/** Effect: atomically persist the store file (`0o600`, temp → fsync → rename). */
 export function saveIssuedApiKeyStoreEffect(
   path: string,
   store: IssuedApiKeyStoreFile
 ): Effect.Effect<void, ApiKeyStoreError> {
   return Effect.tryPromise({
-    try: async () => {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
-    },
+    try: () => writeJsonObjectFileAtomic(path, store, { mode: 0o600 }),
     catch: (cause) =>
       new ApiKeyStoreError({ reason: `Failed to save API key store: ${errMsg(cause)}`, cause }),
   });
@@ -125,15 +144,17 @@ export class IssuedApiKeyStore {
     ).pipe(Effect.asVoid);
   }
 
-  load(): Effect.Effect<IssuedApiKeyStoreFile> {
+  load(): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
     return loadIssuedApiKeyStoreEffect(this.options.path);
   }
 
-  findById(id: string): Effect.Effect<IssuedApiKeyRecord | undefined> {
+  findById(id: string): Effect.Effect<IssuedApiKeyRecord | undefined, ApiKeyStoreError> {
     return this.load().pipe(Effect.map((store) => store.keys.find((k) => k.id === id)));
   }
 
-  listActive(filter?: { orgId?: string; teamId?: string }): Effect.Effect<IssuedApiKeyRecord[]> {
+  listActive(
+    filter?: { orgId?: string; teamId?: string }
+  ): Effect.Effect<IssuedApiKeyRecord[], ApiKeyStoreError> {
     return this.load().pipe(
       Effect.map((store) => {
         const nowMs = this.now().getTime();
@@ -217,7 +238,17 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "bad_format" } as const;
       }
 
-      const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
+      const loaded = yield* loadIssuedApiKeyStoreEffect(this.options.path).pipe(Effect.result);
+      if (loaded._tag === "Failure") {
+        yield* this.notify({
+          type: "API_KEY_INVALID",
+          reason: "store_unavailable",
+          keyId: parsed.id,
+          timestamp: this.now().toISOString(),
+        });
+        return { ok: false, reason: "store_unavailable", keyId: parsed.id } as const;
+      }
+      const store = loaded.success;
       const record = store.keys.find((k) => k.id === parsed.id);
       if (!record) {
         yield* this.notify({
@@ -350,12 +381,14 @@ export class IssuedApiKeyStoreService extends Context.Service<
   IssuedApiKeyStoreService,
   {
     readonly path: string;
-    readonly load: () => Effect.Effect<IssuedApiKeyStoreFile>;
-    readonly findById: (id: string) => Effect.Effect<IssuedApiKeyRecord | undefined>;
+    readonly load: () => Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError>;
+    readonly findById: (
+      id: string
+    ) => Effect.Effect<IssuedApiKeyRecord | undefined, ApiKeyStoreError>;
     readonly listActive: (filter?: {
       orgId?: string;
       teamId?: string;
-    }) => Effect.Effect<IssuedApiKeyRecord[]>;
+    }) => Effect.Effect<IssuedApiKeyRecord[], ApiKeyStoreError>;
     readonly issue: (input: IssueApiKeyInput) => Effect.Effect<IssueApiKeyResult, ApiKeyStoreError>;
     readonly validate: (presented: string) => Effect.Effect<ValidateApiKeyResult>;
     readonly revoke: (keyId: string) => Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError>;

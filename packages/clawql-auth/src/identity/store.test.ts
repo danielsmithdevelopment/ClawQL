@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -98,5 +98,41 @@ describe("IdentityStoreService", () => {
     expect(leftover).toBeUndefined();
     const raw = await readFile(path, "utf8");
     expect(raw).not.toContain("gone");
+  });
+
+  it("fails closed on corrupt store (does not wipe users on next save)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-identities-"));
+    dirs.push(dir);
+    const path = join(dir, "identities.json");
+    const layer = identityStoreLayerForPath(path);
+
+    const user = await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* IdentityStoreService;
+        return yield* svc.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "keep-me",
+          email: "keep@example.com",
+        });
+      }).pipe(Effect.provide(layer))
+    );
+    expect(user.userId).toMatch(/^usr_/);
+    expect(await readFile(path, "utf8")).toContain(user.userId);
+
+    await writeFile(path, '{"version":1,"users":', "utf8");
+
+    await expect(
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const svc = yield* IdentityStoreService;
+          return yield* svc.getOrCreateFromLinkedIdentity({
+            provider: "supabase",
+            subject: "should-fail",
+          });
+        }).pipe(Effect.provide(layer))
+      )
+    ).rejects.toMatchObject({ _tag: "IdentityStoreError" });
+
+    expect(await readFile(path, "utf8")).toBe('{"version":1,"users":');
   });
 });
