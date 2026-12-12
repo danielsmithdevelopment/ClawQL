@@ -57,7 +57,7 @@ npm run build
 
 Next.js **static export** (`output: 'export'`). Production output is `apps/www/out/`.
 
-Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co). For local dev, set `NEXT_PUBLIC_SITE_URL=http://localhost:3000` so the post-submit redirect lands on `/signup/thanks/`.
+Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Self-serve Stripe Checkout (`NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT=1` + `NEXT_PUBLIC_CLAWQL_CHECKOUT_API`) creates a session for the `?plan=` from `/pricing` (`developer`→`pro`, `teams`→`team`; IDP / unknown tiers route to contact sales) and sets `success_url` to the console login handoff (`NEXT_PUBLIC_CLAWQL_CONSOLE_URL`, default `https://cloud.clawql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
 
 ### Deploy on merge to `main`
 

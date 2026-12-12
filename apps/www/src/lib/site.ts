@@ -18,6 +18,8 @@ export const site = {
     releases: 'https://github.com/danielsmithdevelopment/ClawQL/releases',
     npm: 'https://www.npmjs.com/package/clawql-mcp',
     signup: '/signup',
+    /** Managed console (apps/dashboard) — Sign in / post-Checkout handoff. */
+    console: 'https://cloud.clawql.com',
     pricing: '/pricing',
     about: '/about',
     /** Equal-arm multi-gateway + Cloudflare multiturn benchmarks. */
