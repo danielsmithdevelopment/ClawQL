@@ -39,6 +39,10 @@
         "href": "/getting-started/migrate-to-8.0"
       },
       {
+        "title": "ClawQL Cloud",
+        "href": "/getting-started/cloud"
+      },
+      {
         "title": "MCP clients",
         "href": "/mcp-clients"
       },

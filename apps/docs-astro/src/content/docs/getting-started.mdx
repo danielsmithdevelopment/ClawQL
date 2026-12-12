@@ -12,18 +12,21 @@ You are connecting to ClawQL’s **Agentic Gateway** — the Foundational Platfo
 ## Recommended path
 
 1. [Quickstart](/quickstart) — `npx clawql-mcp` (empty catalog until you set `CLAWQL_PROVIDER=default` or another pack) and optional install options
-2. [Agent setup](/agent-setup) — desktop onboarding, Cursor iOS Cloud Agents, local sandbox
-3. [Inference setup](/getting-started/inference) — OpenAI-compatible `/v1`, BYOK providers, MCP + memory
-4. [Custom sources](/getting-started/custom-sources) — register other MCP servers into one gateway surface
-5. [MCP clients](/mcp-clients) — stdio, HTTP, and gateway auth
-6. [Concepts](/concepts) — how **`search`** and **`execute`** save context
-7. [Using search & execute](/learn/search-and-execute-mcp) — first hands-on lesson
-8. [Deploy](/deployment) — Helm / Kubernetes when you outgrow local MCP
+2. [ClawQL Cloud](/getting-started/cloud) — signup → first API key → first MCP call on managed hosting
+3. [Agent setup](/agent-setup) — desktop onboarding, Cursor iOS Cloud Agents, local sandbox
+4. [Inference setup](/getting-started/inference) — OpenAI-compatible `/v1`, BYOK providers, MCP + memory
+5. [Custom sources](/getting-started/custom-sources) — register other MCP servers into one gateway surface
+6. [MCP clients](/mcp-clients) — stdio, HTTP, and gateway auth
+7. [Migrating to 8.0](/getting-started/migrate-to-8.0) — empty catalog, plugin break, secure defaults
+8. [Concepts](/concepts) — how **`search`** and **`execute`** save context
+9. [Using search & execute](/learn/search-and-execute-mcp) — first hands-on lesson
+10. [Deploy](/deployment) — Helm / Kubernetes when you outgrow local MCP
 
 ## Deployment options
 
 | Path                   | Best for                                    | Start here                                                                                       |
 | ---------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| **ClawQL Cloud**       | Managed console, issued keys, hosted MCP    | [Cloud getting started](/getting-started/cloud)                                                  |
 | **Local MCP**          | Evaluation, solo dev                        | [Quickstart](/quickstart) · [Agent setup](/agent-setup)                                          |
 | **Custom sources**     | Consolidate other MCP servers / APIs        | [Custom sources](/getting-started/custom-sources)                                                |
 | **Inference**          | OpenAI drop-in gateway, BYOK models         | [Inference setup](/getting-started/inference)                                                    |
@@ -31,6 +34,7 @@ You are connecting to ClawQL’s **Agentic Gateway** — the Foundational Platfo
 | **Helm full stack**    | Team K8s, IDP pipeline                      | [Kubernetes](/deployment/kubernetes) · [Helm](/helm)                                             |
 | **Teams**              | Shared memory, golden hosts, observability  | [For teams](/getting-started/for-teams)                                                          |
 | **Immutable releases** | Verify forever — start with a local dry-run | [Immutable releases](/getting-started/immutable-releases) · [Vision](/vision/immutable-releases) |
+| **Migrate to 8.0**     | Breaking defaults and plugin rewrite        | [Migrating to 8.0](/getting-started/migrate-to-8.0)                                              |
 | **Operations**         | Secrets, health, day-2                      | [Operations guide](/deployment/operations-guide)                                                 |
 
 ## Next steps
