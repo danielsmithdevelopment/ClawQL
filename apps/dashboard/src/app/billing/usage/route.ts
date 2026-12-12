@@ -1,8 +1,9 @@
-import { getBillingUsage, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { getBillingUsage } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped usage/billing snapshot. Pass-when for ADM-* spend witnesses. */
 export async function GET(req: Request) {
-  return runWitnessHandler(getBillingUsage, req);
+  return runHarnessOrGatewayProxy(req, getBillingUsage, "/billing/usage");
 }

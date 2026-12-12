@@ -1,11 +1,9 @@
-import { postBillingCheckout, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postBillingCheckout } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/**
- * Production-shaped Stripe Checkout Session create.
- * Provision Pass-when via POST /events/inbound/stripe (checkout.session.completed).
- */
 export async function POST(req: Request) {
-  return runWitnessHandler(postBillingCheckout, req);
+  return runHarnessOrGatewayProxy(req, postBillingCheckout, "/billing/checkout");
 }

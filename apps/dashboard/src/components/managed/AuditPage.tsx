@@ -77,7 +77,7 @@ export function AuditPage() {
                 <p className="mt-1 text-sm text-rose-900">{AUDIT_INCIDENT.summary}</p>
               </div>
             </div>
-            <Button type="button" className="bg-rose-900 hover:bg-rose-800">
+            <Button type="button" className="bg-rose-900 hover:bg-rose-800" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
               Download evidence bundle
             </Button>
           </div>
@@ -154,31 +154,31 @@ export function AuditPage() {
           <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
             <li>
               Keep the evidence. Ask about the bundle.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline">
+              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Download
               </button>
             </li>
             <li>
               Find who had write access to log storage.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline">
+              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Storage access log
               </button>
             </li>
             <li>
               Rotate the storage credentials.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline">
+              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Rotate
               </button>
             </li>
             <li className="flex flex-wrap items-center gap-2">
               Restore the entry from offsite proof. Needs two admins with security keys.
-              <Button type="button" size="sm">
+              <Button type="button" size="sm" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Start restore
               </Button>
             </li>
             <li>
               Tell your auditors. Mention the incident report.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline">
+              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Incident report
               </button>
             </li>
@@ -368,10 +368,10 @@ export function AuditPage() {
               <p className="mt-1 text-sm text-slate-500">Today {selected.time}</p>
             </div>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm">
+              <Button type="button" variant="outline" size="sm" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Copy as OCSF
               </Button>
-              <Button type="button" size="sm">
+              <Button type="button" size="sm" disabled title="Audit export / restore actions need the evidence BFF (post go-live)">
                 Verify this entry
               </Button>
             </div>

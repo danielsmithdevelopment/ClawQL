@@ -1,6 +1,9 @@
-import { getBillingEntitlements, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { getBillingEntitlements } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
-/** Production-shaped plan entitlements snapshot (Stripe or store_iap). */
+export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
+
 export async function GET(req: Request) {
-  return runWitnessHandler(getBillingEntitlements, req);
+  return runHarnessOrGatewayProxy(req, getBillingEntitlements, "/billing/entitlements");
 }

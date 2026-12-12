@@ -38,6 +38,8 @@ export function SettingsPage() {
   const memberReadOnly = e2eRole === 'member'
   const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null)
   const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteMessage, setDeleteMessage] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -232,13 +234,65 @@ export function SettingsPage() {
         ) : null}
 
         {section === 'advanced' ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" data-testid="settings-advanced">
-            <h2 className="text-sm font-semibold text-slate-900">Advanced</h2>
-            <p className="mt-2 text-sm text-slate-500">
-              Destructive org actions and feature flags land here after provisioning. A new org starts with an empty
-              advanced panel until those controls are configured.
-            </p>
-          </section>
+          <div className="space-y-4" data-testid="settings-advanced">
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">Advanced</h2>
+              <p className="mt-2 text-sm text-slate-500">
+                Destructive org actions and feature flags land here after provisioning. A new org starts with an empty
+                advanced panel until those controls are configured.
+              </p>
+            </section>
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="text-sm font-semibold text-slate-900">Delete the organization</h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Requests deletion of memory, documents, skills, settings, and audit. Requires a verified security-key
+                assertion and a sign-in within the last 5 minutes. Until erasure completes, the console records a
+                deletion request only — not a completion certificate.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={memberReadOnly || deleteBusy}
+                  data-testid="settings-delete-org"
+                  onClick={() => {
+                    setDeleteBusy(true)
+                    setDeleteMessage(null)
+                    void (async () => {
+                      try {
+                        const res = await fetch('/org/delete', {
+                          method: 'POST',
+                          headers: { 'content-type': 'application/json' },
+                          body: JSON.stringify({}),
+                        })
+                        const body = (await res.json().catch(() => ({}))) as {
+                          error?: string
+                          message?: string
+                        }
+                        if (!res.ok) {
+                          setDeleteMessage(body.error ?? `Delete refused (${res.status})`)
+                          return
+                        }
+                        // Marker path is a request only — never claim erasure complete.
+                        setDeleteMessage(body.message ?? 'Deletion requested')
+                      } catch (err) {
+                        setDeleteMessage(err instanceof Error ? err.message : 'Delete failed')
+                      } finally {
+                        setDeleteBusy(false)
+                      }
+                    })()
+                  }}
+                >
+                  Delete organization
+                </Button>
+                {deleteMessage ? (
+                  <p className="text-sm text-slate-700" data-testid="settings-delete-org-message">
+                    {deleteMessage}
+                  </p>
+                ) : null}
+              </div>
+            </section>
+          </div>
         ) : null}
       </div>
     </PageChrome>
