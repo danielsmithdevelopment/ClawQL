@@ -42,9 +42,10 @@ export async function POST(req: Request) {
 
   if (accessToken || refreshToken) {
     await Effect.runPromise(
-      signOutSessionEffect({ accessToken, refreshToken }).pipe(
-        Effect.catchTag("SupabaseClientError", () => Effect.void)
-      )
+      signOutSessionEffect({
+        accessToken: accessToken ?? undefined,
+        refreshToken: refreshToken ?? undefined,
+      }).pipe(Effect.catchTag("SupabaseClientError", () => Effect.void))
     );
   }
 
