@@ -6,8 +6,15 @@ import {
   listSsoProviders,
   signInWithPasswordEffect,
   signOutAccessTokenEffect,
+  signOutSessionEffect,
   ssoProviderLabel,
 } from "./supabase-client";
+
+function mintJwt(claims: Record<string, unknown>): string {
+  const hdr = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  return `${hdr}.${payload}.sig`;
+}
 
 describe("supabase-client", () => {
   const keys = [
@@ -95,5 +102,56 @@ describe("supabase-client", () => {
         }),
       })
     );
+  });
+
+  it("signOutSessionEffect refreshes expired access then logout?scope=global", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    const expired = mintJwt({ exp: Math.floor(Date.now() / 1000) - 10, sub: "u1" });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("refresh_token")) {
+        return Response.json({
+          access_token: "new-access",
+          refresh_token: "new-rt",
+          expires_in: 3600,
+          user: { id: "usr_1" },
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await Effect.runPromise(
+      signOutSessionEffect({ accessToken: expired, refreshToken: "rt-cookie" })
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain(
+      "/auth/v1/token?grant_type=refresh_token"
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://proj.supabase.co/auth/v1/logout?scope=global",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer new-access",
+        }),
+      })
+    );
+  });
+
+  it("signOutSessionEffect skips refresh when access JWT is still valid", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    const valid = mintJwt({ exp: Math.floor(Date.now() / 1000) + 600, sub: "u1" });
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    await Effect.runPromise(
+      signOutSessionEffect({ accessToken: valid, refreshToken: "rt-cookie" })
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("/auth/v1/logout?scope=global");
   });
 });
