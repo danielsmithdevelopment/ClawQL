@@ -110,7 +110,7 @@ export function ConnectionsPage() {
         {tab === "keys" ? (
           <p className="mb-3 text-xs text-slate-500" data-testid="keys-data-source">
             Keys source:{" "}
-            {keysSource === "live" ? "IssuedApiKeyStore ($CLAWQL_HOME)" : "Acme fixture"}
+            {keysSource === "live" ? "IssuedApiKeyStore ($CLAWQL_HOME)" : "Demo fixture (local UI only)"}
           </p>
         ) : null}
         {tab === "connections" ? (
@@ -118,7 +118,7 @@ export function ConnectionsPage() {
             Connections source:{" "}
             {connectionsSource === "live"
               ? "sources.json + pending proposals ($CLAWQL_HOME)"
-              : "Acme fixture — empty sources.json falls back here"}
+              : "Demo fixture — empty sources.json falls back here (local UI only)"}
           </p>
         ) : null}
 
