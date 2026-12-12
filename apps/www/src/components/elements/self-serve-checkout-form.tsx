@@ -3,16 +3,29 @@
 import { clsx } from 'clsx/lite'
 import { useState, type ComponentProps, type FormEvent } from 'react'
 import { Button } from './button'
+import {
+  checkoutPlanLabel,
+  type SelfServeCheckoutPlan,
+} from '@/lib/checkout-plan'
 import { pricing } from '@/lib/pricing'
-import { selfServeCheckoutApiUrl } from '@/lib/self-serve-checkout'
-import { site } from '@/lib/site'
+import { selfServeCheckoutApiUrl, selfServeCheckoutRedirectUrls } from '@/lib/self-serve-checkout'
 
-/** Pro self-serve Checkout form — POSTs to CPC `POST …/checkout/session` and redirects to Stripe. */
-export function SelfServeCheckoutForm({ className, ...props }: ComponentProps<'form'>) {
+function planPrice(plan: SelfServeCheckoutPlan): string {
+  return plan === 'team' ? pricing.teams.monthlyPrice : pricing.developer.monthlyPrice
+}
+
+/** Self-serve Checkout form — POSTs to CPC `POST …/checkout/session` and redirects to Stripe. */
+export function SelfServeCheckoutForm({
+  className,
+  checkoutPlan = 'pro',
+  ...props
+}: ComponentProps<'form'> & { checkoutPlan?: SelfServeCheckoutPlan }) {
   const [orgName, setOrgName] = useState('')
   const [email, setEmail] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
+  const planLabel = checkoutPlanLabel(checkoutPlan)
+  const price = planPrice(checkoutPlan)
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -22,17 +35,14 @@ export function SelfServeCheckoutForm({ className, ...props }: ComponentProps<'f
       setError('Checkout API is not configured.')
       return
     }
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://clawql.com'
-    const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? ''
-    const successUrl = `${origin}${basePath}${site.urls.signup}/thanks/`
-    const cancelUrl = `${origin}${basePath}${site.urls.signup}/`
+    const { successUrl, cancelUrl } = selfServeCheckoutRedirectUrls()
     setPending(true)
     try {
       const res = await fetch(api, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          plan: 'pro',
+          plan: checkoutPlan,
           orgName: orgName.trim(),
           ownerEmail: email.trim(),
           successUrl,
@@ -63,8 +73,9 @@ export function SelfServeCheckoutForm({ className, ...props }: ComponentProps<'f
       {...props}
     >
       <p className="text-sm/7 text-mist-700 dark:text-mist-300">
-        Start Pro ({pricing.developer.monthlyPrice}
-        {pricing.developer.period}) with Stripe Checkout. Org provisions after payment via webhook.
+        Start {planLabel} ({price}
+        {pricing.developer.period}) with Stripe Checkout. Org provisions after payment via webhook. After Checkout you
+        land on the managed console.
       </p>
       <label className="flex flex-col gap-1.5 text-sm/7">
         <span className="font-medium text-mist-950 dark:text-white">
@@ -102,7 +113,7 @@ export function SelfServeCheckoutForm({ className, ...props }: ComponentProps<'f
         </p>
       ) : null}
       <Button type="submit" color="dark/light" className="self-start" disabled={pending}>
-        {pending ? 'Redirecting…' : `Subscribe to Pro · ${pricing.developer.monthlyPrice}/mo`}
+        {pending ? 'Redirecting…' : `Subscribe to ${planLabel} · ${price}/mo`}
       </Button>
     </form>
   )

@@ -8,6 +8,7 @@ import { IdpStageCard, ToolCard } from '@/components/sections/clawql-marketing'
 import { Feature, FeaturesThreeColumn } from '@/components/sections/features-three-column'
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
 import { idpPipelineStages, mcpToolTiers } from '@/lib/marketing'
+import { selfServeCheckoutPlanOrDefault } from '@/lib/checkout-plan'
 import { hostedFreeTrial, pricing } from '@/lib/pricing'
 import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
 import { pageMetadata } from '@/lib/seo'
@@ -20,8 +21,15 @@ export const metadata = pageMetadata({
   path: '/signup',
 })
 
-export default function Page() {
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ plan?: string | string[] }>
+}) {
   const selfServe = isSelfServeCheckoutConfigured()
+  const sp = await searchParams
+  const planRaw = Array.isArray(sp.plan) ? sp.plan[0] : sp.plan
+  const checkoutPlan = selfServeCheckoutPlanOrDefault(planRaw)
   return (
     <>
       <HeroSimpleCentered
@@ -55,7 +63,7 @@ export default function Page() {
             )}
           </p>
         }
-        cta={<SignupCtaForm className="mx-auto" />}
+        cta={<SignupCtaForm className="mx-auto" checkoutPlan={checkoutPlan} />}
       />
 
       <Section

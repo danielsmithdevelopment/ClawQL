@@ -128,7 +128,7 @@ clawql payments stripe checkout create \
   --plan pro \
   --org-name Acme \
   --email owner@acme.com \
-  --success-url https://clawql.com/signup/thanks/ \
+  --success-url 'https://cloud.clawql.com/?checkout=complete' \
   --cancel-url https://clawql.com/signup/ \
   --json
 ```

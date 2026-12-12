@@ -20,6 +20,7 @@ import {
 import { SiteStructuredData } from '@/components/SiteStructuredData'
 import { WebMcpRegister } from '@/components/WebMcpRegister'
 import { DEFAULT_OG_IMAGE_ALT, DEFAULT_OG_IMAGE_HEIGHT, DEFAULT_OG_IMAGE_PATH, DEFAULT_OG_IMAGE_WIDTH } from '@/lib/seo'
+import { managedConsoleOrigin } from '@/lib/managed-console'
 import { site } from '@/lib/site'
 import { getSiteOrigin } from '@/lib/site-url'
 import type { Metadata, Viewport } from 'next'
@@ -158,6 +159,7 @@ export default function RootLayout({
             }
             actions={
               <>
+                <PlainButtonLink href={managedConsoleOrigin()}>Sign in</PlainButtonLink>
                 <PlainButtonLink href={site.urls.github} className="max-sm:hidden">
                   GitHub
                 </PlainButtonLink>
@@ -202,6 +204,7 @@ export default function RootLayout({
                   <FooterLink href={site.urls.inference}>Inference</FooterLink>
                   <FooterLink href={site.urls.enterprise}>Enterprise</FooterLink>
                   <FooterLink href={site.urls.signup}>Sign up</FooterLink>
+                  <FooterLink href={managedConsoleOrigin()}>Sign in</FooterLink>
                   <FooterLink href={site.urls.status}>Status</FooterLink>
                   <FooterLink href={site.urls.docs}>Documentation</FooterLink>
                 </FooterCategory>

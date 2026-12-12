@@ -265,7 +265,7 @@ export default function Page() {
       <Section
         id="tee"
         eyebrow="clawql-tee"
-        headline="Hardware-verified agent execution."
+        headline="Optional clawql-tee — software-simulated today; hardware adapters planned."
         subheadline={<p>{clawqlTeeSummary.body}</p>}
         cta={
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
@@ -340,7 +340,7 @@ export default function Page() {
               badge={pricing.developer.badge}
               features={pricing.developer.features.slice(0, 4)}
               cta={
-                <ButtonLink href={site.urls.signup} size="lg">
+                <ButtonLink href={`${site.urls.signup}?plan=developer`} size="lg">
                   Request access
                 </ButtonLink>
               }
@@ -353,7 +353,7 @@ export default function Page() {
               badge={pricing.teams.badge}
               features={pricing.teams.features.slice(0, 4)}
               cta={
-                <ButtonLink href={site.urls.signup} size="lg">
+                <ButtonLink href={`${site.urls.signup}?plan=teams`} size="lg">
                   Request early access
                 </ButtonLink>
               }

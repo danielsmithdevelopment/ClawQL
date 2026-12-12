@@ -1,6 +1,7 @@
 import { WaitlistSignupForm } from '@/components/elements/waitlist-signup-form'
 import { SelfServeCheckoutForm } from '@/components/elements/self-serve-checkout-form'
 import { SupabaseSignupForm } from '@/components/elements/supabase-signup-form'
+import type { SelfServeCheckoutPlan } from '@/lib/checkout-plan'
 import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
 import { isSupabaseAuthConfigured } from '@/lib/supabase-auth'
 
@@ -10,12 +11,18 @@ import { isSupabaseAuthConfigured } from '@/lib/supabase-auth'
  * 2. Stripe Checkout-only form when self-serve is configured without Supabase
  * 3. FormSubmit waitlist
  */
-export function SignupCtaForm({ className }: { className?: string }) {
+export function SignupCtaForm({
+  className,
+  checkoutPlan = 'pro',
+}: {
+  className?: string
+  checkoutPlan?: SelfServeCheckoutPlan
+}) {
   if (isSupabaseAuthConfigured()) {
-    return <SupabaseSignupForm className={className} />
+    return <SupabaseSignupForm className={className} checkoutPlan={checkoutPlan} />
   }
   if (isSelfServeCheckoutConfigured()) {
-    return <SelfServeCheckoutForm className={className} />
+    return <SelfServeCheckoutForm className={className} checkoutPlan={checkoutPlan} />
   }
   return <WaitlistSignupForm className={className} />
 }

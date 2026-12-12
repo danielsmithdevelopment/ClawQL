@@ -1,0 +1,33 @@
+/**
+ * Map marketing /pricing tier ids to Stripe Checkout plan ids (pro|team).
+ * Self-serve Checkout only sells gateway tiers today — see clawql-payments CatalogPlanId.
+ */
+
+export type SelfServeCheckoutPlan = 'pro' | 'team'
+
+/** Marketing gateway tiers on /pricing (and aliases customers may type). */
+const MARKETING_TO_CHECKOUT: Record<string, SelfServeCheckoutPlan> = {
+  developer: 'pro',
+  pro: 'pro',
+  teams: 'team',
+  team: 'team',
+}
+
+export function resolveSelfServeCheckoutPlan(
+  raw: string | null | undefined,
+): SelfServeCheckoutPlan | null {
+  if (!raw) return null
+  const key = raw.trim().toLowerCase()
+  return MARKETING_TO_CHECKOUT[key] ?? null
+}
+
+/** Default when /signup has no ?plan= — Developer / Pro. */
+export function selfServeCheckoutPlanOrDefault(
+  raw: string | null | undefined,
+): SelfServeCheckoutPlan {
+  return resolveSelfServeCheckoutPlan(raw) ?? 'pro'
+}
+
+export function checkoutPlanLabel(plan: SelfServeCheckoutPlan): string {
+  return plan === 'team' ? 'Teams' : 'Developer (Pro)'
+}

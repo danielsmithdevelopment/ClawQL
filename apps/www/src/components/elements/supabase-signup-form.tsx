@@ -3,13 +3,29 @@
 import { clsx } from 'clsx/lite'
 import { useState, type ComponentProps, type FormEvent } from 'react'
 import { Button } from './button'
+import {
+  checkoutPlanLabel,
+  type SelfServeCheckoutPlan,
+} from '@/lib/checkout-plan'
 import { pricing } from '@/lib/pricing'
-import { isSelfServeCheckoutConfigured, selfServeCheckoutApiUrl } from '@/lib/self-serve-checkout'
-import { site } from '@/lib/site'
+import {
+  isSelfServeCheckoutConfigured,
+  selfServeCheckoutApiUrl,
+  selfServeCheckoutRedirectUrls,
+} from '@/lib/self-serve-checkout'
+import { persistManagedAuthCookies } from '@/lib/managed-console'
 import { supabaseSignUpWithPassword } from '@/lib/supabase-auth'
 
+function planPrice(plan: SelfServeCheckoutPlan): string {
+  return plan === 'team' ? pricing.teams.monthlyPrice : pricing.developer.monthlyPrice
+}
+
 /** Managed account signup via Supabase Auth; optional Stripe Checkout handoff. */
-export function SupabaseSignupForm({ className, ...props }: ComponentProps<'form'>) {
+export function SupabaseSignupForm({
+  className,
+  checkoutPlan = 'pro',
+  ...props
+}: ComponentProps<'form'> & { checkoutPlan?: SelfServeCheckoutPlan }) {
   const [orgName, setOrgName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -17,6 +33,8 @@ export function SupabaseSignupForm({ className, ...props }: ComponentProps<'form
   const [pending, setPending] = useState(false)
   const [createdMessage, setCreatedMessage] = useState<string | null>(null)
   const checkoutReady = isSelfServeCheckoutConfigured()
+  const planLabel = checkoutPlanLabel(checkoutPlan)
+  const price = planPrice(checkoutPlan)
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -27,6 +45,11 @@ export function SupabaseSignupForm({ className, ...props }: ComponentProps<'form
       const session = await supabaseSignUpWithPassword({
         email: email.trim(),
         password,
+      })
+
+      persistManagedAuthCookies({
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
       })
 
       if (!checkoutReady) {
@@ -41,21 +64,18 @@ export function SupabaseSignupForm({ className, ...props }: ComponentProps<'form
         setError('Checkout API is not configured.')
         return
       }
-      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://clawql.com'
-      const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? ''
-      const successUrl = `${origin}${basePath}${site.urls.signup}/thanks/`
-      const cancelUrl = `${origin}${basePath}${site.urls.signup}/`
+      const { successUrl, cancelUrl } = selfServeCheckoutRedirectUrls()
       const res = await fetch(api, {
         method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${session.accessToken}` },
-          body: JSON.stringify({
-            plan: 'pro',
-            orgName: orgName.trim(),
-            ownerEmail: (session.email ?? email).trim(),
-            successUrl,
-            cancelUrl,
-            billingMode: 'stripe_checkout',
-          }),
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${session.accessToken}` },
+        body: JSON.stringify({
+          plan: checkoutPlan,
+          orgName: orgName.trim(),
+          ownerEmail: (session.email ?? email).trim(),
+          successUrl,
+          cancelUrl,
+          billingMode: 'stripe_checkout',
+        }),
       })
       const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string }
       if (!res.ok || !body.url) {
@@ -82,7 +102,7 @@ export function SupabaseSignupForm({ className, ...props }: ComponentProps<'form
       <p className="text-sm/7 text-mist-700 dark:text-mist-300">
         Create your ClawQL account
         {checkoutReady
-          ? ` — then start Pro (${pricing.developer.monthlyPrice}${pricing.developer.period}) with Stripe Checkout.`
+          ? ` — then start ${planLabel} (${price}${pricing.developer.period}) with Stripe Checkout.`
           : ' — managed hosting waitlist Checkout will attach after you sign up.'}
       </p>
       <label className="flex flex-col gap-1.5 text-sm/7">
