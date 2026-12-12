@@ -289,13 +289,13 @@
     "systeminformation": "5.33.18",
     "qs": "6.17.1",
     "decode-uri-component": "0.5.1",
-    "protobufjs": "8.7.1",
+    "protobufjs": "8.8.1",
     "google-proto-files": {
-      "protobufjs": "8.7.1"
+      "protobufjs": "8.8.1"
     },
     "mcp-grpc-transport": {
       "google-proto-files": {
-        "protobufjs": "8.7.1"
+        "protobufjs": "8.8.1"
       }
     },
     "ws": "8.23.1",
@@ -321,6 +321,7 @@
     "glob": "14.0.6",
     "tar": "8.0.5",
     "terser": "5.51.4",
-    "node-forge": "1.4.4"
+    "node-forge": "1.4.4",
+    "css-what": "8.1.0"
   }
 }
