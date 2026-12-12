@@ -22,7 +22,8 @@ permissions:
 jobs:
   anti-demo:
     name: Production empty-org anti-demo
-    runs-on: ubuntu-latest
+    # Pin 24.04: ubuntu-latest is 26.04 and Playwright 1.59 has no chromium deps for it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       # actions/checkout@v7.0.0
@@ -44,7 +45,7 @@ jobs:
         run: npx playwright install chromium --with-deps
         working-directory: apps/dashboard
 
-      - name: Production empty-org anti-demo (expected red until #1702)
+      - name: Production empty-org anti-demo
         run: npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
 
       - name: Upload anti-demo artifacts
