@@ -34,7 +34,7 @@ export function wwwJsonLdScriptBodies(origin) {
   const site = {
     name: 'ClawQL',
     description:
-      'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, a software-simulated TEE path today (hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
+      'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
     urls: {
       github: 'https://github.com/danielsmithdevelopment/ClawQL',
       npm: 'https://www.npmjs.com/package/clawql-mcp',
