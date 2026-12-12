@@ -1,11 +1,13 @@
-import { postStripeInbound, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postStripeInbound } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
 /**
- * Stripe listen target: checkout.session.completed → provision (idempotent).
- * `stripe listen --forward-to http://localhost:3000/events/inbound/stripe`
+ * Stripe webhook target. Prefer pointing Stripe at the payments/gateway host;
+ * when the console receives it, proxy via CLAWQL_MANAGED_GATEWAY_URL.
  */
 export async function POST(req: Request) {
-  return runWitnessHandler(postStripeInbound, req);
+  return runHarnessOrGatewayProxy(req, postStripeInbound, "/events/inbound/stripe");
 }

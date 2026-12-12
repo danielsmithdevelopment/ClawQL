@@ -1,8 +1,9 @@
-import { postDirectorySync, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postDirectorySync } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped identity-provider directory sync (SCIM / Keycloak; Okta-shaped flags still accepted). */
 export async function POST(req: Request) {
-  return runWitnessHandler(postDirectorySync, req);
+  return runHarnessOrGatewayProxy(req, postDirectorySync, "/sync/directory");
 }
