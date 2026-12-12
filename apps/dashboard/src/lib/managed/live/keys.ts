@@ -157,7 +157,15 @@ export const revokeManagedKeyEffect = (input: {
       })),
     );
     const store = createIssuedApiKeyStore({ path });
-    const existing = yield* store.findById(input.keyId);
+    const existing = yield* store.findById(input.keyId).pipe(
+      Effect.mapError((e) => {
+        const reason =
+          e && typeof e === "object" && "reason" in e
+            ? String((e as { reason: unknown }).reason)
+            : "Failed to load API key";
+        return { _tag: "ManagedKeysError" as const, reason };
+      }),
+    );
     if (!existing || existing.revokedAt) {
       return yield* Effect.fail({
         _tag: "ManagedKeysError" as const,

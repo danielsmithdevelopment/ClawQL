@@ -1,8 +1,20 @@
 "use client";
 
 import type { ApiKeyItem, ConnectionItem } from "@/lib/managed/fixtures";
+import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
+import type { ManagedAutomationsBundle } from "@/lib/managed/live/automations";
+import type { ManagedGatewayBundle } from "@/lib/managed/live/gateway";
+import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import type { ManagedSessionRow } from "@/lib/managed/live/sessions";
+import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
+import type { ManagedSkillsBundle } from "@/lib/managed/live/skills";
+import type {
+  ManagedTeamApprover,
+  ManagedTeamGroup,
+  ManagedTeamPerson,
+  ManagedTeamRole,
+} from "@/lib/managed/live/team";
 import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
-import type { ReviewItem } from "@/lib/managed/fixtures-ops";
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
@@ -82,32 +94,57 @@ export async function fetchManagedMemory(input?: {
   query?: string;
   kind?: string;
   id?: string;
-}): Promise<unknown> {
+  view?: "uploads";
+}): Promise<{
+  results?: ManagedMemoryResult[];
+  result?: ManagedMemoryResult | null;
+  fields?: unknown[];
+  uploads?: ManagedMemoryUpload[];
+  erasedSubjects?: string[];
+  erasurePreview?: unknown;
+  source: "live" | "fixture";
+}> {
   const params = new URLSearchParams();
   if (input?.id) params.set("id", input.id);
   if (input?.query) params.set("q", input.query);
   if (input?.kind) params.set("kind", input.kind);
+  if (input?.view) params.set("view", input.view);
   const qs = params.toString();
   return getJson(`/api/managed/memory${qs ? `?${qs}` : ""}`);
 }
 
-export async function fetchManagedSessions(): Promise<unknown> {
+export async function fetchManagedSessions(): Promise<{
+  sessions: ManagedSessionRow[];
+  source: "live" | "fixture";
+}> {
   return getJson("/api/managed/sessions");
 }
 
-export async function fetchManagedSkills(): Promise<unknown> {
+export async function fetchManagedSkills(): Promise<
+  ManagedSkillsBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/skills");
 }
 
-export async function fetchManagedTeam(): Promise<unknown> {
+export async function fetchManagedTeam(): Promise<{
+  people: ManagedTeamPerson[];
+  groups: ManagedTeamGroup[];
+  roles: ManagedTeamRole[];
+  approvers: ManagedTeamApprover[];
+  source: "live" | "fixture";
+}> {
   return getJson("/api/managed/team");
 }
 
-export async function fetchManagedGateway(): Promise<unknown> {
+export async function fetchManagedGateway(): Promise<
+  ManagedGatewayBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/gateway");
 }
 
-export async function fetchManagedAutomations(): Promise<unknown> {
+export async function fetchManagedAutomations(): Promise<
+  ManagedAutomationsBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/automations");
 }
 
@@ -137,12 +174,15 @@ export async function fetchManagedAudit(): Promise<{
   return getJson("/api/managed/audit");
 }
 
-export async function fetchManagedSettings(): Promise<unknown> {
+export async function fetchManagedSettings(): Promise<
+  ManagedSettingsBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/settings");
 }
 
 export async function fetchManagedReview(): Promise<{
   items: ReviewItem[];
+  policies: ApprovalPolicyRow[];
   source: "live" | "fixture";
 }> {
   return getJson("/api/managed/review");

@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 
-import { isManagedNavActive, MANAGED_PRIMARY_NAV, MANAGED_SECONDARY_NAV } from "./nav";
+import {
+  isManagedNavActive,
+  MANAGED_PRIMARY_NAV,
+  MANAGED_SECONDARY_NAV,
+  withReviewBadge,
+} from "./nav";
 
 describe("managed nav", () => {
   it("marks every primary and secondary nav item as implemented", () => {
     const all = [...MANAGED_PRIMARY_NAV, ...MANAGED_SECONDARY_NAV];
     expect(all.every((i) => i.implemented)).toBe(true);
-    expect(all.find((i) => i.href === "/review")?.badge).toBe(4);
+    expect(all.find((i) => i.href === "/review")?.badge).toBeUndefined();
+  });
+
+  it("applies a live review pending badge only when count > 0", () => {
+    expect(withReviewBadge(MANAGED_PRIMARY_NAV, 0).find((i) => i.href === "/review")?.badge).toBeUndefined();
+    expect(withReviewBadge(MANAGED_PRIMARY_NAV, 3).find((i) => i.href === "/review")?.badge).toBe(3);
   });
 
   it("matches active routes", () => {

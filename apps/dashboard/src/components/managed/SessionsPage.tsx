@@ -1,31 +1,61 @@
 'use client'
 
 import Link from 'next/link'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { TabBar } from '@/components/managed/TabBar'
 import { Button } from '@/components/ui/button'
-import { SESSIONS } from '@/lib/managed/fixtures-ops'
+import { fetchManagedSessions } from '@/lib/managed/client'
+import type { ManagedSessionRow } from '@/lib/managed/live/sessions'
 import { cn } from '@/lib/utils'
 
 type Filter = 'all' | 'active' | 'waiting' | 'blocked'
 
 export function SessionsPage() {
   const [filter, setFilter] = useState<Filter>('all')
-  const [selectedId, setSelectedId] = useState<string>(SESSIONS[0]!.id)
+  const [sessions, setSessions] = useState<ManagedSessionRow[]>([])
+  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchManagedSessions()
+      .then((res) => {
+        if (cancelled) return
+        setSessions([...res.sessions])
+        setSource(res.source)
+        setSelectedId(res.sessions[0]?.id ?? null)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setSessions([])
+        setSource('live')
+        setSelectedId(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const filtered = useMemo(() => {
-    return SESSIONS.filter((s) => {
+    return sessions.filter((s) => {
       if (filter === 'active') return s.active
       if (filter === 'waiting') return s.status === 'Waiting on a person'
       if (filter === 'blocked') return s.status === 'Blocked call'
       return true
     })
-  }, [filter])
+  }, [filter, sessions])
 
-  const selected = filtered.find((s) => s.id === selectedId) ?? filtered[0] ?? SESSIONS[0]!
+  const selected = filtered.find((s) => s.id === selectedId) ?? filtered[0] ?? null
+
+  const counts = {
+    all: sessions.length,
+    active: sessions.filter((s) => s.active).length,
+    waiting: sessions.filter((s) => s.status === 'Waiting on a person').length,
+    blocked: sessions.filter((s) => s.status === 'Blocked call').length,
+  }
 
   return (
     <PageChrome
@@ -33,15 +63,18 @@ export function SessionsPage() {
       title="Sessions"
       description="Every agent session through your gateway: what it called, what it cost, and what the gates decided."
     >
+      <p className="mb-3 text-xs text-slate-500" data-testid="sessions-data-source">
+        Sessions source: {source === 'loading' ? '…' : source === 'live' ? 'Org session store' : 'Demo fixture'}
+      </p>
       <TabBar
         testIdPrefix="sessions-tab"
         value={filter}
         onChange={setFilter}
         tabs={[
-          { id: 'all', label: 'All', count: 128 },
-          { id: 'active', label: 'Active', count: 3 },
-          { id: 'waiting', label: 'Waiting on a person', count: 1 },
-          { id: 'blocked', label: 'Blocked calls', count: 2 },
+          { id: 'all', label: 'All', count: counts.all },
+          { id: 'active', label: 'Active', count: counts.active },
+          { id: 'waiting', label: 'Waiting on a person', count: counts.waiting },
+          { id: 'blocked', label: 'Blocked calls', count: counts.blocked },
         ]}
       />
 
@@ -55,114 +88,92 @@ export function SessionsPage() {
         </select>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(16rem,22rem)_1fr]">
-        <ul className="space-y-2">
-          {filtered.map((session) => (
-            <li key={session.id}>
-              <button
-                type="button"
-                onClick={() => setSelectedId(session.id)}
-                data-testid={`session-${session.id}`}
-                className={cn(
-                  'w-full rounded-xl border px-3 py-3 text-left',
-                  session.id === selected.id
-                    ? 'border-amber-200 bg-amber-50/70'
-                    : 'border-slate-200 bg-white hover:border-slate-300',
-                )}
-              >
-                <p className="text-sm font-semibold text-slate-900">{session.name}</p>
-                <p className="mt-0.5 text-xs text-slate-500">{session.meta}</p>
-                <p className="mt-1 text-xs text-slate-600">{session.stats}</p>
-                <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-700">
-                  <StatusDot tone={session.tone} />
-                  {session.status}
-                </p>
-              </button>
-            </li>
-          ))}
-        </ul>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900">{selected.name}</h2>
-              <p className="font-mono text-xs text-slate-500">{selected.id}</p>
-              <p className="mt-1 text-sm text-slate-600">{selected.meta}</p>
-            </div>
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm">
-                End session
-              </Button>
-              <Link
-                href="/review"
-                className="inline-flex h-7 items-center rounded-lg bg-slate-900 px-2.5 text-[0.8rem] font-medium text-white hover:bg-slate-800"
-              >
-                Open in Review
-              </Link>
-            </div>
-          </div>
-
-          <div className="mt-4 grid gap-2 sm:grid-cols-4">
-            {[
-              ['Tool calls', '34'],
-              ['Cost so far', '$1.82'],
-              ['Model', 'Claude Sonnet 4.6'],
-              ['Redactions', '2'],
-            ].map(([k, v]) => (
-              <div key={k} className="rounded-lg bg-slate-50 px-3 py-2">
-                <p className="text-xs text-slate-500">{k}</p>
-                <p className="font-semibold text-slate-900">{v}</p>
-              </div>
-            ))}
-          </div>
-
-          <p className="mt-4 text-sm text-slate-700">
-            <span className="font-medium">Task:</span> Reconcile the Northwind MSA amendment and update the contract
-            record.
-          </p>
-
-          <section className="mt-5">
-            <div className="mb-2 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Timeline</h3>
-              <button type="button" className="text-xs text-sky-700 hover:underline">
-                Export evidence
-              </button>
-            </div>
-            <ol className="space-y-3 border-l border-slate-200 pl-3">
-              {[
-                ['09:22:05', 'memory_recall', 'allowed', 'Northwind MSA amendment — 4 notes and 1 contract record.'],
-                ['09:23:48', 'document pipeline', '2 redacted', 'Amendment 2 PDF: 12 fields extracted.'],
-                ['09:25:02', 'crm.contracts.get', 'allowed, read', 'Loaded Northwind MSA: $48,500.00.'],
-                [
-                  '09:26:30',
-                  'adjust_contract_value',
-                  'MEDIUM risk, mandate requested',
-                  'Change $48,500.00 → $52,000.00. Waiting for Dana Reyes.',
-                ],
-                [
-                  '09:27:15',
-                  'email.send',
-                  'blocked',
-                  'Outside address blocked by information-flow policy.',
-                ],
-              ].map(([time, tool, status, body]) => (
-                <li key={time}>
-                  <p className="font-mono text-[11px] text-slate-500">
-                    {time} · {tool} · {status}
+      {sessions.length === 0 && source !== 'loading' ? (
+        <p
+          className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
+          data-testid="sessions-empty"
+        >
+          No sessions yet for this org. Sessions appear when agents call your gateway.
+        </p>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[minmax(16rem,22rem)_1fr]">
+          <ul className="space-y-2">
+            {filtered.map((session) => (
+              <li key={session.id}>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(session.id)}
+                  data-testid={`session-${session.id}`}
+                  className={cn(
+                    'w-full rounded-xl border px-3 py-3 text-left',
+                    selected?.id === session.id
+                      ? 'border-amber-200 bg-amber-50/70'
+                      : 'border-slate-200 bg-white hover:border-slate-300',
+                  )}
+                >
+                  <p className="text-sm font-semibold text-slate-900">{session.name}</p>
+                  <p className="mt-0.5 text-xs text-slate-500">{session.meta}</p>
+                  <p className="mt-1 text-xs text-slate-600">{session.stats}</p>
+                  <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-700">
+                    <StatusDot tone={session.tone} />
+                    {session.status}
                   </p>
-                  <p className="text-sm text-slate-700">{body}</p>
-                </li>
-              ))}
-            </ol>
-          </section>
-          <p className="mt-4 text-xs text-slate-500">
-            Every step is in the audit log, and the chain verifies.{' '}
-            <Link href="/audit" className="text-sky-700 hover:underline">
-              Open in Audit
-            </Link>
-          </p>
+                </button>
+              </li>
+            ))}
+          </ul>
+
+          {selected ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-semibold text-slate-900">{selected.name}</h2>
+                  <p className="font-mono text-xs text-slate-500">{selected.id}</p>
+                  <p className="mt-1 text-sm text-slate-600">{selected.meta}</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" size="sm">
+                    End session
+                  </Button>
+                  <Link
+                    href="/review"
+                    className="inline-flex h-7 items-center rounded-lg bg-slate-900 px-2.5 text-[0.8rem] font-medium text-white hover:bg-slate-800"
+                  >
+                    Open in Review
+                  </Link>
+                </div>
+              </div>
+
+              <p className="mt-4 text-sm text-slate-700">
+                <span className="font-medium">Status:</span> {selected.status}
+              </p>
+              <p className="mt-2 text-sm text-slate-600">{selected.stats}</p>
+
+              {source === 'fixture' ? (
+                <section className="mt-5">
+                  <h3 className="text-sm font-semibold text-slate-900">Timeline</h3>
+                  <p className="mt-2 text-sm text-slate-500">
+                    Demo timeline for fixture sessions. Live orgs show tool steps from the audit trail.
+                  </p>
+                </section>
+              ) : (
+                <section className="mt-5">
+                  <h3 className="text-sm font-semibold text-slate-900">Timeline</h3>
+                  <p className="mt-2 text-sm text-slate-500">
+                    Detailed step timelines will appear here once session transcripts are connected for this org.
+                  </p>
+                </section>
+              )}
+              <p className="mt-4 text-xs text-slate-500">
+                Every step is in the audit log, and the chain verifies.{' '}
+                <Link href="/audit" className="text-sky-700 hover:underline">
+                  Open in Audit
+                </Link>
+              </p>
+            </div>
+          ) : null}
         </div>
-      </div>
+      )}
     </PageChrome>
   )
 }
