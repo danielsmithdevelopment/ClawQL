@@ -1,0 +1,67 @@
+# Production empty-org anti-demo gate (launch blocker).
+#
+# Runs `npm run test:e2e:cloud:anti-demo --prefix apps/dashboard`.
+# Expected RED until #1702 (live empty-org page wiring) lands — still add the
+# check so go-live cannot merge while Acme/Northwind/fixture ids leak.
+name: Console anti-demo
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: console-anti-demo-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  anti-demo:
+    name: Production empty-org anti-demo
+    # Pin 24.04: ubuntu-latest is 26.04 and Playwright 1.59 has no chromium deps for it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # actions/checkout@v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # actions/setup-node@v6.3.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install dashboard deps
+        run: npm install --prefix apps/dashboard
+
+      # Mirror apps/dashboard/Dockerfile clawql-builder package set (payments needs supabase).
+      - name: Build workspace packages for dashboard
+        run: |
+          npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network \
+            -w clawql-supabase -w clawql-memory -w clawql-payments
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium --with-deps
+        working-directory: apps/dashboard
+
+      - name: Production empty-org anti-demo
+        run: npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
+
+      - name: Upload anti-demo artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: console-anti-demo
+          path: |
+            apps/dashboard/e2e-cloud/results/
+            apps/dashboard/test-results/
+            apps/dashboard/playwright-report/
+          if-no-files-found: warn

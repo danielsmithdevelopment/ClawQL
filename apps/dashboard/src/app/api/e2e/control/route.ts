@@ -126,7 +126,7 @@ export async function GET() {
           : null,
         authAttempts: world.authAttempts ?? { signin: 0, apikey: 0 },
       });
-    }),
+    })
   );
 }
 
@@ -161,7 +161,11 @@ type ControlBody = {
   useRecoveryCode?: string;
   regenerateRecoveryCodes?: boolean;
   /** Prefer POST /sync/directory for arrange. */
-  syncOkta?: { removeJordanFromSupport?: boolean; deactivatePriya?: boolean; addJordanToLegal?: boolean };
+  syncOkta?: {
+    removeJordanFromSupport?: boolean;
+    deactivatePriya?: boolean;
+    addJordanToLegal?: boolean;
+  };
   changeRole?: { person: string; role: string };
   inviteAccept?: { name: string; role: string };
   orgRename?: string;
@@ -181,12 +185,7 @@ type ControlBody = {
   setPlan?: {
     planId?: "free" | "pro" | "team" | "enterprise";
     billingMode?:
-      | "stripe_checkout"
-      | "stripe_invoice"
-      | "hybrid"
-      | "credits_only"
-      | "store_iap"
-      | "dual";
+      "stripe_checkout" | "stripe_invoice" | "hybrid" | "credits_only" | "store_iap" | "dual";
     clearStore?: boolean;
   };
   stripeWebhookReplay?: boolean;
@@ -250,7 +249,15 @@ type ControlBody = {
   };
   secondBrowserSession?: { person: string };
   keySpentToday?: { name: string; cents: number };
-  personMutate?: { person: string; canApproveContracts?: boolean; groups?: string[]; notifications?: { slack?: boolean; push?: boolean }; timeZone?: string; appearance?: "light" | "dark"; endSessionDevice?: string };
+  personMutate?: {
+    person: string;
+    canApproveContracts?: boolean;
+    groups?: string[];
+    notifications?: { slack?: boolean; push?: boolean };
+    timeZone?: string;
+    appearance?: "light" | "dark";
+    endSessionDevice?: string;
+  };
   /** Prefer POST /gateway/restart (RES-01 / RES-06). */
   simulateGatewayRestart?: boolean;
 };
@@ -326,7 +333,7 @@ export async function POST(req: Request) {
           "Dana Reyes",
           "settings.webhook_host",
           live ? "Warned — live subscription then removed" : "Removed host from allowlist",
-          { host, hadLiveSubscription: live },
+          { host, hadLiveSubscription: live }
         );
         world.allowedWebhookHosts = world.allowedWebhookHosts.filter((h) => h !== host);
         for (const s of world.subscriptions) {
@@ -417,7 +424,7 @@ export async function POST(req: Request) {
           appendAudit(admins[0] ?? "admin", "audit.restore", "Refused — need two admins");
           return NextResponse.json(
             { ok: false, error: "two admins required", admins: world.auditRestoreAdmins },
-            { status: 403 },
+            { status: 403 }
           );
         }
         for (const e of world.audit) {
@@ -484,7 +491,9 @@ export async function POST(req: Request) {
       if (body.registerSecurityKeys) {
         const person = personByName(body.registerSecurityKeys.person);
         if (person) {
-          while (person.securityKeys.filter((k) => !k.revoked).length < body.registerSecurityKeys.count) {
+          while (
+            person.securityKeys.filter((k) => !k.revoked).length < body.registerSecurityKeys.count
+          ) {
             person.securityKeys.push({
               id: newId("sk"),
               label: `Key ${person.securityKeys.length + 1}`,
@@ -624,10 +633,11 @@ export async function POST(req: Request) {
           appendAudit("Dana Reyes", "org.delete", "Asked to sign in again before the key prompt");
           return NextResponse.json(
             { error: "sign in again before deleting the org" },
-            { status: 401 },
+            { status: 401 }
           );
         }
-        if (body.deleteOrg.pinVerified === false) {
+        // Fail closed: undefined is not a successful WebAuthn assertion.
+        if (body.deleteOrg.pinVerified !== true) {
           appendAudit("Dana Reyes", "org.delete", "Security key required");
           return NextResponse.json({ error: "security key required" }, { status: 403 });
         }
@@ -706,9 +716,7 @@ export async function POST(req: Request) {
         const item = world.review.find((r) => r.id === body.changeRequestArgs!.requestId);
         if (item) {
           item.args = body.changeRequestArgs.args;
-          item.digest = createHash("sha256")
-            .update(JSON.stringify(item.args))
-            .digest("hex");
+          item.digest = createHash("sha256").update(JSON.stringify(item.args)).digest("hex");
           item.status = "changed";
           // Re-queue as waiting with new digest
           item.status = "waiting";
@@ -761,7 +769,7 @@ export async function POST(req: Request) {
           { channel: "email", kind: "budget-80", at: new Date().toISOString() },
           { channel: "slack", kind: "budget-80", at: new Date().toISOString() },
           { channel: "email", kind: "budget-100", at: new Date().toISOString() },
-          { channel: "slack", kind: "budget-100", at: new Date().toISOString() },
+          { channel: "slack", kind: "budget-100", at: new Date().toISOString() }
         );
         appendAudit("system", "budget.alert", "Admins notified 80% and 100% by email and Slack");
       }
@@ -808,7 +816,10 @@ export async function POST(req: Request) {
       if (body.addConnection) {
         if (body.addConnection.injection) {
           appendAudit("system", "connection.scan", "Blocked — injection in tool description");
-          return NextResponse.json({ ok: false, error: "pre-install scan blocked" }, { status: 400 });
+          return NextResponse.json(
+            { ok: false, error: "pre-install scan blocked" },
+            { status: 400 }
+          );
         }
         world.connections.push({
           id: body.addConnection.name.toLowerCase().replace(/\s+/g, "-"),
@@ -827,7 +838,7 @@ export async function POST(req: Request) {
           appendAudit("system", `throttle.${kind}`, "Throttled");
           return NextResponse.json(
             { ok: false, error: "throttled", kind, attempts: world.authAttempts[kind] },
-            { status: 429 },
+            { status: 429 }
           );
         }
         return NextResponse.json({
@@ -839,13 +850,18 @@ export async function POST(req: Request) {
 
       if (body.setMemoryEnrichment) {
         const key = world.keys.find(
-          (k) => k.name === body.setMemoryEnrichment!.key || k.id === body.setMemoryEnrichment!.key,
+          (k) => k.name === body.setMemoryEnrichment!.key || k.id === body.setMemoryEnrichment!.key
         );
         if (key) {
           key.memoryEnrichment = body.setMemoryEnrichment.enabled;
-          appendAudit("Dana Reyes", "key.memory_enrichment", body.setMemoryEnrichment.enabled ? "On" : "Off", {
-            key: key.name,
-          });
+          appendAudit(
+            "Dana Reyes",
+            "key.memory_enrichment",
+            body.setMemoryEnrichment.enabled ? "On" : "Off",
+            {
+              key: key.name,
+            }
+          );
         }
       }
 
@@ -867,7 +883,9 @@ export async function POST(req: Request) {
           case "autoPromote":
             skill.stage = "active";
             skill.writing = false;
-            appendAudit("system", "skill.auto_promote", "Automatic promotion", { skillId: skill.id });
+            appendAudit("system", "skill.auto_promote", "Automatic promotion", {
+              skillId: skill.id,
+            });
             break;
           case "retire":
             skill.stage = "retired";
@@ -947,6 +965,6 @@ export async function POST(req: Request) {
         orgDeleted: world.orgDeleted,
         authAttempts: world.authAttempts,
       });
-    }),
+    })
   );
 }

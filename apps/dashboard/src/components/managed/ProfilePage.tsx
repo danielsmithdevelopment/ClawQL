@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { Button } from "@/components/ui/button";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
@@ -261,12 +262,19 @@ export function ProfilePage() {
                       <p className="mt-1 text-xs text-slate-500">{key.detail}</p>
                     </div>
                     <div className="flex gap-2 text-xs">
-                      <button type="button" className="text-sky-700 hover:underline">
+                      <DisabledAction
+                        asLink
+                        reason="Rename requires the passkey label editor (post go-live)"
+                        className="text-sky-400"
+                      >
                         Rename
-                      </button>
-                      <button type="button" className="text-slate-500 hover:underline">
+                      </DisabledAction>
+                      <DisabledAction
+                        asLink
+                        reason="Revoke requires step-up confirmation UI (post go-live)"
+                      >
                         Remove
-                      </button>
+                      </DisabledAction>
                     </div>
                   </div>
                 </li>
@@ -275,9 +283,12 @@ export function ProfilePage() {
             <div className="mt-4 rounded-lg bg-slate-50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">Recovery codes</h3>
-                <Button type="button" variant="outline" size="sm">
+                <DisabledAction
+                  size="sm"
+                  reason="Recovery code rotation is issued by the identity provider, not the console"
+                >
                   Make new codes
-                </Button>
+                </DisabledAction>
               </div>
               <p className="mt-1 text-xs text-slate-500">
                 8 of 10 left. Each works once if you lose both keys.
@@ -310,7 +321,13 @@ export function ProfilePage() {
                 ],
               ].map(([label, help, on]) => (
                 <label key={String(label)} className="flex items-start gap-2">
-                  <input type="checkbox" defaultChecked={Boolean(on)} className="mt-1" />
+                  <input
+                    type="checkbox"
+                    defaultChecked={Boolean(on)}
+                    className="mt-1"
+                    disabled
+                    title="Notification prefs save with Settings (post go-live)"
+                  />
                   <span>
                     <strong className="text-slate-800">{label}</strong>
                     <span className="mt-0.5 block text-xs text-slate-500">{help}</span>
@@ -352,9 +369,13 @@ export function ProfilePage() {
                   ) : s.ended ? (
                     <span className="text-xs text-slate-500">Signed out</span>
                   ) : (
-                    <button type="button" className="text-xs text-sky-700 hover:underline">
+                    <DisabledAction
+                      asLink
+                      reason="Use Sign out everywhere else to end other devices"
+                      className="text-xs text-sky-400"
+                    >
                       Sign out
-                    </button>
+                    </DisabledAction>
                   )}
                 </li>
               ))}
@@ -416,7 +437,11 @@ export function ProfilePage() {
             <h2 className="text-sm font-semibold text-slate-900">Preferences</h2>
             <label className="mt-3 block text-sm">
               <span className="text-slate-700">Time zone</span>
-              <select className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2">
+              <select
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2"
+                disabled
+                title="Personal time zone saves with profile prefs (post go-live)"
+              >
                 <option>Pacific Time (Los Angeles)</option>
               </select>
             </label>
@@ -426,10 +451,12 @@ export function ProfilePage() {
                 <button
                   key={opt}
                   type="button"
+                  disabled
+                  title="Appearance stays system-linked for go-live"
                   className={
                     i === 0
-                      ? "flex-1 rounded-md bg-slate-900 px-2 py-1.5 text-white"
-                      : "flex-1 rounded-md px-2 py-1.5 text-slate-600"
+                      ? "flex-1 cursor-not-allowed rounded-md bg-slate-900 px-2 py-1.5 text-white"
+                      : "flex-1 cursor-not-allowed rounded-md px-2 py-1.5 text-slate-400"
                   }
                 >
                   {opt}

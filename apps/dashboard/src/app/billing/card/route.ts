@@ -1,8 +1,9 @@
-import { postBillingCard, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postBillingCard } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped card update. Pass-when via /billing/usage + /audit. */
 export async function POST(req: Request) {
-  return runWitnessHandler(postBillingCard, req);
+  return runHarnessOrGatewayProxy(req, postBillingCard, "/billing/card");
 }

@@ -56,8 +56,10 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       cookieStore.get("sb-access-token")?.value ??
       cookieStore.get("clawql-supabase-access-token")?.value ??
       null;
+    // Fake Supabase stub + cookie (anti-demo) or real Auth — never an env bypass.
     // No token + mock disallowed → render children without resolving (404s must not 500).
-    const layoutSession = resolveManagedLayoutSession({ accessToken });
+    // Must await: token paths hit async Supabase user lookup (runSync → AsyncFiberError).
+    const layoutSession = await resolveManagedLayoutSession({ accessToken });
     if (layoutSession.kind === "session") {
       body = <ManagedShell session={layoutSession.session}>{children}</ManagedShell>;
     }

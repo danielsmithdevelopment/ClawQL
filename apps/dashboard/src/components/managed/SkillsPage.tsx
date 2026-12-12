@@ -36,12 +36,12 @@ export function SkillsPage() {
     void fetchManagedSkills()
       .then((res) => {
         if (cancelled) return
-        setActive([...res.active])
-        setProposed([...res.proposed])
-        setProving([...res.proving])
-        setRetired([...res.retired])
-        setSource(res.source)
-        setSelectedId(res.proving[0]?.id ?? null)
+        setActive([...(res.active ?? [])])
+        setProposed([...(res.proposed ?? [])])
+        setProving([...(res.proving ?? [])])
+        setRetired([...(res.retired ?? [])])
+        setSource(res.source ?? 'live')
+        setSelectedId(res.proving?.[0]?.id ?? null)
       })
       .catch(() => {
         if (cancelled) return

@@ -1,12 +1,13 @@
-import { getDecision, postDecision, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { getDecision, postDecision } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped decision sites. Pass-when via /audit (SI-07, GW-*). */
 export async function POST(req: Request) {
-  return runWitnessHandler(postDecision, req);
+  return runHarnessOrGatewayProxy(req, postDecision, "/decision");
 }
 
 export async function GET(req: Request) {
-  return runWitnessHandler(getDecision, req);
+  return runHarnessOrGatewayProxy(req, getDecision, "/decision");
 }
