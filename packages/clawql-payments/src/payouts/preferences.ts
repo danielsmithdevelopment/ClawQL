@@ -1,6 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePayoutPreferencesPath } from "../config/paths.js";
 
 export type PayoutMethod = "bank" | "usdc";
@@ -20,21 +19,17 @@ type PrefFile = {
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<PrefFile> {
   const path = resolvePayoutPreferencesPath(env);
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as PrefFile;
-    if (!parsed || typeof parsed !== "object" || !parsed.creators) return { creators: {} };
-    return parsed;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { creators: {} };
-    throw err;
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { creators: {} };
+  if (!parsed.creators || typeof parsed.creators !== "object" || Array.isArray(parsed.creators)) {
+    throw new Error(`corrupt payout preferences (expected creators object): ${path}`);
   }
+  return { creators: parsed.creators as PrefFile["creators"] };
 }
 
 async function saveFile(file: PrefFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolvePayoutPreferencesPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 /** @deprecated Prefer PayoutPreferencesService.get — Promise façade retained for legacy callers. */

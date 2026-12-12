@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { assertAuthPostCsrf, isAllowedConsoleOrigin, isJsonContentType } from "./auth-csrf";
+
+describe("auth-csrf", () => {
+  const keys = ["CLAWQL_DASHBOARD_ALLOWED_HOSTS", "CLAWQL_DASHBOARD_PUBLIC_HOST"] as const;
+  const prev: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const k of keys) {
+      prev[k] = process.env[k];
+      delete process.env[k];
+    }
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.clawql.com";
+  });
+
+  afterEach(() => {
+    for (const k of keys) {
+      if (prev[k] === undefined) delete process.env[k];
+      else process.env[k] = prev[k];
+    }
+  });
+
+  it("accepts application/json content types", () => {
+    expect(isJsonContentType("application/json")).toBe(true);
+    expect(isJsonContentType("application/json; charset=utf-8")).toBe(true);
+    expect(isJsonContentType("text/plain")).toBe(false);
+    expect(isJsonContentType(null)).toBe(false);
+  });
+
+  it("allowlists console origins only", () => {
+    expect(isAllowedConsoleOrigin("https://cloud.clawql.com")).toBe(true);
+    expect(isAllowedConsoleOrigin("http://localhost:3040")).toBe(true);
+    expect(isAllowedConsoleOrigin("https://evil.example")).toBe(false);
+    expect(isAllowedConsoleOrigin(null)).toBe(false);
+  });
+
+  it("rejects POST without JSON content-type (login CSRF text/plain)", async () => {
+    const req = new Request("https://cloud.clawql.com/api/auth/session", {
+      method: "POST",
+      headers: {
+        host: "cloud.clawql.com",
+        origin: "https://cloud.clawql.com",
+        "content-type": "text/plain",
+      },
+      body: '{"accessToken":"x"}',
+    });
+    const denied = assertAuthPostCsrf(req);
+    expect(denied).not.toBeNull();
+    expect(denied!.status).toBe(415);
+  });
+
+  it("rejects POST from foreign Origin", () => {
+    const req = new Request("https://cloud.clawql.com/api/auth/login", {
+      method: "POST",
+      headers: {
+        host: "cloud.clawql.com",
+        origin: "https://evil.example",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    const denied = assertAuthPostCsrf(req);
+    expect(denied).not.toBeNull();
+    expect(denied!.status).toBe(403);
+  });
+
+  it("allows same-origin JSON POST", () => {
+    const req = new Request("https://cloud.clawql.com/api/auth/login", {
+      method: "POST",
+      headers: {
+        host: "cloud.clawql.com",
+        origin: "https://cloud.clawql.com",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(assertAuthPostCsrf(req)).toBeNull();
+  });
+});

@@ -1,74 +1,83 @@
-import type { Metadata, Viewport } from 'next'
-import type { ReactNode } from 'react'
-import { cookies } from 'next/headers'
-import { Geist } from 'next/font/google'
+import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
+import { cookies, headers } from "next/headers";
+import { Geist } from "next/font/google";
 
-import { ManagedShell } from '@/components/managed/ManagedShell'
-import { isManagedConsole } from '@/lib/console-surface'
-import { resolveManagedSessionSync } from '@/lib/managed/session'
-import { cn } from '@/lib/utils'
+import { ManagedShell } from "@/components/managed/ManagedShell";
+import { isManagedConsole } from "@/lib/console-surface";
+import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { resolveManagedLayoutSession } from "@/lib/managed/session";
+import { cn } from "@/lib/utils";
 
-import '@/styles/tailwind.css'
+import "@/styles/tailwind.css";
 
-const geist = Geist({ subsets: ['latin'], variable: '--font-sans' })
+const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
 
-const managed = isManagedConsole()
+const managed = isManagedConsole();
 
 export const metadata: Metadata = managed
   ? {
-      title: 'ClawQL Cloud',
+      title: "ClawQL Cloud",
       description:
-        'Managed ClawQL console — gateway, keys, billing, review, and audit for your organization.',
+        "Managed ClawQL console — gateway, keys, billing, review, and audit for your organization.",
     }
   : {
-      title: 'ClawQL — Dashboard',
+      title: "ClawQL — Dashboard",
       description:
-        'Agent chat, fleet status, and Vault-backed cluster configuration for ClawQL MCP.',
-    }
+        "Agent chat, fleet status, and Vault-backed cluster configuration for ClawQL MCP.",
+    };
 
 export const viewport: Viewport = {
   themeColor: managed
     ? [
-        { media: '(prefers-color-scheme: light)', color: '#eef0f4' },
-        { media: '(prefers-color-scheme: dark)', color: '#12182b' },
+        { media: "(prefers-color-scheme: light)", color: "#eef0f4" },
+        { media: "(prefers-color-scheme: dark)", color: "#12182b" },
       ]
     : [
-        { media: '(prefers-color-scheme: light)', color: '#faf8f5' },
-        { media: '(prefers-color-scheme: dark)', color: '#0f1419' },
+        { media: "(prefers-color-scheme: light)", color: "#faf8f5" },
+        { media: "(prefers-color-scheme: dark)", color: "#0f1419" },
       ],
-  width: 'device-width',
+  width: "device-width",
   initialScale: 1,
-}
+};
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
-  const managedSurface = isManagedConsole()
+  const managedSurface = isManagedConsole();
+  const hdrs = await headers();
+  // Prefer pathname (set by middleware after stripping client forgeries) over the
+  // forgeable x-clawql-auth-public marker alone.
+  const pathname = hdrs.get("x-clawql-pathname") ?? "";
+  const authPublic = Boolean(pathname) && isAuthPublicPath(pathname);
 
-  let body: ReactNode = children
-  if (managedSurface) {
-    const cookieStore = await cookies()
+  let body: ReactNode = children;
+  if (managedSurface && !authPublic) {
+    const cookieStore = await cookies();
     const accessToken =
-      cookieStore.get('sb-access-token')?.value ??
-      cookieStore.get('clawql-supabase-access-token')?.value ??
-      null
-    const session = resolveManagedSessionSync({ accessToken })
-    body = <ManagedShell session={session}>{children}</ManagedShell>
+      cookieStore.get("sb-access-token")?.value ??
+      cookieStore.get("clawql-supabase-access-token")?.value ??
+      null;
+    // No token + mock disallowed → render children without resolving (404s must not 500).
+    const layoutSession = resolveManagedLayoutSession({ accessToken });
+    if (layoutSession.kind === "session") {
+      body = <ManagedShell session={layoutSession.session}>{children}</ManagedShell>;
+    }
   }
 
   return (
     <html
       lang="en"
-      className={cn(managedSurface ? 'managed' : 'dark', 'h-full', 'font-sans', geist.variable)}
+      className={cn(managedSurface ? "managed" : "dark", "h-full", "font-sans", geist.variable)}
     >
       <body
         className={cn(
-          'min-h-dvh antialiased',
+          "min-h-dvh antialiased",
           managedSurface
-            ? 'overflow-hidden bg-[var(--cloud-canvas)] text-slate-900'
-            : 'overflow-hidden bg-zinc-950 text-zinc-100',
+            ? "overflow-hidden bg-[var(--cloud-canvas)] text-slate-900"
+            : "overflow-hidden bg-zinc-950 text-zinc-100"
         )}
       >
         {body}
       </body>
     </html>
-  )
+  );
 }

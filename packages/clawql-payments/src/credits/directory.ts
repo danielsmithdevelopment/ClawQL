@@ -5,9 +5,9 @@
  * Lives outside the credits ledger — never write emails/phones into payment WORM.
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { normalizeEmailIdentity } from "clawql-auth";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { resolvePaymentsDir } from "../config/paths.js";
 
@@ -229,41 +229,50 @@ function migrateV2(parsed: {
 }
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<DirectoryFile> {
-  try {
-    const raw = await readFile(resolveDirectoryPath(env), "utf8");
-    const parsed = JSON.parse(raw) as {
-      version?: number;
-      emails?: Record<string, DirectoryEntry>;
-      handles?: Record<string, DirectoryEntry>;
-      phones?: Record<string, DirectoryEntry>;
-      byTenant?: Record<string, DirectoryEntry>;
-      tenants?: Record<string, string>;
+  const path = resolveDirectoryPath(env);
+  const parsed = (await readJsonObjectFile(path)) as {
+    version?: number;
+    emails?: Record<string, DirectoryEntry>;
+    handles?: Record<string, DirectoryEntry>;
+    phones?: Record<string, DirectoryEntry>;
+    byTenant?: Record<string, DirectoryEntry>;
+    tenants?: Record<string, string>;
+  } | null;
+  if (!parsed) return emptyFile();
+  if (parsed.version === 3 && parsed.byTenant && typeof parsed.byTenant === "object") {
+    return {
+      version: 3,
+      emails:
+        parsed.emails && typeof parsed.emails === "object" && !Array.isArray(parsed.emails)
+          ? parsed.emails
+          : {},
+      handles:
+        parsed.handles && typeof parsed.handles === "object" && !Array.isArray(parsed.handles)
+          ? parsed.handles
+          : {},
+      phones:
+        parsed.phones && typeof parsed.phones === "object" && !Array.isArray(parsed.phones)
+          ? parsed.phones
+          : {},
+      byTenant:
+        parsed.byTenant && typeof parsed.byTenant === "object" && !Array.isArray(parsed.byTenant)
+          ? parsed.byTenant
+          : {},
     };
-    if (!parsed || typeof parsed !== "object") return emptyFile();
-    if (parsed.version === 3 && parsed.byTenant) {
-      return {
-        version: 3,
-        emails: parsed.emails && typeof parsed.emails === "object" ? parsed.emails : {},
-        handles: parsed.handles && typeof parsed.handles === "object" ? parsed.handles : {},
-        phones: parsed.phones && typeof parsed.phones === "object" ? parsed.phones : {},
-        byTenant: parsed.byTenant && typeof parsed.byTenant === "object" ? parsed.byTenant : {},
-      };
-    }
-    if (parsed.version === 2 && parsed.byTenant) {
-      return migrateV2(parsed);
-    }
-    // v1: { handles, tenants }
-    return migrateV1(parsed);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return emptyFile();
-    throw err;
   }
+  if (parsed.version === 2 && parsed.byTenant) {
+    return migrateV2(parsed);
+  }
+  // v1: { handles, tenants } — recognizable legacy shape
+  if (parsed.handles || parsed.tenants) {
+    return migrateV1(parsed);
+  }
+  throw new Error(`corrupt credits directory (unrecognized shape): ${path}`);
 }
 
 async function saveFile(file: DirectoryFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolveDirectoryPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 function indexEntry(file: DirectoryFile, entry: DirectoryEntry): void {
