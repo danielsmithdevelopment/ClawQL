@@ -8,7 +8,6 @@ import { IdpStageCard, ToolCard } from '@/components/sections/clawql-marketing'
 import { Feature, FeaturesThreeColumn } from '@/components/sections/features-three-column'
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
 import { idpPipelineStages, mcpToolTiers } from '@/lib/marketing'
-import { selfServeCheckoutPlanOrDefault } from '@/lib/checkout-plan'
 import { hostedFreeTrial, pricing } from '@/lib/pricing'
 import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
 import { pageMetadata } from '@/lib/seo'
@@ -21,15 +20,9 @@ export const metadata = pageMetadata({
   path: '/signup',
 })
 
-export default async function Page({
-  searchParams,
-}: {
-  searchParams: Promise<{ plan?: string | string[] }>
-}) {
+/** Static export (Lighthouse): plan query is read client-side in SignupCtaForm. */
+export default function Page() {
   const selfServe = isSelfServeCheckoutConfigured()
-  const sp = await searchParams
-  const planRaw = Array.isArray(sp.plan) ? sp.plan[0] : sp.plan
-  const checkoutPlan = selfServeCheckoutPlanOrDefault(planRaw)
   return (
     <>
       <HeroSimpleCentered
@@ -40,8 +33,8 @@ export default async function Page({
             {selfServe ? (
               <>
                 {hostedFreeTrial.subheadline} Gateway from {pricing.developer.monthlyPrice}/mo, Teams{' '}
-                {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo.
-                Real estate teams: see the{' '}
+                {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo. Real estate teams:
+                see the{' '}
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
                 </a>{' '}
@@ -51,19 +44,20 @@ export default async function Page({
               <>
                 ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI. Land with
                 OpenAI-compatible inference and MCP; expand into memory, Dedicated Virtual Gateway governance, and Edge
-                Gateways on every laptop. Self-host free on Apache 2.0, or join the managed waitlist for early access. Real
-                estate teams: see the{' '}
+                Gateways on every laptop. Self-host free on Apache 2.0, or join the managed waitlist for early access.
+                Real estate teams: see the{' '}
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
                 </a>{' '}
-                to forward before your demo. Hosted evaluation targets the Developer experience ({hostedFreeTrial.durationDays}
+                to forward before your demo. Hosted evaluation targets the Developer experience (
+                {hostedFreeTrial.durationDays}
                 -day window once provisioned). Gateway from {pricing.developer.monthlyPrice}/mo, Teams{' '}
                 {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo.
               </>
             )}
           </p>
         }
-        cta={<SignupCtaForm className="mx-auto" checkoutPlan={checkoutPlan} />}
+        cta={<SignupCtaForm className="mx-auto" />}
       />
 
       <Section

@@ -1,9 +1,44 @@
-import { WaitlistSignupForm } from '@/components/elements/waitlist-signup-form'
+'use client'
+
+import { useSearchParams } from 'next/navigation'
+import { Suspense, useMemo } from 'react'
+
 import { SelfServeCheckoutForm } from '@/components/elements/self-serve-checkout-form'
 import { SupabaseSignupForm } from '@/components/elements/supabase-signup-form'
-import type { SelfServeCheckoutPlan } from '@/lib/checkout-plan'
+import { WaitlistSignupForm } from '@/components/elements/waitlist-signup-form'
+import { selfServeCheckoutPlanOrDefault, type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
 import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
 import { isSupabaseAuthConfigured } from '@/lib/supabase-auth'
+
+function SignupCtaFormBody({ className, checkoutPlan }: { className?: string; checkoutPlan: SelfServeCheckoutPlan }) {
+  if (isSupabaseAuthConfigured()) {
+    return <SupabaseSignupForm className={className} checkoutPlan={checkoutPlan} />
+  }
+  if (isSelfServeCheckoutConfigured()) {
+    return <SelfServeCheckoutForm className={className} checkoutPlan={checkoutPlan} />
+  }
+  return <WaitlistSignupForm className={className} />
+}
+
+/**
+ * Resolve `?plan=` on the client so `/signup` stays statically exportable
+ * (Lighthouse / `output: 'export'` cannot await `searchParams` on the page).
+ */
+function SignupCtaFormFromQuery({
+  className,
+  checkoutPlan: checkoutPlanProp,
+}: {
+  className?: string
+  checkoutPlan?: SelfServeCheckoutPlan
+}) {
+  const searchParams = useSearchParams()
+  const checkoutPlan = useMemo(() => {
+    if (checkoutPlanProp) return checkoutPlanProp
+    return selfServeCheckoutPlanOrDefault(searchParams.get('plan'))
+  }, [checkoutPlanProp, searchParams])
+
+  return <SignupCtaFormBody className={className} checkoutPlan={checkoutPlan} />
+}
 
 /**
  * Signup CTA priority:
@@ -13,16 +48,18 @@ import { isSupabaseAuthConfigured } from '@/lib/supabase-auth'
  */
 export function SignupCtaForm({
   className,
-  checkoutPlan = 'pro',
+  checkoutPlan,
 }: {
   className?: string
   checkoutPlan?: SelfServeCheckoutPlan
 }) {
-  if (isSupabaseAuthConfigured()) {
-    return <SupabaseSignupForm className={className} checkoutPlan={checkoutPlan} />
-  }
-  if (isSelfServeCheckoutConfigured()) {
-    return <SelfServeCheckoutForm className={className} checkoutPlan={checkoutPlan} />
-  }
-  return <WaitlistSignupForm className={className} />
+  return (
+    <Suspense
+      fallback={
+        <SignupCtaFormBody className={className} checkoutPlan={checkoutPlan ?? selfServeCheckoutPlanOrDefault(null)} />
+      }
+    >
+      <SignupCtaFormFromQuery className={className} checkoutPlan={checkoutPlan} />
+    </Suspense>
+  )
 }
