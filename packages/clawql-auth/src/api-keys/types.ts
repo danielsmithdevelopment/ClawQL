@@ -56,6 +56,7 @@ export type ValidateApiKeyResult =
   | { ok: true; record: IssuedApiKeyRecord }
   | {
       ok: false;
-      reason: "not_found" | "revoked" | "expired" | "bad_format" | "hash_mismatch";
+      reason:
+        "not_found" | "revoked" | "expired" | "bad_format" | "hash_mismatch" | "store_unavailable";
       keyId?: string;
     };

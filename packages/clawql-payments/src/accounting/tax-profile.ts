@@ -1,6 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Context, Effect, Layer, Data } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 import type { TaxFormKind, TaxProfile } from "./types.js";
 
@@ -14,21 +14,17 @@ type TaxProfileFile = {
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<TaxProfileFile> {
   const path = resolveTaxProfilesPath(env);
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as TaxProfileFile;
-    if (!parsed || typeof parsed !== "object" || !parsed.parties) return { parties: {} };
-    return parsed;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { parties: {} };
-    throw err;
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { parties: {} };
+  if (!parsed.parties || typeof parsed.parties !== "object" || Array.isArray(parsed.parties)) {
+    throw new Error(`corrupt tax profiles store (expected parties object): ${path}`);
   }
+  return { parties: parsed.parties as TaxProfileFile["parties"] };
 }
 
 async function saveFile(file: TaxProfileFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolveTaxProfilesPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 export function isTaxProfileEnforceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

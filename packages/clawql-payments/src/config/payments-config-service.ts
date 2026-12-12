@@ -1,6 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { ConfigError } from "../errors/payment-errors.js";
 import { resolvePaymentsConfigPath } from "./paths.js";
 import { PaymentsConfigSchema, type PaymentsConfig } from "./schema.js";
@@ -19,25 +18,15 @@ export class PaymentsConfigService extends Context.Service<
   }
 >()("clawql/PaymentsConfigService") {}
 
-function parsePaymentsConfig(raw: string): PaymentsConfig {
-  return PaymentsConfigSchema.parse(JSON.parse(raw));
-}
-
 function loadPaymentsConfigEffect(
   env: NodeJS.ProcessEnv
 ): Effect.Effect<PaymentsConfig, ConfigError> {
   return Effect.tryPromise({
     try: async () => {
       const path = resolvePaymentsConfigPath(env);
-      try {
-        const raw = await readFile(path, "utf8");
-        return parsePaymentsConfig(raw);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-          return PaymentsConfigSchema.parse({});
-        }
-        throw err;
-      }
+      const parsed = await readJsonObjectFile(path);
+      if (!parsed) return PaymentsConfigSchema.parse({});
+      return PaymentsConfigSchema.parse(parsed);
     },
     catch: (cause) =>
       new ConfigError({
@@ -54,8 +43,7 @@ function savePaymentsConfigEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolvePaymentsConfigPath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+      await writeJsonObjectFileAtomic(path, config, { mode: 0o600 });
       return path;
     },
     catch: (cause) =>

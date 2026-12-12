@@ -7,9 +7,8 @@
  * (e.g. clawql-payments' CreditsStepUpService) and run it at their own boundary.
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 
 import { generateTotpSecretEffect, totpOtpauthUrlEffect, verifyTotpEffect } from "./totp.js";
 
@@ -47,19 +46,18 @@ function errMsg(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function parseStepUpFile(raw: string): StepUpFile {
-  const parsed = JSON.parse(raw) as StepUpFile & {
+function parseStepUpObject(parsed: Record<string, unknown>): StepUpFile {
+  const file = parsed as StepUpFile & {
     /** @deprecated payments used `tenants` before the shared store. */
     tenants?: Record<string, StepUpTotpEnrollment & { tenantId?: string }>;
   };
-  if (!parsed || typeof parsed !== "object") return { subjects: {} };
-  if (parsed.subjects && typeof parsed.subjects === "object") {
-    return { subjects: parsed.subjects };
+  if (file.subjects && typeof file.subjects === "object" && !Array.isArray(file.subjects)) {
+    return { subjects: file.subjects };
   }
   // Migrate legacy payments shape `{ tenants: { [id]: { tenantId, ... } } }`
-  if (parsed.tenants && typeof parsed.tenants === "object") {
+  if (file.tenants && typeof file.tenants === "object" && !Array.isArray(file.tenants)) {
     const subjects: Record<string, StepUpTotpEnrollment> = {};
-    for (const [id, row] of Object.entries(parsed.tenants)) {
+    for (const [id, row] of Object.entries(file.tenants)) {
       subjects[id] = {
         subjectId: row.subjectId ?? row.tenantId ?? id,
         secretBase32: row.secretBase32,
@@ -69,40 +67,24 @@ function parseStepUpFile(raw: string): StepUpFile {
     }
     return { subjects };
   }
-  return { subjects: {} };
+  throw new Error("corrupt step-up store (expected subjects or legacy tenants object)");
 }
 
 function loadFileEffect(path: string): Effect.Effect<StepUpFile, StepUpStoreError> {
   return Effect.tryPromise({
-    try: () => readFile(path, "utf8"),
+    try: async () => {
+      const parsed = await readJsonObjectFile(path);
+      if (!parsed) return { subjects: {} } satisfies StepUpFile;
+      return parseStepUpObject(parsed);
+    },
     catch: (cause) =>
       new StepUpStoreError({ reason: `Failed to read step-up store: ${errMsg(cause)}`, cause }),
-  }).pipe(
-    Effect.catchIf(
-      (err) => (err.cause as NodeJS.ErrnoException | undefined)?.code === "ENOENT",
-      () => Effect.succeed<string | undefined>(undefined)
-    ),
-    Effect.flatMap((raw) =>
-      raw === undefined
-        ? Effect.succeed<StepUpFile>({ subjects: {} })
-        : Effect.try({
-            try: () => parseStepUpFile(raw),
-            catch: (cause) =>
-              new StepUpStoreError({
-                reason: `Invalid step-up store JSON: ${errMsg(cause)}`,
-                cause,
-              }),
-          })
-    )
-  );
+  });
 }
 
 function saveFileEffect(path: string, file: StepUpFile): Effect.Effect<void, StepUpStoreError> {
   return Effect.tryPromise({
-    try: async () => {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
-    },
+    try: () => writeJsonObjectFileAtomic(path, file, { mode: 0o600 }),
     catch: (cause) =>
       new StepUpStoreError({ reason: `Failed to write step-up store: ${errMsg(cause)}`, cause }),
   });

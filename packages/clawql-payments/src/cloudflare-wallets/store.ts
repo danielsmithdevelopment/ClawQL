@@ -3,9 +3,8 @@
  * Persists under $CLAWQL_HOME/Payments/cloudflare-virtual-wallets.json
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 
 export type CloudflareVirtualWalletRecord = {
@@ -43,15 +42,12 @@ function loadFileEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveCloudflareVirtualWalletsPath(env);
-      try {
-        const raw = await readFile(path, "utf8");
-        const parsed = JSON.parse(raw) as StoreFile;
-        if (!parsed || typeof parsed !== "object" || !parsed.wallets) return { wallets: {} };
-        return parsed;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ENOENT") return { wallets: {} };
-        throw err;
+      const parsed = await readJsonObjectFile(path);
+      if (!parsed) return { wallets: {} };
+      if (!parsed.wallets || typeof parsed.wallets !== "object" || Array.isArray(parsed.wallets)) {
+        throw new Error(`corrupt virtual wallet store (expected wallets object): ${path}`);
       }
+      return { wallets: parsed.wallets as StoreFile["wallets"] };
     },
     catch: (cause) =>
       new CloudflareWalletStoreError({
@@ -68,8 +64,7 @@ function saveFileEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveCloudflareVirtualWalletsPath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+      await writeJsonObjectFileAtomic(path, data, { mode: 0o600 });
     },
     catch: (cause) =>
       new CloudflareWalletStoreError({

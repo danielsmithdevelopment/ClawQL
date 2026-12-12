@@ -1,0 +1,92 @@
+# ClawQL Cloud — signup to first MCP call
+
+Managed ClawQL: human signup on [clawql.com/signup](https://clawql.com/signup/), console on **`cloud.clawql.com`** (same `apps/dashboard` surface as self-host, with `CLAWQL_CONSOLE_SURFACE=managed`), then Streamable HTTP MCP with an issued API key.
+
+This page is the **product path** once your org is provisioned. It does **not** claim that every hostname is already live in DNS — confirm `cloud.clawql.com` (or your tenant host) resolves before treating steps as production evidence.
+
+**Related:** [MCP clients](https://docs.clawql.com/mcp-clients) · [Migrate to 8.0](./migrate-to-8.0.md) · [ClawQL Cloud marketing](https://clawql.com/cloud/) · [Agent setup (self-host / Cloud Agents)](./agent-setup.md)
+
+## Path overview
+
+| Step               | Where                                           | Outcome                                                                         |
+| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1. Sign up         | [clawql.com/signup](https://clawql.com/signup/) | Human account (Supabase Auth) + waitlist or self-serve checkout when configured |
+| 2. Open console    | `https://cloud.clawql.com` (after provision)    | Session on the managed console                                                  |
+| 3. Issue first key | **Connections & keys**                          | One-time `cqk_…` secret; scopes for `/mcp` (`search` / `execute`)               |
+| 4. First MCP call  | Client → `https://<gateway-host>/mcp`           | Authenticated Streamable HTTP MCP tools/list or `search`                        |
+
+ClawQL is **not** an identity provider. Humans sign in via Supabase (or a customer identity provider for enterprise SSO). Agents use **API keys** (or customer OIDC JWTs) — never the human session JWT.
+
+## 1. Sign up
+
+1. Open [clawql.com/signup](https://clawql.com/signup/).
+2. Prefer **self-serve checkout** when the site shows a trial/checkout CTA (Stripe → provision). Otherwise join the **early-access waitlist**; provisioning is operator-gated until your org exists.
+3. After provision, open the console URL you were given (typically `https://cloud.clawql.com` or a tenant hostname). Complete passkey / sign-in as prompted.
+
+Do not paste session cookies or Supabase JWTs into agent configs. Agents hold **capabilities** (scoped keys), not human credentials.
+
+## 2. Issue your first API key
+
+1. In the managed console, open **Connections & keys** (`/connections`).
+2. Create a key. Enable at least **Tools** (scopes `search` + `execute` for `/mcp`). Add **Models** / **Memory** only if you need `/v1` or `/memory`.
+3. Copy the raw secret (`cqk_…`) when it is shown — it is displayed **once**. Store it in your client secret store, not in vault memory notes or chat.
+
+Issuing a key may require device-bound passkey step-up (managed Approver / admin path). If create is blocked, complete security-key registration under Profile / Settings first.
+
+## 3. Point an MCP client at Cloud
+
+Use **Streamable HTTP** (URL), not stdio `npx clawql-mcp`.
+
+Example Cursor / MCP host config (replace host and key):
+
+```json
+{
+  "mcpServers": {
+    "clawql": {
+      "url": "https://cloud.clawql.com/mcp",
+      "headers": {
+        "Authorization": "Bearer cqk_YOUR_KEY"
+      }
+    }
+  }
+}
+```
+
+Some clients accept `X-API-Key` instead of `Authorization: Bearer`. Gateway auth modes and HTTP detail: [MCP clients](https://docs.clawql.com/mcp-clients).
+
+Fixture demos in the dashboard may show `https://acme.cloud.clawql.com/mcp` — use the hostname on **Gateway** in your live console, not the Acme fixture string.
+
+## 4. First MCP call
+
+After the client connects:
+
+1. List tools — you should see Core tools such as **`search`**, **`execute`**, **`audit`**, **`cache`** (plus memory tools unless disabled for the tenant).
+2. Call **`search`** with a short query (for example a vendor or operation name). With the empty-by-default 8.0 catalog, results stay thin until your org enables a provider pack — that is expected.
+3. Prefer **`search` → `execute`** for writes; high-risk writes park for human resume in **Review**.
+
+Smoke without a full IDE (once the host resolves and the key is valid):
+
+```bash
+curl -sS -X POST "https://cloud.clawql.com/mcp" \
+  -H "Authorization: Bearer ${CLAWQL_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+Exact Streamable HTTP framing can vary by client; if bare `curl` fails, use your MCP client's connection test — the console **Gateway** page is the operator-facing witness.
+
+## Production harness must stay off
+
+Managed production images **strip** `/api/e2e/*` at build time. With `CLAWQL_E2E_HARNESS` unset, those routes must **404**. How to confirm on a live URL: [Cloud E2E README — Production / live verify](https://github.com/danielsmithdevelopment/ClawQL/blob/main/apps/dashboard/e2e-cloud/README.md#production--live-verify).
+
+## Migrating from 7.x / empty catalog
+
+Cloud tenants follow the same 8.0 defaults as self-host: empty provider catalog until opted in, loopback-first auth patterns on self-host edges, and Panguard opt-in on `standard`. Operator checklist: [Migrating to ClawQL 8.0.0](./migrate-to-8.0.md).
+
+## Next steps
+
+- [MCP clients](https://docs.clawql.com/mcp-clients) — stdio vs HTTP, auth modes
+- [Using search & execute](https://docs.clawql.com/learn/search-and-execute-mcp) — first hands-on lesson
+- [For teams](./getting-started-for-teams.md) — shared vault sync and golden hosts
+- [Secure defaults](../security/secure-defaults.md) — escape hatches that must stay off on Cloud
