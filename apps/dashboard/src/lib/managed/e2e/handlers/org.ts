@@ -4,6 +4,7 @@
  * Ignores client pinVerified; requires WebAuthn / e2e_passkey proof server-side.
  */
 import { Effect } from "effect";
+import { NextResponse } from "next/server";
 
 import { isE2eApprovalProof, isWebAuthnApprovalProof } from "@/lib/api-auth";
 import { E2eHarness } from "@/lib/managed/e2e/service";
@@ -12,8 +13,8 @@ import { ORG_DELETE_FRESH_SIGN_IN_MS } from "@/lib/managed/org-delete-policy";
 
 export { ORG_DELETE_FRESH_SIGN_IN_MS };
 
-function json(body: unknown, init?: ResponseInit): Response {
-  return Response.json(body, init);
+function json(body: unknown, init?: ResponseInit): NextResponse {
+  return NextResponse.json(body, init);
 }
 
 function activeSessionSignedInAt(personName: string): number | null {
@@ -57,7 +58,7 @@ type OrgDeleteBody = {
 };
 
 /** POST /org/delete — refuse when session is older than 5 minutes (before key prompt). */
-export function postOrgDelete(req: Request): Effect.Effect<Response, unknown, E2eHarness> {
+export function postOrgDelete(req: Request): Effect.Effect<NextResponse, unknown, E2eHarness> {
   return Effect.gen(function* () {
     const h = yield* E2eHarness;
     if (!(yield* h.enabled())) {

@@ -183,8 +183,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build workspace deps (clawql-api for park)
-        run: npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api
+      - name: Build workspace deps (api + payments for org-delete wire)
+        run: |
+          npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network \
+            -w clawql-supabase -w clawql-memory -w clawql-payments
 
       - name: Install dashboard deps
         run: npm install --prefix apps/dashboard
