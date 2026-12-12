@@ -1,11 +1,16 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 
 import { PageChrome } from '@/components/managed/PageChrome'
 import { Button } from '@/components/ui/button'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
+import {
+  enrollManagedPasskey,
+  listManagedSecurityKeys,
+} from '@/lib/managed/enroll-passkey.client'
 
 type ProfileKey = {
   name: string
@@ -44,16 +49,33 @@ const FIXTURE_KEYS: ProfileKey[] = [
 
 export function ProfilePage() {
   const session = useManagedSession()
+  const router = useRouter()
   const [keys, setKeys] = useState<ProfileKey[]>(FIXTURE_KEYS)
   const [signedIn, setSignedIn] = useState(true)
   const [returnPath, setReturnPath] = useState('/home')
   const [sessions, setSessions] = useState<ProfileSession[]>([])
   const [endOthersBusy, setEndOthersBusy] = useState(false)
+  const [addKeyBusy, setAddKeyBusy] = useState(false)
+  const [addKeyError, setAddKeyError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
+        // Production path first — live enrollments from /api/managed/security-keys.
+        const managed = await listManagedSecurityKeys()
+        if (!cancelled && managed.length > 0) {
+          setKeys(
+            managed.map((k) => ({
+              name: k.label,
+              badge: k.canApprove ? 'Can approve' : 'Sign-in only',
+              detail: 'Passkey (WebAuthn).',
+              ok: k.canApprove,
+            })),
+          )
+          return
+        }
+
         const res = await fetch('/api/e2e/keys', { cache: 'no-store' })
         if (!res.ok) return
         const body = (await res.json()) as {
@@ -142,7 +164,18 @@ export function ProfilePage() {
             <p className="text-xs text-slate-500">Name and email come from Okta and update there.</p>
           </div>
         </div>
-        <Button type="button" variant="outline" data-testid="profile-sign-out">
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="profile-sign-out"
+          onClick={() => {
+            void (async () => {
+              await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined)
+              router.replace('/login')
+              router.refresh()
+            })()
+          }}
+        >
           Sign out
         </Button>
       </div>
@@ -152,10 +185,46 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">Your security keys</h2>
-              <Button type="button" size="sm" data-testid="profile-add-key">
-                Add a key
+              <Button
+                type="button"
+                size="sm"
+                data-testid="profile-add-key"
+                disabled={addKeyBusy}
+                onClick={() => {
+                  setAddKeyError(null)
+                  setAddKeyBusy(true)
+                  void (async () => {
+                    try {
+                      const label = `Security key ${new Date().toLocaleDateString()}`
+                      const enrolled = await enrollManagedPasskey({ label })
+                      const row: ProfileKey = {
+                        name: enrolled.label,
+                        badge: enrolled.canApprove ? 'Can approve' : 'Sign-in only',
+                        detail: 'Passkey (WebAuthn).',
+                        ok: enrolled.canApprove,
+                      }
+                      setKeys((prev) => {
+                        const withoutFixtures = prev.filter(
+                          (k) => !FIXTURE_KEYS.some((f) => f.name === k.name),
+                        )
+                        return [row, ...withoutFixtures.filter((k) => k.name !== row.name)]
+                      })
+                    } catch (err) {
+                      setAddKeyError(err instanceof Error ? err.message : 'Could not add key')
+                    } finally {
+                      setAddKeyBusy(false)
+                    }
+                  })()
+                }}
+              >
+                {addKeyBusy ? 'Waiting for key…' : 'Add a key'}
               </Button>
             </div>
+            {addKeyError ? (
+              <p className="mt-2 text-sm text-red-600" data-testid="profile-add-key-error" role="alert">
+                {addKeyError}
+              </p>
+            ) : null}
             <p className="mt-1 text-sm text-slate-500">You meet the org rule: two keys that can approve.</p>
             <ul className="mt-4 space-y-3" data-testid="profile-security-keys">
               {keys.map((key) => (

@@ -1,0 +1,44 @@
+import { Effect } from "effect";
+import { NextResponse } from "next/server";
+
+import { isManagedConsole } from "@/lib/console-surface";
+import {
+  requestPasswordResetEffect,
+  SupabaseClientError,
+} from "@/lib/managed/supabase-client";
+
+export const runtime = "nodejs";
+
+export async function POST(req: Request) {
+  if (!isManagedConsole()) {
+    return NextResponse.json({ error: "Managed console only" }, { status: 404 });
+  }
+
+  const body = (await req.json().catch(() => ({}))) as { email?: string };
+  const email = body.email?.trim() ?? "";
+  if (!email) {
+    return NextResponse.json({ error: "Email is required" }, { status: 400 });
+  }
+
+  const origin = new URL(req.url).origin;
+  const redirectTo = `${origin}/auth/callback?next=/auth/reset`;
+
+  const result = await Effect.runPromise(
+    requestPasswordResetEffect({ email, redirectTo }).pipe(
+      Effect.map(() => ({ ok: true as const })),
+      Effect.catchTag("SupabaseClientError", (e: SupabaseClientError) =>
+        Effect.succeed({ ok: false as const, error: e.reason })
+      )
+    )
+  );
+
+  if (!result.ok) {
+    return NextResponse.json({ error: result.error }, { status: 400 });
+  }
+
+  // Always 200 with generic copy — do not reveal whether the email exists.
+  return NextResponse.json({
+    ok: true,
+    message: "If that email is registered, we sent a reset link.",
+  });
+}

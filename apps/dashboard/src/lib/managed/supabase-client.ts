@@ -1,0 +1,270 @@
+/**
+ * Thin Supabase Auth client for the managed console (REST, no MCP tools).
+ * Mirrors apps/www signup helpers + clawql-supabase Auth REST shapes.
+ */
+import { Data, Effect } from "effect";
+
+import { loadManagedAuthConfigEffect } from "@/lib/managed/session";
+
+export class SupabaseClientError extends Data.TaggedError("SupabaseClientError")<{
+  readonly reason: string;
+}> {}
+
+export type SupabasePublicConfig = {
+  readonly url: string;
+  readonly anonKey: string;
+};
+
+export type SupabaseAuthTokens = {
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+  readonly expiresIn?: number;
+  readonly userId: string;
+  readonly email?: string;
+};
+
+type AuthRestBody = {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  user?: { id?: string; email?: string };
+  error?: string;
+  error_description?: string;
+  msg?: string;
+  message?: string;
+};
+
+export function loadSupabasePublicConfig(
+  env: NodeJS.ProcessEnv = process.env
+): SupabasePublicConfig | null {
+  const cfg = Effect.runSync(loadManagedAuthConfigEffect(env));
+  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) return null;
+  return { url: cfg.supabaseUrl, anonKey: cfg.supabaseAnonKey };
+}
+
+const authRest = (input: {
+  readonly cfg: SupabasePublicConfig;
+  readonly path: string;
+  readonly body: Record<string, unknown>;
+  readonly method?: string;
+}): Effect.Effect<AuthRestBody, SupabaseClientError> =>
+  Effect.tryPromise({
+    try: async () => {
+      const res = await fetch(`${input.cfg.url}/auth/v1${input.path}`, {
+        method: input.method ?? "POST",
+        headers: {
+          apikey: input.cfg.anonKey,
+          Authorization: `Bearer ${input.cfg.anonKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(input.body),
+      });
+      const json = (await res.json().catch(() => ({}))) as AuthRestBody;
+      if (!res.ok) {
+        throw new Error(
+          json.error_description ||
+            json.msg ||
+            json.message ||
+            json.error ||
+            `Supabase Auth failed (${res.status})`
+        );
+      }
+      return json;
+    },
+    catch: (cause) =>
+      new SupabaseClientError({
+        reason: cause instanceof Error ? cause.message : "Supabase Auth request failed",
+      }),
+  });
+
+function tokensFromBody(
+  body: AuthRestBody,
+  fallbackEmail?: string
+): Effect.Effect<SupabaseAuthTokens, SupabaseClientError> {
+  return Effect.gen(function* () {
+    const accessToken = body.access_token?.trim();
+    const userId = body.user?.id?.trim();
+    if (!accessToken || !userId) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth response missing access_token or user id",
+        })
+      );
+    }
+    return {
+      accessToken,
+      refreshToken: body.refresh_token,
+      expiresIn: typeof body.expires_in === "number" ? body.expires_in : undefined,
+      userId,
+      email: body.user?.email ?? fallbackEmail,
+    };
+  });
+}
+
+export const signInWithPasswordEffect = (input: {
+  readonly email: string;
+  readonly password: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<SupabaseAuthTokens, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const body = yield* authRest({
+      cfg,
+      path: "/token?grant_type=password",
+      body: { email: input.email.trim(), password: input.password },
+    });
+    return yield* tokensFromBody(body, input.email.trim());
+  });
+
+export const requestPasswordResetEffect = (input: {
+  readonly email: string;
+  readonly redirectTo: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    yield* authRest({
+      cfg,
+      path: "/recover",
+      body: { email: input.email.trim(), redirect_to: input.redirectTo },
+    });
+  });
+
+export const exchangeAuthCodeEffect = (input: {
+  readonly code: string;
+  readonly codeVerifier: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<SupabaseAuthTokens, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const body = yield* authRest({
+      cfg,
+      path: "/token?grant_type=pkce",
+      body: { auth_code: input.code, code_verifier: input.codeVerifier },
+    });
+    return yield* tokensFromBody(body);
+  });
+
+export const verifyRecoveryTokenEffect = (input: {
+  readonly tokenHash: string;
+  readonly type: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<SupabaseAuthTokens, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const body = yield* authRest({
+      cfg,
+      path: "/verify",
+      body: { token_hash: input.tokenHash, type: input.type },
+    });
+    return yield* tokensFromBody(body);
+  });
+
+/** Build Supabase OAuth authorize URL for SSO (Okta / Azure / Google / …). */
+export function buildSsoAuthorizeUrl(input: {
+  readonly provider: string;
+  readonly redirectTo: string;
+  readonly codeChallenge?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): string {
+  const cfg = loadSupabasePublicConfig(input.env);
+  if (!cfg) {
+    throw new Error("Supabase Auth is not configured");
+  }
+  const u = new URL(`${cfg.url}/auth/v1/authorize`);
+  u.searchParams.set("provider", input.provider.trim().toLowerCase());
+  u.searchParams.set("redirect_to", input.redirectTo);
+  if (input.codeChallenge) {
+    u.searchParams.set("code_challenge", input.codeChallenge);
+    u.searchParams.set("code_challenge_method", "S256");
+  }
+  return u.toString();
+}
+
+/** Comma-separated NEXT_PUBLIC_CLAWQL_SSO_PROVIDERS (default: azure). */
+export function listSsoProviders(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw =
+    env.NEXT_PUBLIC_CLAWQL_SSO_PROVIDERS?.trim() ||
+    env.CLAWQL_SUPABASE_SSO_PROVIDERS?.trim() ||
+    "azure";
+  return raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function ssoProviderLabel(provider: string): string {
+  switch (provider) {
+    case "azure":
+      return "Microsoft / Entra";
+    case "google":
+      return "Google";
+    case "okta":
+      return "Okta";
+    case "github":
+      return "GitHub";
+    default:
+      return provider.charAt(0).toUpperCase() + provider.slice(1);
+  }
+}
+
+/** Host façades for route handlers. */
+export async function signInWithPassword(input: {
+  email: string;
+  password: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<SupabaseAuthTokens> {
+  return Effect.runPromise(signInWithPasswordEffect(input));
+}
+
+export async function requestPasswordReset(input: {
+  email: string;
+  redirectTo: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  return Effect.runPromise(requestPasswordResetEffect(input));
+}
+
+export async function exchangeAuthCode(input: {
+  code: string;
+  codeVerifier: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<SupabaseAuthTokens> {
+  return Effect.runPromise(exchangeAuthCodeEffect(input));
+}
+
+export async function verifyRecoveryToken(input: {
+  tokenHash: string;
+  type: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<SupabaseAuthTokens> {
+  return Effect.runPromise(verifyRecoveryTokenEffect(input));
+}

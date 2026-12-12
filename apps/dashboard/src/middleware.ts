@@ -1,9 +1,13 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
+import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { managedUiSessionGate } from "@/lib/managed/session-gate";
+
 /**
  * `/audit` document navigations rewrite to `/console/audit`.
  * `/api/**` gets Host allowlisting and credential presence checks (audit 8.01 / 8.02).
+ * Managed UI pages without a session redirect to `/login` when mock auth is off.
  * Full JWT / desktop-token verification runs in route handlers (Node runtime).
  */
 
@@ -35,8 +39,25 @@ function hasApiCredential(request: NextRequest): boolean {
   );
 }
 
+function withAuthPublicHeader(request: NextRequest, response: NextResponse): NextResponse {
+  if (isAuthPublicPath(request.nextUrl.pathname)) {
+    response.headers.set("x-clawql-auth-public", "1");
+    // Also expose to the RSC request via request headers when rewriting/next.
+  }
+  return response;
+}
+
+function nextWithAuthHeader(request: NextRequest): NextResponse {
+  const requestHeaders = new Headers(request.headers);
+  if (isAuthPublicPath(request.nextUrl.pathname)) {
+    requestHeaders.set("x-clawql-auth-public", "1");
+  }
+  const res = NextResponse.next({ request: { headers: requestHeaders } });
+  return withAuthPublicHeader(request, res);
+}
+
 export function middleware(request: NextRequest) {
-  const { pathname, searchParams } = request.nextUrl;
+  const { pathname, searchParams, search } = request.nextUrl;
 
   if (pathname.startsWith("/api/")) {
     // E2E harness routes gate themselves with CLAWQL_E2E_HARNESS=1.
@@ -50,6 +71,11 @@ export function middleware(request: NextRequest) {
 
     if (!apiHostAllowed(request)) {
       return NextResponse.json({ error: "Forbidden host" }, { status: 403 });
+    }
+
+    // Auth session routes set cookies; allow without prior credential.
+    if (pathname.startsWith("/api/auth/")) {
+      return nextWithAuthHeader(request);
     }
 
     const needsCred =
@@ -73,30 +99,57 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname !== "/audit" || request.method !== "GET") {
-    return NextResponse.next();
+  // Managed UI session gate (document navigations).
+  const gate = managedUiSessionGate({
+    pathname,
+    method: request.method,
+    cookieHeader: request.headers.get("cookie"),
+    search,
+  });
+  if (gate.action === "redirect") {
+    return NextResponse.redirect(new URL(gate.loginPath, request.nextUrl.origin));
   }
 
-  if (searchParams.has("format")) {
-    return NextResponse.next();
+  if (pathname === "/audit" && request.method === "GET") {
+    if (searchParams.has("format")) {
+      return nextWithAuthHeader(request);
+    }
+
+    const accept = request.headers.get("accept") ?? "";
+    if (accept.includes("application/json")) {
+      return nextWithAuthHeader(request);
+    }
+
+    const dest = request.headers.get("sec-fetch-dest") ?? "";
+    const wantsDocument = dest === "document" || accept.includes("text/html");
+    if (!wantsDocument) {
+      return nextWithAuthHeader(request);
+    }
+
+    const url = request.nextUrl.clone();
+    url.pathname = "/console/audit";
+    const rewritten = NextResponse.rewrite(url, {
+      request: {
+        headers: (() => {
+          const h = new Headers(request.headers);
+          if (isAuthPublicPath(pathname)) h.set("x-clawql-auth-public", "1");
+          return h;
+        })(),
+      },
+    });
+    return withAuthPublicHeader(request, rewritten);
   }
 
-  const accept = request.headers.get("accept") ?? "";
-  if (accept.includes("application/json")) {
-    return NextResponse.next();
-  }
-
-  const dest = request.headers.get("sec-fetch-dest") ?? "";
-  const wantsDocument = dest === "document" || accept.includes("text/html");
-  if (!wantsDocument) {
-    return NextResponse.next();
-  }
-
-  const url = request.nextUrl.clone();
-  url.pathname = "/console/audit";
-  return NextResponse.rewrite(url);
+  return nextWithAuthHeader(request);
 }
 
 export const config = {
-  matcher: ["/audit", "/api/:path*"],
+  matcher: [
+    "/audit",
+    "/api/:path*",
+    /*
+     * Managed UI pages — exclude Next internals and static assets.
+     */
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+  ],
 };

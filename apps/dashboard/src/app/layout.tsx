@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import type { ReactNode } from 'react'
-import { cookies } from 'next/headers'
+import { cookies, headers } from 'next/headers'
 import { Geist } from 'next/font/google'
 
 import { ManagedShell } from '@/components/managed/ManagedShell'
@@ -42,9 +42,11 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const managedSurface = isManagedConsole()
+  const hdrs = await headers()
+  const authPublic = hdrs.get('x-clawql-auth-public') === '1'
 
   let body: ReactNode = children
-  if (managedSurface) {
+  if (managedSurface && !authPublic) {
     const cookieStore = await cookies()
     const accessToken =
       cookieStore.get('sb-access-token')?.value ??
