@@ -2,6 +2,9 @@
  * Managed cloud.clawql.com console session.
  * Prefers Supabase Auth; falls back to Acme fixture when mock is allowed.
  * Production managed never honors harness / mock flags (V1 / audit 8.01).
+ *
+ * Anti-demo / empty-org Playwright drives identity via fake Supabase
+ * `/auth/v1/user` + access-token cookie only — no product env bypass.
  */
 import { Context, Data, Effect, Layer } from "effect";
 
@@ -138,6 +141,23 @@ export const resolveManagedSessionEffect = (input: {
     );
   });
 
+const recoverManagedSessionError = (
+  env: NodeJS.ProcessEnv,
+  e: ManagedSessionError
+): Effect.Effect<ManagedSession, never> => {
+  const prodManaged = isProdManagedConsole(env);
+  const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
+  const e2e = env.CLAWQL_E2E_HARNESS === "1";
+  const desktopFixture =
+    envTruthy(env.CLAWQL_DESKTOP_MODE) && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
+  // Never silently fixture an unauthenticated cloud prod session (V1).
+  // Non-production (or non-managed) may still use E2E / desktop fixture.
+  if (!prodManaged && (!isProd || e2e || desktopFixture)) {
+    return Effect.succeed(MOCK_MANAGED_SESSION);
+  }
+  return Effect.die(new Error(e.reason));
+};
+
 const fetchSupabaseUserEffect = (input: {
   readonly url: string;
   readonly anonKey: string;
@@ -202,27 +222,34 @@ export const ManagedSessionServiceLive = Layer.succeed(
   })
 );
 
-/** Host boundary for Next.js route handlers / server components. */
+/**
+ * Async host boundary for Next.js layouts / server components.
+ * Required when resolving via Supabase (anti-demo stub + cookie, real auth).
+ */
+export async function resolveManagedSession(input: {
+  readonly accessToken?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<ManagedSession> {
+  const env = input.env ?? process.env;
+  return Effect.runPromise(
+    resolveManagedSessionEffect(input).pipe(
+      Effect.catchTag("ManagedSessionError", (e) => recoverManagedSessionError(env, e))
+    )
+  );
+}
+
+/**
+ * Sync host boundary for mock-only / non-Promise paths.
+ * Do not call with a live Supabase token — use {@link resolveManagedSession}.
+ */
 export function resolveManagedSessionSync(input: {
   readonly accessToken?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): ManagedSession {
+  const env = input.env ?? process.env;
   return Effect.runSync(
     resolveManagedSessionEffect(input).pipe(
-      Effect.catchTag("ManagedSessionError", (e) => {
-        const env = input.env ?? process.env;
-        const prodManaged = isProdManagedConsole(env);
-        const isProd = (env.NODE_ENV ?? process.env.NODE_ENV) === "production";
-        const e2e = env.CLAWQL_E2E_HARNESS === "1";
-        const desktopFixture =
-          envTruthy(env.CLAWQL_DESKTOP_MODE) && envTruthy(env.CLAWQL_DESKTOP_MANAGED_FIXTURE);
-        // Never silently fixture an unauthenticated cloud prod session (V1).
-        // Non-production (or non-managed) may still use E2E / desktop fixture.
-        if (!prodManaged && (!isProd || e2e || desktopFixture)) {
-          return Effect.succeed(MOCK_MANAGED_SESSION);
-        }
-        return Effect.die(new Error(e.reason));
-      })
+      Effect.catchTag("ManagedSessionError", (e) => recoverManagedSessionError(env, e))
     )
   );
 }
@@ -231,15 +258,18 @@ export function resolveManagedSessionSync(input: {
  * Root layout session for managed console.
  * Unauthenticated (no token, mock disallowed) must not throw — deleted routes and
  * other 404s still run root layout, and Docker smoke expects HTTP 404 not 500.
+ *
+ * Always async: a live access token verifies via Supabase (`fetch`), including the
+ * anti-demo stub. Sync `resolveManagedSessionSync` is mock-only.
  */
 export type ManagedLayoutSessionResult =
   | { readonly kind: "session"; readonly session: ManagedSession }
   | { readonly kind: "unauthenticated" };
 
-export function resolveManagedLayoutSession(input: {
+export async function resolveManagedLayoutSession(input: {
   readonly accessToken?: string | null;
   readonly env?: NodeJS.ProcessEnv;
-}): ManagedLayoutSessionResult {
+}): Promise<ManagedLayoutSessionResult> {
   const env = input.env ?? process.env;
   const cfg = Effect.runSync(loadManagedAuthConfigEffect(env));
   const token = input.accessToken?.trim();
@@ -248,6 +278,6 @@ export function resolveManagedLayoutSession(input: {
   }
   return {
     kind: "session",
-    session: resolveManagedSessionSync({ accessToken: token ?? null, env }),
+    session: await resolveManagedSession({ accessToken: token ?? null, env }),
   };
 }

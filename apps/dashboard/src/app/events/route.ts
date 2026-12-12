@@ -1,12 +1,13 @@
-import { getEvents, postEvents, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { getEvents, postEvents } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped events list / emit. */
 export async function GET(req: Request) {
-  return runWitnessHandler(getEvents, req);
+  return runHarnessOrGatewayProxy(req, getEvents, "/events");
 }
 
 export async function POST(req: Request) {
-  return runWitnessHandler(postEvents, req);
+  return runHarnessOrGatewayProxy(req, postEvents, "/events");
 }

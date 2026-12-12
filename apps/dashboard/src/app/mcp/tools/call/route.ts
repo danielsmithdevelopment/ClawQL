@@ -1,8 +1,9 @@
-import { postMcpToolsCall, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postMcpToolsCall } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** Production-shaped MCP tools/call. */
 export async function POST(req: Request) {
-  return runWitnessHandler(postMcpToolsCall, req);
+  return runHarnessOrGatewayProxy(req, postMcpToolsCall, "/mcp/tools/call");
 }

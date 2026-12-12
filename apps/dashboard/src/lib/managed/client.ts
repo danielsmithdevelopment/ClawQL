@@ -1,8 +1,20 @@
 "use client";
 
 import type { ApiKeyItem, ConnectionItem } from "@/lib/managed/fixtures";
+import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
+import type { ManagedAutomationsBundle } from "@/lib/managed/live/automations";
+import type { ManagedGatewayBundle } from "@/lib/managed/live/gateway";
+import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import type { ManagedSessionRow } from "@/lib/managed/live/sessions";
+import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
+import type { ManagedSkillsBundle } from "@/lib/managed/live/skills";
+import type {
+  ManagedTeamApprover,
+  ManagedTeamGroup,
+  ManagedTeamPerson,
+  ManagedTeamRole,
+} from "@/lib/managed/live/team";
 import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
-import type { ReviewItem } from "@/lib/managed/fixtures-ops";
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
@@ -82,32 +94,57 @@ export async function fetchManagedMemory(input?: {
   query?: string;
   kind?: string;
   id?: string;
-}): Promise<unknown> {
+  view?: "uploads";
+}): Promise<{
+  results?: ManagedMemoryResult[];
+  result?: ManagedMemoryResult | null;
+  fields?: unknown[];
+  uploads?: ManagedMemoryUpload[];
+  erasedSubjects?: string[];
+  erasurePreview?: unknown;
+  source: "live" | "fixture";
+}> {
   const params = new URLSearchParams();
   if (input?.id) params.set("id", input.id);
   if (input?.query) params.set("q", input.query);
   if (input?.kind) params.set("kind", input.kind);
+  if (input?.view) params.set("view", input.view);
   const qs = params.toString();
   return getJson(`/api/managed/memory${qs ? `?${qs}` : ""}`);
 }
 
-export async function fetchManagedSessions(): Promise<unknown> {
+export async function fetchManagedSessions(): Promise<{
+  sessions: ManagedSessionRow[];
+  source: "live" | "fixture";
+}> {
   return getJson("/api/managed/sessions");
 }
 
-export async function fetchManagedSkills(): Promise<unknown> {
+export async function fetchManagedSkills(): Promise<
+  ManagedSkillsBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/skills");
 }
 
-export async function fetchManagedTeam(): Promise<unknown> {
+export async function fetchManagedTeam(): Promise<{
+  people: ManagedTeamPerson[];
+  groups: ManagedTeamGroup[];
+  roles: ManagedTeamRole[];
+  approvers: ManagedTeamApprover[];
+  source: "live" | "fixture";
+}> {
   return getJson("/api/managed/team");
 }
 
-export async function fetchManagedGateway(): Promise<unknown> {
+export async function fetchManagedGateway(): Promise<
+  ManagedGatewayBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/gateway");
 }
 
-export async function fetchManagedAutomations(): Promise<unknown> {
+export async function fetchManagedAutomations(): Promise<
+  ManagedAutomationsBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/automations");
 }
 
@@ -137,12 +174,166 @@ export async function fetchManagedAudit(): Promise<{
   return getJson("/api/managed/audit");
 }
 
-export async function fetchManagedSettings(): Promise<unknown> {
+export async function fetchManagedSettings(): Promise<
+  ManagedSettingsBundle & { source: "live" | "fixture" }
+> {
   return getJson("/api/managed/settings");
+}
+
+export async function saveManagedSettings(input: {
+  name?: string;
+  timeZone?: string;
+  securityContact?: string;
+}): Promise<{ ok?: boolean; source?: string }> {
+  const res = await fetch("/api/managed/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    source?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Save settings failed (${res.status})`);
+  }
+  return body;
+}
+
+export async function saveManagedUsageLimits(input: {
+  monthBudget?: number;
+  hardStop?: boolean;
+  teamBudgets?: { team: string; amount: number }[];
+}): Promise<{ ok: true; source: string }> {
+  const res = await fetch("/api/managed/usage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "save_limits", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: true;
+    source?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.ok) {
+    throw new Error(body.error || `Save limits failed (${res.status})`);
+  }
+  return { ok: true, source: body.source ?? "live" };
+}
+
+export async function inviteManagedTeamPerson(input: {
+  email: string;
+  name?: string;
+  role?: string;
+}): Promise<{ person: unknown; source: string }> {
+  const res = await fetch("/api/managed/team", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...input,
+      acceptCanApprove: true,
+      acceptSecurityKeys: true,
+      acceptAuditRecorded: true,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    person?: unknown;
+    source?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.person) {
+    throw new Error(body.error || `Invite failed (${res.status})`);
+  }
+  return { person: body.person, source: body.source ?? "fixture" };
+}
+
+export async function signOutManagedConsole(): Promise<void> {
+  await fetch("/api/auth/logout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  }).catch(() => undefined);
+  window.location.assign("/login");
+}
+
+export async function fetchManagedSecurityKeys(): Promise<{
+  keys: { id: string; label: string; canApprove: boolean; enrolledAt: string }[];
+  wording?: string;
+}> {
+  return getJson("/api/managed/security-keys");
+}
+
+export async function enrollManagedSecurityKey(label?: string): Promise<{
+  ok: true;
+  key: { id: string; label: string; canApprove: boolean; enrolledAt: string };
+}> {
+  if (typeof window === "undefined" || !window.PublicKeyCredential) {
+    throw new Error("WebAuthn is not available in this browser");
+  }
+  const { startAuthentication, startRegistration } = await import("@simplewebauthn/browser");
+
+  let gateResponse: unknown | undefined;
+  const gateRes = await fetch("/api/managed/security-keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "enroll_gate_challenge" }),
+  });
+  if (gateRes.ok) {
+    const gated = (await gateRes.json()) as { options?: Record<string, unknown> };
+    if (gated.options) {
+      gateResponse = await startAuthentication({
+        optionsJSON: gated.options as unknown as Parameters<
+          typeof startAuthentication
+        >[0]["optionsJSON"],
+      });
+    }
+  }
+
+  const challengeRes = await fetch("/api/managed/security-keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "enroll_challenge",
+      gateResponse,
+    }),
+  });
+  const challenged = (await challengeRes.json().catch(() => ({}))) as {
+    options?: Record<string, unknown>;
+    error?: string;
+  };
+  if (!challengeRes.ok || !challenged.options) {
+    throw new Error(challenged.error || `Enroll challenge failed (${challengeRes.status})`);
+  }
+
+  const response = await startRegistration({
+    optionsJSON: challenged.options as unknown as Parameters<
+      typeof startRegistration
+    >[0]["optionsJSON"],
+  });
+
+  const verifyRes = await fetch("/api/managed/security-keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "enroll_verify",
+      response,
+      label: label?.trim() || undefined,
+    }),
+  });
+  const verified = (await verifyRes.json().catch(() => ({}))) as {
+    ok?: true;
+    key?: { id: string; label: string; canApprove: boolean; enrolledAt: string };
+    error?: string;
+  };
+  if (!verifyRes.ok || !verified.ok || !verified.key) {
+    throw new Error(verified.error || `Enroll verify failed (${verifyRes.status})`);
+  }
+  return { ok: true, key: verified.key };
 }
 
 export async function fetchManagedReview(): Promise<{
   items: ReviewItem[];
+  policies: ApprovalPolicyRow[];
   source: "live" | "fixture";
 }> {
   return getJson("/api/managed/review");

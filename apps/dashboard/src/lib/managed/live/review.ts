@@ -4,6 +4,7 @@ import {
   loadPendingExecution,
   mandateIdempotencyKey,
   OUTCOME_UNKNOWN_ATTENTION_MS,
+  readOperationRiskConfigEffect,
   redriveOutcomeUnknownWithKey,
   resolvePendingOutcomeUnknown,
   type OutcomeUnknownResolve,
@@ -16,7 +17,12 @@ import {
 import { Effect } from "effect";
 import { readdir } from "node:fs/promises";
 
-import { REVIEW_ITEMS, type ReviewItem } from "@/lib/managed/fixtures-ops";
+import {
+  APPROVAL_POLICIES,
+  type ApprovalPolicyRow,
+  REVIEW_ITEMS,
+  type ReviewItem,
+} from "@/lib/managed/fixtures-ops";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
@@ -56,100 +62,144 @@ const listPendingSourceIdsEffect = (home?: string): Effect.Effect<readonly strin
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+function mapRiskOverridesToPolicies(
+  overrides: Readonly<Record<string, { readonly policy: string; readonly level?: string; readonly reason: string }>>,
+): ApprovalPolicyRow[] {
+  return Object.entries(overrides).map(([id, override]) => {
+    const blocked = override.policy === "block";
+    const mandate = override.policy === "mandate";
+    return {
+      id: `pol_${id}`,
+      when: id,
+      whenDetail: override.level ? `${override.level} risk` : override.reason,
+      who: blocked ? "Always blocked" : mandate ? "Org approvers" : "Automatic",
+      approvals: blocked ? "—" : mandate ? "1" : "None",
+      securityKey: blocked ? "—" : mandate ? "Required" : "Not needed",
+      waits: blocked ? "—" : mandate ? "30 minutes" : "—",
+      blocked: blocked || undefined,
+      blockedNote: blocked ? override.reason : undefined,
+    };
+  });
+}
+
 export const listManagedReviewEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
   } = {},
-): Effect.Effect<{ readonly items: ReviewItem[]; readonly source: "live" | "fixture" }> => {
+): Effect.Effect<{
+  readonly items: ReviewItem[];
+  readonly policies: ApprovalPolicyRow[];
+  readonly source: "live" | "fixture";
+}> => {
   const env = input.env ?? process.env;
-  return resolveWithFallbackEffect({
-    source: readManagedDataSource(env),
-    fixture: [...REVIEW_ITEMS],
-    empty: [],
-    env,
-    isLiveUseful: (items) => items.length > 0,
-    live: Effect.gen(function* () {
+  return Effect.gen(function* () {
+    const itemsResolved = yield* resolveWithFallbackEffect({
+      source: readManagedDataSource(env),
+      fixture: [...REVIEW_ITEMS],
+      empty: [],
+      env,
+      isLiveUseful: (items) => items.length > 0,
+      live: Effect.gen(function* () {
+        const home = yield* resolveDashboardManagedHomeEffect({
+          orgId: input.orgId,
+          env,
+        }).pipe(Effect.orDie);
+        const execIds = yield* listPendingExecutionIdsEffect(home);
+        const sourceIds = yield* listPendingSourceIdsEffect(home);
+        const items: ReviewItem[] = [];
+
+        for (const id of execIds) {
+          const record = yield* Effect.tryPromise({
+            try: () => loadPendingExecution(id, home),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+          if (!record) continue;
+          if (record.status === "pending") {
+            items.push({
+              id: record.executionId,
+              kind: "change",
+              kindLabel: "CHANGE",
+              title: record.operationId,
+              badge: `${record.risk.policy.toUpperCase()} risk`,
+              badgeTone:
+                record.risk.policy === "block"
+                  ? "danger"
+                  : record.risk.policy === "mandate"
+                    ? "warn"
+                    : "neutral",
+              listMeta: `Parked ${relativeTime(record.createdAt)}`,
+              statusLine: expiresLine(record.expiresAt),
+              statusTone:
+                Date.parse(record.expiresAt) - Date.now() < 30 * 60_000 ? "danger" : "neutral",
+              changeStatus: "pending",
+            });
+            continue;
+          }
+          // Consumed but outcome not finalized — only alarm after grace (healthy runs finalize quickly).
+          if (record.status === "outcome_unknown") {
+            const consumedMs = record.consumedAt ? Date.parse(record.consumedAt) : NaN;
+            const ageMs = Number.isFinite(consumedMs) ? Date.now() - consumedMs : 0;
+            const needsAttention = ageMs >= OUTCOME_UNKNOWN_ATTENTION_MS;
+            if (!needsAttention) continue;
+            items.push({
+              id: record.executionId,
+              kind: "change",
+              kindLabel: "CHANGE",
+              title: record.operationId,
+              badge: "OUTCOME UNKNOWN",
+              badgeTone: "danger",
+              listMeta: `Consumed ${record.consumedAt ? relativeTime(record.consumedAt) : "recently"}`,
+              statusLine: record.idempotencyCapable
+                ? "Outcome unknown — mark applied/not applied, or retry with idempotency key"
+                : "Outcome unknown — mark applied or not applied (connector is not idempotency-capable)",
+              statusTone: "danger",
+              changeStatus: "outcome_unknown",
+              idempotencyCapable: record.idempotencyCapable,
+              idempotencyKey: mandateIdempotencyKey(record.executionId),
+              needsOutcomeAttention: true,
+            });
+          }
+        }
+
+        for (const id of sourceIds) {
+          const record = yield* readPendingSourceEffect(id, home);
+          if (!record || record.status !== "pending") continue;
+          items.push({
+            id: record.proposalId,
+            kind: "source",
+            kindLabel: "NEW SOURCE",
+            title: `Add ${record.entry.name || record.entry.id}`,
+            badge: "Proposed by an agent",
+            badgeTone: "neutral",
+            listMeta: `${record.proposedBy ?? "unknown"}, ${relativeTime(record.createdAt)}`,
+            statusLine: expiresLine(record.expiresAt),
+            statusTone: "neutral",
+          });
+        }
+
+        return items;
+      }),
+    });
+
+    let policies: ApprovalPolicyRow[] = [];
+    if (itemsResolved.source === "fixture") {
+      policies = [...APPROVAL_POLICIES];
+    } else {
       const home = yield* resolveDashboardManagedHomeEffect({
         orgId: input.orgId,
         env,
-      }).pipe(Effect.orDie);
-      const execIds = yield* listPendingExecutionIdsEffect(home);
-      const sourceIds = yield* listPendingSourceIdsEffect(home);
-      const items: ReviewItem[] = [];
-
-      for (const id of execIds) {
-        const record = yield* Effect.tryPromise({
-          try: () => loadPendingExecution(id, home),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
-        if (!record) continue;
-        if (record.status === "pending") {
-          items.push({
-            id: record.executionId,
-            kind: "change",
-            kindLabel: "CHANGE",
-            title: record.operationId,
-            badge: `${record.risk.policy.toUpperCase()} risk`,
-            badgeTone:
-              record.risk.policy === "block"
-                ? "danger"
-                : record.risk.policy === "mandate"
-                  ? "warn"
-                  : "neutral",
-            listMeta: `Parked ${relativeTime(record.createdAt)}`,
-            statusLine: expiresLine(record.expiresAt),
-            statusTone:
-              Date.parse(record.expiresAt) - Date.now() < 30 * 60_000 ? "danger" : "neutral",
-            changeStatus: "pending",
-          });
-          continue;
-        }
-        // Consumed but outcome not finalized — only alarm after grace (healthy runs finalize quickly).
-        if (record.status === "outcome_unknown") {
-          const consumedMs = record.consumedAt ? Date.parse(record.consumedAt) : NaN;
-          const ageMs = Number.isFinite(consumedMs) ? Date.now() - consumedMs : 0;
-          const needsAttention = ageMs >= OUTCOME_UNKNOWN_ATTENTION_MS;
-          if (!needsAttention) continue;
-          items.push({
-            id: record.executionId,
-            kind: "change",
-            kindLabel: "CHANGE",
-            title: record.operationId,
-            badge: "OUTCOME UNKNOWN",
-            badgeTone: "danger",
-            listMeta: `Consumed ${record.consumedAt ? relativeTime(record.consumedAt) : "recently"}`,
-            statusLine: record.idempotencyCapable
-              ? "Outcome unknown — mark applied/not applied, or retry with idempotency key"
-              : "Outcome unknown — mark applied or not applied (connector is not idempotency-capable)",
-            statusTone: "danger",
-            changeStatus: "outcome_unknown",
-            idempotencyCapable: record.idempotencyCapable,
-            idempotencyKey: mandateIdempotencyKey(record.executionId),
-            needsOutcomeAttention: true,
-          });
-        }
+      }).pipe(Effect.catch(() => Effect.succeed("")));
+      if (home) {
+        const config = yield* readOperationRiskConfigEffect(home).pipe(
+          Effect.catch(() => Effect.succeed({ overrides: {} as Record<string, never> })),
+        );
+        policies = mapRiskOverridesToPolicies(config.overrides ?? {});
       }
+    }
 
-      for (const id of sourceIds) {
-        const record = yield* readPendingSourceEffect(id, home);
-        if (!record || record.status !== "pending") continue;
-        items.push({
-          id: record.proposalId,
-          kind: "source",
-          kindLabel: "NEW SOURCE",
-          title: `Add ${record.entry.name || record.entry.id}`,
-          badge: "Proposed by an agent",
-          badgeTone: "neutral",
-          listMeta: `${record.proposedBy ?? "unknown"}, ${relativeTime(record.createdAt)}`,
-          statusLine: expiresLine(record.expiresAt),
-          statusTone: "neutral",
-        });
-      }
-
-      return items;
-    }),
-  }).pipe(Effect.map(({ data, source }) => ({ items: data, source })));
+    return { items: itemsResolved.data, policies, source: itemsResolved.source };
+  });
 };
 
 export type ManagedReviewError = {

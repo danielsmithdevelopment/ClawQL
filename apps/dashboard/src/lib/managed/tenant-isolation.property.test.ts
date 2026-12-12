@@ -325,6 +325,9 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
   it("two orgs: random ops never cross partitions; cross-id is not-found", async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(opArb, { minLength: 4, maxLength: 14 }), async (ops) => {
+        // Runtime audit Ref is process-global — clear between fc runs or leftover
+        // actions collide with a later run's owned[] sets (false cross-tenant fail).
+        await Effect.runPromise(resetImpersonationForTestsEffect());
         const homeRoot = await mkdtemp(join(tmpdir(), "clawql-p10-"));
         const env: NodeJS.ProcessEnv = {
           CLAWQL_HOME: homeRoot,

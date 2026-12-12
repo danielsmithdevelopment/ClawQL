@@ -6,12 +6,12 @@ import { useEffect, useMemo, useState } from 'react'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { TabBar } from '@/components/managed/TabBar'
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { Button } from '@/components/ui/button'
 import { decideManagedReview, fetchManagedReview } from '@/lib/managed/client'
 import {
-  APPROVAL_POLICIES,
   APPROVAL_POLICY_DETAIL,
-  REVIEW_ITEMS,
+  type ApprovalPolicyRow,
   type ReviewItem,
   type ReviewKind,
 } from '@/lib/managed/fixtures-ops'
@@ -23,10 +23,11 @@ type Filter = 'all' | ReviewKind
 export function ReviewPage() {
   const [section, setSection] = useState<Section>('queue')
   const [filter, setFilter] = useState<Filter>('all')
-  const [items, setItems] = useState<ReviewItem[]>(() => [...REVIEW_ITEMS])
-  const [source, setSource] = useState<'live' | 'fixture'>('fixture')
-  const [selectedId, setSelectedId] = useState(REVIEW_ITEMS[0]!.id)
-  const [policyId, setPolicyId] = useState(APPROVAL_POLICIES[0]!.id)
+  const [items, setItems] = useState<ReviewItem[]>([])
+  const [policies, setPolicies] = useState<ApprovalPolicyRow[]>([])
+  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [policyId, setPolicyId] = useState<string | null>(null)
   const [onlyMine, setOnlyMine] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -38,11 +39,16 @@ export function ReviewPage() {
       .then((res) => {
         if (cancelled) return
         setItems(res.items)
+        setPolicies(res.policies ?? [])
         setSource(res.source)
         if (res.items[0]) setSelectedId(res.items[0].id)
+        if (res.policies?.[0]) setPolicyId(res.policies[0].id)
       })
       .catch(() => {
-        /* keep fixture seed */
+        if (cancelled) return
+        setItems([])
+        setPolicies([])
+        setSource('live')
       })
     return () => {
       cancelled = true
@@ -96,9 +102,6 @@ export function ReviewPage() {
     }
   }
 
-  const selectedPolicy =
-    APPROVAL_POLICIES.find((p) => p.id === policyId) ?? APPROVAL_POLICIES[0]!
-
   return (
     <PageChrome
       crumbs={section === 'policies' ? ['Review', 'Approval policies'] : ['Review']}
@@ -110,10 +113,19 @@ export function ReviewPage() {
       }
       actions={
         section === 'policies' ? (
-          <Button type="button">New rule</Button>
+          <DisabledAction
+            reason="Approval policy authoring editor is deferred — edit existing rules in the policies panel when live"
+            data-testid="review-new-rule"
+          >
+            New rule
+          </DisabledAction>
         ) : undefined
       }
     >
+      <p className="mb-3 text-xs text-slate-500" data-testid="review-data-source">
+        Review source:{' '}
+        {source === 'loading' ? '…' : source === 'live' ? 'Pending executions + org risk rules' : 'Demo fixture'}
+      </p>
       <TabBar
         testIdPrefix="review-section"
         value={section}
@@ -125,18 +137,16 @@ export function ReviewPage() {
       />
 
       {section === 'policies' ? (
-        <ApprovalPoliciesPanel selectedId={selectedPolicy.id} onSelect={setPolicyId} />
+        <ApprovalPoliciesPanel
+          policies={policies}
+          selectedId={policyId}
+          onSelect={setPolicyId}
+          source={source === 'loading' ? 'live' : source}
+        />
       ) : null}
 
       {section === 'queue' ? (
         <>
-      <p className="mb-3 text-xs text-slate-500" data-testid="review-data-source">
-        Review source:{' '}
-        {source === 'live'
-          ? 'Pending executions + source proposals ($CLAWQL_HOME)'
-          : 'Acme fixture — empty pending dirs fall back here'}
-      </p>
-
       <TabBar
         testIdPrefix="review-tab"
         value={filter}
@@ -227,7 +237,7 @@ export function ReviewPage() {
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-900/5">
             <ReviewDetail
               item={selected}
-              source={source}
+              source={source === 'loading' ? 'live' : source}
               busy={busyId === selected.id}
               onDecide={(d) => void decide(d)}
             />
@@ -241,14 +251,32 @@ export function ReviewPage() {
 }
 
 function ApprovalPoliciesPanel({
+  policies,
   selectedId,
   onSelect,
+  source,
 }: {
-  selectedId: string
+  policies: ApprovalPolicyRow[]
+  selectedId: string | null
   onSelect: (id: string) => void
+  source: 'live' | 'fixture'
 }) {
-  const selected = APPROVAL_POLICIES.find((p) => p.id === selectedId) ?? APPROVAL_POLICIES[0]!
-  const detail = selected.id === APPROVAL_POLICY_DETAIL.id ? APPROVAL_POLICY_DETAIL : null
+  const selected = policies.find((p) => p.id === selectedId) ?? policies[0] ?? null
+  const detail =
+    source === 'fixture' && selected?.id === APPROVAL_POLICY_DETAIL.id
+      ? APPROVAL_POLICY_DETAIL
+      : null
+
+  if (policies.length === 0) {
+    return (
+      <p
+        className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
+        data-testid="review-policies-empty"
+      >
+        No approval rules for this org yet. Rules come from your operation-risk overrides under CLAWQL_HOME.
+      </p>
+    )
+  }
 
   return (
     <div className="space-y-4">
@@ -264,12 +292,12 @@ function ApprovalPoliciesPanel({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {APPROVAL_POLICIES.map((row) => (
+            {policies.map((row) => (
               <tr
                 key={row.id}
                 className={cn(
                   'cursor-pointer hover:bg-slate-50/80',
-                  row.id === selected.id && 'bg-amber-50/50',
+                  selected && row.id === selected.id && 'bg-amber-50/50',
                 )}
                 onClick={() => onSelect(row.id)}
                 data-testid={`policy-${row.id}`}
@@ -302,7 +330,7 @@ function ApprovalPoliciesPanel({
         </table>
       </div>
 
-      {!selected.blocked && detail ? (
+      {selected && !selected.blocked && detail ? (
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -361,10 +389,15 @@ function ApprovalPoliciesPanel({
               Saving a policy change needs your security key, and it&apos;s recorded in the audit log.
             </p>
             <div className="flex gap-2">
-              <Button type="button" variant="outline">
+              <DisabledAction
+                variant="outline"
+                reason="Policy draft discard needs the policy editor (deferred)"
+              >
                 Discard
-              </Button>
-              <Button type="button">Save with security key</Button>
+              </DisabledAction>
+              <DisabledAction reason="Saving new approval rules needs the policy editor (deferred)">
+                Save with security key
+              </DisabledAction>
             </div>
           </div>
         </div>
@@ -439,10 +472,10 @@ function ReviewDetail({
           />
         </label>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button type="button" disabled>
+          <Button type="button" disabled title="Skill promotion stays fixture-only until the skills registry API is wired">
             Promote with security key
           </Button>
-          <Button type="button" variant="outline" disabled>
+          <Button type="button" variant="outline" disabled title="Skill promotion stays fixture-only until the skills registry API is wired">
             Decline
           </Button>
         </div>
@@ -648,13 +681,13 @@ function ReviewDetail({
         </div>
         <p className="mt-2 text-xs text-amber-800">Scores not calibrated yet · 112 of 300 labeled examples</p>
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button type="button" disabled>
+          <Button type="button" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
             Submit answer
           </Button>
-          <Button type="button" variant="outline" disabled>
+          <Button type="button" variant="outline" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
             Skip for now
           </Button>
-          <Button type="button" variant="ghost" disabled>
+          <Button type="button" variant="ghost" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
             Ask a teammate
           </Button>
         </div>

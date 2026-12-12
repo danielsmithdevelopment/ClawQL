@@ -7,9 +7,9 @@ import { NextResponse } from "next/server";
 
 import { E2eHarness } from "@/lib/managed/e2e/service";
 import { appendAudit, getWorld, newId, personByName } from "@/lib/managed/e2e/world";
+import { ORG_DELETE_FRESH_SIGN_IN_MS } from "@/lib/managed/org-delete-policy";
 
-/** Catalog KEY-09 / Settings: must have signed in within the last 5 minutes. */
-export const ORG_DELETE_FRESH_SIGN_IN_MS = 5 * 60 * 1000;
+export { ORG_DELETE_FRESH_SIGN_IN_MS };
 
 function activeSessionSignedInAt(personName: string): number | null {
   const person = personByName(personName);
@@ -68,13 +68,11 @@ export function postOrgDelete(req: Request): Effect.Effect<NextResponse, unknown
 
     if (!isFreshSignIn(personName)) {
       appendAudit(person.name, "org.delete", "Asked to sign in again before the key prompt");
-      return NextResponse.json(
-        { error: "sign in again before deleting the org" },
-        { status: 401 },
-      );
+      return NextResponse.json({ error: "sign in again before deleting the org" }, { status: 401 });
     }
 
-    if (body.pinVerified === false) {
+    // Fail closed: undefined / missing is not a successful WebAuthn assertion.
+    if (body.pinVerified !== true) {
       appendAudit(person.name, "org.delete", "Security key required");
       return NextResponse.json({ error: "security key required" }, { status: 403 });
     }
