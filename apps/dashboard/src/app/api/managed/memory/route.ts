@@ -37,7 +37,9 @@ export async function GET(req: Request) {
 
   const id = url.searchParams.get("id")?.trim();
   if (id) {
-    const result = await Effect.runPromise(getManagedMemoryEffect(id));
+    const result = await Effect.runPromise(
+      getManagedMemoryEffect(id, { orgId: auth.session.orgId }),
+    );
     if (!result.result) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
@@ -46,7 +48,9 @@ export async function GET(req: Request) {
 
   const query = url.searchParams.get("q") ?? undefined;
   const kind = url.searchParams.get("kind") ?? undefined;
-  const listed = await Effect.runPromise(listManagedMemoryEffect({ query, kind }));
+  const listed = await Effect.runPromise(
+    listManagedMemoryEffect({ query, kind, orgId: auth.session.orgId }),
+  );
   return NextResponse.json(listed);
 }
 

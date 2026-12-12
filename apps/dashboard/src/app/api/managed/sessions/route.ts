@@ -17,6 +17,8 @@ export async function GET(req: Request) {
   const deployScoped = refuseSharedMultiTenantDeployScoped();
   if (deployScoped) return deployScoped;
 
-  const result = await Effect.runPromise(listManagedSessionsEffect());
+  const result = await Effect.runPromise(
+    listManagedSessionsEffect({ orgId: auth.session.orgId }),
+  );
   return NextResponse.json(result);
 }

@@ -16,14 +16,34 @@ import {
 import { getManagedSettingsEffect } from "./settings";
 
 describe("managed ops surfaces", () => {
-  it("lists gateway endpoints and routes", async () => {
-    const gateway = await Effect.runPromise(listManagedGatewayEffect());
+  it("lists gateway endpoints and routes in fixture mode", async () => {
+    const gateway = await Effect.runPromise(
+      listManagedGatewayEffect({
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
+    );
     expect(gateway.endpoints.some((e) => e.path === "/v1")).toBe(true);
     expect(gateway.routes.some((r) => r.id === "standard")).toBe(true);
   });
 
+  it("returns empty gateway routes/sites for live orgs", async () => {
+    const gateway = await Effect.runPromise(
+      listManagedGatewayEffect({
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "live" },
+      }),
+    );
+    expect(gateway.source).toBe("live");
+    expect(gateway.routes).toEqual([]);
+    expect(gateway.sites).toEqual([]);
+    expect(gateway.base).not.toMatch(/acme/i);
+  });
+
   it("lists automations, audit, and settings", async () => {
-    const automations = await Effect.runPromise(listManagedAutomationsEffect());
+    const automations = await Effect.runPromise(
+      listManagedAutomationsEffect({
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
+    );
     expect(automations.automations.some((a) => a.id === "sec_slack")).toBe(true);
     const audit = await Effect.runPromise(
       listManagedAuditEffect({
@@ -48,14 +68,30 @@ describe("managed ops surfaces", () => {
     expect(liveEmpty.source).toBe("live");
     expect(liveEmpty.entries).toEqual([]);
     expect(liveEmpty.incident).toBeNull();
-    const settings = await Effect.runPromise(getManagedSettingsEffect());
+    const settings = await Effect.runPromise(
+      getManagedSettingsEffect({
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      }),
+    );
     expect(settings.org.name).toMatch(/Acme/);
     expect(settings.webhookHosts.length).toBeGreaterThan(0);
+
+    const liveSettings = await Effect.runPromise(
+      getManagedSettingsEffect({
+        orgId: "org_new",
+        orgName: "New Org",
+        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "live" },
+      }),
+    );
+    expect(liveSettings.source).toBe("live");
+    expect(liveSettings.org.name).toBe("New Org");
+    expect(liveSettings.webhookHosts).toEqual([]);
+    expect(liveSettings.org.securityContact).not.toMatch(/acme\.example/i);
   });
 
   it("durably erases a memory subject under CLAWQL_HOME", async () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-erase-"));
-    const env = { ...process.env, CLAWQL_HOME: home };
+    const env = { ...process.env, CLAWQL_HOME: home, CLAWQL_MANAGED_DATA_SOURCE: "fixture" };
     await Effect.runPromise(resetManagedMemoryEraseEffect({ env }));
     const uploads = await Effect.runPromise(listManagedMemoryUploadsEffect({ env }));
     expect(uploads.uploads.some((u) => u.id === "up_nw")).toBe(true);

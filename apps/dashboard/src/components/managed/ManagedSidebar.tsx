@@ -2,12 +2,15 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { useEffect, useState } from 'react'
 
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
+import { fetchManagedReview } from '@/lib/managed/client'
 import {
   isManagedNavActive,
   MANAGED_PRIMARY_NAV,
   MANAGED_SECONDARY_NAV,
+  withReviewBadge,
   type ManagedNavItem,
 } from '@/lib/managed/nav'
 import { cn } from '@/lib/utils'
@@ -31,8 +34,11 @@ function NavLink({ item }: { item: ManagedNavItem }) {
         {active ? <span className="size-1.5 rounded-full bg-orange-400" aria-hidden /> : null}
         {item.label}
       </span>
-      {item.badge != null ? (
-        <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+      {item.badge != null && item.badge > 0 ? (
+        <span
+          className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+          data-testid="review-nav-badge"
+        >
           {item.badge}
         </span>
       ) : null}
@@ -42,6 +48,25 @@ function NavLink({ item }: { item: ManagedNavItem }) {
 
 export function ManagedSidebar() {
   const session = useManagedSession()
+  const [reviewPending, setReviewPending] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchManagedReview()
+      .then((res) => {
+        if (cancelled) return
+        setReviewPending(res.items.length)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setReviewPending(0)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const primary = withReviewBadge(MANAGED_PRIMARY_NAV, reviewPending)
 
   return (
     <aside className="flex h-full min-h-0 w-[15.5rem] shrink-0 flex-col bg-[var(--cloud-sidebar)] text-slate-100">
@@ -66,7 +91,7 @@ export function ManagedSidebar() {
 
       <nav className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-2 pb-3">
         <div className="space-y-0.5">
-          {MANAGED_PRIMARY_NAV.map((item) => (
+          {primary.map((item) => (
             <NavLink key={item.href} item={item} />
           ))}
         </div>

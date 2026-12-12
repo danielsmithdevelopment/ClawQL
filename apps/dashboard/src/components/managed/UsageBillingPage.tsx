@@ -6,29 +6,53 @@ import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { Button } from '@/components/ui/button'
 import { fetchManagedUsage, openManagedBillingPortal } from '@/lib/managed/client'
-import { DAILY_SPEND, TEAM_SPEND, USAGE_SUMMARY } from '@/lib/managed/fixtures'
-import { PAYMENT_LIMITS, PLAN_CREDITS } from '@/lib/managed/fixtures-ops'
 import type { ManagedUsageSnapshot } from '@/lib/managed/live/usage'
 import { cn } from '@/lib/utils'
 
 type Tab = 'usage' | 'plan' | 'payment'
 type Breakdown = 'team' | 'key' | 'model' | 'connection'
 
-const FIXTURE_USAGE: ManagedUsageSnapshot = {
-  monthSpent: USAGE_SUMMARY.monthSpent,
-  monthBudget: USAGE_SUMMARY.monthBudget,
-  forecast: USAGE_SUMMARY.forecast,
-  forecastNote: USAGE_SUMMARY.forecastNote,
-  todaySpent: USAGE_SUMMARY.todaySpent,
-  todayNote: USAGE_SUMMARY.todayNote,
-  planRenews: USAGE_SUMMARY.planRenews,
-  teamRows: TEAM_SPEND,
-  daily: DAILY_SPEND,
+const EMPTY_USAGE: ManagedUsageSnapshot = {
+  monthSpent: 0,
+  monthBudget: 0,
+  forecast: 0,
+  forecastNote: 'No usage data yet.',
+  todaySpent: 0,
+  todayNote: 'Daily spend series will appear when usage metering is connected.',
+  planRenews: '—',
+  teamRows: [],
+  daily: [],
+  plan: {
+    planId: '',
+    planName: '—',
+    renews: 'No billing cycle yet',
+    members: 'No seats yet',
+    modelUsage: 'Usage appears after metering is connected',
+    included: 'Gateway, Review, Audit, Memory, Skills, Automations',
+    auditRetention: '1 year included',
+    creditBalance: '$0.00',
+    creditNote: 'Prepaid credits appear after your first top-up or plan provision.',
+    autoTopUp: false,
+    invoices: [],
+  },
+  payment: {
+    card: 'No payment method on file',
+    invoiceEmail: '',
+    taxId: 'Not added',
+    monthlyBudget: 0,
+    forecast: 0,
+    forecastNote: 'Forecasts appear once usage metering is connected.',
+    alerts: 'Not configured',
+    at100: 'alert',
+    teamBudgets: [],
+    stripeCustomerId: null,
+    billingMode: null,
+  },
   meta: {
-    orgId: 'fixture',
+    orgId: '',
     totalCreditsCents: 0,
     poolSpendableCents: 0,
-    memberCount: TEAM_SPEND.length,
+    memberCount: 0,
     generatedAt: new Date(0).toISOString(),
   },
 }
@@ -36,8 +60,8 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
 export function UsageBillingPage() {
   const [tab, setTab] = useState<Tab>('usage')
   const [breakdown, setBreakdown] = useState<Breakdown>('team')
-  const [usage, setUsage] = useState<ManagedUsageSnapshot>(FIXTURE_USAGE)
-  const [source, setSource] = useState<'live' | 'fixture'>('fixture')
+  const [usage, setUsage] = useState<ManagedUsageSnapshot>(EMPTY_USAGE)
+  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
   const [portalBusy, setPortalBusy] = useState(false)
   const [portalError, setPortalError] = useState<string | null>(null)
 
@@ -50,7 +74,9 @@ export function UsageBillingPage() {
         setSource(res.source)
       })
       .catch(() => {
-        /* keep fixture seed */
+        if (cancelled) return
+        setUsage(EMPTY_USAGE)
+        setSource('live')
       })
     return () => {
       cancelled = true
@@ -103,9 +129,11 @@ export function UsageBillingPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="usage-data-source">
         Usage source:{' '}
-        {source === 'live'
-          ? `Unified spend (${usage.meta.orgId})`
-          : 'Acme fixture — set CLAWQL_MANAGED_ORG_ID for live'}
+        {source === 'loading'
+          ? '…'
+          : source === 'live'
+            ? `Org spend (${usage.meta.orgId || 'unscoped'})`
+            : 'Demo fixture'}
       </p>
 
       <div className="mb-5 flex gap-4 border-b border-slate-200 text-sm">
@@ -143,6 +171,7 @@ export function UsageBillingPage() {
         <PlanCreditsPanel
           portalBusy={portalBusy}
           onOpenPortal={openPortal}
+          plan={usage.plan}
           poolNote={
             source === 'live'
               ? `Live pool spendable: $${(usage.meta.poolSpendableCents / 100).toLocaleString()}`
@@ -155,6 +184,7 @@ export function UsageBillingPage() {
         <PaymentLimitsPanel
           portalBusy={portalBusy}
           onOpenPortal={openPortal}
+          payment={usage.payment}
           monthBudget={usage.monthBudget}
           forecast={usage.forecast}
         />
@@ -332,10 +362,12 @@ function PlanCreditsPanel({
   portalBusy,
   onOpenPortal,
   poolNote,
+  plan,
 }: {
   portalBusy: boolean
   onOpenPortal: () => void
   poolNote?: string
+  plan: ManagedUsageSnapshot['plan']
 }) {
   return (
     <div className="space-y-4" data-testid="usage-plan">
@@ -345,36 +377,36 @@ function PlanCreditsPanel({
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                Current plan: <span className="text-slate-900">{PLAN_CREDITS.planName}</span>
+                Current plan: <span className="text-slate-900">{plan.planName}</span>
               </h2>
-              <p className="mt-1 text-sm text-slate-500">{PLAN_CREDITS.renews}</p>
+              <p className="mt-1 text-sm text-slate-500">{plan.renews}</p>
             </div>
             <Button type="button" variant="outline" size="sm" disabled={portalBusy} onClick={onOpenPortal}>
-              Compare plans
+              Manage in Stripe
             </Button>
           </div>
           <ul className="mt-4 space-y-2 text-sm text-slate-700">
             <li>
-              <strong className="text-slate-800">Members:</strong> {PLAN_CREDITS.members}
+              <strong className="text-slate-800">Members:</strong> {plan.members}
             </li>
             <li>
-              <strong className="text-slate-800">Model usage:</strong> {PLAN_CREDITS.modelUsage}
+              <strong className="text-slate-800">Model usage:</strong> {plan.modelUsage}
             </li>
             <li>
-              <strong className="text-slate-800">Included:</strong> {PLAN_CREDITS.included}
+              <strong className="text-slate-800">Included:</strong> {plan.included}
             </li>
             <li>
-              <strong className="text-slate-800">Audit retention:</strong> {PLAN_CREDITS.auditRetention}
+              <strong className="text-slate-800">Audit retention:</strong> {plan.auditRetention}
             </li>
           </ul>
         </section>
 
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900">Prepaid credits</h2>
-          <p className="mt-2 text-3xl font-semibold text-slate-900">{PLAN_CREDITS.creditBalance}</p>
-          <p className="mt-2 text-sm text-slate-500">{PLAN_CREDITS.creditNote}</p>
+          <p className="mt-2 text-3xl font-semibold text-slate-900">{plan.creditBalance}</p>
+          <p className="mt-2 text-sm text-slate-500">{plan.creditNote}</p>
           <label className="mt-4 flex items-start gap-2 text-sm text-slate-700">
-            <input type="checkbox" defaultChecked={PLAN_CREDITS.autoTopUp} className="mt-1" />
+            <input type="checkbox" defaultChecked={plan.autoTopUp} className="mt-1" />
             <span>Top up automatically below $100</span>
           </label>
           <div className="mt-4">
@@ -387,36 +419,42 @@ function PlanCreditsPanel({
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-sm font-semibold text-slate-900">Invoices</h2>
-        <table className="mt-4 w-full text-left text-sm">
-          <thead className="text-xs uppercase tracking-wide text-slate-500">
-            <tr>
-              <th className="pb-2 font-medium">Period</th>
-              <th className="pb-2 font-medium">Amount</th>
-              <th className="pb-2 font-medium">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {PLAN_CREDITS.invoices.map((inv) => (
-              <tr key={inv.period}>
-                <td className="py-3 text-slate-800">{inv.period}</td>
-                <td className="py-3 text-slate-600">{inv.amount}</td>
-                <td className="py-3">
-                  <span className="inline-flex items-center gap-1.5">
-                    <StatusDot tone={inv.statusTone} />
-                    {inv.status}
-                  </span>
-                  {inv.extra === 'PDF' ? (
-                    <button type="button" className="ml-2 text-sky-700 hover:underline">
-                      PDF
-                    </button>
-                  ) : (
-                    <span className="ml-2 text-xs text-slate-400">{inv.extra}</span>
-                  )}
-                </td>
+        {plan.invoices.length === 0 ? (
+          <p className="mt-4 text-sm text-slate-500" data-testid="usage-invoices-empty">
+            No invoices yet. Open the Stripe portal to view billing history once a payment method is linked.
+          </p>
+        ) : (
+          <table className="mt-4 w-full text-left text-sm">
+            <thead className="text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="pb-2 font-medium">Period</th>
+                <th className="pb-2 font-medium">Amount</th>
+                <th className="pb-2 font-medium">Status</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {plan.invoices.map((inv) => (
+                <tr key={inv.period}>
+                  <td className="py-3 text-slate-800">{inv.period}</td>
+                  <td className="py-3 text-slate-600">{inv.amount}</td>
+                  <td className="py-3">
+                    <span className="inline-flex items-center gap-1.5">
+                      <StatusDot tone={inv.statusTone} />
+                      {inv.status}
+                    </span>
+                    {inv.extra === 'PDF' ? (
+                      <button type="button" className="ml-2 text-sky-700 hover:underline">
+                        PDF
+                      </button>
+                    ) : (
+                      <span className="ml-2 text-xs text-slate-400">{inv.extra}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </section>
     </div>
   )
@@ -427,11 +465,13 @@ function PaymentLimitsPanel({
   onOpenPortal,
   monthBudget,
   forecast,
+  payment,
 }: {
   portalBusy: boolean
   onOpenPortal: () => void
   monthBudget: number
   forecast: number
+  payment: ManagedUsageSnapshot['payment']
 }) {
   return (
     <div className="space-y-4" data-testid="usage-payment">
@@ -439,19 +479,20 @@ function PaymentLimitsPanel({
         <h2 className="text-sm font-semibold text-slate-900">Payment</h2>
         <ul className="mt-4 space-y-3 text-sm">
           <li className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-slate-700">{PAYMENT_LIMITS.card}</span>
+            <span className="text-slate-700">{payment.card}</span>
             <button
               type="button"
               className="font-medium text-sky-700 hover:underline"
               disabled={portalBusy}
               onClick={onOpenPortal}
             >
-              Change
+              {payment.stripeCustomerId ? 'Change' : 'Add in Stripe'}
             </button>
           </li>
           <li className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-slate-700">
-              Invoices go to <strong>{PAYMENT_LIMITS.invoiceEmail}</strong>
+              Invoices go to{' '}
+              <strong>{payment.invoiceEmail || 'not set yet'}</strong>
             </span>
             <button
               type="button"
@@ -464,7 +505,7 @@ function PaymentLimitsPanel({
           </li>
           <li className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-slate-700">
-              Tax ID: <span className="text-slate-500">{PAYMENT_LIMITS.taxId}</span>
+              Tax ID: <span className="text-slate-500">{payment.taxId}</span>
             </span>
             <button
               type="button"
@@ -483,10 +524,11 @@ function PaymentLimitsPanel({
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-sm font-semibold text-slate-900">Org limit</h2>
-        <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-sm text-amber-950">
-          <strong>October is forecast at about ${forecast.toLocaleString()}.</strong> With alerts only, spending
-          keeps going past the ${monthBudget.toLocaleString()} budget. Turn on a hard stop if that shouldn&apos;t
-          happen.
+        <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+          {payment.forecastNote ||
+            (forecast > 0
+              ? `Forecast about $${forecast.toLocaleString()} against a $${monthBudget.toLocaleString()} budget.`
+              : 'Set a monthly budget once usage metering is connected.')}
         </div>
         <label className="mt-4 block text-sm">
           <span className="font-medium text-slate-800">Monthly budget</span>
@@ -494,33 +536,16 @@ function PaymentLimitsPanel({
             <span className="text-slate-500">$</span>
             <input
               type="number"
-              defaultValue={monthBudget}
+              defaultValue={monthBudget || payment.monthlyBudget}
+              key={monthBudget || payment.monthlyBudget}
               className="h-9 w-32 rounded-lg border border-slate-200 px-3"
             />
             <span className="text-xs text-slate-500">for the whole organization</span>
           </div>
         </label>
         <p className="mt-3 text-sm text-slate-600">
-          <strong className="text-slate-800">Alerts:</strong> {PAYMENT_LIMITS.alerts} to admins via email and
-          Slack.
+          <strong className="text-slate-800">Alerts:</strong> {payment.alerts}
         </p>
-        <div className="mt-4">
-          <p className="text-sm font-medium text-slate-800">At 100%</p>
-          <div className="mt-2 flex rounded-lg border border-slate-200 p-0.5 text-sm">
-            <button
-              type="button"
-              className="flex-1 rounded-md bg-slate-900 px-3 py-1.5 font-medium text-white"
-            >
-              Alert only
-            </button>
-            <button type="button" className="flex-1 rounded-md px-3 py-1.5 text-slate-600 hover:bg-slate-50">
-              Hard stop
-            </button>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">
-            A hard stop pauses model calls while keeping tools and approvals functional.
-          </p>
-        </div>
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -534,21 +559,27 @@ function PaymentLimitsPanel({
             .
           </p>
         </div>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {PAYMENT_LIMITS.teamBudgets.map((row) => (
-            <label key={row.team} className="block text-sm">
-              <span className="font-medium text-slate-800">{row.team}</span>
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-slate-500">$</span>
-                <input
-                  type="number"
-                  defaultValue={row.amount}
-                  className="h-9 w-full rounded-lg border border-slate-200 px-3"
-                />
-              </div>
-            </label>
-          ))}
-        </div>
+        {payment.teamBudgets.length === 0 ? (
+          <p className="mt-4 text-sm text-slate-500" data-testid="usage-team-budgets-empty">
+            No team budgets yet.
+          </p>
+        ) : (
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {payment.teamBudgets.map((row) => (
+              <label key={row.team} className="block text-sm">
+                <span className="font-medium text-slate-800">{row.team}</span>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <span className="text-slate-500">$</span>
+                  <input
+                    type="number"
+                    defaultValue={row.amount}
+                    className="h-9 w-full rounded-lg border border-slate-200 px-3"
+                  />
+                </div>
+              </label>
+            ))}
+          </div>
+        )}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-slate-500">Changes to limits are recorded in the audit log.</p>
           <Button type="button">Save limits</Button>

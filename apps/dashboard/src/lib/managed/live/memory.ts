@@ -3,6 +3,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import {
+  readManagedDataSource,
+  resolveWithFallbackEffect,
+} from "@/lib/managed/data-source";
+import {
   ERASURE_PREVIEW,
   MEMORY_FIELDS,
   MEMORY_RESULTS,
@@ -13,6 +17,28 @@ import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 export type ManagedMemoryResult = (typeof MEMORY_RESULTS)[number];
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
 export type ManagedMemoryUpload = (typeof MEMORY_UPLOADS)[number];
+
+export type ManagedErasurePreview = {
+  readonly subject: string;
+  readonly ticket: string;
+  readonly received: string;
+  readonly matched: string;
+  readonly rows: readonly {
+    readonly where: string;
+    readonly found: string;
+    readonly how: string;
+  }[];
+  readonly reason: string;
+};
+
+const EMPTY_ERASURE_PREVIEW: ManagedErasurePreview = {
+  subject: "",
+  ticket: "",
+  received: "",
+  matched: "",
+  rows: [],
+  reason: "",
+};
 
 const resolveErasePathEffect = (input: {
   readonly orgId?: string | null;
@@ -68,43 +94,77 @@ const writeErasedSubjectsEffect = (
     });
   });
 
-export const listManagedMemoryEffect = (input?: {
+function filterFixtureResults(input?: {
   readonly query?: string;
   readonly kind?: string;
-}): Effect.Effect<{
-  readonly results: readonly ManagedMemoryResult[];
-  readonly source: "fixture";
-}> =>
-  Effect.sync(() => {
-    const q = (input?.query ?? "").trim().toLowerCase();
-    const kind = (input?.kind ?? "all").trim().toUpperCase();
-    const results = MEMORY_RESULTS.filter((row) => {
-      if (kind && kind !== "ALL" && row.kind !== kind) return false;
-      if (!q) return true;
-      return (
-        row.title.toLowerCase().includes(q) ||
-        row.summary.toLowerCase().includes(q) ||
-        row.id.toLowerCase().includes(q)
-      );
-    });
-    return { results, source: "fixture" as const };
+}): ManagedMemoryResult[] {
+  const q = (input?.query ?? "").trim().toLowerCase();
+  const kind = (input?.kind ?? "all").trim().toUpperCase();
+  return MEMORY_RESULTS.filter((row) => {
+    if (kind && kind !== "ALL" && row.kind !== kind) return false;
+    if (!q) return true;
+    return (
+      row.title.toLowerCase().includes(q) ||
+      row.summary.toLowerCase().includes(q) ||
+      row.id.toLowerCase().includes(q)
+    );
   });
+}
+
+export const listManagedMemoryEffect = (
+  input: {
+    readonly query?: string;
+    readonly kind?: string;
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
+): Effect.Effect<{
+  readonly results: readonly ManagedMemoryResult[];
+  readonly source: "live" | "fixture";
+}> => {
+  const env = input.env ?? process.env;
+  const fixtureResults = filterFixtureResults(input);
+  return resolveWithFallbackEffect({
+    source: readManagedDataSource(env),
+    fixture: fixtureResults,
+    empty: [],
+    env,
+    isLiveUseful: (rows) => rows.length > 0,
+    // Memory index not wired for managed console yet — empty for new orgs.
+    live: Effect.succeed([] as ManagedMemoryResult[]),
+  }).pipe(Effect.map(({ data, source }) => ({ results: data, source })));
+};
 
 export const getManagedMemoryEffect = (
   id: string,
+  input: {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
 ): Effect.Effect<{
   readonly result: ManagedMemoryResult | null;
   readonly fields: readonly ManagedMemoryField[];
-  readonly source: "fixture";
-}> =>
-  Effect.sync(() => {
-    const result = MEMORY_RESULTS.find((r) => r.id === id) ?? null;
-    return {
-      result,
-      fields: result ? MEMORY_FIELDS : [],
-      source: "fixture" as const,
-    };
-  });
+  readonly source: "live" | "fixture";
+}> => {
+  const env = input.env ?? process.env;
+  type Detail = {
+    readonly result: ManagedMemoryResult | null;
+    readonly fields: readonly ManagedMemoryField[];
+  };
+  const fixtureResult = MEMORY_RESULTS.find((r) => r.id === id) ?? null;
+  const fixtureDetail: Detail = {
+    result: fixtureResult,
+    fields: fixtureResult ? MEMORY_FIELDS : [],
+  };
+  return resolveWithFallbackEffect({
+    source: readManagedDataSource(env),
+    fixture: fixtureDetail,
+    empty: { result: null, fields: [] },
+    env,
+    isLiveUseful: (d) => d.result != null,
+    live: Effect.succeed({ result: null, fields: [] } satisfies Detail),
+  }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
+};
 
 export const listManagedMemoryUploadsEffect = (
   input: {
@@ -114,7 +174,7 @@ export const listManagedMemoryUploadsEffect = (
 ): Effect.Effect<{
   readonly uploads: readonly ManagedMemoryUpload[];
   readonly erasedSubjects: readonly string[];
-  readonly erasurePreview: typeof ERASURE_PREVIEW;
+  readonly erasurePreview: ManagedErasurePreview;
   readonly source: "live" | "fixture";
 }> =>
   Effect.gen(function* () {
@@ -123,11 +183,39 @@ export const listManagedMemoryUploadsEffect = (
       orgId: input.orgId,
       env,
     }).pipe(Effect.catch(() => Effect.succeed([] as string[])));
+
+    type Bundle = {
+      readonly uploads: readonly ManagedMemoryUpload[];
+      readonly erasurePreview: ManagedErasurePreview;
+    };
+
+    const resolved = yield* resolveWithFallbackEffect({
+      source: readManagedDataSource(env),
+      fixture: {
+        uploads: [...MEMORY_UPLOADS],
+        erasurePreview: {
+          subject: ERASURE_PREVIEW.subject,
+          ticket: ERASURE_PREVIEW.ticket,
+          received: ERASURE_PREVIEW.received,
+          matched: ERASURE_PREVIEW.matched,
+          rows: [...ERASURE_PREVIEW.rows],
+          reason: ERASURE_PREVIEW.reason,
+        },
+      } satisfies Bundle,
+      empty: { uploads: [], erasurePreview: EMPTY_ERASURE_PREVIEW } satisfies Bundle,
+      env,
+      isLiveUseful: (b) => b.uploads.length > 0,
+      live: Effect.succeed({
+        uploads: [] as ManagedMemoryUpload[],
+        erasurePreview: EMPTY_ERASURE_PREVIEW,
+      } satisfies Bundle),
+    });
+
     return {
-      uploads: MEMORY_UPLOADS,
+      uploads: resolved.data.uploads,
       erasedSubjects,
-      erasurePreview: ERASURE_PREVIEW,
-      source: erasedSubjects.length > 0 ? ("live" as const) : ("fixture" as const),
+      erasurePreview: resolved.data.erasurePreview,
+      source: resolved.source,
     };
   });
 
@@ -140,7 +228,12 @@ export const eraseManagedMemorySubjectEffect = (
     readonly env?: NodeJS.ProcessEnv;
   },
 ): Effect.Effect<
-  { readonly ok: true; readonly subject: string; readonly source: "live" | "fixture"; readonly jobId: string },
+  {
+    readonly ok: true;
+    readonly subject: string;
+    readonly source: "live" | "fixture";
+    readonly jobId: string;
+  },
   Error
 > =>
   Effect.gen(function* () {

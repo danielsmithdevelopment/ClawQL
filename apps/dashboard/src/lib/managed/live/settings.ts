@@ -1,22 +1,107 @@
 import { Effect } from "effect";
 
 import {
+  managedOrgId,
+  readManagedDataSource,
+  resolveWithFallbackEffect,
+} from "@/lib/managed/data-source";
+import {
   SETTINGS_NETWORK,
   SETTINGS_ORG,
   SETTINGS_PRIVACY,
 } from "@/lib/managed/fixtures-ops";
 
-export const getManagedSettingsEffect = (): Effect.Effect<{
-  readonly org: typeof SETTINGS_ORG;
-  readonly webhookHosts: typeof SETTINGS_NETWORK.webhookHosts;
-  readonly egressDomains: typeof SETTINGS_NETWORK.egressDomains;
-  readonly retention: typeof SETTINGS_PRIVACY.retention;
-  readonly source: "fixture";
-}> =>
-  Effect.succeed({
-    org: SETTINGS_ORG,
-    webhookHosts: SETTINGS_NETWORK.webhookHosts,
-    egressDomains: SETTINGS_NETWORK.egressDomains,
-    retention: SETTINGS_PRIVACY.retention,
-    source: "fixture",
-  });
+export type ManagedSettingsOrg = {
+  readonly name: string;
+  readonly consoleAddress: string;
+  readonly dataRegion: string;
+  readonly timeZone: string;
+  readonly securityContact: string;
+};
+
+export type ManagedSettingsRetentionRow = {
+  readonly label: string;
+  readonly help: string;
+  readonly value: string;
+  readonly locked?: boolean;
+};
+
+export type ManagedSettingsBundle = {
+  readonly org: ManagedSettingsOrg;
+  readonly webhookHosts: readonly { readonly host: string; readonly subscriptions: number }[];
+  readonly egressDomains: readonly string[];
+  readonly retention: readonly ManagedSettingsRetentionRow[];
+};
+
+function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
+  const fromEnv =
+    env.NEXT_PUBLIC_CLAWQL_CONSOLE_HOST?.trim() ||
+    env.CLAWQL_CONSOLE_HOST?.trim() ||
+    env.NEXT_PUBLIC_CLAWQL_GATEWAY_URL?.trim();
+  if (fromEnv) {
+    try {
+      return new URL(fromEnv.includes("://") ? fromEnv : `https://${fromEnv}`).host;
+    } catch {
+      return fromEnv.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    }
+  }
+  return "cloud.clawql.com";
+}
+
+function emptySettings(env: NodeJS.ProcessEnv, orgId?: string): ManagedSettingsBundle {
+  const id = (orgId ?? managedOrgId(env) ?? "").trim();
+  const name = id
+    ? id.replace(/^org_/, "").replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    : "Your organization";
+  return {
+    org: {
+      name,
+      consoleAddress: liveConsoleAddress(env),
+      dataRegion: "—",
+      timeZone: "—",
+      securityContact: "",
+    },
+    webhookHosts: [],
+    egressDomains: [],
+    retention: SETTINGS_PRIVACY.retention.map((row) => ({
+      label: row.label,
+      help: row.help,
+      value: "locked" in row && row.locked ? row.value : "—",
+      locked: "locked" in row ? Boolean(row.locked) : undefined,
+    })),
+  };
+}
+
+const FIXTURE_SETTINGS: ManagedSettingsBundle = {
+  org: { ...SETTINGS_ORG },
+  webhookHosts: [...SETTINGS_NETWORK.webhookHosts],
+  egressDomains: [...SETTINGS_NETWORK.egressDomains],
+  retention: SETTINGS_PRIVACY.retention,
+};
+
+export const getManagedSettingsEffect = (
+  input: {
+    readonly orgId?: string | null;
+    readonly orgName?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
+): Effect.Effect<ManagedSettingsBundle & { readonly source: "live" | "fixture" }> => {
+  const env = input.env ?? process.env;
+  const live = emptySettings(env, input.orgId ?? undefined);
+  const withName =
+    input.orgName?.trim()
+      ? { ...live, org: { ...live.org, name: input.orgName.trim() } }
+      : live;
+  return resolveWithFallbackEffect({
+    source: readManagedDataSource(env),
+    fixture: FIXTURE_SETTINGS,
+    empty: withName,
+    env,
+    // Acme fixture is only useful when it still carries demo hosts.
+    isLiveUseful: (s) =>
+      s.webhookHosts.length > 0 ||
+      s.egressDomains.length > 0 ||
+      Boolean(s.org.securityContact.includes("@")),
+    live: Effect.succeed(withName),
+  }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
+};
