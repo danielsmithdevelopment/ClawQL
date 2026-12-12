@@ -6,7 +6,7 @@ import { Geist } from "next/font/google";
 import { ManagedShell } from "@/components/managed/ManagedShell";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
-import { resolveManagedSessionSync } from "@/lib/managed/session";
+import { resolveManagedLayoutSession } from "@/lib/managed/session";
 import { cn } from "@/lib/utils";
 
 import "@/styles/tailwind.css";
@@ -56,8 +56,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       cookieStore.get("sb-access-token")?.value ??
       cookieStore.get("clawql-supabase-access-token")?.value ??
       null;
-    const session = resolveManagedSessionSync({ accessToken });
-    body = <ManagedShell session={session}>{children}</ManagedShell>;
+    // No token + mock disallowed → render children without resolving (404s must not 500).
+    const layoutSession = resolveManagedLayoutSession({ accessToken });
+    if (layoutSession.kind === "session") {
+      body = <ManagedShell session={layoutSession.session}>{children}</ManagedShell>;
+    }
   }
 
   return (

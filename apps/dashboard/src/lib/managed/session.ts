@@ -120,6 +120,16 @@ export const resolveManagedSessionEffect = (input: {
       return MOCK_MANAGED_SESSION;
     }
 
+    // No credential: unauthenticated (layout / 404s must not treat this as misconfig).
+    if (!token) {
+      return yield* Effect.fail(
+        new ManagedSessionError({
+          reason: "Authentication required",
+        })
+      );
+    }
+
+    // Token / auth action present but Supabase public config missing.
     return yield* Effect.fail(
       new ManagedSessionError({
         reason:
@@ -215,4 +225,29 @@ export function resolveManagedSessionSync(input: {
       })
     )
   );
+}
+
+/**
+ * Root layout session for managed console.
+ * Unauthenticated (no token, mock disallowed) must not throw — deleted routes and
+ * other 404s still run root layout, and Docker smoke expects HTTP 404 not 500.
+ */
+export type ManagedLayoutSessionResult =
+  | { readonly kind: "session"; readonly session: ManagedSession }
+  | { readonly kind: "unauthenticated" };
+
+export function resolveManagedLayoutSession(input: {
+  readonly accessToken?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): ManagedLayoutSessionResult {
+  const env = input.env ?? process.env;
+  const cfg = Effect.runSync(loadManagedAuthConfigEffect(env));
+  const token = input.accessToken?.trim();
+  if (!token && !cfg.allowMock) {
+    return { kind: "unauthenticated" };
+  }
+  return {
+    kind: "session",
+    session: resolveManagedSessionSync({ accessToken: token ?? null, env }),
+  };
 }
