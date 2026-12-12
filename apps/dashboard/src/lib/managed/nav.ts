@@ -16,6 +16,7 @@ export type ManagedNavHref =
 export type ManagedNavItem = {
   readonly href: ManagedNavHref;
   readonly label: string;
+  /** Omit or 0 hides the badge — never hard-code demo pending counts. */
   readonly badge?: number;
   readonly implemented: boolean;
 };
@@ -23,7 +24,7 @@ export type ManagedNavItem = {
 export const MANAGED_PRIMARY_NAV: readonly ManagedNavItem[] = [
   { href: "/", label: "Home", implemented: true },
   { href: "/sessions", label: "Sessions", implemented: true },
-  { href: "/review", label: "Review", badge: 4, implemented: true },
+  { href: "/review", label: "Review", implemented: true },
   { href: "/gateway", label: "Gateway", implemented: true },
   { href: "/automations", label: "Automations", implemented: true },
   { href: "/skills", label: "Skills", implemented: true },
@@ -37,6 +38,17 @@ export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
   { href: "/usage", label: "Usage & billing", implemented: true },
   { href: "/settings", label: "Settings", implemented: true },
 ];
+
+export function withReviewBadge(
+  items: readonly ManagedNavItem[],
+  pendingCount: number,
+): ManagedNavItem[] {
+  return items.map((item) =>
+    item.href === "/review"
+      ? { ...item, badge: pendingCount > 0 ? pendingCount : undefined }
+      : item,
+  );
+}
 
 export function isManagedNavActive(pathname: string, href: ManagedNavHref): boolean {
   if (href === "/") return pathname === "/";

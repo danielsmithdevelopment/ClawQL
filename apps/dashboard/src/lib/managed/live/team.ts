@@ -66,6 +66,10 @@ function fixturePeopleWithInvites(
   return [...base, ...extra];
 }
 
+export type ManagedTeamGroup = (typeof TEAM_GROUPS)[number];
+export type ManagedTeamRole = (typeof TEAM_ROLES)[number];
+export type ManagedTeamApprover = (typeof TEAM_APPROVERS)[number];
+
 export const listManagedTeamEffect = (
   input: {
     readonly orgId?: string | null;
@@ -73,9 +77,9 @@ export const listManagedTeamEffect = (
   } = {},
 ): Effect.Effect<{
   readonly people: readonly ManagedTeamPerson[];
-  readonly groups: typeof TEAM_GROUPS;
-  readonly roles: typeof TEAM_ROLES;
-  readonly approvers: typeof TEAM_APPROVERS;
+  readonly groups: readonly ManagedTeamGroup[];
+  readonly roles: readonly ManagedTeamRole[];
+  readonly approvers: readonly ManagedTeamApprover[];
   readonly source: "live" | "fixture";
 }> =>
   Effect.gen(function* () {
@@ -125,11 +129,12 @@ export const listManagedTeamEffect = (
       }),
     });
 
+    const liveEmptyExtras = resolved.source === "live";
     return {
       people: resolved.data,
-      groups: TEAM_GROUPS,
-      roles: TEAM_ROLES,
-      approvers: TEAM_APPROVERS,
+      groups: liveEmptyExtras ? ([] as ManagedTeamGroup[]) : [...TEAM_GROUPS],
+      roles: liveEmptyExtras ? ([] as ManagedTeamRole[]) : [...TEAM_ROLES],
+      approvers: liveEmptyExtras ? ([] as ManagedTeamApprover[]) : [...TEAM_APPROVERS],
       source: resolved.source,
     };
   });
