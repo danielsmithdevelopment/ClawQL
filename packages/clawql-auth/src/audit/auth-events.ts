@@ -36,7 +36,8 @@ export type AuthEvent =
     }
   | {
       type: "API_KEY_INVALID";
-      reason: "not_found" | "revoked" | "expired" | "bad_format" | "hash_mismatch";
+      reason:
+        "not_found" | "revoked" | "expired" | "bad_format" | "hash_mismatch" | "store_unavailable";
       keyId?: string;
       timestamp: string;
     }

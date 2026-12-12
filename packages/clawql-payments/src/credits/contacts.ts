@@ -4,8 +4,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { resolvePaymentsDir } from "../config/paths.js";
 import {
@@ -48,24 +48,24 @@ function emptyFile(): ContactsFile {
 }
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<ContactsFile> {
-  try {
-    const raw = await readFile(resolveContactsPath(env), "utf8");
-    const parsed = JSON.parse(raw) as ContactsFile;
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return emptyFile();
-    return {
-      version: 1,
-      byOwner: parsed.byOwner && typeof parsed.byOwner === "object" ? parsed.byOwner : {},
-    };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return emptyFile();
-    throw err;
+  const path = resolveContactsPath(env);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return emptyFile();
+  if (parsed.version !== 1) {
+    throw new Error(`corrupt contacts store (expected version 1): ${path}`);
   }
+  if (!parsed.byOwner || typeof parsed.byOwner !== "object" || Array.isArray(parsed.byOwner)) {
+    throw new Error(`corrupt contacts store (expected byOwner object): ${path}`);
+  }
+  return {
+    version: 1,
+    byOwner: parsed.byOwner as ContactsFile["byOwner"],
+  };
 }
 
 async function saveFile(file: ContactsFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolveContactsPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 /** Normalize payee for storage / dedupe (not for display). */

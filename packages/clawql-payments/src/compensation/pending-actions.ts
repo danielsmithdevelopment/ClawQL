@@ -5,10 +5,11 @@
  * stage (inert) → approve view (GET-safe) → confirm (POST / execute) → cancel (GET-safe).
  */
 
-import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePendingActionsDir } from "../config/paths.js";
 import { compensationActionTtlSec, compensationApprovalBaseUrl } from "./config.js";
 import type { HighImpactClassification } from "./high-impact.js";
@@ -116,9 +117,7 @@ async function stagePendingActionImpl(
     expiresAt: new Date(now + ttlMs).toISOString(),
     status: "pending",
   };
-  await writeFile(actionPath(actionId, env), `${JSON.stringify(record, null, 2)}\n`, {
-    mode: 0o600,
-  });
+  await writeJsonObjectFileAtomic(actionPath(actionId, env), record, { mode: 0o600 });
   return record;
 }
 
@@ -161,13 +160,10 @@ async function loadPendingActionImpl(
   actionId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<PendingActionRecord | undefined> {
-  try {
-    const raw = await readFile(actionPath(actionId.trim(), env), "utf8");
-    return JSON.parse(raw) as PendingActionRecord;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw err;
-  }
+  const path = actionPath(actionId.trim(), env);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return undefined;
+  return parsed as unknown as PendingActionRecord;
 }
 
 export function loadPendingActionEffect(
@@ -193,10 +189,7 @@ async function savePendingActionImpl(
   record: PendingActionRecord,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  await mkdir(resolvePendingActionsDir(env), { recursive: true });
-  await writeFile(actionPath(record.actionId, env), `${JSON.stringify(record, null, 2)}\n`, {
-    mode: 0o600,
-  });
+  await writeJsonObjectFileAtomic(actionPath(record.actionId, env), record, { mode: 0o600 });
 }
 
 export function savePendingActionEffect(

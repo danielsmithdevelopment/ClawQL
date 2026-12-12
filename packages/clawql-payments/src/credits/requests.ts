@@ -7,9 +7,8 @@
  */
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveMoneyRequestsPath } from "../config/paths.js";
 import {
   CreditsDirectoryService,
@@ -82,21 +81,18 @@ export const buildRequestInviteUrl = (
 ): Effect.Effect<string> => buildInviteDeepLink({ requestId, token }, env);
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<RequestsFile> {
-  try {
-    const raw = await readFile(resolveMoneyRequestsPath(env), "utf8");
-    const parsed = JSON.parse(raw) as RequestsFile;
-    if (!parsed || typeof parsed !== "object" || !parsed.requests) return emptyFile();
-    return { version: 1, requests: parsed.requests };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return emptyFile();
-    throw err;
+  const path = resolveMoneyRequestsPath(env);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return emptyFile();
+  if (!parsed.requests || typeof parsed.requests !== "object" || Array.isArray(parsed.requests)) {
+    throw new Error(`corrupt money-requests store (expected requests object): ${path}`);
   }
+  return { version: 1, requests: parsed.requests as RequestsFile["requests"] };
 }
 
 async function saveFile(file: RequestsFile, env: NodeJS.ProcessEnv): Promise<void> {
   const path = resolveMoneyRequestsPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
 }
 
 function touchExpired(req: MoneyRequest): MoneyRequest {
