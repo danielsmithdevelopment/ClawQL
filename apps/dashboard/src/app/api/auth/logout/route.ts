@@ -13,6 +13,17 @@ import { signOutAccessTokenEffect } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
 
+/**
+ * GET must not clear cookies — only POST revokes + clears.
+ * A cross-site `<img src="/api/auth/logout">` must not CSRF-logout.
+ */
+export async function GET() {
+  if (!isManagedConsole()) {
+    return NextResponse.json({ error: "Managed console only" }, { status: 404 });
+  }
+  return NextResponse.json({ error: "Method Not Allowed" }, { status: 405 });
+}
+
 export async function POST(req: Request) {
   if (!isManagedConsole()) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
@@ -26,6 +37,7 @@ export async function POST(req: Request) {
     readCookieValue(cookie, ACCESS_TOKEN_COOKIE) ??
     readCookieValue(cookie, ACCESS_TOKEN_COOKIE_LEGACY);
 
+  // Revoke at Supabase before/while clearing local cookies so refresh tokens die.
   if (accessToken) {
     await Effect.runPromise(
       signOutAccessTokenEffect({ accessToken }).pipe(

@@ -288,9 +288,10 @@ export const signOutAccessTokenEffect = (input: {
     }
     const token = input.accessToken.trim();
     if (!token) return;
+    // scope=global revokes refresh tokens for this user (not just the access JWT).
     yield* Effect.tryPromise({
       try: async () => {
-        const res = await fetch(`${cfg.url}/auth/v1/logout`, {
+        const res = await fetch(`${cfg.url}/auth/v1/logout?scope=global`, {
           method: "POST",
           headers: {
             apikey: cfg.anonKey,

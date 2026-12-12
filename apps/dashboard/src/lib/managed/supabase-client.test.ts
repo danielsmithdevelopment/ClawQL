@@ -5,6 +5,7 @@ import {
   buildSsoAuthorizeUrl,
   listSsoProviders,
   signInWithPasswordEffect,
+  signOutAccessTokenEffect,
   ssoProviderLabel,
 } from "./supabase-client";
 
@@ -74,6 +75,25 @@ describe("supabase-client", () => {
     expect(globalThis.fetch).toHaveBeenCalledWith(
       "https://proj.supabase.co/auth/v1/token?grant_type=password",
       expect.objectContaining({ method: "POST" })
+    );
+  });
+
+  it("signOutAccessTokenEffect POSTs /auth/v1/logout?scope=global with Bearer token", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+    await Effect.runPromise(signOutAccessTokenEffect({ accessToken: "access-xyz" }));
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "https://proj.supabase.co/auth/v1/logout?scope=global",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({
+          Authorization: "Bearer access-xyz",
+          apikey: "anon",
+        }),
+      })
     );
   });
 });
