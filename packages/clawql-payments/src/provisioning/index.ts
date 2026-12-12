@@ -28,6 +28,13 @@ export {
   provisionOrgInputFromCheckoutSession,
   type CheckoutProvisionHandoff,
 } from "./checkout-handoff.js";
+export {
+  checkoutIdentityLayer,
+  resolveCheckoutSessionIdentityEffect,
+  resolveExistingSessionIdentityEffect,
+  supabaseSelfServeCheckoutEnabledEffect,
+  type CheckoutSessionIdentity,
+} from "./checkout-identity.js";
 export { attachProvisioningRoutes, type AttachProvisioningRoutesOptions } from "./http.js";
 export {
   STORE_IAP_PRODUCTS,

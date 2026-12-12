@@ -25,7 +25,11 @@ export const resolveCheckoutSessionIdentityEffect = (
   accessToken: string,
   env: NodeJS.ProcessEnv,
   ownerEmail?: string
-): Effect.Effect<CheckoutSessionIdentity, Error> =>
+): Effect.Effect<
+  CheckoutSessionIdentity,
+  Error,
+  SupabaseAuthService | IdentityStoreService
+> =>
   Effect.gen(function* () {
     const auth = yield* SupabaseAuthService;
     const identities = yield* IdentityStoreService;
@@ -51,7 +55,11 @@ export const resolveCheckoutSessionIdentityEffect = (
 export const resolveExistingSessionIdentityEffect = (
   accessToken: string,
   env: NodeJS.ProcessEnv
-): Effect.Effect<CheckoutSessionIdentity, Error> =>
+): Effect.Effect<
+  CheckoutSessionIdentity,
+  Error,
+  SupabaseAuthService | IdentityStoreService
+> =>
   Effect.gen(function* () {
     const auth = yield* SupabaseAuthService;
     const identities = yield* IdentityStoreService;
