@@ -21,14 +21,22 @@ export type ManagedNavItem = {
   readonly implemented: boolean;
 };
 
+/**
+ * Launch sidebar — Gateway and Automations stay off nav until inventory backends
+ * exist (routes remain reachable by URL). See docs/release/console-live-empty-org-honesty.md.
+ */
 export const MANAGED_PRIMARY_NAV: readonly ManagedNavItem[] = [
   { href: "/", label: "Home", implemented: true },
   { href: "/sessions", label: "Sessions", implemented: true },
   { href: "/review", label: "Review", implemented: true },
-  { href: "/gateway", label: "Gateway", implemented: true },
-  { href: "/automations", label: "Automations", implemented: true },
   { href: "/skills", label: "Skills", implemented: true },
   { href: "/memory", label: "Memory & documents", implemented: true },
+];
+
+/** Surfaces hidden from launch nav; not empty stub pages in the sidebar. */
+export const MANAGED_NAV_HIDDEN_UNTIL_READY: readonly ManagedNavHref[] = [
+  "/gateway",
+  "/automations",
 ];
 
 export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
