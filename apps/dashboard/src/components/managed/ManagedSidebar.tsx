@@ -55,7 +55,7 @@ export function ManagedSidebar() {
     void fetchManagedReview()
       .then((res) => {
         if (cancelled) return
-        setReviewPending(res.items.length)
+        setReviewPending(Array.isArray(res.items) ? res.items.length : 0)
       })
       .catch(() => {
         if (cancelled) return

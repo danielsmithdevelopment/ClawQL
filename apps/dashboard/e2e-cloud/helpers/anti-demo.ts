@@ -64,10 +64,13 @@ export const ANTI_DEMO_ROUTES = [
  * Install empty JSON responses for managed / org APIs so the empty-org world
  * does not fall through to Acme fixtures when pages fetch. Hardcoded client
  * fixture imports still surface in the DOM — that is what this gate catches.
+ *
+ * Bodies match live empty shapes (not a single catch-all bag) so clients that
+ * `.map` typed fields do not crash after hydration.
  */
 export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
-  const emptyList = JSON.stringify({ items: [], entries: [], review: [], people: [], keys: [], connections: [], skills: [], sessions: [], subscriptions: [] })
-  const emptyUsage = JSON.stringify({
+  const source = 'live' as const
+  const emptyUsage = {
     usage: {
       monthSpent: 0,
       monthBudget: 0,
@@ -78,6 +81,32 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
       planRenews: '—',
       teamRows: [],
       daily: [],
+      plan: {
+        planId: '',
+        planName: '—',
+        renews: 'No billing cycle yet',
+        members: 'No seats yet',
+        modelUsage: 'Usage appears after metering is connected',
+        included: 'Gateway, Review, Audit, Memory, Skills, Automations',
+        auditRetention: '1 year included',
+        creditBalance: '$0.00',
+        creditNote: 'Prepaid credits appear after your first top-up or plan provision.',
+        autoTopUp: false,
+        invoices: [],
+      },
+      payment: {
+        card: 'No payment method on file',
+        invoiceEmail: '',
+        taxId: 'Not added',
+        monthlyBudget: 0,
+        forecast: 0,
+        forecastNote: 'Forecasts appear once usage metering is connected.',
+        alerts: 'Not configured',
+        at100: 'alert',
+        teamBudgets: [],
+        stripeCustomerId: null,
+        billingMode: null,
+      },
       meta: {
         orgId: EMPTY_ORG_SESSION.orgId,
         totalCreditsCents: 0,
@@ -86,8 +115,65 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
         generatedAt: new Date(0).toISOString(),
       },
     },
-    source: 'live',
-  })
+    source,
+  }
+  // Paths only — never use fixture GATEWAY_BASE (acme.cloud…).
+  const emptyGateway = {
+    base: 'https://cloud.clawql.com',
+    endpoints: [
+      { path: '/v1', description: 'OpenAI-compatible inference' },
+      { path: '/mcp', description: 'Every connected tool for MCP clients (Claude, Cursor, …)' },
+      { path: '/memory', description: 'Ingest, search, and erase team memory' },
+      { path: '/decision', description: 'Fast, calibrated decisions (System One compatible)' },
+      { path: '/events', description: 'Subscribe by webhook or stream live events' },
+    ],
+    routes: [],
+    sites: [],
+    mcpClients: [],
+    source,
+  }
+  const byPath: Record<string, unknown> = {
+    '/api/managed/usage': emptyUsage,
+    '/api/managed/billing': emptyUsage,
+    '/api/managed/review': { items: [], policies: [], source },
+    '/api/managed/audit': { entries: [], incident: null, source },
+    '/api/managed/gateway': emptyGateway,
+    '/api/managed/sessions': { sessions: [], source },
+    '/api/managed/skills': {
+      proposed: [],
+      active: [],
+      retired: [],
+      proving: [],
+      all: [],
+      source,
+    },
+    '/api/managed/memory': { results: [], uploads: [], erasedSubjects: [], source },
+    '/api/managed/team': { people: [], groups: [], roles: [], approvers: [], source },
+    '/api/managed/connections': { connections: [], source },
+    '/api/managed/keys': { keys: [], source },
+    '/api/managed/automations': {
+      automations: [],
+      watched: [],
+      webhooks: [],
+      schedules: [],
+      source,
+    },
+    '/api/managed/settings': {
+      org: {
+        name: EMPTY_ORG_SESSION.orgName,
+        consoleAddress: 'cloud.clawql.com',
+        dataRegion: '—',
+        timeZone: '—',
+        securityContact: '',
+      },
+      retention: [],
+      webhookHosts: [],
+      egressDomains: [],
+      source,
+    },
+    '/api/managed/support/impersonation': { active: null, source },
+  }
+  const fallback = { items: [], entries: [], source }
 
   await page.route('**/*', async (route) => {
     const url = route.request().url()
@@ -108,14 +194,21 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
       return route.continue()
     }
     if (/\/api\/managed\//.test(url) || /\/api\/e2e\//.test(url)) {
-      if (/usage|billing/.test(url)) {
-        return route.fulfill({ status: 200, contentType: 'application/json', body: emptyUsage })
-      }
-      return route.fulfill({ status: 200, contentType: 'application/json', body: emptyList })
+      const pathname = new URL(url).pathname.replace(/\/$/, '') || '/'
+      const body = byPath[pathname] ?? fallback
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      })
     }
     if (/\/(audit|org|session|billing|usage)(\?|$)/.test(new URL(url).pathname)) {
       if (/usage|billing/.test(url)) {
-        return route.fulfill({ status: 200, contentType: 'application/json', body: emptyUsage })
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(emptyUsage),
+        })
       }
       return route.fulfill({
         status: 200,
