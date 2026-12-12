@@ -42,7 +42,7 @@ export function GatewayPage() {
       description="One endpoint for your agents: models, tools and decisions, with the same identity, policy and audit everywhere."
       actions={
         tab === 'sites' ? (
-          <Button type="button">New decision site</Button>
+          <Button type="button" disabled title="Gateway ops run against the org gateway host, not this console control plane">New decision site</Button>
         ) : (
           <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-700">
             {GATEWAY_BASE}
@@ -71,7 +71,7 @@ export function GatewayPage() {
                   {`OPENAI_BASE_URL=${GATEWAY_BASE}/v1`}
                 </pre>
               </div>
-              <Button type="button">Send a test request</Button>
+              <Button type="button" disabled title="Gateway ops run against the org gateway host, not this console control plane">Send a test request</Button>
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-4">
               {[
@@ -262,7 +262,7 @@ export function GatewayPage() {
                 <p className="mt-1 max-w-2xl text-sm text-slate-600">{selected.description}</p>
               </div>
               {selected.stage === 're-proving' ? (
-                <Button type="button">Build the fresh evaluation</Button>
+                <Button type="button" disabled title="Gateway ops run against the org gateway host, not this console control plane">Build the fresh evaluation</Button>
               ) : null}
             </div>
             {selected.stage === 're-proving' ? (

@@ -1,8 +1,9 @@
-import { postScimDirectorySync, runWitnessHandler } from "@/lib/managed/e2e/handlers";
+import { postScimDirectorySync } from "@/lib/managed/e2e/handlers";
+import { runHarnessOrGatewayProxy } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
+export const runtime = "nodejs";
 
-/** SCIM PatchOp directory sync (Keycloak / Okta SCIM → Acme groups). */
 export async function POST(req: Request) {
-  return runWitnessHandler(postScimDirectorySync, req);
+  return runHarnessOrGatewayProxy(req, postScimDirectorySync, "/sync/scim");
 }

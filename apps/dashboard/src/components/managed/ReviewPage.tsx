@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { TabBar } from '@/components/managed/TabBar'
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { Button } from '@/components/ui/button'
 import { decideManagedReview, fetchManagedReview } from '@/lib/managed/client'
 import {
@@ -110,7 +111,12 @@ export function ReviewPage() {
       }
       actions={
         section === 'policies' ? (
-          <Button type="button">New rule</Button>
+          <DisabledAction
+            reason="Approval policy authoring editor is deferred — edit existing rules in the policies panel when live"
+            data-testid="review-new-rule"
+          >
+            New rule
+          </DisabledAction>
         ) : undefined
       }
     >
@@ -361,10 +367,15 @@ function ApprovalPoliciesPanel({
               Saving a policy change needs your security key, and it&apos;s recorded in the audit log.
             </p>
             <div className="flex gap-2">
-              <Button type="button" variant="outline">
+              <DisabledAction
+                variant="outline"
+                reason="Policy draft discard needs the policy editor (deferred)"
+              >
                 Discard
-              </Button>
-              <Button type="button">Save with security key</Button>
+              </DisabledAction>
+              <DisabledAction reason="Saving new approval rules needs the policy editor (deferred)">
+                Save with security key
+              </DisabledAction>
             </div>
           </div>
         </div>
@@ -439,10 +450,10 @@ function ReviewDetail({
           />
         </label>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button type="button" disabled>
+          <Button type="button" disabled title="Skill promotion stays fixture-only until the skills registry API is wired">
             Promote with security key
           </Button>
-          <Button type="button" variant="outline" disabled>
+          <Button type="button" variant="outline" disabled title="Skill promotion stays fixture-only until the skills registry API is wired">
             Decline
           </Button>
         </div>
@@ -648,13 +659,13 @@ function ReviewDetail({
         </div>
         <p className="mt-2 text-xs text-amber-800">Scores not calibrated yet · 112 of 300 labeled examples</p>
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button type="button" disabled>
+          <Button type="button" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
             Submit answer
           </Button>
-          <Button type="button" variant="outline" disabled>
+          <Button type="button" variant="outline" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
             Skip for now
           </Button>
-          <Button type="button" variant="ghost" disabled>
+          <Button type="button" variant="ghost" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
             Ask a teammate
           </Button>
         </div>

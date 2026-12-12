@@ -3,9 +3,15 @@
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
+import { DisabledAction } from '@/components/managed/DisabledAction'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { Button } from '@/components/ui/button'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
+import {
+  enrollManagedSecurityKey,
+  fetchManagedSecurityKeys,
+  signOutManagedConsole,
+} from '@/lib/managed/client'
 
 type ProfileKey = {
   name: string
@@ -19,6 +25,7 @@ type ProfileSession = {
   device: string
   path: string
   ended: boolean
+  current?: boolean
 }
 
 const FIXTURE_KEYS: ProfileKey[] = [
@@ -49,43 +56,34 @@ export function ProfilePage() {
   const [returnPath, setReturnPath] = useState('/home')
   const [sessions, setSessions] = useState<ProfileSession[]>([])
   const [endOthersBusy, setEndOthersBusy] = useState(false)
+  const [addKeyBusy, setAddKeyBusy] = useState(false)
+  const [addKeyMessage, setAddKeyMessage] = useState<string | null>(null)
+  const [signOutBusy, setSignOutBusy] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
-        const res = await fetch('/api/e2e/keys', { cache: 'no-store' })
-        if (!res.ok) return
-        const body = (await res.json()) as {
-          people?: {
-            name: string
-            keys: { label: string; status: string; kind: string; revoked?: boolean }[]
-          }[]
-        }
-        const person = body.people?.find((p) => p.name === session.displayName) ?? body.people?.[0]
-        if (!person || cancelled) return
-        const mapped = person.keys
-          .filter((k) => !k.revoked)
-          .map((k) => ({
+        const body = await fetchManagedSecurityKeys()
+        if (cancelled || !body.keys?.length) return
+        setKeys(
+          body.keys.map((k) => ({
             name: k.label,
-            badge: k.status,
-            detail:
-              k.kind === 'synced'
-                ? "Syncs across devices, so it can't approve."
-                : k.kind === 'totp'
-                  ? 'Authenticator app — sign-in only.'
-                  : 'Passkey (WebAuthn).',
-            ok: k.status === 'Can approve',
-          }))
-        if (mapped.length > 0) setKeys(mapped)
+            badge: k.canApprove ? 'Can approve' : 'Sign-in only',
+            detail: k.canApprove
+              ? `Passkey enrolled ${k.enrolledAt.slice(0, 10)}.`
+              : "Passkey — not claimed device-bound without a FIDO attestation allowlist.",
+            ok: k.canApprove,
+          })),
+        )
       } catch {
-        /* keep fixtures */
+        /* keep fixtures until live keys are available */
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [session.displayName])
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -94,7 +92,7 @@ export function ProfilePage() {
         const res = await fetch('/session/enforce', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ person: session.displayName || 'Dana Reyes' }),
+          body: JSON.stringify({}),
         })
         if (!res.ok || cancelled) return
         const body = (await res.json()) as {
@@ -113,7 +111,7 @@ export function ProfilePage() {
     return () => {
       cancelled = true
     }
-  }, [session.displayName])
+  }, [])
 
   return (
     <PageChrome crumbs={['Your profile']} title={session.displayName} description="">
@@ -142,7 +140,16 @@ export function ProfilePage() {
             <p className="text-xs text-slate-500">Name and email come from Okta and update there.</p>
           </div>
         </div>
-        <Button type="button" variant="outline" data-testid="profile-sign-out">
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="profile-sign-out"
+          disabled={signOutBusy}
+          onClick={() => {
+            setSignOutBusy(true)
+            void signOutManagedConsole().finally(() => setSignOutBusy(false))
+          }}
+        >
           Sign out
         </Button>
       </div>
@@ -152,10 +159,45 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">Your security keys</h2>
-              <Button type="button" size="sm" data-testid="profile-add-key">
-                Add a key
+              <Button
+                type="button"
+                size="sm"
+                data-testid="profile-add-key"
+                disabled={addKeyBusy}
+                onClick={() => {
+                  setAddKeyBusy(true)
+                  setAddKeyMessage(null)
+                  void enrollManagedSecurityKey()
+                    .then((res) => {
+                      setKeys((prev) => [
+                        {
+                          name: res.key.label,
+                          badge: res.key.canApprove ? 'Can approve' : 'Sign-in only',
+                          detail: `Passkey enrolled ${res.key.enrolledAt.slice(0, 10)}.`,
+                          ok: res.key.canApprove,
+                        },
+                        ...prev,
+                      ])
+                      setAddKeyMessage('Key added')
+                    })
+                    .catch((err: unknown) => {
+                      setAddKeyMessage(
+                        err instanceof Error
+                          ? err.message
+                          : 'Could not add a key — sign in again or use a supported authenticator',
+                      )
+                    })
+                    .finally(() => setAddKeyBusy(false))
+                }}
+              >
+                {addKeyBusy ? 'Adding…' : 'Add a key'}
               </Button>
             </div>
+            {addKeyMessage ? (
+              <p className="mt-2 text-xs text-slate-600" data-testid="profile-add-key-message">
+                {addKeyMessage}
+              </p>
+            ) : null}
             <p className="mt-1 text-sm text-slate-500">You meet the org rule: two keys that can approve.</p>
             <ul className="mt-4 space-y-3" data-testid="profile-security-keys">
               {keys.map((key) => (
@@ -181,12 +223,19 @@ export function ProfilePage() {
                       <p className="mt-1 text-xs text-slate-500">{key.detail}</p>
                     </div>
                     <div className="flex gap-2 text-xs">
-                      <button type="button" className="text-sky-700 hover:underline">
+                      <DisabledAction
+                        asLink
+                        reason="Rename requires the passkey label editor (post go-live)"
+                        className="text-sky-400"
+                      >
                         Rename
-                      </button>
-                      <button type="button" className="text-slate-500 hover:underline">
+                      </DisabledAction>
+                      <DisabledAction
+                        asLink
+                        reason="Revoke requires step-up confirmation UI (post go-live)"
+                      >
                         Remove
-                      </button>
+                      </DisabledAction>
                     </div>
                   </div>
                 </li>
@@ -195,9 +244,12 @@ export function ProfilePage() {
             <div className="mt-4 rounded-lg bg-slate-50 px-3 py-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900">Recovery codes</h3>
-                <Button type="button" variant="outline" size="sm">
+                <DisabledAction
+                  size="sm"
+                  reason="Recovery code rotation is issued by the identity provider, not the console"
+                >
                   Make new codes
-                </Button>
+                </DisabledAction>
               </div>
               <p className="mt-1 text-xs text-slate-500">8 of 10 left. Each works once if you lose both keys.</p>
             </div>
@@ -214,7 +266,7 @@ export function ProfilePage() {
                 ['Morning digest', "What your agents did overnight, at 8:00 in your time zone.", true],
               ].map(([label, help, on]) => (
                 <label key={String(label)} className="flex items-start gap-2">
-                  <input type="checkbox" defaultChecked={Boolean(on)} className="mt-1" />
+                  <input type="checkbox" defaultChecked={Boolean(on)} className="mt-1" disabled title="Notification prefs save with Settings (post go-live)" />
                   <span>
                     <strong className="text-slate-800">{label}</strong>
                     <span className="mt-0.5 block text-xs text-slate-500">{help}</span>
@@ -232,10 +284,10 @@ export function ProfilePage() {
               {(sessions.length > 0
                 ? sessions
                 : [
-                    { id: 'fixture-1', device: 'MacBook Pro, Chrome', path: '/home', ended: false },
+                    { id: 'fixture-1', device: 'MacBook Pro, Chrome', path: '/home', ended: false, current: true },
                     { id: 'fixture-2', device: 'iPhone, ClawQL app', path: '/review', ended: false },
                   ]
-              ).map((s, i) => (
+              ).map((s) => (
                 <li
                   key={s.id}
                   className="flex justify-between gap-2"
@@ -244,14 +296,18 @@ export function ProfilePage() {
                   data-session-device={s.device}
                 >
                   <span className={s.ended ? 'text-slate-400 line-through' : undefined}>{s.device}</span>
-                  {i === 0 && !s.ended ? (
+                  {s.current && !s.ended ? (
                     <span className="text-xs text-slate-500">This device</span>
                   ) : s.ended ? (
                     <span className="text-xs text-slate-500">Signed out</span>
                   ) : (
-                    <button type="button" className="text-xs text-sky-700 hover:underline">
+                    <DisabledAction
+                      asLink
+                      reason="Use Sign out everywhere else to end other devices"
+                      className="text-xs text-sky-400"
+                    >
                       Sign out
-                    </button>
+                    </DisabledAction>
                   )}
                 </li>
               ))}
@@ -270,7 +326,7 @@ export function ProfilePage() {
                     const res = await fetch('/session/end-others', {
                       method: 'POST',
                       headers: { 'content-type': 'application/json' },
-                      body: JSON.stringify({ person: session.displayName || 'Dana Reyes' }),
+                      body: JSON.stringify({}),
                     })
                     if (!res.ok) return
                     const body = (await res.json()) as {
@@ -309,7 +365,11 @@ export function ProfilePage() {
             <h2 className="text-sm font-semibold text-slate-900">Preferences</h2>
             <label className="mt-3 block text-sm">
               <span className="text-slate-700">Time zone</span>
-              <select className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2">
+              <select
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2"
+                disabled
+                title="Personal time zone saves with profile prefs (post go-live)"
+              >
                 <option>Pacific Time (Los Angeles)</option>
               </select>
             </label>
@@ -319,10 +379,12 @@ export function ProfilePage() {
                 <button
                   key={opt}
                   type="button"
+                  disabled
+                  title="Appearance stays system-linked for go-live"
                   className={
                     i === 0
-                      ? 'flex-1 rounded-md bg-slate-900 px-2 py-1.5 text-white'
-                      : 'flex-1 rounded-md px-2 py-1.5 text-slate-600'
+                      ? 'flex-1 cursor-not-allowed rounded-md bg-slate-900 px-2 py-1.5 text-white'
+                      : 'flex-1 cursor-not-allowed rounded-md px-2 py-1.5 text-slate-400'
                   }
                 >
                   {opt}

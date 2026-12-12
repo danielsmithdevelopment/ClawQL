@@ -7,9 +7,9 @@ import { NextResponse } from "next/server";
 
 import { E2eHarness } from "@/lib/managed/e2e/service";
 import { appendAudit, getWorld, newId, personByName } from "@/lib/managed/e2e/world";
+import { ORG_DELETE_FRESH_SIGN_IN_MS } from "@/lib/managed/org-delete-policy";
 
-/** Catalog KEY-09 / Settings: must have signed in within the last 5 minutes. */
-export const ORG_DELETE_FRESH_SIGN_IN_MS = 5 * 60 * 1000;
+export { ORG_DELETE_FRESH_SIGN_IN_MS };
 
 function activeSessionSignedInAt(personName: string): number | null {
   const person = personByName(personName);

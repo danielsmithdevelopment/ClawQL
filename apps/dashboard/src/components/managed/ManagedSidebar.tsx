@@ -2,8 +2,10 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { useState } from 'react'
 
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
+import { signOutManagedConsole } from '@/lib/managed/client'
 import {
   isManagedNavActive,
   MANAGED_PRIMARY_NAV,
@@ -42,6 +44,7 @@ function NavLink({ item }: { item: ManagedNavItem }) {
 
 export function ManagedSidebar() {
   const session = useManagedSession()
+  const [signOutBusy, setSignOutBusy] = useState(false)
 
   return (
     <aside className="flex h-full min-h-0 w-[15.5rem] shrink-0 flex-col bg-[var(--cloud-sidebar)] text-slate-100">
@@ -51,7 +54,9 @@ export function ManagedSidebar() {
         </Link>
         <button
           type="button"
-          className="mt-3 flex w-full items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-left transition-colors hover:bg-white/10"
+          disabled
+          title="Multi-org switcher ships when account membership listing is live"
+          className="mt-3 flex w-full cursor-not-allowed items-center justify-between rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-left opacity-90"
           data-testid="org-switcher"
         >
           <span>
@@ -93,8 +98,13 @@ export function ManagedSidebar() {
         </Link>
         <button
           type="button"
-          className="mt-1 w-full rounded-md px-2 py-1 text-left text-xs text-slate-400 transition-colors hover:bg-white/5 hover:text-slate-200"
+          className="mt-1 w-full rounded-md px-2 py-1 text-left text-xs text-slate-400 transition-colors hover:bg-white/5 hover:text-slate-200 disabled:opacity-60"
           data-testid="sign-out"
+          disabled={signOutBusy}
+          onClick={() => {
+            setSignOutBusy(true)
+            void signOutManagedConsole().finally(() => setSignOutBusy(false))
+          }}
         >
           Sign out
         </button>

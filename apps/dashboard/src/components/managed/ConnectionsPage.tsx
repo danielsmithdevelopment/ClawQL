@@ -80,9 +80,9 @@ export function ConnectionsPage() {
               Create a key
             </Button>
           ) : tab === 'groups' ? (
-            <Button type="button">New key group</Button>
+            <Button type="button" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">New key group</Button>
           ) : (
-            <Button type="button">Add connection</Button>
+            <Button type="button" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">Add connection</Button>
           )
         }
       >
@@ -166,7 +166,7 @@ export function ConnectionsPage() {
                   <h2 className="text-lg font-semibold text-slate-900">{selected.detailTitle}</h2>
                   <p className="text-sm text-slate-500">{selected.detailSubtitle}</p>
                 </div>
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">
                   Add account
                 </Button>
               </div>
@@ -189,7 +189,7 @@ export function ConnectionsPage() {
                             {account.ownershipLabel}
                           </span>
                         </div>
-                        <Button type="button" size="sm" variant={account.action === 'reconnect' ? 'default' : 'outline'}>
+                        <Button type="button" size="sm" variant={account.action === 'reconnect' ? 'default' : 'outline'} disabled title="Connection mutations beyond Create a key are deferred to the connections editor">
                           {account.action === 'reconnect' ? 'Reconnect' : 'Manage'}
                         </Button>
                       </div>
@@ -212,7 +212,7 @@ export function ConnectionsPage() {
               <div className="mt-6">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900">What agents can do</h3>
-                  <button type="button" className="text-xs text-sky-700 hover:underline">
+                  <button type="button" className="text-xs text-sky-700 hover:underline" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">
                     Override an operation
                   </button>
                 </div>
@@ -266,7 +266,7 @@ export function ConnectionsPage() {
                   <strong>experiments</strong> expires in 28 days. Rotate it before Nov 2 so whatever uses it
                   doesn&apos;t stop mid-task.
                 </p>
-                <Button type="button" size="sm" variant="outline">
+                <Button type="button" size="sm" variant="outline" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">
                   Rotate now
                 </Button>
               </div>
@@ -313,7 +313,7 @@ export function ConnectionsPage() {
                         {key.expiresLabel}
                       </td>
                       <td className="px-4 py-3">
-                        <button type="button" className="text-sky-700 hover:underline">
+                        <button type="button" className="text-sky-700 hover:underline" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">
                           Edit
                         </button>
                       </td>
@@ -395,7 +395,7 @@ function KeyGroupsMatrix() {
               <th className="px-4 py-3 font-medium">Reaches</th>
               {KEY_GROUP_COLUMNS.map((col) => (
                 <th key={col.id} className="px-4 py-3 font-medium">
-                  <button type="button" className="text-left text-sky-700 underline-offset-2 hover:underline">
+                  <button type="button" className="text-left text-sky-700 underline-offset-2 hover:underline" disabled title="Connection mutations beyond Create a key are deferred to the connections editor">
                     {col.name}
                   </button>
                   <span className="mt-0.5 block font-normal normal-case text-slate-400">

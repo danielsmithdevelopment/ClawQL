@@ -40,11 +40,11 @@ export function AutomationsPage() {
       description="What runs on its own: events you send out, sources you watch, webhooks you receive, and schedules."
       actions={
         tab === 'watched' ? (
-          <Button type="button">Watch a source</Button>
+          <Button type="button" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">Watch a source</Button>
         ) : tab === 'schedules' ? (
-          <Button type="button">New schedule</Button>
+          <Button type="button" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">New schedule</Button>
         ) : tab === 'webhooks' || tab === 'types' ? undefined : (
-          <Button type="button">New subscription</Button>
+          <Button type="button" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">New subscription</Button>
         )
       }
     >
@@ -143,13 +143,13 @@ export function AutomationsPage() {
                 https://hooks.slack.com/services/T04…/B07…/…
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                   Pause
                 </Button>
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                   Edit
                 </Button>
-                <Button type="button" size="sm">
+                <Button type="button" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                   Send test event
                 </Button>
               </div>
@@ -158,7 +158,7 @@ export function AutomationsPage() {
                   Slack returned <strong>503 Service Unavailable</strong> on the last 4 attempts. Retrying with
                   backoff; next attempt in 2 minutes.
                   <div className="mt-2">
-                    <Button type="button" size="sm">
+                    <Button type="button" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                       Retry all now
                     </Button>
                   </div>
@@ -177,7 +177,7 @@ export function AutomationsPage() {
                   <dt className="text-xs text-slate-500">Signing secret</dt>
                   <dd>
                     Rotated 41 days ago{' '}
-                    <button type="button" className="text-sky-700 hover:underline">
+                    <button type="button" className="text-sky-700 hover:underline" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                       Rotate
                     </button>
                   </dd>
@@ -246,11 +246,11 @@ function InboundWebhooksPanel() {
                 {hook.stats ? <p className="mt-1 text-xs text-slate-500">{hook.stats}</p> : null}
               </div>
               {hook.setup ? (
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                   Rotate secret
                 </Button>
               ) : (
-                <Button type="button" size="sm">
+                <Button type="button" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                   Set up
                 </Button>
               )}
@@ -260,7 +260,7 @@ function InboundWebhooksPanel() {
                 <code className="flex-1 rounded-lg bg-slate-100 px-3 py-2 font-mono text-xs text-slate-800">
                   {hook.url}
                 </code>
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                   Copy
                 </Button>
               </div>
@@ -306,7 +306,7 @@ function SchedulesPanel() {
                 </td>
                 <td className="px-4 py-3 text-slate-600">{row.nextRun}</td>
                 <td className="px-4 py-3">
-                  <button type="button" className="text-sky-700 hover:underline">
+                  <button type="button" className="text-sky-700 hover:underline" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                     Run now
                   </button>
                 </td>
@@ -433,10 +433,10 @@ function WatchedSourcesPanel({
               <p className="mt-1 font-mono text-xs text-slate-500">{detail.endpoint}</p>
             </div>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm">
+              <Button type="button" variant="outline" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                 Pause
               </Button>
-              <Button type="button" size="sm">
+              <Button type="button" size="sm" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
                 Check now
               </Button>
             </div>
@@ -456,7 +456,7 @@ function WatchedSourcesPanel({
             <button
               type="button"
               className="rounded-md border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500"
-            >
+             disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
               Add a field
             </button>
           </div>
@@ -509,7 +509,7 @@ function WatchedSourcesPanel({
           </div>
           <p className="mt-3 text-xs text-slate-500">
             Sent as one <span className="font-mono">stream.changed</span> event to 1 subscription:{' '}
-            <button type="button" className="text-sky-700 hover:underline">
+            <button type="button" className="text-sky-700 hover:underline" disabled title="Automations mutate via gateway schedules API (post go-live console editor)">
               Ops dashboard
             </button>
             , the live stream.

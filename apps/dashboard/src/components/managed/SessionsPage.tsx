@@ -90,7 +90,7 @@ export function SessionsPage() {
               <p className="mt-1 text-sm text-slate-600">{selected.meta}</p>
             </div>
             <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm">
+              <Button type="button" variant="outline" size="sm" disabled title="Session kill from this list uses Profile → Sign out everywhere else for go-live">
                 End session
               </Button>
               <Link
@@ -124,7 +124,7 @@ export function SessionsPage() {
           <section className="mt-5">
             <div className="mb-2 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">Timeline</h3>
-              <button type="button" className="text-xs text-sky-700 hover:underline">
+              <button type="button" className="text-xs text-sky-700 hover:underline" disabled title="Session kill from this list uses Profile → Sign out everywhere else for go-live">
                 Export evidence
               </button>
             </div>

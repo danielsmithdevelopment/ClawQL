@@ -40,7 +40,7 @@ export function SkillsPage() {
       crumbs={['Skills', CRUMB[stage]]}
       title="Skills"
       description="Reusable procedures your agents have learned or your team has written. Every skill proves itself before it's trusted, and stays sandboxed after."
-      actions={<Button type="button">Add a skill</Button>}
+      actions={<Button type="button" disabled title="Skill authoring / prove flows are deferred past go-live">Add a skill</Button>}
     >
       <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">
         <span className="font-medium text-slate-800">How a skill earns trust:</span>
@@ -171,15 +171,20 @@ function ProposedSkillsPanel() {
                 ) : null}
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm">
+                <Button type="button" variant="outline" size="sm" disabled title="Skill authoring / prove flows are deferred past go-live">
                   Dismiss
                 </Button>
                 {skill.altAction && !skill.canProve ? (
-                  <button type="button" className="text-sm font-medium text-sky-700 hover:underline">
+                  <button type="button" className="text-sm font-medium text-sky-700 hover:underline" disabled title="Skill authoring / prove flows are deferred past go-live">
                     {skill.altAction}
                   </button>
                 ) : (
-                  <Button type="button" size="sm" disabled={!skill.canProve}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled
+                    title="Skill authoring / prove flows are deferred past go-live"
+                  >
                     Start proving
                   </Button>
                 )}
@@ -228,7 +233,7 @@ function RetiredSkillsPanel() {
                 </td>
                 <td className="px-4 py-3 whitespace-nowrap text-slate-600">{row.when}</td>
                 <td className="px-4 py-3">
-                  <button type="button" className="text-sky-700 hover:underline">
+                  <button type="button" className="text-sky-700 hover:underline" disabled title="Skill authoring / prove flows are deferred past go-live">
                     {row.nextStep}
                   </button>
                 </td>
@@ -312,10 +317,10 @@ function ProvingSkillsPanel({
             <p className="mt-2 text-sm text-slate-600">{selected.description}</p>
           </div>
           <div className="flex gap-2">
-            <Button type="button" variant="outline">
+            <Button type="button" variant="outline" disabled title="Skill authoring / prove flows are deferred past go-live">
               View code
             </Button>
-            {selected.badgeTone === 'ok' ? <Button type="button">Send to Review</Button> : null}
+            {selected.badgeTone === 'ok' ? <Button type="button" disabled title="Skill authoring / prove flows are deferred past go-live">Send to Review</Button> : null}
           </div>
         </div>
 
