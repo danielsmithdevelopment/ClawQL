@@ -514,8 +514,9 @@ function AdvancedSection({ readOnly = false }: { readOnly?: boolean }) {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-sm font-semibold text-slate-900">Delete the organization</h2>
         <p className="mt-1 text-sm text-slate-500">
-          Archives memory, documents, skills, settings, and audit. Requires a device-bound key and a
-          sign-in within the last 5 minutes — before the key prompt.
+          Requests deletion of memory, documents, skills, settings, and audit. Requires a verified
+          security-key assertion and a sign-in within the last 5 minutes. Until erasure completes,
+          the console records a deletion request only — not a completion certificate.
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button
@@ -533,12 +534,16 @@ function AdvancedSection({ readOnly = false }: { readOnly?: boolean }) {
                     headers: { "content-type": "application/json" },
                     body: JSON.stringify({}),
                   });
-                  const body = (await res.json().catch(() => ({}))) as { error?: string };
+                  const body = (await res.json().catch(() => ({}))) as {
+                    error?: string;
+                    message?: string;
+                  };
                   if (!res.ok) {
                     setMessage(body.error ?? `Delete refused (${res.status})`);
                     return;
                   }
-                  setMessage("Deletion complete");
+                  // Marker path is a request only — never claim erasure complete.
+                  setMessage(body.message ?? "Deletion requested");
                 } catch (err) {
                   setMessage(err instanceof Error ? err.message : "Delete failed");
                 } finally {

@@ -68,13 +68,11 @@ export function postOrgDelete(req: Request): Effect.Effect<NextResponse, unknown
 
     if (!isFreshSignIn(personName)) {
       appendAudit(person.name, "org.delete", "Asked to sign in again before the key prompt");
-      return NextResponse.json(
-        { error: "sign in again before deleting the org" },
-        { status: 401 },
-      );
+      return NextResponse.json({ error: "sign in again before deleting the org" }, { status: 401 });
     }
 
-    if (body.pinVerified === false) {
+    // Fail closed: undefined / missing is not a successful WebAuthn assertion.
+    if (body.pinVerified !== true) {
       appendAudit(person.name, "org.delete", "Security key required");
       return NextResponse.json({ error: "security key required" }, { status: 403 });
     }

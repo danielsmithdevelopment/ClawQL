@@ -11,7 +11,11 @@ export const runtime = "nodejs";
 
 /**
  * Production-shaped org delete (fresh sign-in gate + key step-up).
- * Harness: e2e world. Production: durable marker + managed audit (no CLAWQL_E2E_HARNESS).
+ * Harness: e2e world. Production: deletion *request* marker + managed audit
+ * (no CLAWQL_E2E_HARNESS). Does not claim erasure complete or issue a certificate.
+ *
+ * Client `pinVerified` is never trusted. Until a real WebAuthn assertion path
+ * exists for org delete, production refuses (fail closed).
  */
 async function liveOrgDelete(req: Request): Promise<NextResponse> {
   const auth = await requireManagedAdminSession(req);
@@ -20,7 +24,7 @@ async function liveOrgDelete(req: Request): Promise<NextResponse> {
     if (auth.response.status === 401 || auth.response.status === 403) {
       return NextResponse.json(
         { error: "Authentication required to delete the organization" },
-        { status: auth.response.status },
+        { status: auth.response.status }
       );
     }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -29,15 +33,16 @@ async function liveOrgDelete(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: "Org admin role required" }, { status: 403 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as {
-    pinVerified?: boolean;
-  };
+  // Discard body.pinVerified — client booleans are not WebAuthn proof.
+  await req.json().catch(() => ({}));
 
   const result = await Effect.runPromise(
     deleteManagedOrgEffect({
       session: auth.session,
-      pinVerified: body.pinVerified,
-    }),
+      // WebAuthn assertion verification for org delete is not wired yet.
+      // Refuse until a server-verified assertion sets this true.
+      webauthnAssertionVerified: false,
+    })
   );
 
   if (!result.ok) {
@@ -45,7 +50,8 @@ async function liveOrgDelete(req: Request): Promise<NextResponse> {
   }
   return NextResponse.json({
     ok: true,
-    deletionCertificate: result.deletionCertificate,
+    status: result.status,
+    message: result.message,
     source: result.source,
   });
 }

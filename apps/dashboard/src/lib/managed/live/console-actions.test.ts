@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,11 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 
-import {
-  endOtherConsoleSessionsEffect,
-  enforceConsoleSessionsEffect,
-} from "./console-sessions";
-import { deleteManagedOrgEffect } from "./org-delete";
+import { endOtherConsoleSessionsEffect, enforceConsoleSessionsEffect } from "./console-sessions";
+import { deleteManagedOrgEffect, ORG_DELETE_REQUESTED_MESSAGE } from "./org-delete";
 
 describe("live console actions (no CLAWQL_E2E_HARNESS)", () => {
   let home: string;
@@ -42,7 +39,7 @@ describe("live console actions (no CLAWQL_E2E_HARNESS)", () => {
         session: { ...MOCK_MANAGED_SESSION, orgId: "org_test" },
         req,
         env: process.env,
-      }),
+      })
     );
     expect(result.ok).toBe(true);
     expect(result.source).toBe("live");
@@ -59,24 +56,67 @@ describe("live console actions (no CLAWQL_E2E_HARNESS)", () => {
     // Seed a second session by enforcing twice with different UA is hard;
     // end-others still returns ok with zero or more ended.
     const result = await Effect.runPromise(
-      endOtherConsoleSessionsEffect({ session, req, env: process.env }),
+      endOtherConsoleSessionsEffect({ session, req, env: process.env })
     );
     expect(result.ok).toBe(true);
     expect(result.source).toBe("live");
     expect(result.signedIn).toBe(true);
   });
 
-  it("deletes org for mock admin without harness", async () => {
+  it("pinVerified / missing WebAuthn fails closed (undefined)", async () => {
     const result = await Effect.runPromise(
       deleteManagedOrgEffect({
         session: { ...MOCK_MANAGED_SESSION, orgId: "org_test" },
         env: process.env,
-      }),
+      })
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(403);
+      expect(result.error).toMatch(/security key required/i);
+    }
+  });
+
+  it("rejects client-style pinVerified=true without server WebAuthn verify", async () => {
+    // Effect has no pinVerified input — only webauthnAssertionVerified.
+    // Omitting it (as the route must when given client pinVerified: true) fails closed.
+    const result = await Effect.runPromise(
+      deleteManagedOrgEffect({
+        session: { ...MOCK_MANAGED_SESSION, orgId: "org_test" },
+        webauthnAssertionVerified: false,
+        env: process.env,
+      })
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(403);
+    }
+  });
+
+  it("records deletion requested (not complete) after verified WebAuthn", async () => {
+    const result = await Effect.runPromise(
+      deleteManagedOrgEffect({
+        session: { ...MOCK_MANAGED_SESSION, orgId: "org_test" },
+        webauthnAssertionVerified: true,
+        env: process.env,
+      })
     );
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.deletionCertificate).toMatch(/^cert_/);
+      expect(result.status).toBe("deletion_requested");
+      expect(result.message).toBe(ORG_DELETE_REQUESTED_MESSAGE);
+      expect(result.message).not.toMatch(/complete/i);
       expect(result.source).toBe("live");
+      expect(result).not.toHaveProperty("deletionCertificate");
     }
+
+    // Test env is single-tenant (no CLAWQL_MANAGED_* multi-tenant flags).
+    const marker = await readFile(join(home, "Dashboard", "org-deletion-requested.json"), "utf8");
+    const parsed = JSON.parse(marker) as {
+      status?: string;
+      deletionCertificate?: string;
+    };
+    expect(parsed.status).toBe("deletion_requested");
+    expect(parsed.deletionCertificate).toBeUndefined();
   });
 });

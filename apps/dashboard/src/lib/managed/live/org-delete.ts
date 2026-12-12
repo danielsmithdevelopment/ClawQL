@@ -1,8 +1,9 @@
 /**
- * Production org delete (fresh sign-in gate + admin). No CLAWQL_E2E_HARNESS.
- * Archives a deletion marker under org-scoped $CLAWQL_HOME and writes audit.
+ * Production org delete request (fresh sign-in gate + admin).
+ * No CLAWQL_E2E_HARNESS. Marker-file path records a *request* only —
+ * do not claim erasure complete or issue a deletion certificate until
+ * real job + billing cancel + certificate exist.
  */
-import { createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -14,15 +15,18 @@ import { ORG_DELETE_FRESH_SIGN_IN_MS } from "@/lib/managed/org-delete-policy";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
+export const ORG_DELETE_REQUESTED_MESSAGE = "Deletion requested" as const;
+
 export type OrgDeleteResult =
   | {
       readonly ok: true;
-      readonly deletionCertificate: string;
+      readonly status: "deletion_requested";
+      readonly message: typeof ORG_DELETE_REQUESTED_MESSAGE;
       readonly source: "live";
     }
   | {
       readonly ok: false;
-      readonly status: 401 | 403;
+      readonly status: 401 | 403 | 500;
       readonly error: string;
     };
 
@@ -36,9 +40,19 @@ function isFreshSignIn(session: ManagedSession, nowMs = Date.now()): boolean {
   return nowMs - authSec * 1000 <= ORG_DELETE_FRESH_SIGN_IN_MS;
 }
 
+/**
+ * Records an org-deletion *request* (marker + audit). Does not erase data.
+ *
+ * `webauthnAssertionVerified` must be set only after server-side WebAuthn
+ * assertion verification. Never derive it from client `pinVerified`.
+ */
 export const deleteManagedOrgEffect = (input: {
   readonly session: ManagedSession;
-  readonly pinVerified?: boolean;
+  /**
+   * Server-side only: true after a successful WebAuthn assertion verify.
+   * Client `pinVerified` / `undefined` must never set this — fail closed.
+   */
+  readonly webauthnAssertionVerified?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<OrgDeleteResult> =>
   Effect.gen(function* () {
@@ -60,7 +74,9 @@ export const deleteManagedOrgEffect = (input: {
       };
     }
 
-    if (input.pinVerified === false) {
+    // Fail closed: only an explicit successful server-side WebAuthn assertion
+    // unlocks delete. Client booleans (including undefined / true) are not proof.
+    if (input.webauthnAssertionVerified !== true) {
       yield* appendManagedAuditRuntimeEffect({
         orgId: input.session.orgId,
         actor,
@@ -75,21 +91,31 @@ export const deleteManagedOrgEffect = (input: {
       };
     }
 
-    const certificate = `cert_${createHash("sha256")
-      .update(`${input.session.orgId}:${randomBytes(16).toString("hex")}`)
-      .digest("hex")
-      .slice(0, 24)}`;
-
     const markerExit = yield* Effect.exit(
       resolveManagedStorePathEffect({
         orgId: input.session.orgId,
-        segments: ["Dashboard", "org-deleted.json"],
+        segments: ["Dashboard", "org-deletion-requested.json"],
         env,
-      }),
+      })
     );
-    if (markerExit._tag === "Success") {
-      const markerPath = markerExit.value;
-      yield* Effect.tryPromise({
+    if (markerExit._tag !== "Success") {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: input.session.orgId,
+        actor,
+        action: "org.delete",
+        outcome: "Deletion request failed — could not resolve marker path",
+        tone: "danger",
+      });
+      return {
+        ok: false as const,
+        status: 500 as const,
+        error: "could not record deletion request",
+      };
+    }
+
+    const markerPath = markerExit.value;
+    const writeExit = yield* Effect.exit(
+      Effect.tryPromise({
         try: async () => {
           await mkdir(dirname(markerPath), { recursive: true });
           await writeFile(
@@ -97,32 +123,47 @@ export const deleteManagedOrgEffect = (input: {
             `${JSON.stringify(
               {
                 version: 1,
+                status: "deletion_requested",
                 orgId: input.session.orgId,
-                deletedAt: new Date().toISOString(),
-                deletedBy: input.session.userId,
-                deletionCertificate: certificate,
+                requestedAt: new Date().toISOString(),
+                requestedBy: input.session.userId,
               },
               null,
-              2,
+              2
             )}\n`,
-            "utf8",
+            "utf8"
           );
         },
-        catch: () => undefined,
-      }).pipe(Effect.catch(() => Effect.void));
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      })
+    );
+    if (writeExit._tag !== "Success") {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: input.session.orgId,
+        actor,
+        action: "org.delete",
+        outcome: "Deletion request failed — marker write error",
+        tone: "danger",
+      });
+      return {
+        ok: false as const,
+        status: 500 as const,
+        error: "could not record deletion request",
+      };
     }
 
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor,
       action: "org.delete",
-      outcome: "Deletion complete",
+      outcome: ORG_DELETE_REQUESTED_MESSAGE,
       tone: "danger",
     });
 
     return {
       ok: true as const,
-      deletionCertificate: certificate,
+      status: "deletion_requested" as const,
+      message: ORG_DELETE_REQUESTED_MESSAGE,
       source: "live" as const,
     };
   });
