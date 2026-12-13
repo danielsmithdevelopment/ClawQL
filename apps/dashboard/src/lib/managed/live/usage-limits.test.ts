@@ -28,7 +28,7 @@ function testSession(orgId: string): ManagedSession {
 }
 
 describe("managed usage limits", () => {
-  it("persists and reloads Dashboard/usage-limits.json (alert budget only)", async () => {
+  it("persists and reloads Dashboard/usage-limits.json (monthly budget only)", async () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-usage-limits-"));
     const env = {
       ...process.env,

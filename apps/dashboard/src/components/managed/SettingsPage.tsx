@@ -397,8 +397,10 @@ function ExportOrgDataSection({
       <h2 className="text-sm font-semibold text-slate-900">Export org data</h2>
       <p className="mt-1 text-sm text-slate-500">
         Download a zip of {orgName}&apos;s org home with secrets removed, plus API key metadata
-        (hashes and prefixes only — never raw secrets) and the console audit log view. Billing
-        admins only. See the public data-handling page for what is and is not included.
+        (id, prefix, scopes, timestamps — never raw secrets, hashes, or salt) and the console audit
+        log view. Requires a fresh sign-in (within 5 minutes). Caps: 5,000 files and 100 MiB
+        uncompressed; larger orgs need a support-assisted export. Billing admins only. See the
+        public data-handling page for what is and is not included.
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button

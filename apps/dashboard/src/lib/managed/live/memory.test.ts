@@ -30,6 +30,20 @@ describe("managed memory/sessions/skills", () => {
       "# Vendor pricing\n\nEscrow held at ten percent.\n",
       "utf8",
     );
+    await writeFile(
+      join(noteDir, "tainted.md"),
+      [
+        "---",
+        'ifc_labels: ["source:untrusted-web"]',
+        'tags: ["clawql-tainted"]',
+        "---",
+        "# Web scrap",
+        "",
+        "Untrusted ingest.",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
     const env = {
       ...process.env,
       CLAWQL_HOME: home,
@@ -40,16 +54,29 @@ describe("managed memory/sessions/skills", () => {
       listManagedMemoryEffect({ query: "escrow", orgId: "org_live", env }),
     );
     expect(listed.source).toBe("live");
+    expect(listed.capped).toBe(false);
+    expect(listed.capMessage).toBeNull();
     expect(listed.results).toHaveLength(1);
     expect(listed.results[0]?.id).toBe("Memory/pricing.md");
     expect(listed.results[0]?.title).toBe("Vendor pricing");
+    expect(listed.results[0]?.labels).toEqual([]);
     expect(JSON.stringify(listed.results)).not.toMatch(/Northwind|Acme|ct_4471/i);
+
+    const tainted = await Effect.runPromise(
+      listManagedMemoryEffect({ query: "untrusted", orgId: "org_live", env }),
+    );
+    expect(tainted.results).toHaveLength(1);
+    expect(tainted.results[0]?.badge).toBe("Tainted");
+    expect(tainted.results[0]?.labels).toEqual(
+      expect.arrayContaining(["source:untrusted-web", "clawql-tainted"]),
+    );
 
     const empty = await Effect.runPromise(
       listManagedMemoryEffect({ orgId: "org_empty", env }),
     );
     expect(empty.source).toBe("live");
     expect(empty.results).toEqual([]);
+    expect(empty.capped).toBe(false);
   });
 
   it("returns empty sessions/skills for live empty orgs", async () => {

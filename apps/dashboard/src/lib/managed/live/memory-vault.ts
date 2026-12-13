@@ -1,6 +1,10 @@
 /**
  * Read-only list + search over org-scoped vault notes under $CLAWQL_HOME/Memory.
  * Multi-tenant: $CLAWQL_HOME/orgs/<orgId>/Memory/…
+ *
+ * Launch product decision: org members keep the same read access as today, but
+ * `ifc_labels` / `clawql-tainted` frontmatter must be visible badges — never
+ * silently stripped. No new ACL in this pass.
  */
 import { Effect } from "effect";
 import { readdir, readFile } from "node:fs/promises";
@@ -8,19 +12,31 @@ import { basename, extname, join } from "node:path";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
+export const MEMORY_VIEWER_MAX_NOTES = 500;
+export const MEMORY_VIEWER_CAP_MESSAGE = "Showing first 500 notes";
+
+export const CLAWQL_TAINTED_TAG = "clawql-tainted";
+
 export type VaultMemoryNote = {
   readonly id: string;
   readonly kind: "NOTE";
   readonly title: string;
   readonly summary: string;
-  readonly badge: "Note";
-  readonly badgeTone: "neutral";
+  readonly badge: "Note" | "Tainted";
+  readonly badgeTone: "neutral" | "warn";
+  /** Visible IFC / taint labels from frontmatter (never silently stripped). */
+  readonly labels: readonly string[];
   /** Full text used for search (not always returned to clients). */
   readonly body: string;
   readonly path: string;
 };
 
-const MAX_NOTES = 500;
+export type VaultMemoryList = {
+  readonly notes: readonly VaultMemoryNote[];
+  /** True when the vault had more notes than MEMORY_VIEWER_MAX_NOTES. */
+  readonly capped: boolean;
+};
+
 const SUMMARY_CHARS = 220;
 
 export const resolveOrgMemoryRootEffect = (input: {
@@ -33,11 +49,77 @@ export const resolveOrgMemoryRootEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-function stripFrontmatter(raw: string): string {
-  if (!raw.startsWith("---\n")) return raw;
+function splitFrontmatter(raw: string): { frontmatter: string | null; body: string } {
+  if (!raw.startsWith("---\n")) return { frontmatter: null, body: raw };
   const end = raw.indexOf("\n---\n", 4);
-  if (end === -1) return raw;
-  return raw.slice(end + 5);
+  if (end === -1) return { frontmatter: null, body: raw };
+  return {
+    frontmatter: raw.slice(4, end),
+    body: raw.slice(end + 5),
+  };
+}
+
+function asStringList(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((t): t is string => typeof t === "string" && !!t.trim()).map((t) => t.trim());
+  }
+  if (typeof value === "string" && value.trim()) return [value.trim()];
+  return [];
+}
+
+/**
+ * Minimal frontmatter reader for IFC / taint labels.
+ * Supports `ifc_labels: [...]`, `ifc_labels: "x"`, and `tags: [...]` including clawql-tainted.
+ */
+export function readNoteLabelsFromFrontmatter(raw: string): string[] {
+  const { frontmatter } = splitFrontmatter(raw);
+  if (!frontmatter) return [];
+  const labels = new Set<string>();
+
+  const ifcMatch = frontmatter.match(/^ifc_labels:\s*(.+)$/m);
+  if (ifcMatch?.[1]) {
+    const rest = ifcMatch[1].trim();
+    if (rest.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(rest.replace(/'/g, '"')) as unknown;
+        for (const l of asStringList(parsed)) labels.add(l);
+      } catch {
+        // fall through to scalar / quoted
+      }
+    }
+    if (labels.size === 0) {
+      const scalar = rest.replace(/^["']|["']$/g, "").trim();
+      if (scalar && !scalar.startsWith("[")) labels.add(scalar);
+    }
+  }
+
+  const tagsMatch = frontmatter.match(/^tags:\s*(.+)$/m);
+  if (tagsMatch?.[1]) {
+    const rest = tagsMatch[1].trim();
+    let tags: string[] = [];
+    if (rest.startsWith("[")) {
+      try {
+        tags = asStringList(JSON.parse(rest.replace(/'/g, '"')) as unknown);
+      } catch {
+        tags = [];
+      }
+    } else {
+      const scalar = rest.replace(/^["']|["']$/g, "").trim();
+      if (scalar) tags = [scalar];
+    }
+    for (const t of tags) {
+      if (t === CLAWQL_TAINTED_TAG || t.toLowerCase().includes("tainted")) {
+        labels.add(t);
+      }
+    }
+  }
+
+  // Inline `clawql-tainted` anywhere in frontmatter as a last resort.
+  if (/\bclawql-tainted\b/.test(frontmatter)) {
+    labels.add(CLAWQL_TAINTED_TAG);
+  }
+
+  return [...labels];
 }
 
 function titleFromNote(pathRel: string, body: string): string {
@@ -63,7 +145,10 @@ function summaryFromBody(body: string): string {
   return `${plain.slice(0, SUMMARY_CHARS - 1).trimEnd()}…`;
 }
 
-async function listMarkdownRelPaths(rootAbs: string): Promise<string[]> {
+async function listMarkdownRelPaths(rootAbs: string): Promise<{
+  paths: string[];
+  capped: boolean;
+}> {
   const out: string[] = [];
   async function walk(rel: string): Promise<void> {
     const abs = rel ? join(rootAbs, rel) : rootAbs;
@@ -90,19 +175,29 @@ async function listMarkdownRelPaths(rootAbs: string): Promise<string[]> {
   }
   await walk("");
   out.sort((a, b) => a.localeCompare(b, "en"));
-  return out.length > MAX_NOTES ? out.slice(0, MAX_NOTES) : out;
+  const capped = out.length > MEMORY_VIEWER_MAX_NOTES;
+  return {
+    paths: capped ? out.slice(0, MEMORY_VIEWER_MAX_NOTES) : out,
+    capped,
+  };
 }
 
 function noteFromFile(pathUnderMemory: string, raw: string): VaultMemoryNote {
   const vaultRel = `Memory/${pathUnderMemory}`.replace(/\\/g, "/");
-  const body = stripFrontmatter(raw).trim();
+  const { body: stripped } = splitFrontmatter(raw);
+  const body = stripped.trim();
+  const labels = readNoteLabelsFromFrontmatter(raw);
+  const tainted = labels.some(
+    (l) => l === CLAWQL_TAINTED_TAG || l.toLowerCase().includes("untrusted") || l.toLowerCase().includes("tainted"),
+  );
   return {
     id: vaultRel,
     kind: "NOTE",
     title: titleFromNote(pathUnderMemory, body),
     summary: summaryFromBody(body),
-    badge: "Note",
-    badgeTone: "neutral",
+    badge: tainted ? "Tainted" : "Note",
+    badgeTone: tainted ? "warn" : "neutral",
+    labels,
     body,
     path: vaultRel,
   };
@@ -112,15 +207,15 @@ function noteFromFile(pathUnderMemory: string, raw: string): VaultMemoryNote {
 export const listOrgVaultNotesEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<readonly VaultMemoryNote[], Error> =>
+}): Effect.Effect<VaultMemoryList, Error> =>
   Effect.gen(function* () {
     const root = yield* resolveOrgMemoryRootEffect(input);
-    const paths = yield* Effect.tryPromise({
+    const listed = yield* Effect.tryPromise({
       try: () => listMarkdownRelPaths(root),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const notes: VaultMemoryNote[] = [];
-    for (const rel of paths) {
+    for (const rel of listed.paths) {
       const note = yield* Effect.tryPromise({
         try: async () => {
           const raw = await readFile(join(root, rel), "utf8");
@@ -130,7 +225,7 @@ export const listOrgVaultNotesEffect = (input: {
       }).pipe(Effect.catch(() => Effect.succeed(null as VaultMemoryNote | null)));
       if (note) notes.push(note);
     }
-    return notes;
+    return { notes, capped: listed.capped };
   });
 
 export function filterVaultNotes(
@@ -146,7 +241,8 @@ export function filterVaultNotes(
       row.title.toLowerCase().includes(q) ||
       row.summary.toLowerCase().includes(q) ||
       row.id.toLowerCase().includes(q) ||
-      row.body.toLowerCase().includes(q)
+      row.body.toLowerCase().includes(q) ||
+      row.labels.some((l) => l.toLowerCase().includes(q))
     );
   });
 }
@@ -161,10 +257,10 @@ export const getOrgVaultNoteEffect = (
   Effect.gen(function* () {
     const wanted = id.trim().replace(/\\/g, "/");
     if (!wanted || wanted.includes("..")) return null;
-    const notes = yield* listOrgVaultNotesEffect(input);
+    const listed = yield* listOrgVaultNotesEffect(input);
     return (
-      notes.find((n) => n.id === wanted || n.path === wanted) ??
-      notes.find((n) => n.id.endsWith(`/${wanted}`) || n.path.endsWith(`/${wanted}`)) ??
+      listed.notes.find((n) => n.id === wanted || n.path === wanted) ??
+      listed.notes.find((n) => n.id.endsWith(`/${wanted}`) || n.path.endsWith(`/${wanted}`)) ??
       null
     );
   });

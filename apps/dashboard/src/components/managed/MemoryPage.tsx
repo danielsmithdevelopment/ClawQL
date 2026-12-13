@@ -23,6 +23,7 @@ export function MemoryPage() {
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [capMessage, setCapMessage] = useState<string | null>(null);
 
   const loadExplorer = (q?: string) => {
     setBusy(true);
@@ -31,11 +32,13 @@ export function MemoryPage() {
         setResults([...(res.results ?? [])]);
         setSource(res.source);
         setSelectedId(res.results?.[0]?.id ?? null);
+        setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
       })
       .catch(() => {
         setResults([]);
         setSource("live");
         setSelectedId(null);
+        setCapMessage(null);
       })
       .finally(() => setBusy(false));
   };
@@ -101,6 +104,15 @@ export function MemoryPage() {
             </Button>
           </div>
 
+          {capMessage ? (
+            <p
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              data-testid="memory-cap-message"
+            >
+              {capMessage}
+            </p>
+          ) : null}
+
           {results.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
@@ -124,10 +136,36 @@ export function MemoryPage() {
                       )}
                       data-testid={`memory-result-${r.id}`}
                     >
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                        {r.kind}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                          {r.kind}
+                        </p>
+                        <span
+                          className={cn(
+                            "text-[10px] font-semibold uppercase tracking-wide",
+                            r.badgeTone === "warn" ? "text-amber-800" : "text-slate-500"
+                          )}
+                          data-testid={`memory-badge-${r.id}`}
+                        >
+                          {r.badge}
+                        </span>
+                      </div>
                       <p className="text-sm font-semibold text-slate-900">{r.title}</p>
+                      {(r.labels ?? []).length > 0 ? (
+                        <ul
+                          className="mt-1.5 flex flex-wrap gap-1"
+                          data-testid={`memory-labels-${r.id}`}
+                        >
+                          {(r.labels ?? []).map((label) => (
+                            <li
+                              key={label}
+                              className="border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-900"
+                            >
+                              {label}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
                       <p className="mt-1 text-xs text-slate-500 line-clamp-2">{r.summary}</p>
                     </button>
                   </li>
@@ -135,8 +173,34 @@ export function MemoryPage() {
               </ul>
               {selected ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-                  <h2 className="text-lg font-semibold text-slate-900">{selected.title}</h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold text-slate-900">{selected.title}</h2>
+                    <span
+                      className={cn(
+                        "text-xs font-semibold uppercase tracking-wide",
+                        selected.badgeTone === "warn" ? "text-amber-800" : "text-slate-500"
+                      )}
+                      data-testid="memory-detail-badge"
+                    >
+                      {selected.badge}
+                    </span>
+                  </div>
                   <p className="mt-1 font-mono text-xs text-slate-500">{selected.id}</p>
+                  {(selected.labels ?? []).length > 0 ? (
+                    <ul
+                      className="mt-3 flex flex-wrap gap-1.5"
+                      data-testid="memory-detail-labels"
+                    >
+                      {(selected.labels ?? []).map((label) => (
+                        <li
+                          key={label}
+                          className="border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900"
+                        >
+                          {label}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
                 </div>
               ) : null}

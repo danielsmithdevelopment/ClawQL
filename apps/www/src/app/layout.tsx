@@ -234,7 +234,6 @@ export default function RootLayout({
                 <FooterCategory title="Legal">
                   <FooterLink href={site.urls.privacy}>Privacy Policy</FooterLink>
                   <FooterLink href={site.urls.dataHandling}>Data handling</FooterLink>
-                  <FooterLink href={site.urls.legal}>Legal drafts (DRAFT)</FooterLink>
                 </FooterCategory>
               </>
             }

@@ -103,6 +103,8 @@ export async function fetchManagedMemory(input?: {
   erasedSubjects?: string[];
   erasurePreview?: unknown;
   source: "live" | "fixture";
+  capped?: boolean;
+  capMessage?: string | null;
 }> {
   const params = new URLSearchParams();
   if (input?.id) params.set("id", input.id);

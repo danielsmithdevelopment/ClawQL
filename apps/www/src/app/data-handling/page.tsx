@@ -30,8 +30,6 @@ export default function Page() {
       <p className="text-sm text-mist-600 dark:text-mist-400">
         Not legal advice. Related: <Link href={site.urls.privacy}>/privacy-policy</Link>
         {' · '}
-        <Link href={site.urls.legal}>/legal (DRAFT)</Link>
-        {' · '}
         <Link href={site.urls.security}>/security</Link>
         {' · '}
         <Link href={site.urls.governance}>/governance</Link>
@@ -181,8 +179,8 @@ export default function Page() {
 
       <h2>Service providers</h2>
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Derived from shipped deps / documented managed surfaces only. Draft subprocessor list:{' '}
-        <Link href={site.urls.legalDpa}>/legal/dpa</Link>.
+        Derived from shipped deps / documented managed surfaces only. We do not invent vendors. Enterprise DPA
+        available on request.
       </p>
       <div className="overflow-x-auto">
         <table>
@@ -243,10 +241,12 @@ export default function Page() {
       <h2>How export works</h2>
       <p>
         <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
-        data. The download is a zip of that org&apos;s home folder with secret fields removed (API key hashes and
-        prefixes that already appear in the console may be included; raw secrets never are), plus key metadata and the
-        console audit log view. Path resolution uses the same org-id sanitization and containment checks as deletion.
-        Support-assisted export remains available by emailing{' '}
+        data after a fresh sign-in (same 5-minute window as org delete). The download is a zip of that org&apos;s home
+        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never
+        raw secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in
+        the export manifest rather than copied raw. Self-serve exports are capped at 5,000 files and 100 MiB
+        uncompressed; larger orgs use a support-assisted export. Path resolution uses the same org-id sanitization and
+        containment checks as deletion. Support-assisted export remains available by emailing{' '}
         <a href={site.urls.contactEmail}>hello@clawql.com</a>.
       </p>
 
