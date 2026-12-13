@@ -16,6 +16,26 @@ Never treat Manual NFC skips as passes.
 
 `CLAWQL_E2E_HARNESS=1` is required for harness handlers. Managed console alone must **not** enable god-mode.
 
+## Smoke honesty (go-live subset)
+
+Highest-value Smoke cases for keys / review / billing portal / auth now prefer product witnesses:
+
+| ID | Pass-when surface |
+|---|---|
+| `KEY-01` | CDP WebAuthn register + `/audit` + Profile UI |
+| `REV-02` | CDP WebAuthn approve + `/mcp` write + CRM + `/audit` (not `approveReview({ keyKind })`) |
+| `SU-08` | `/billing/store/verify` + entitlements + product `POST /api/managed/billing/portal` (fixture refuses inventing a Stripe URL) + Usage UI |
+| `SI-01` | Settings identity-provider SSO copy + no password form + product `GET /api/auth/sso` |
+
+`POST /api/e2e/scenario` runners remain arrange-only (quarantined stubs under `specs/_quarantine/`). Do not re-enable them as Pass-when.
+
+### Remaining gaps (honest)
+
+- Full browser IdP login (Supabase → Okta/Keycloak) when secrets are absent — `SI-01` witnesses SSO **start** honesty, not a completed IdP round-trip.
+- Live Stripe Customer Portal URL requires `CLAWQL_MANAGED_DATA_SOURCE=live` + `CLAWQL_STRIPE_CUSTOMER_ID`; fixture correctly returns 400.
+- Phone NFC (`REV-13`, `UX-09`) stays Manual skip.
+- Many Nightly approvals still use `approveReview({ pinVerified })` façade; prefer CDP where keys matter (Smoke `REV-02` is the template).
+
 ## Coverage
 
 ```bash

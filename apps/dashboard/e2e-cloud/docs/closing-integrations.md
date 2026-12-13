@@ -12,9 +12,12 @@ Use Chrome’s CDP virtual authenticator via `helpers/webauthn-cdp.ts` + `helper
 
 **Migrated Pass-when (CDP + production routes + `/audit` + UI):** KEY-01..12, SI-02..08, SU-01..03, ADM-11/12 (billing path), RES-01/06 restart path.  
 KEY-09: `ageSession` → POST `/org/delete` + Settings UI + `/audit`.  
+SI-01: Settings identity-provider SSO + product `GET /api/auth/sso` (not Okta UI copy / scenario self-cert). Full IdP browser login remains a gap without Supabase secrets.  
 SI-04/05/06: `/session/*` + Profile.  
 SI-07/08: live Keycloak Admin API (Compose) → SCIM `POST /sync/scim` → `/decision` or CDP + `/audit` (SCIM-local fallback).  
 SU-01..03: `POST /billing/checkout` Session → `POST /events/inbound/stripe` (`checkout.session.completed`) + `/audit`.  
+SU-08: store_iap entitlements + product `POST /api/managed/billing/portal` (fixture refuses inventing Stripe portal URL).  
+REV-02 (Smoke): CDP WebAuthn approve — template over `approveReview({ keyKind })`.  
 ADM-11/12: `POST /billing/credits|card` + `GET /billing/usage` + `/audit`.  
 RES-01/06: Compose `kill-replica.sh` when Docker is up → `POST /gateway/restart` + `/audit`.  
 
