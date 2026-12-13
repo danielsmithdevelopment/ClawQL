@@ -73,7 +73,7 @@ function antiDemoDeepLinkRoute(href: ManagedNavHref): {
 /**
  * Nav-hidden surfaces still reachable by URL — derived from
  * `MANAGED_NAV_HIDDEN_UNTIL_READY` so hiding a page later auto-adds crawl coverage.
- * Not in launch `SIDEBAR_ROUTES`.
+ * Not in launch `SIDEBAR_ROUTES`. Memory is launch-nav (read-only) — not on the hidden list.
  */
 export const ANTI_DEMO_DEEP_LINK_ROUTES = MANAGED_NAV_HIDDEN_UNTIL_READY.map(antiDemoDeepLinkRoute)
 

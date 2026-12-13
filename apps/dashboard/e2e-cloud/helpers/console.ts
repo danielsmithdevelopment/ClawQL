@@ -9,10 +9,11 @@ export function hrefUrlPattern(href: string): RegExp {
   return new RegExp(`${escaped}(?:\\?.*)?$`)
 }
 
-/** Launch sidebar only — Gateway/Automations/Sessions/Skills/Memory stay off nav until backends are ready (docs/release/console-live-empty-org-honesty.md). */
+/** Launch sidebar — Gateway/Automations/Sessions/Skills stay off nav until backends are ready; Memory is in nav (docs/release/console-live-empty-org-honesty.md). */
 export const SIDEBAR_ROUTES = [
   { href: '/', testId: 'managed-nav-home', crumb: 'Home' },
   { href: '/review', testId: 'managed-nav-review', crumb: 'Review' },
+  { href: '/memory', testId: 'managed-nav-memory', crumb: 'Memory' },
   { href: '/connections', testId: 'managed-nav-connections', crumb: 'Connections' },
   { href: '/audit', testId: 'managed-nav-audit', crumb: 'Audit' },
   { href: '/team', testId: 'managed-nav-team', crumb: 'Team' },

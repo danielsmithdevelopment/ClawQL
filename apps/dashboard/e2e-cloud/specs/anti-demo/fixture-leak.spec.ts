@@ -37,6 +37,9 @@ test('anti-demo: banned fixture markers are derived from fixtures', () => {
     ...MANAGED_NAV_HIDDEN_UNTIL_READY,
   ])
   expect(ANTI_DEMO_DEEP_LINK_ROUTES.length).toBe(MANAGED_NAV_HIDDEN_UNTIL_READY.length)
+  // Memory is launch-nav (read-only vault) — not deep-link-only.
+  expect(SIDEBAR_ROUTES.some((r) => r.href === '/memory')).toBe(true)
+  expect(MANAGED_NAV_HIDDEN_UNTIL_READY.includes('/memory')).toBe(false)
   // Launch SIDEBAR must stay exclusive of hidden surfaces (#1710 leave-hidden).
   for (const deep of ANTI_DEMO_DEEP_LINK_ROUTES) {
     expect(
