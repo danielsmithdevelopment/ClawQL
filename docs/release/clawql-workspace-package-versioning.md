@@ -8,12 +8,13 @@
 
 ## Summary
 
-| Line                  | Package(s)                                                                     | In-tree version | npm today | Rule                                                  |
-| --------------------- | ------------------------------------------------------------------------------ | --------------- | --------- | ----------------------------------------------------- |
-| **Gateway**           | `clawql-mcp` (root)                                                            | **8.0.0**       | **7.2.0** | Major consumer surface; publish on `v8.0.0` tag       |
-| **First publish**     | Most `clawql-*`, `mcp-api-adapter`, `panguard-mcp-bridge`, `openbench-dataset` | **0.1.0**       | **404**   | Never published — reset from in-tree `8.0.0` lockstep |
-| **Already published** | `clawql-ouroboros`                                                             | **0.1.1**       | **0.1.1** | Align to registry; do **not** reset to `0.1.0`        |
-| **Next major (grpc)** | `mcp-grpc-transport`                                                           | **1.0.0**       | **0.2.0** | Published; planned major for v8 tag — not `0.1.0`     |
+| Line                  | Package(s)                                                                     | In-tree version | npm today | Rule                                                             |
+| --------------------- | ------------------------------------------------------------------------------ | --------------- | --------- | ---------------------------------------------------------------- |
+| **Gateway**           | `clawql-mcp` (root)                                                            | **8.0.0**       | **7.2.0** | Major consumer surface; publish on `v8.0.0` tag                  |
+| **First publish**     | Most `clawql-*`, `mcp-api-adapter`, `panguard-mcp-bridge`, `openbench-dataset` | **0.1.0**       | **404**   | Never published — reset from in-tree `8.0.0` lockstep            |
+| **Providers specs**   | `clawql-providers`                                                             | **0.2.0**       | **404**   | First publish is **0.2.0** (staged `providers/`); before api/mcp |
+| **Already published** | `clawql-ouroboros`                                                             | **0.1.1**       | **0.1.1** | Align to registry; do **not** reset to `0.1.0`                   |
+| **Next major (grpc)** | `mcp-grpc-transport`                                                           | **1.0.0**       | **0.2.0** | Published; planned major for v8 tag — not `0.1.0`                |
 
 The in-tree **`8.0.0`** on workspace `clawql-*` packages tracked the **`clawql-mcp` 8.0 major line**, not independent semver releases. **`npm view <pkg>`** returns **404** for almost all of them — so first publish is **`0.1.0`**, not `8.0.0`.
 
@@ -70,12 +71,13 @@ Publishing `clawql-api@8.0.0` when nothing was ever on npm would falsely imply s
 | `panguard-mcp-bridge`  | Panguard bridge                                                                    |
 | `openbench-dataset`    | OpenBench dataset helpers                                                          |
 
-### Exceptions (already on npm)
+### Exceptions (not first-publish `0.1.0`)
 
-| Package              | In-tree   | npm       | Rule                                                      |
-| -------------------- | --------- | --------- | --------------------------------------------------------- |
-| `clawql-ouroboros`   | **0.1.1** | **0.1.1** | Match published line; next publish is `0.1.2+` or `0.2.0` |
-| `mcp-grpc-transport` | **1.0.0** | **0.2.0** | Next publish is **major** `1.0.0` per v8 release notes    |
+| Package              | In-tree   | npm       | Rule                                                                               |
+| -------------------- | --------- | --------- | ---------------------------------------------------------------------------------- |
+| `clawql-providers`   | **0.2.0** | **404**   | First publish **0.2.0** (staged specs); publish before `clawql-api` / `clawql-mcp` |
+| `clawql-ouroboros`   | **0.1.1** | **0.1.1** | Match published line; next publish is `0.1.2+` or `0.2.0`                          |
+| `mcp-grpc-transport` | **1.0.0** | **0.2.0** | Next publish is **major** `1.0.0` per v8 release notes                             |
 
 ---
 
@@ -83,7 +85,7 @@ Publishing `clawql-api@8.0.0` when nothing was ever on npm would falsely imply s
 
 After applying targets, **all inter-`clawql-*` dependencies** in `package.json` files use the **target version** (e.g. `clawql-core: "0.1.0"`), not `8.0.0`.
 
-Root `package.json` still declares **`clawql-mcp` version `8.0.0`** but depends on workspace packages at **`0.1.0`** (and `clawql-ouroboros@0.1.1`, `mcp-grpc-transport@1.0.0`).
+Root `package.json` still declares **`clawql-mcp` version `8.0.0`** but depends on workspace packages at **`0.1.0`** (and `clawql-providers@0.2.0`, `clawql-ouroboros@0.1.1`, `mcp-grpc-transport@1.0.0`).
 
 `scripts/release/prepack-clawql-mcp.mjs` replaces workspace pins with concrete versions from each package's `version` field at **`clawql-mcp` publish** time.
 
@@ -117,8 +119,11 @@ done
 
 Unchanged: [`npm-publish-order.json`](../../scripts/release/npm-publish-order.json). Publish upstream `clawql-*` packages before `clawql-mcp`.
 
+**Critical human subset:** [`npm-publish-providers-api-mcp.md`](./npm-publish-providers-api-mcp.md) — `clawql-providers@0.2.0` → `clawql-api` → `clawql-mcp`.
+
 **Checklists:**
 
+- [Providers → api → mcp ordered publish](./npm-publish-providers-api-mcp.md)
 - [First-publish verification (all `0.1.0` packages)](./workspace-packages-0.1.0-checklist.md)
 - [Observability-specific](./clawql-observability-0.1.0-checklist.md)
 - [v8.0.0 gateway tag](./v8.0.0-checklist.md)

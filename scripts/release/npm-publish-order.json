@@ -54,7 +54,7 @@
     "clawql-tee after clawql-auth (TEE signing bridge depends on IdJagAssertionSigner types).",
     "npm publish replaces workspace:* with concrete versions in published package.json.",
     "clawql-tee after clawql-auth (optional peer; ID-JAG TEE bridge).",
-    "Monorepo clawql-mcp line is 8.0.0; workspace clawql-* libraries publish at 0.1.0 first release unless already on npm (ouroboros 0.1.1, mcp-grpc-transport 1.0.0). Apply: node scripts/release/apply-package-npm-versions.mjs",
+    "Monorepo clawql-mcp line is 8.0.0; workspace clawql-* libraries publish at 0.1.0 first release unless already on npm (ouroboros 0.1.1, mcp-grpc-transport 1.0.0) or clawql-providers@0.2.0. Apply: node scripts/release/apply-package-npm-versions.mjs. Human subset: docs/release/npm-publish-providers-api-mcp.md",
     "Wedge-only CI: .github/workflows/npm-publish-audit-wedge.yml (workflow_dispatch).",
     "clawql-analytics after clawql-auth (and clawql-audit) \u2014 docs pageview adapter; not a clawql-mcp runtime dep.",
     "clawql-supabase after clawql-api (depends on clawql-api + clawql-core) \u2014 managed signup Auth provider plugin; clawql-mcp depends on it for horizontal composition."
