@@ -191,6 +191,7 @@ Transform stealthy, persistent access into **loud, short-lived, observable event
 
 - Mandatory for production **break-glass**, **Vault** unseal operations (if supported), and org policy for **SSO** admin roles.
 - **TOTP** is **phishable** under real-time relay; **FIDO2** is **origin-bound**.
+- Managed approval passkeys (dashboard WebAuthn store): keep ≥2 keys. Lost-all recovery is an **internal** support procedure — [`../support/passkey-recovery.md`](../support/passkey-recovery.md) (not a public docs-site page).
 
 ---
 

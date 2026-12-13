@@ -27,6 +27,10 @@ Owner / Admin can **View as** another org person for support. This is not a pass
 
 Cookie `clawql-support-impersonation` binds the browser to the active record (httpOnly, 8h).
 
+## Related
+
+- **Lost every approval passkey** (no self-serve re-enroll) — internal recovery runbook: [`../support/passkey-recovery.md`](../support/passkey-recovery.md). Impersonation is for diagnosis only; do not approve as the customer.
+
 ## Follow-ups
 
 - Dual-write to process WORM when the dashboard shares a host with process WORM enabled (on by default; set `CLAWQL_WORM_ENABLED=0` to disable).

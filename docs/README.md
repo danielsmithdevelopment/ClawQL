@@ -78,6 +78,7 @@ This directory is organized by purpose so operational guides, product docs, and 
 
 ## Deployment and Platform Operations
 
+- **Support (internal)** — lost-all-passkeys recovery (not on docs.clawql.com): [`support/passkey-recovery.md`](support/passkey-recovery.md) · [`support/README.md`](support/README.md)
 - **Before scaling** (Postgres JSON stores + JetStream — post-go-live stretch): [`ops/before-scaling-postgres-jetstream.md`](ops/before-scaling-postgres-jetstream.md) · [`release/before-scaling-checklist.md`](release/before-scaling-checklist.md) · `node scripts/ops/before-scaling-env-check.mjs`
 - **Deployment & Operations Guide** (shipped Helm paths): [`deployment/clawql-deployment-operations-guide.md`](deployment/clawql-deployment-operations-guide.md) — [`/deployment/operations-guide`](https://docs.clawql.com/deployment/operations-guide)
 - **Operator scaffold (opt-in CRD + reconcile):** [`deployment/clawql-operator-helm.md`](deployment/clawql-operator-helm.md) ([#255](https://github.com/danielsmithdevelopment/ClawQL/issues/255))
@@ -118,6 +119,7 @@ This directory is organized by purpose so operational guides, product docs, and 
 ## Security
 
 - Security index and quick links: `security/README.md`
+- **Support passkey recovery (internal):** [`support/passkey-recovery.md`](support/passkey-recovery.md) — lost every approval key; not a public docs-site page
 - **Security ↔ ontology knowledge loop** (ATR as grammar-adversarial validation, typed denials, FailedStrategy, capability Gate 3): [`security/security-ontology-knowledge-loop.md`](security/security-ontology-knowledge-loop.md)
 - **Privacy filter (planned):** local ~1.5B sparse MoE masking before extraction — [#245](https://github.com/danielsmithdevelopment/ClawQL/issues/245)
 - **LangExtract extraction:** schema-enforced, character-grounded extraction + HTML viz — [#246](https://github.com/danielsmithdevelopment/ClawQL/issues/246) — [`langextract-onboarding.md`](providers/langextract-onboarding.md)
