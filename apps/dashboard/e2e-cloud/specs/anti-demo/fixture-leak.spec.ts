@@ -11,6 +11,7 @@
 import { test, expect } from '@playwright/test'
 
 import {
+  ANTI_DEMO_DEEP_LINK_ROUTES,
   ANTI_DEMO_ROUTES,
   BANNED_FIXTURE_STRINGS,
   EMPTY_ORG_SESSION,
@@ -26,15 +27,30 @@ test('anti-demo: banned fixture markers are derived from fixtures', () => {
   expect(blob).toMatch(/Acme/i)
   expect(blob).toMatch(/Northwind/i)
   expect(EMPTY_ORG_SESSION.orgName).toBe('New Organization')
-  // UX-01 sidebar + profile
-  expect(ANTI_DEMO_ROUTES.length).toBe(SIDEBAR_ROUTES.length + 1)
+  // Launch sidebar + nav-hidden deep links + profile
+  expect(ANTI_DEMO_ROUTES.length).toBe(
+    SIDEBAR_ROUTES.length + ANTI_DEMO_DEEP_LINK_ROUTES.length + 1,
+  )
+  expect(ANTI_DEMO_DEEP_LINK_ROUTES.map((r) => r.href)).toEqual([
+    '/sessions',
+    '/skills',
+    '/memory',
+    '/gateway',
+    '/automations',
+  ])
+  // Launch SIDEBAR must stay exclusive of hidden surfaces (#1710 leave-hidden).
+  for (const deep of ANTI_DEMO_DEEP_LINK_ROUTES) {
+    expect(
+      SIDEBAR_ROUTES.some((r) => r.href === deep.href),
+      `SIDEBAR must exclude deep link ${deep.href}`,
+    ).toBe(false)
+  }
 })
 
 test('anti-demo: production empty org — no Acme/Northwind/4242/acme.example on any managed page', async ({
   page,
 }) => {
   test.setTimeout(600_000)
-  // Full UX-01-shaped crawl under NODE_ENV=production + empty org.
-  // Fails while pages still hardcode Acme/Northwind fixtures (W1 owns wiring).
+  // Launch sidebar + deep-link crawl under NODE_ENV=production + empty org.
   await crawlManagedConsoleForFixtureLeaks(page)
 })

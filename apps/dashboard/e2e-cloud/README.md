@@ -80,9 +80,14 @@ string renders on a managed page.
 persona/org names, card copy, and Acme/Northwind tokens present in those
 files) — see `anti-demo-fixture-strings.ts`. Not a short hand-maintained list.
 
+**Coverage:** launch `SIDEBAR_ROUTES` plus nav-hidden deep links
+(`/sessions`, `/skills`, `/memory`, `/gateway`, `/automations`) and `/profile`.
+Hidden surfaces stay off the launch sidebar (#1710) but are still crawled so
+direct URL visits cannot leak Acme/fixture copy.
+
 **CI:** workflow `Console anti-demo` → job `Production empty-org anti-demo`
-(`.github/workflows/console-anti-demo.yml`). **Expected red until #1702**
-(live empty-org page wiring) lands; the check is still required fail-closed.
+(`.github/workflows/console-anti-demo.yml`). Required fail-closed after #1702
+empty-org wiring.
 
 ```bash
 # Builds (once) + next start on :3042 with empty-org stub — no E2E harness / auth mock
@@ -98,7 +103,3 @@ Unit matcher + production empty live-payload checks:
 ```bash
 npm run test --prefix apps/dashboard -- src/lib/managed/anti-demo-fixture-strings.test.ts
 ```
-
-Expected on main until W1 (#1702) wires pages off hardcoded fixtures: the
-Playwright crawl **fails** when Home/Sessions/etc. still render Acme/Northwind
-or fixture ids.
