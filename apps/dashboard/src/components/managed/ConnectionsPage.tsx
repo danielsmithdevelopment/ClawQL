@@ -103,14 +103,14 @@ export function ConnectionsPage() {
             </Button>
           ) : tab === "groups" ? (
             <DisabledAction
-              reason="Key group authoring UI is deferred — groups appear from teamId on issued keys"
+              reason="Coming soon"
               data-testid="connections-new-key-group"
             >
               New key group
             </DisabledAction>
           ) : (
             <DisabledAction
-              reason="Add-connection wizard is deferred — propose sources via agents or Review"
+              reason="Coming soon"
               data-testid="connections-add"
             >
               Add connection
@@ -217,7 +217,7 @@ export function ConnectionsPage() {
                     <DisabledAction
                       variant="outline"
                       size="sm"
-                      reason="Adding accounts to a connection is deferred"
+                      reason="Coming soon"
                       data-testid="connections-add-account"
                     >
                       Add account
@@ -249,8 +249,8 @@ export function ConnectionsPage() {
                               variant={account.action === "reconnect" ? "default" : "outline"}
                               reason={
                                 account.action === "reconnect"
-                                  ? "Account reconnect OAuth flow is deferred"
-                                  : "Per-account manage UI is deferred"
+                                  ? "Coming soon"
+                                  : "Coming soon"
                               }
                             >
                               {account.action === "reconnect" ? "Reconnect" : "Manage"}
@@ -277,7 +277,7 @@ export function ConnectionsPage() {
                       <h3 className="text-sm font-semibold text-slate-900">What agents can do</h3>
                       <DisabledAction
                         asLink
-                        reason="Operation override editor is deferred — defaults come from the API spec"
+                        reason="Coming soon"
                         className="text-xs text-sky-400"
                         data-testid="connections-override-op"
                       >
@@ -348,7 +348,7 @@ export function ConnectionsPage() {
                   <DisabledAction
                     size="sm"
                     variant="outline"
-                    reason="Key rotation confirmation UI is deferred — revoke and create a new key"
+                    reason="Coming soon — revoke this key and create a new one to rotate"
                     data-testid="connections-rotate-key"
                   >
                     Rotate now
@@ -399,7 +399,7 @@ export function ConnectionsPage() {
                         <td className="px-4 py-3">
                           <DisabledAction
                             asLink
-                            reason="Key edit UI is deferred — revoke and create a new key to change scope or caps"
+                            reason="Coming soon — revoke and create a new key to change scope or caps"
                             className="text-sky-400"
                             data-testid={`connections-edit-key-${key.id}`}
                           >
@@ -509,7 +509,7 @@ function KeyGroupsMatrix({
                 <th key={col.id} className="px-4 py-3 font-medium">
                   <DisabledAction
                     asLink
-                    reason="Key group detail editor is deferred"
+                    reason="Coming soon"
                     className="text-left text-sky-400 underline-offset-2"
                   >
                     {col.name}

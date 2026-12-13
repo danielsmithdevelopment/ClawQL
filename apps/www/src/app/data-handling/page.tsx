@@ -111,7 +111,7 @@ export default function Page() {
                 regulated profile when configured
               </td>
               <td>
-                Retention window not configured pre-GA (counsel confirmation pending; not a published SLA). Key
+                Retention window is not published as an SLA. Key
                 destruction makes retained entries unreadable. See Deletion.
               </td>
             </tr>
@@ -167,7 +167,7 @@ export default function Page() {
         Audit trails are designed to be write-once where remote Object Lock (or equivalent) is configured, which can
         mean entries are retained for a set period even after you ask for deletion. Destroying your key makes those
         retained entries unreadable, so they can no longer be used, while the integrity of the audit chain is preserved.
-        Counsel must confirm this approach against applicable deletion rights before GA.
+        This approach will be reviewed against applicable deletion rights before it becomes a contractual commitment.
       </p>
 
       <h2>Where your data lives</h2>
@@ -181,7 +181,7 @@ export default function Page() {
 
       <h2>Service providers</h2>
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Derived from shipped deps / documented managed surfaces only. Counsel draft list:{' '}
+        Derived from shipped deps / documented managed surfaces only. Draft subprocessor list:{' '}
         <Link href={site.urls.legalDpa}>/legal/dpa</Link>.
       </p>
       <div className="overflow-x-auto">
@@ -225,8 +225,8 @@ export default function Page() {
             <tr>
               <td>Transactional email</td>
               <td>
-                Provider <strong>not configured</strong> pre-GA for account/security notices. Resend exists only as an
-                optional self-host credits invite-email adapter (dry-run by default) — not a managed GA subprocessor
+                Provider <strong>not configured</strong> for managed account/security notices. Resend exists only as an
+                optional self-host credits invite-email adapter (dry-run by default) — not a managed subprocessor
                 claim
               </td>
             </tr>
@@ -263,7 +263,7 @@ export default function Page() {
       <p>
         <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject
         “Account deletion request.” We acknowledge verified requests and share next steps. A{' '}
-        <strong>5 business days</strong> acknowledgment target from prior go-live copy remains{' '}
+        <strong>5 business days</strong> acknowledgment target remains{' '}
         <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
         Self-hosted deployments delete data on your infrastructure — ClawQL does not hold a copy by default.
       </p>

@@ -9,7 +9,7 @@ export const metadata = {
   ...pageMetadata({
     title: 'Terms of Service (DRAFT)',
     description:
-      'DRAFT Terms of Service for managed ClawQL — pending counsel; not binding; not legal advice.',
+      'DRAFT Terms of Service for managed ClawQL — pending lawyer review; not binding; not legal advice.',
     path: '/legal/terms',
   }),
   robots: { index: false, follow: false },
@@ -67,7 +67,7 @@ export default function Page() {
       <h2>Disclaimers (placeholder)</h2>
       <p>
         Managed Services would be provided AS IS / AS AVAILABLE to the extent permitted by law. <code>/status</code> is
-        informational. Liability caps, indemnity, governing law: <strong>TBD — counsel</strong>. Full draft:{' '}
+        informational. Liability caps, indemnity, and governing law are <strong>not published</strong> in this draft. Full draft:{' '}
         <a href="https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/legal/DRAFT-terms-of-service.md">
           DRAFT-terms-of-service.md
         </a>

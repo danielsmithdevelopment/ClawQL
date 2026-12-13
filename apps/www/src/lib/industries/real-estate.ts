@@ -139,7 +139,7 @@ export const realEstateIndustry: Industry = {
     'classify_document labels: title_commitment, purchase_agreement, buyer_offer, appraisal, hoa_disclosure',
     'extract_document presets: title_commitment, purchase_agreement, buyer_offer (contingencies + PSA fields)',
     'Eight-vendor IDP pipeline — Gotenberg normalization, Stirling PII redaction, Onyx search',
-    'Coneshare VDR share links with viewer activity webhooks for external counsel and lenders',
+    'Coneshare VDR share links with viewer activity webhooks for external legal teams and lenders',
   ],
   domainTools: [
     { name: 'classify_document', description: 'Route PSA vs buyer_offer vs title commitment vs appraisal before extraction schema selection.' },

@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 
 export const metadata = {
   ...pageMetadata({
-    title: 'Legal drafts (counsel review)',
+    title: 'Legal drafts (lawyer review)',
     description:
       'DRAFT Terms, DPA, subprocessors, and service-level wording for Human/lawyer review — not binding, not legal advice.',
     path: '/legal',
@@ -20,7 +20,7 @@ export default function Page() {
     <DocumentCentered
       id="document"
       headline="Legal drafts"
-      subheadline={<p>Counsel-review pack. Not published as binding policies.</p>}
+      subheadline={<p>Lawyer-review pack. Not published as binding policies.</p>}
     >
       <LegalDraftBanner />
       <ul>

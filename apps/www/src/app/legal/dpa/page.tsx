@@ -9,7 +9,7 @@ export const metadata = {
   ...pageMetadata({
     title: 'DPA & subprocessors (DRAFT)',
     description:
-      'DRAFT Data Processing Agreement and repo-derived subprocessor list — pending counsel; not binding.',
+      'DRAFT Data Processing Agreement and repo-derived subprocessor list — pending lawyer review; not binding.',
     path: '/legal/dpa',
   }),
   robots: { index: false, follow: false },
@@ -78,7 +78,7 @@ export default function Page() {
               <td>Transactional email</td>
               <td>Account / security notices</td>
               <td>
-                <strong>Not configured pre-GA</strong> (Resend exists only as optional self-host invite-email adapter)
+                <strong>Not configured</strong> for managed account/security notices (Resend exists only as an optional self-host invite-email adapter)
               </td>
             </tr>
           </tbody>
@@ -95,11 +95,11 @@ export default function Page() {
       <h2>Transfers, retention, breach</h2>
       <ul>
         <li>Managed GA region(s): <strong>not published</strong>.</li>
-        <li>Audit retention day count: <strong>unknown / not configured</strong> — counsel confirmation pending.</li>
-        <li>Breach notification clock (e.g. 72h): <strong>TBD — counsel</strong> (not invented here).</li>
+        <li>Audit retention day count: <strong>not published</strong> — retention windows will be confirmed before they become contractual.</li>
+        <li>Breach notification clock: <strong>not published</strong> — no public commitment until lawyer-approved Terms say otherwise.</li>
         <li>
           No SOC 2 Type II report and no FedRAMP authorization today. BAA is an Enterprise path — template{' '}
-          <strong>TBD — counsel</strong>.
+          <strong>available on request</strong>.
         </li>
       </ul>
       <p>

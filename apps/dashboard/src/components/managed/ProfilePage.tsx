@@ -264,14 +264,14 @@ export function ProfilePage() {
                     <div className="flex gap-2 text-xs">
                       <DisabledAction
                         asLink
-                        reason="Rename requires the passkey label editor (post go-live)"
+                        reason="Coming soon"
                         className="text-sky-400"
                       >
                         Rename
                       </DisabledAction>
                       <DisabledAction
                         asLink
-                        reason="Revoke requires step-up confirmation UI (post go-live)"
+                        reason="Coming soon"
                       >
                         Remove
                       </DisabledAction>
@@ -326,7 +326,7 @@ export function ProfilePage() {
                     defaultChecked={Boolean(on)}
                     className="mt-1"
                     disabled
-                    title="Notification prefs save with Settings (post go-live)"
+                    title="Coming soon"
                   />
                   <span>
                     <strong className="text-slate-800">{label}</strong>
@@ -440,7 +440,7 @@ export function ProfilePage() {
               <select
                 className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2"
                 disabled
-                title="Personal time zone saves with profile prefs (post go-live)"
+                title="Coming soon"
               >
                 <option>Pacific Time (Los Angeles)</option>
               </select>
@@ -452,7 +452,7 @@ export function ProfilePage() {
                   key={opt}
                   type="button"
                   disabled
-                  title="Appearance stays system-linked for go-live"
+                  title="Coming soon"
                   className={
                     i === 0
                       ? "flex-1 cursor-not-allowed rounded-md bg-slate-900 px-2 py-1.5 text-white"

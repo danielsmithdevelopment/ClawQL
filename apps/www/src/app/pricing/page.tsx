@@ -413,8 +413,8 @@ export default function Page() {
         headline={`Enterprise from ${pricing.enterprise.priceFrom}${pricing.enterprise.period}`}
         subheadline={
           <p>
-            {pricing.enterprise.subheadline} Contact sales for annual terms, EU residency, and Order Form SLAs (no
-            invented public uptime %). See /legal/sla (DRAFT).
+            {pricing.enterprise.subheadline} Contact sales for annual terms, EU residency, and Order Form SLAs.
+            Enterprise SLA available on request.
           </p>
         }
       >

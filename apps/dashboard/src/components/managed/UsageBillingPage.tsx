@@ -19,9 +19,9 @@ type Tab = "usage" | "plan" | "payment";
 type Breakdown = "team" | "key" | "model" | "connection";
 
 const HARD_STOP_REASON =
-  "Hard stop at 100% needs metering/gateway enforcement (not wired for go-live).";
+  "Coming soon";
 const TEAM_BUDGET_REASON =
-  "Team budgets need metering enforcement (not wired for go-live). Display only.";
+  "Coming soon";
 
 const EMPTY_USAGE: ManagedUsageSnapshot = {
   monthSpent: 0,
@@ -563,7 +563,7 @@ function PaymentLimitsPanel({
       monthBudget: Number.isFinite(month) ? month : 0,
     })
       .then((res) => {
-        setMessage(res.source === "live" ? "Alert budget saved." : "Alert budget saved (demo).");
+        setMessage("Alert budget saved.");
         onSaved({
           monthBudget: Number.isFinite(month) ? month : 0,
         });

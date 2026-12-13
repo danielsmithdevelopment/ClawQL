@@ -256,7 +256,7 @@ export function AgentsLanding() {
         <p className="mb-8 max-w-3xl text-[1.05rem] leading-relaxed">
           Harvey AI published the Calderwood &amp; Harkness failure mode: agents retrieve near-misses and stop
           confidently, missing exhaustive institutional criteria. We rebuilt that failure in OpenBench as a mini-firm
-          harness (B-7), then fixed it structurally with ontology-typed recall — reproducible GitHub Actions runs, not
+          benchmark suite (B-7), then fixed it structurally with ontology-typed recall — reproducible GitHub Actions runs, not
           Harvey LAB criterion pass rates.
         </p>
         <div className="agents-diff max-w-5xl">

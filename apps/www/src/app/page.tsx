@@ -162,7 +162,7 @@ export default function Page() {
         subheadline={
           <p>
             Semantic recall returns what looks relevant. Structured ontology recall returns what matches — exactly, with
-            no extras. We rebuilt the Calderwood &amp; Harkness near-miss failure mode as an OpenBench mini-firm harness
+            no extras. We rebuilt the Calderwood &amp; Harkness near-miss failure mode as an OpenBench mini-firm benchmark suite
             (B-7), then fixed it structurally with CQE-typed predicates.
           </p>
         }

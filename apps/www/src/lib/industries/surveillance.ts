@@ -166,7 +166,7 @@ export const surveillanceIndustry: Industry = {
     },
     {
       title: 'Accuracy certification that travels with footage',
-      body: 'When footage is exported for court production, footage_export() includes the current accuracy certification status — error rate, certification date, testing organization, validity period, and Arweave transaction ID for the published certification. Defense counsel receives everything they need to assess the reliability of the identification system alongside the footage itself.',
+      body: 'When footage is exported for court production, footage_export() includes the current accuracy certification status — error rate, certification date, testing organization, validity period, and Arweave transaction ID for the published certification. Defense lawyers receives everything they need to assess the reliability of the identification system alongside the footage itself.',
     },
     {
       title: 'Retrofitting existing deployments',

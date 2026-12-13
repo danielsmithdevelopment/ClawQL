@@ -67,7 +67,7 @@ export default function Page() {
               <td>Planned</td>
             </tr>
             <tr>
-              <td>One-click agent harnesses</td>
+              <td>One-click agent starters</td>
               <td>Planned</td>
             </tr>
           </tbody>

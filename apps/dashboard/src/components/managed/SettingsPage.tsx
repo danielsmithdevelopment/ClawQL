@@ -13,9 +13,9 @@ import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import { cn } from "@/lib/utils";
 
 const NETWORK_STORE_REASON =
-  "Webhook host and egress allowlists need the Network settings store (not on go-live)";
+  "Coming soon";
 const RETENTION_STORE_REASON =
-  "Retention edits need the org settings store (not on go-live — platform defaults apply)";
+  "Coming soon";
 
 type Section = "general" | "signin" | "privacy" | "network" | "advanced";
 
@@ -288,8 +288,8 @@ export function SettingsPage() {
                 ))}
                 {!settings?.retention?.length ? (
                   <li className="text-sm text-slate-500" data-testid="settings-retention-empty">
-                    Retention defaults apply once the org is provisioned. Console edits need the
-                    settings store.
+                    Retention defaults apply once the org is provisioned. Console edits are coming
+                    soon.
                   </li>
                 ) : null}
               </ul>
@@ -314,7 +314,7 @@ export function SettingsPage() {
               </div>
               {(settings?.webhookHosts.length ?? 0) === 0 ? (
                 <p className="mt-3 text-sm text-slate-500" data-testid="settings-webhooks-empty">
-                  No webhook hosts allowlisted yet. Allowlist edits need the Network settings store.
+                  No webhook hosts allowlisted yet. Editing allowlists is coming soon.
                 </p>
               ) : (
                 <ul className="mt-3 space-y-2 text-sm">
@@ -351,8 +351,7 @@ export function SettingsPage() {
               </div>
               {(settings?.egressDomains.length ?? 0) === 0 ? (
                 <p className="mt-3 text-sm text-slate-500" data-testid="settings-egress-empty">
-                  No egress allowlist entries yet. Domain allowlist edits need the Network settings
-                  store.
+                  No egress allowlist entries yet. Editing allowlists is coming soon.
                 </p>
               ) : (
                 <ul className="mt-3 space-y-1 font-mono text-sm text-slate-700">

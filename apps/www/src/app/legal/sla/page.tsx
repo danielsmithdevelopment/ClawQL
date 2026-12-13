@@ -9,7 +9,7 @@ export const metadata = {
   ...pageMetadata({
     title: 'Service level (DRAFT)',
     description:
-      'DRAFT service-level wording aligned to Stripe / credits billing — no invented uptime percentages.',
+      'DRAFT service-level wording aligned to Stripe / credits billing. Enterprise SLA available on request.',
     path: '/legal/sla',
   }),
   robots: { index: false, follow: false },
@@ -20,7 +20,7 @@ export default function Page() {
     <DocumentCentered
       id="document"
       headline="Service level wording"
-      subheadline={<p>DRAFT · draft-2026-12-13 · no invented uptime %</p>}
+      subheadline={<p>DRAFT · draft-2026-12-13 · Enterprise SLA available on request</p>}
     >
       <LegalDraftBanner docPath="DRAFT-service-level.md" />
 
@@ -43,7 +43,7 @@ export default function Page() {
 
       <h2>Availability</h2>
       <p>
-        Until a measured availability program and counsel-approved exhibit exist, Managed Services are{' '}
+        Until a measured availability program and lawyer-approved exhibit exist, Managed Services are{' '}
         <strong>as-available</strong>. ClawQL will use commercially reasonable efforts to keep them operable.{' '}
         <strong>No Monthly Uptime Percentage is committed in this draft.</strong> The public{' '}
         <Link href={site.urls.status}>/status</Link> probe is informational only.

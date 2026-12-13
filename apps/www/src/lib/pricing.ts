@@ -185,7 +185,7 @@ export const pricing = {
     pluginBundle: 'idp' as const,
     valueAnchor: 'Equivalent incumbent stack: $3,000–6,000/mo across IDP + VDR + search.',
     subheadline:
-      'Full IDP bundle + priority processing, enhanced Onyx, 25,000 documents/month. No published uptime % — see /legal/sla (DRAFT).',
+      'Full IDP bundle + priority processing, enhanced Onyx, 25,000 documents/month. Enterprise SLA available on request.',
     features: [
       'Unlimited MCP executions',
       '25,000 documents/month',
@@ -205,14 +205,14 @@ export const pricing = {
     pluginBundle: 'idp' as const,
     valueAnchor: 'Vertical deployments — lending, legal, real estate. One fine-tune adapter included.',
     subheadline:
-      'Full IDP bundle + dedicated namespace, SSO/SAML, one vertical fine-tune adapter. No published uptime % — see /legal/sla (DRAFT).',
+      'Full IDP bundle + dedicated namespace, SSO/SAML, one vertical fine-tune adapter. Enterprise SLA available on request.',
     features: [
       'Unlimited MCP executions',
       '75,000 documents/month',
       'Unlimited users · 2 TB storage',
       'Dedicated namespace + priority queue',
       'One vertical fine-tune adapter',
-      'SSO/SAML · Slack Connect · negotiated Order Form SLA (no public uptime %)',
+      'SSO/SAML · Slack Connect · Enterprise SLA available on request',
     ],
   },
   enterprise: {
@@ -220,14 +220,14 @@ export const pricing = {
     priceFrom: '$3,500',
     period: '/mo',
     subheadline:
-      'Large enterprises and regulated industries. Dedicated node, custom fine-tune with retraining, multi-region (EU available), DPA/BAA (draft pending counsel), dedicated CSM. Sovereign Security Pack included.',
+      'Large enterprises and regulated industries. Dedicated node, custom fine-tune with retraining, multi-region (EU available), DPA/BAA on request, dedicated CSM. Sovereign Security Pack included.',
     features: [
       'Unlimited documents · custom storage',
       'Dedicated node (dedicated hardware, not shared namespace)',
       'Custom vertical fine-tune + retraining',
       'EU multi-region · white-label Coneshare',
       'Sovereign Security Pack included',
-      'Dedicated CSM & Order Form SLA (negotiated; no invented public uptime %)',
+      'Dedicated CSM & Order Form SLA — Enterprise SLA available on request.',
     ],
   },
 } as const

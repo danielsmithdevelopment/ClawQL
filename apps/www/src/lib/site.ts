@@ -55,7 +55,7 @@ export const site = {
     /** Agentic Platform marketing landing — Streams + ontology + /mcp-ui + TEE. */
     agents: '/agents',
     privacy: '/privacy-policy',
-    /** Counsel-review legal drafts (DRAFT / noindex — not binding). */
+    /** Lawyer-review legal drafts (DRAFT / noindex — not binding). */
     legal: '/legal',
     legalTerms: '/legal/terms',
     legalDpa: '/legal/dpa',

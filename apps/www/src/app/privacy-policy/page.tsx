@@ -79,8 +79,8 @@ export default function Page() {
 
         <h2>Subprocessors</h2>
         <p className="text-sm text-mist-600 dark:text-mist-400">
-          Counsel-review draft (not binding): <Link href={site.urls.legalDpa}>/legal/dpa</Link>. List is
-          repo-derived — we do not invent vendors.
+          Lawyer-review draft (not binding): <Link href={site.urls.legalDpa}>/legal/dpa</Link>. List is
+          repo-derived — we only list vendors we ship or document.
         </p>
         <ul>
           <li>
@@ -104,7 +104,7 @@ export default function Page() {
             <strong>AWS</strong> — IDP-tier / EKS scaffolding (planned); managed GA region not published
           </li>
           <li>
-            <strong>Transactional email</strong> — provider not configured pre-GA for account/security notices; no
+            <strong>Transactional email</strong> — provider not configured for managed account/security notices; no
             published delivery SLA. Resend is an optional self-host invite-email adapter only
           </li>
         </ul>
@@ -146,7 +146,7 @@ export default function Page() {
           You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}
           <strong>Account deletion request</strong> for support-assisted deletion. We acknowledge verified deletion
           requests and share next steps (full erasure timing depends on verification and system steps). A{' '}
-          <strong>5 business days</strong> acknowledgment target from prior go-live copy remains{' '}
+          <strong>5 business days</strong> acknowledgment target remains{' '}
           <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
         </p>
 
