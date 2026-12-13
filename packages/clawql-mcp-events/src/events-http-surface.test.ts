@@ -359,6 +359,9 @@ describe("HTTP / MCP subscription store parity", () => {
     expect(
       await Effect.runPromise(eventsJetStreamRequiredEffect({ CLAWQL_CONSOLE_SURFACE: "managed" }))
     ).toBe(true);
+    expect(
+      await Effect.runPromise(eventsJetStreamRequiredEffect({ CLAWQL_GATEWAY_REPLICAS: "2" }))
+    ).toBe(true);
     expect(await Effect.runPromise(eventsJetStreamRequiredEffect({}))).toBe(false);
 
     const err = await Effect.runPromise(

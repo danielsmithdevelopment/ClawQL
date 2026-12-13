@@ -61,6 +61,15 @@ ClawQL exposes **OpenMetrics** on **`GET /metrics`** (native GraphQL/gRPC counte
 - **Prometheus Operator:** set **`metrics.serviceMonitor.enabled: true`** to render a **`ServiceMonitor`** (**`monitoring.coreos.com/v1`**) on **`port: http`**, path **`metrics.prometheusScrapeAnnotations.path`**. Tune **`metrics.serviceMonitor.labels`** so your **`Prometheus`** CR selects this object. Requires the **ServiceMonitor** CRD in the cluster.
 - **Grafana:** import **`docs/grafana/clawql-core-observability.json`** — see **`docs/grafana/README.md`** ([#210](https://github.com/danielsmithdevelopment/ClawQL/issues/210)).
 
+## Before scaling (Postgres + Events JetStream)
+
+**Post-go-live stretch** — do not raise `replicaCount` above 1 for MCP Events / mandate consume without:
+
+- `pendingDatabaseUrl` (injects `CLAWQL_PENDING_DATABASE_URL` + `CLAWQL_PENDING_STORE=postgres`); `pendingRequirePostgres` / `replicaCount` &gt; 1 / `managedGateway.enabled` inject `CLAWQL_PENDING_REQUIRE_POSTGRES=1`
+- `eventsRequireJetstream` / `replicaCount` &gt; 1 / `managedGateway.enabled` inject `CLAWQL_EVENTS_REQUIRE_JETSTREAM=1` (host must wire `EventStreamPublisher`; queue group `clawql-events-webhook`)
+
+Operator checklist: [`docs/ops/before-scaling-postgres-jetstream.md`](../../../docs/ops/before-scaling-postgres-jetstream.md).
+
 ## NATS JetStream quick ops
 
 Issue [#127](https://github.com/danielsmithdevelopment/ClawQL/issues/127) adds optional in-cluster NATS JetStream as an event backbone for Ouroboros, agent orchestration, and edge synchronization.

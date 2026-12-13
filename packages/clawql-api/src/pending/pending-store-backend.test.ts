@@ -19,7 +19,7 @@ describe("pendingStoreBackend", () => {
     expect(pendingStoreBackend({ CLAWQL_MANAGED_GATEWAY: "1" })).toBe("postgres");
   });
 
-  it("honors explicit file/sqlite overrides", () => {
+  it("honors explicit file/sqlite overrides on single-node", () => {
     expect(pendingStoreBackend({ CLAWQL_PENDING_STORE: "file" })).toBe("file");
     expect(
       pendingStoreBackend({
@@ -27,5 +27,26 @@ describe("pendingStoreBackend", () => {
         CLAWQL_PENDING_DATABASE_URL: "postgres://x",
       })
     ).toBe("sqlite");
+  });
+
+  it("ignores sqlite/file overrides when managed multi-node is required", () => {
+    expect(
+      pendingStoreBackend({
+        CLAWQL_PENDING_STORE: "sqlite",
+        CLAWQL_MANAGED_GATEWAY: "1",
+      })
+    ).toBe("postgres");
+    expect(
+      pendingStoreBackend({
+        CLAWQL_PENDING_STORE: "file",
+        CLAWQL_GATEWAY_REPLICAS: "3",
+      })
+    ).toBe("postgres");
+    expect(
+      pendingStoreBackend({
+        CLAWQL_PENDING_STORE: "sqlite",
+        CLAWQL_CONSOLE_SURFACE: "managed",
+      })
+    ).toBe("postgres");
   });
 });

@@ -87,7 +87,12 @@ export const eventsJetStreamRequiredEffect = (
     )
       .trim()
       .toLowerCase();
-    return surface === "managed" || surface === "cloud" || surface === "1" || surface === "true";
+    if (surface === "managed" || surface === "cloud" || surface === "1" || surface === "true") {
+      return true;
+    }
+    // Same multi-replica signal as pending Postgres — ring buffers do not share across pods.
+    const replicas = Number(env.CLAWQL_GATEWAY_REPLICAS?.trim() || "1");
+    return Number.isFinite(replicas) && replicas > 1;
   });
 
 export const assertEventStreamPublisherForManagedEffect = (

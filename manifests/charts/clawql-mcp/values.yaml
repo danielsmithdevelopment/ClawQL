@@ -701,6 +701,10 @@ ouroborosDatabaseUrl: ""
 # Required when replicaCount > 1 or managedGateway is enabled — SQLite is not cross-node safe.
 pendingDatabaseUrl: ""
 pendingRequirePostgres: false
+# MCP Events / inference SSE: require EventStreamPublisher → NATS JetStream (fail-closed at service construction).
+# Chart injects CLAWQL_EVENTS_REQUIRE_JETSTREAM=1 when this is true, replicaCount > 1, or managedGateway.enabled.
+# Operator must wire JetStream before scaling MCP/Events replicas — see docs/ops/before-scaling-postgres-jetstream.md.
+eventsRequireJetstream: false
 # Optional in-cluster Postgres for Ouroboros event lineage (#142), deployed alongside clawql-mcp.
 # When enabled, the chart injects CLAWQL_OUROBOROS_DB_* env vars into clawql-mcp.
 ouroborosPostgres:

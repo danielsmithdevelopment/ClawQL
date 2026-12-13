@@ -6,10 +6,12 @@
  * - `file`: JSON + lockfile — single-process only.
  *
  * Selection:
- * 1. Explicit `CLAWQL_PENDING_STORE=postgres|sqlite|file`
- * 2. Else if `CLAWQL_PENDING_DATABASE_URL` set → postgres
- * 3. Else if managed multi-node signals → postgres (fails closed without URL)
+ * 1. Managed multi-node signals → **always** postgres (ignore `CLAWQL_PENDING_STORE=sqlite|file`)
+ * 2. Else explicit `CLAWQL_PENDING_STORE=postgres|sqlite|file`
+ * 3. Else if `CLAWQL_PENDING_DATABASE_URL` set → postgres
  * 4. Else sqlite
+ *
+ * Without `CLAWQL_PENDING_DATABASE_URL`, postgres open fail-closes (see pending-execution-postgres).
  */
 
 export type PendingStoreBackend = "postgres" | "sqlite" | "file";
@@ -26,11 +28,12 @@ export function requiresSharedPendingPostgres(env: NodeJS.ProcessEnv = process.e
 }
 
 export function pendingStoreBackend(env: NodeJS.ProcessEnv = process.env): PendingStoreBackend {
+  // Managed / multi-replica must not silently fall back to per-node sqlite or file.
+  if (requiresSharedPendingPostgres(env)) return "postgres";
   const raw = env.CLAWQL_PENDING_STORE?.trim().toLowerCase();
   if (raw === "postgres" || raw === "pg") return "postgres";
   if (raw === "file" || raw === "json") return "file";
   if (raw === "sqlite") return "sqlite";
   if (env.CLAWQL_PENDING_DATABASE_URL?.trim()) return "postgres";
-  if (requiresSharedPendingPostgres(env)) return "postgres";
   return "sqlite";
 }

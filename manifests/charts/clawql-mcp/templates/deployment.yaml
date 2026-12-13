@@ -334,6 +334,14 @@ spec:
               value: {{ .Values.replicaCount | quote }}
             {{- end }}
             {{- end }}
+            {{- if or .Values.eventsRequireJetstream (gt (int .Values.replicaCount) 1) .Values.managedGateway.enabled }}
+            - name: CLAWQL_EVENTS_REQUIRE_JETSTREAM
+              value: "1"
+            {{- end }}
+            {{- if .Values.managedGateway.enabled }}
+            - name: CLAWQL_MANAGED_GATEWAY
+              value: "1"
+            {{- end }}
             {{- if and .Values.ouroborosPostgres.enabled (not .Values.ouroborosDatabaseUrl) }}
             - name: CLAWQL_OUROBOROS_DB_HOST
               value: {{ include "clawql-mcp.ouroborosPostgresName" . | quote }}
