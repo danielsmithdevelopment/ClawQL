@@ -2,11 +2,13 @@ import { Effect } from "effect";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
 import {
   buildOrgDataExportZipEffect,
   OrgExportError,
 } from "@/lib/managed/live/org-export";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -34,28 +36,52 @@ export async function GET(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const exit = await Effect.runPromiseExit(
-    buildOrgDataExportZipEffect({ session: auth.session }),
-  );
-  if (exit._tag === "Failure") {
-    const failure = extractOrgExportError(exit);
-    return json(
-      { error: failure.message, code: failure.code },
-      { status: failure.status },
-    );
-  }
-
-  const value = exit.value;
-  return new Response(Buffer.from(value.bytes), {
-    status: 200,
-    headers: {
-      "content-type": value.contentType,
-      "content-disposition": `attachment; filename="${value.filename}"`,
-      "cache-control": "no-store",
-      "x-clawql-export-files": String(value.fileCount),
-      "x-clawql-export-redacted-fields": String(value.redactedFieldCount),
-    },
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "org-export",
+    userId: auth.session.userId,
   });
+  if (limited) return limited;
+
+  try {
+    const exit = await Effect.runPromiseExit(
+      buildOrgDataExportZipEffect({ session: auth.session }),
+    );
+    if (exit._tag === "Failure") {
+      const failure = extractOrgExportError(exit);
+      if (failure.status >= 500) {
+        captureManagedServerError(new Error(failure.message), {
+          route: "/org/export",
+          method: "GET",
+          orgId: auth.session.orgId,
+          detail: failure.code,
+        });
+      }
+      return json(
+        { error: failure.message, code: failure.code },
+        { status: failure.status },
+      );
+    }
+
+    const value = exit.value;
+    return new Response(Buffer.from(value.bytes), {
+      status: 200,
+      headers: {
+        "content-type": value.contentType,
+        "content-disposition": `attachment; filename="${value.filename}"`,
+        "cache-control": "no-store",
+        "x-clawql-export-files": String(value.fileCount),
+        "x-clawql-export-redacted-fields": String(value.redactedFieldCount),
+      },
+    });
+  } catch (cause) {
+    captureManagedServerError(cause, {
+      route: "/org/export",
+      method: "GET",
+      orgId: auth.session.orgId,
+    });
+    return json({ error: "Export failed", code: "export_failed" }, { status: 500 });
+  }
 }
 
 function extractOrgExportError(exit: {

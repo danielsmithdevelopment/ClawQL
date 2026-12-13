@@ -3,11 +3,13 @@ import { NextResponse } from "next/server";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
   getActiveImpersonationEffect,
   startImpersonationEffect,
   stopImpersonationEffect,
 } from "@/lib/managed/live/impersonation";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -39,6 +41,14 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
   const session = auth.session;
+
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "impersonation",
+    userId: session.userId,
+  });
+  if (limited) return limited;
+
   const body = (await req.json().catch(() => ({}))) as {
     action?: "start" | "stop";
     targetUserId?: string;
@@ -94,6 +104,13 @@ export async function POST(req: Request) {
   );
 
   if (!result.ok) {
+    if (result.status >= 500) {
+      captureManagedServerError(new Error(result.error), {
+        route: "/api/managed/support/impersonation",
+        method: "POST",
+        orgId: session.orgId,
+      });
+    }
     return NextResponse.json({ error: result.error }, { status: result.status });
   }
 

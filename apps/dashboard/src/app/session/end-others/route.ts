@@ -3,18 +3,27 @@ import { NextResponse } from "next/server";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 import { postSessionEndOthers } from "@/lib/managed/e2e/handlers";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { endOtherConsoleSessionsEffect } from "@/lib/managed/live/console-sessions";
 import { runHarnessOrLive } from "@/lib/managed/prod-shaped-route";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /** Production “sign out everywhere else” — no CLAWQL_E2E_HARNESS. */
-async function liveSessionEndOthers(req: Request): Promise<NextResponse> {
+async function liveSessionEndOthers(req: Request): Promise<Response> {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
+
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "session-control",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
 
   try {
     const result = await Effect.runPromise(
@@ -22,6 +31,11 @@ async function liveSessionEndOthers(req: Request): Promise<NextResponse> {
     );
     return NextResponse.json(result);
   } catch (cause) {
+    captureManagedServerError(cause, {
+      route: "/session/end-others",
+      method: "POST",
+      orgId: auth.session.orgId,
+    });
     return NextResponse.json(
       {
         error: "end-others failed",

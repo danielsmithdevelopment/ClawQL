@@ -10,6 +10,7 @@ ClawQL is **not** a human password identity provider for the managed console. Lo
 | ------------------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | Cloud console / clawql.com human login (Supabase Auth) | **Supabase project** (Auth rate limits, email OTP, CAPTCHA) | Configure in Supabase dashboard; document in runbook                                                          |
 | Enterprise SSO (Okta / Entra / Keycloak)               | **Customer identity provider** policies                     | Org SSO domain + SCIM offboard → key revoke                                                                   |
+| Managed console sensitive routes (export / delete / passkeys / team / keys / …) | **ClawQL** | In-process token bucket per user + IP — `apps/dashboard/src/lib/managed/rate-limit.ts` (HTTP 429 `code: rate_limited`) |
 | MCP OAuth authorize / token                            | **ClawQL**                                                  | `CLAWQL_MCP_OAUTH_RATE_LIMIT_PER_MIN` (default 120) in `packages/clawql-auth/src/inbound/oauth-rate-limit.ts` |
 | Stripe / webhook ingress                               | **ClawQL**                                                  | Per-route limiters on MCP HTTP                                                                                |
 | PhoneApprove mobile sign-in                            | Same as console identity provider                           | Mobile does not implement a parallel password store                                                           |
@@ -20,7 +21,18 @@ ClawQL is **not** a human password identity provider for the managed console. Lo
 2. For SSO-only orgs, disable password signup and require identity provider MFA.
 3. Confirm SCIM offboard revokes API keys (`packages/clawql-auth` offboard).
 4. Set MCP OAuth rate limit appropriate to traffic; monitor 429s.
-5. Never set `CLAWQL_ALLOW_NO_ENFORCEMENT=1` to “fix” login issues — unrelated.
+5. Confirm managed console sensitive-route budgets (`CLAWQL_CONSOLE_RATE_LIMIT_*` / multiplier) match expected admin traffic; monitor 429 `rate_limited`.
+6. Never set `CLAWQL_ALLOW_NO_ENFORCEMENT=1` to “fix” login issues — unrelated.
+
+## Managed console error monitoring (OTel)
+
+Dashboard server errors emit structured JSON on stderr and, when enabled, OTLP exception spans:
+
+- `CLAWQL_ENABLE_OTEL_TRACING=1`
+- `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+- optional `OTEL_SERVICE_NAME` / `CLAWQL_OTEL_SERVICE_NAME` (default `clawql-dashboard`)
+
+See `apps/dashboard/src/lib/managed/error-capture.ts` and `apps/dashboard/src/instrumentation.ts` (`onRequestError`). Capture is fail-open.
 
 ## Related
 

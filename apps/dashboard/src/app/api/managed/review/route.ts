@@ -17,7 +17,9 @@ import {
   rpIdFromRequest,
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { decideManagedReviewEffect, listManagedReviewEffect } from "@/lib/managed/live/review";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -58,6 +60,13 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
   const session = auth.session;
+
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "review-passkey",
+    userId: session.userId,
+  });
+  if (limited) return limited;
 
   const body = (await req.json().catch(() => ({}))) as {
     id?: string;
@@ -192,6 +201,11 @@ export async function POST(req: Request) {
     }),
   );
   if (exit._tag === "Failure") {
+    captureManagedServerError(new Error("Decision failed"), {
+      route: "/api/managed/review",
+      method: "POST",
+      orgId: session.orgId,
+    });
     return NextResponse.json(
       {
         error:
