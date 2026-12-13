@@ -7,6 +7,15 @@
 {{- if and (not .Values.gatewayAuth.existingSecret) .Values.gatewayAuth.apiKey }}
 {{- fail "gatewayAuth.apiKey plaintext is refused (audit 7.05). Set gatewayAuth.existingSecret or inject CLAWQL_API_KEY via envFromSecret (Vault). Labs: devAllowWeakSecrets=true" }}
 {{- end }}
+{{- /* DB URL credentials must not land in Deployment manifests as plaintext values */ -}}
+{{- $ouroborosUrlSecret := .Values.ouroborosDatabaseUrlExistingSecret | default dict }}
+{{- if and .Values.ouroborosDatabaseUrl (not $ouroborosUrlSecret.name) }}
+{{- fail "ouroborosDatabaseUrl plaintext is refused (audit 7.05). Set ouroborosDatabaseUrlExistingSecret.name/key (secretKeyRef). Labs: devAllowWeakSecrets=true" }}
+{{- end }}
+{{- $pendingUrlSecret := .Values.pendingDatabaseUrlExistingSecret | default dict }}
+{{- if and .Values.pendingDatabaseUrl (not $pendingUrlSecret.name) }}
+{{- fail "pendingDatabaseUrl plaintext is refused (audit 7.05). Set pendingDatabaseUrlExistingSecret.name/key (secretKeyRef). Labs: devAllowWeakSecrets=true" }}
+{{- end }}
 {{- $hasEnvFrom := or .Values.envFromSecret .Values.envFromSecrets }}
 {{- if and (eq (.Values.gatewayAuth.mode | default "apiKey") "apiKey") (not .Values.gatewayAuth.existingSecret) (not .Values.gatewayAuth.apiKey) (not $hasEnvFrom) }}
 {{- fail "gatewayAuth.existingSecret (or envFromSecret / Vault-synced secret containing CLAWQL_API_KEY) is required when gatewayAuth.mode=apiKey" }}
