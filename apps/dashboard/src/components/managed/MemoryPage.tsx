@@ -1,83 +1,92 @@
-'use client'
+"use client";
 
-import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 
-import { PageChrome } from '@/components/managed/PageChrome'
-import { TabBar } from '@/components/managed/TabBar'
-import { Button } from '@/components/ui/button'
-import { fetchManagedMemory } from '@/lib/managed/client'
-import type { ManagedMemoryResult, ManagedMemoryUpload } from '@/lib/managed/live/memory'
-import { cn } from '@/lib/utils'
+import { DisabledAction } from "@/components/managed/DisabledAction";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { TabBar } from "@/components/managed/TabBar";
+import { Button } from "@/components/ui/button";
+import { fetchManagedMemory } from "@/lib/managed/client";
+import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import { cn } from "@/lib/utils";
 
-type Tab = 'explorer' | 'uploads'
+type Tab = "explorer" | "uploads";
 
 export function MemoryPage() {
-  const searchParams = useSearchParams()
-  const initialQ = searchParams.get('q')?.trim() ?? ''
-  const [tab, setTab] = useState<Tab>('explorer')
-  const [query, setQuery] = useState(initialQ)
-  const [results, setResults] = useState<ManagedMemoryResult[]>([])
-  const [uploads, setUploads] = useState<ManagedMemoryUpload[]>([])
-  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const searchParams = useSearchParams();
+  const initialQ = searchParams.get("q")?.trim() ?? "";
+  const [tab, setTab] = useState<Tab>("explorer");
+  const [query, setQuery] = useState(initialQ);
+  const [results, setResults] = useState<ManagedMemoryResult[]>([]);
+  const [uploads, setUploads] = useState<ManagedMemoryUpload[]>([]);
+  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const loadExplorer = (q?: string) => {
-    setBusy(true)
+    setBusy(true);
     void fetchManagedMemory({ query: q ?? query })
       .then((res) => {
-        setResults([...(res.results ?? [])])
-        setSource(res.source)
-        setSelectedId(res.results?.[0]?.id ?? null)
+        setResults([...(res.results ?? [])]);
+        setSource(res.source);
+        setSelectedId(res.results?.[0]?.id ?? null);
       })
       .catch(() => {
-        setResults([])
-        setSource('live')
-        setSelectedId(null)
+        setResults([]);
+        setSource("live");
+        setSelectedId(null);
       })
-      .finally(() => setBusy(false))
-  }
+      .finally(() => setBusy(false));
+  };
 
   useEffect(() => {
-    loadExplorer(initialQ)
-    void fetchManagedMemory({ view: 'uploads' })
+    loadExplorer(initialQ);
+    void fetchManagedMemory({ view: "uploads" })
       .then((res) => {
-        setUploads([...(res.uploads ?? [])])
-        if (res.source) setSource(res.source)
+        setUploads([...(res.uploads ?? [])]);
+        if (res.source) setSource(res.source);
       })
       .catch(() => {
-        setUploads([])
-      })
+        setUploads([]);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
-  }, [])
+  }, []);
 
   const selected = useMemo(
     () => results.find((r) => r.id === selectedId) ?? results[0] ?? null,
-    [results, selectedId],
-  )
+    [results, selectedId]
+  );
 
   return (
     <PageChrome
-      crumbs={['Memory & documents']}
+      crumbs={["Memory & documents"]}
       title="Memory & documents"
       description="What your agents can recall: notes, extracted fields, and uploaded documents — scoped to this org."
-      actions={<Button type="button">Upload</Button>}
+      actions={
+        <DisabledAction
+          reason="Console document upload BFF is deferred — ingest via gateway /memory"
+          data-testid="memory-upload"
+        >
+          Upload
+        </DisabledAction>
+      }
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="memory-data-source">
-        Memory source: {source === 'loading' ? '…' : source === 'live' ? 'Org memory index' : 'Demo fixture'}
+        Memory source:{" "}
+        {source === "loading" ? "…" : source === "live" ? "Org memory index" : "Demo fixture"}
       </p>
       <TabBar
         testIdPrefix="memory-tab"
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'explorer', label: 'Explorer', count: results.length },
-          { id: 'uploads', label: 'Uploads', count: uploads.length },
+          { id: "explorer", label: "Explorer", count: results.length },
+          { id: "uploads", label: "Uploads", count: uploads.length },
         ]}
       />
 
-      {tab === 'explorer' ? (
+      {tab === "explorer" ? (
         <div className="space-y-4">
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
@@ -88,7 +97,7 @@ export function MemoryPage() {
               aria-label="Search memory"
             />
             <Button type="button" disabled={busy} onClick={() => loadExplorer()}>
-              {busy ? 'Searching…' : 'Search'}
+              {busy ? "Searching…" : "Search"}
             </Button>
           </div>
 
@@ -97,7 +106,8 @@ export function MemoryPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
             >
-              No memory results for this org. Upload a document or ask after agents have ingested notes.
+              No memory results for this org. Upload a document or ask after agents have ingested
+              notes.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(14rem,22rem)_1fr]">
@@ -108,14 +118,16 @@ export function MemoryPage() {
                       type="button"
                       onClick={() => setSelectedId(r.id)}
                       className={cn(
-                        'w-full rounded-xl border px-3 py-3 text-left',
+                        "w-full rounded-xl border px-3 py-3 text-left",
                         selected?.id === r.id
-                          ? 'border-amber-200 bg-amber-50/70'
-                          : 'border-slate-200 bg-white hover:border-slate-300',
+                          ? "border-amber-200 bg-amber-50/70"
+                          : "border-slate-200 bg-white hover:border-slate-300"
                       )}
                       data-testid={`memory-result-${r.id}`}
                     >
-                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{r.kind}</p>
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        {r.kind}
+                      </p>
                       <p className="text-sm font-semibold text-slate-900">{r.title}</p>
                       <p className="mt-1 text-xs text-slate-500 line-clamp-2">{r.summary}</p>
                     </button>
@@ -134,7 +146,7 @@ export function MemoryPage() {
         </div>
       ) : null}
 
-      {tab === 'uploads' ? (
+      {tab === "uploads" ? (
         uploads.length === 0 ? (
           <p
             className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
@@ -166,5 +178,5 @@ export function MemoryPage() {
         )
       ) : null}
     </PageChrome>
-  )
+  );
 }

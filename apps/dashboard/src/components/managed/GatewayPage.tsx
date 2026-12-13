@@ -1,68 +1,74 @@
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import Link from "next/link";
+import { useEffect, useState } from "react";
 
-import { PageChrome } from '@/components/managed/PageChrome'
-import { StatusDot } from '@/components/managed/StatusDot'
-import { TabBar } from '@/components/managed/TabBar'
-import { Button } from '@/components/ui/button'
-import { fetchManagedGateway } from '@/lib/managed/client'
-import type { ManagedGatewayBundle } from '@/lib/managed/live/gateway'
-import { cn } from '@/lib/utils'
+import { DisabledAction } from "@/components/managed/DisabledAction";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { StatusDot } from "@/components/managed/StatusDot";
+import { TabBar } from "@/components/managed/TabBar";
+import { Button } from "@/components/ui/button";
+import { fetchManagedGateway } from "@/lib/managed/client";
+import type { ManagedGatewayBundle } from "@/lib/managed/live/gateway";
+import { cn } from "@/lib/utils";
 
-type Tab = 'inference' | 'mcp' | 'sites'
+type Tab = "inference" | "mcp" | "sites";
 
 function copyText(value: string) {
-  void navigator.clipboard?.writeText(value)
+  void navigator.clipboard?.writeText(value);
 }
 
 export function GatewayPage() {
-  const [tab, setTab] = useState<Tab>('inference')
-  const [bundle, setBundle] = useState<ManagedGatewayBundle | null>(null)
-  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>("inference");
+  const [bundle, setBundle] = useState<ManagedGatewayBundle | null>(null);
+  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void fetchManagedGateway()
       .then((res) => {
-        if (cancelled) return
-        const { source: src, ...data } = res
-        setBundle(data)
-        setSource(src)
-        setSelectedId(data.sites[0]?.id ?? null)
+        if (cancelled) return;
+        const { source: src, ...data } = res;
+        setBundle(data);
+        setSource(src);
+        setSelectedId(data.sites[0]?.id ?? null);
       })
       .catch(() => {
-        if (cancelled) return
-        setBundle(null)
-        setSource('live')
-      })
+        if (cancelled) return;
+        setBundle(null);
+        setSource("live");
+      });
     return () => {
-      cancelled = true
-    }
-  }, [])
+      cancelled = true;
+    };
+  }, []);
 
-  const base = bundle?.base ?? 'https://cloud.clawql.com'
-  const sites = bundle?.sites ?? []
-  const routes = bundle?.routes ?? []
-  const mcpClients = bundle?.mcpClients ?? []
-  const selected = sites.find((s) => s.id === selectedId) ?? sites[0] ?? null
+  const base = bundle?.base ?? "https://cloud.clawql.com";
+  const sites = bundle?.sites ?? [];
+  const routes = bundle?.routes ?? [];
+  const mcpClients = bundle?.mcpClients ?? [];
+  const selected = sites.find((s) => s.id === selectedId) ?? sites[0] ?? null;
 
   return (
     <PageChrome
       crumbs={
-        tab === 'sites'
-          ? ['Gateway', 'Decision sites']
-          : tab === 'mcp'
-            ? ['Gateway', 'MCP']
-            : ['Gateway']
+        tab === "sites"
+          ? ["Gateway", "Decision sites"]
+          : tab === "mcp"
+            ? ["Gateway", "MCP"]
+            : ["Gateway"]
       }
       title="Gateway"
       description="One endpoint for your agents: models, tools and decisions, with the same identity, policy and audit everywhere."
       actions={
-        tab === 'sites' ? (
-          <Button type="button">New decision site</Button>
+        tab === "sites" ? (
+          <DisabledAction
+            reason="Decision site authoring is deferred — configure sites on the gateway"
+            data-testid="gateway-new-site"
+          >
+            New decision site
+          </DisabledAction>
         ) : (
           <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-700">
             {base}
@@ -71,20 +77,21 @@ export function GatewayPage() {
       }
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="gateway-data-source">
-        Gateway source: {source === 'loading' ? '…' : source === 'live' ? 'Org gateway config' : 'Demo fixture'}
+        Gateway source:{" "}
+        {source === "loading" ? "…" : source === "live" ? "Org gateway config" : "Demo fixture"}
       </p>
       <TabBar
         testIdPrefix="gateway-tab"
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'inference', label: 'Inference' },
-          { id: 'mcp', label: 'MCP' },
-          { id: 'sites', label: 'Decision sites', count: sites.length },
+          { id: "inference", label: "Inference" },
+          { id: "mcp", label: "MCP" },
+          { id: "sites", label: "Decision sites", count: sites.length },
         ]}
       />
 
-      {tab === 'inference' ? (
+      {tab === "inference" ? (
         <div className="space-y-4">
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -125,15 +132,14 @@ export function GatewayPage() {
         </div>
       ) : null}
 
-      {tab === 'mcp' ? (
+      {tab === "mcp" ? (
         <div className="space-y-4">
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">MCP endpoint</h2>
-            <p className="mt-2 font-mono text-sm text-slate-700">
-              {base}/mcp
-            </p>
+            <p className="mt-2 font-mono text-sm text-slate-700">{base}/mcp</p>
             <p className="mt-2 text-sm text-slate-500">
-              One command writes the config. The client then sees every connection its key group allows.
+              One command writes the config. The client then sees every connection its key group
+              allows.
             </p>
           </section>
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -158,7 +164,7 @@ export function GatewayPage() {
         </div>
       ) : null}
 
-      {tab === 'sites' ? (
+      {tab === "sites" ? (
         sites.length === 0 ? (
           <p
             className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
@@ -175,10 +181,10 @@ export function GatewayPage() {
                     type="button"
                     onClick={() => setSelectedId(s.id)}
                     className={cn(
-                      'w-full rounded-xl border px-3 py-3 text-left',
+                      "w-full rounded-xl border px-3 py-3 text-left",
                       selected?.id === s.id
-                        ? 'border-amber-200 bg-amber-50/70'
-                        : 'border-slate-200 bg-white hover:border-slate-300',
+                        ? "border-amber-200 bg-amber-50/70"
+                        : "border-slate-200 bg-white hover:border-slate-300"
                     )}
                   >
                     <p className="font-mono text-sm font-semibold text-slate-900">{s.name}</p>
@@ -195,7 +201,7 @@ export function GatewayPage() {
                   Model: {selected.model} · {selected.answers} · {selected.calls7d} calls / 7d
                 </p>
                 <p className="mt-4 text-xs text-slate-500">
-                  Configure tool access in{' '}
+                  Configure tool access in{" "}
                   <Link href="/connections" className="text-sky-700 hover:underline">
                     Connections & keys
                   </Link>
@@ -207,5 +213,5 @@ export function GatewayPage() {
         )
       ) : null}
     </PageChrome>
-  )
+  );
 }

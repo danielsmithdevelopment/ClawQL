@@ -1,102 +1,112 @@
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import Link from "next/link";
+import { useEffect, useState } from "react";
 
-import { PageChrome } from '@/components/managed/PageChrome'
-import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
-import { SupportViewAsButton } from '@/components/managed/SupportViewAsButton'
-import { TabBar } from '@/components/managed/TabBar'
-import { Button } from '@/components/ui/button'
-import { fetchManagedTeam } from '@/lib/managed/client'
-import type { ManagedTeamPerson } from '@/lib/managed/live/team'
-import { cn } from '@/lib/utils'
+import { DisabledAction } from "@/components/managed/DisabledAction";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
+import { SupportViewAsButton } from "@/components/managed/SupportViewAsButton";
+import { TabBar } from "@/components/managed/TabBar";
+import { fetchManagedTeam } from "@/lib/managed/client";
+import type { ManagedTeamPerson } from "@/lib/managed/live/team";
+import { cn } from "@/lib/utils";
 
-type Tab = 'people' | 'groups' | 'roles'
+type Tab = "people" | "groups" | "roles";
 
-type TeamGroup = { id: string; name: string; people: string; role: string; usedIn: string }
+type TeamGroup = { id: string; name: string; people: string; role: string; usedIn: string };
 type TeamRole = {
-  id: string
-  name: string
-  people: string
-  console: string
-  connections: string
-  policies: string
-  peopleManage: string
-  exportAudit: string
-  billing: string
-}
-type TeamApprover = { id: string; title: string; summary: string; people: string; rule: string }
+  id: string;
+  name: string;
+  people: string;
+  console: string;
+  connections: string;
+  policies: string;
+  peopleManage: string;
+  exportAudit: string;
+  billing: string;
+};
+type TeamApprover = { id: string; title: string; summary: string; people: string; rule: string };
 
 function actorCanViewAs(role: string): boolean {
-  const r = role.trim().toLowerCase()
+  const r = role.trim().toLowerCase();
   return (
-    r === 'owner' ||
-    r === 'admin' ||
-    r === 'org admin' ||
-    r === 'orgadmin' ||
-    r.includes('owner') ||
-    (r.includes('admin') && !r.includes('billing'))
-  )
+    r === "owner" ||
+    r === "admin" ||
+    r === "org admin" ||
+    r === "orgadmin" ||
+    r.includes("owner") ||
+    (r.includes("admin") && !r.includes("billing"))
+  );
 }
 
 export function TeamPage() {
-  const session = useManagedSession()
-  const showViewAs = actorCanViewAs(session.role)
-  const [tab, setTab] = useState<Tab>('people')
-  const [people, setPeople] = useState<ManagedTeamPerson[]>([])
-  const [groups, setGroups] = useState<TeamGroup[]>([])
-  const [roles, setRoles] = useState<TeamRole[]>([])
-  const [approvers, setApprovers] = useState<TeamApprover[]>([])
-  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
+  const session = useManagedSession();
+  const showViewAs = actorCanViewAs(session.role);
+  const [tab, setTab] = useState<Tab>("people");
+  const [people, setPeople] = useState<ManagedTeamPerson[]>([]);
+  const [groups, setGroups] = useState<TeamGroup[]>([]);
+  const [roles, setRoles] = useState<TeamRole[]>([]);
+  const [approvers, setApprovers] = useState<TeamApprover[]>([]);
+  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void fetchManagedTeam()
       .then((res) => {
-        if (cancelled) return
-        setPeople([...res.people])
-        setGroups([...(res.groups as TeamGroup[])])
-        setRoles([...(res.roles as TeamRole[])])
-        setApprovers([...(res.approvers as TeamApprover[])])
-        setSource(res.source)
+        if (cancelled) return;
+        setPeople([...res.people]);
+        setGroups([...(res.groups as TeamGroup[])]);
+        setRoles([...(res.roles as TeamRole[])]);
+        setApprovers([...(res.approvers as TeamApprover[])]);
+        setSource(res.source);
       })
       .catch(() => {
-        if (cancelled) return
-        setPeople([])
-        setGroups([])
-        setRoles([])
-        setApprovers([])
-        setSource('live')
-      })
+        if (cancelled) return;
+        setPeople([]);
+        setGroups([]);
+        setRoles([]);
+        setApprovers([]);
+        setSource("live");
+      });
     return () => {
-      cancelled = true
-    }
-  }, [])
+      cancelled = true;
+    };
+  }, []);
 
-  const orgName = session.orgName || 'your organization'
+  const orgName = session.orgName || "your organization";
   const description =
-    tab === 'groups'
-      ? 'Groups come from your identity provider. Use them to grant roles and to say who answers or approves what.'
-      : tab === 'roles'
-        ? 'Roles decide what people can do in the console. Approval areas sit on top, set per rule in Review.'
-        : `Who's in ${orgName}, what they can do, and who can approve what agents ask for.`
+    tab === "groups"
+      ? "Groups come from your identity provider. Use them to grant roles and to say who answers or approves what."
+      : tab === "roles"
+        ? "Roles decide what people can do in the console. Approval areas sit on top, set per rule in Review."
+        : `Who's in ${orgName}, what they can do, and who can approve what agents ask for.`;
 
   return (
     <PageChrome
-      crumbs={tab === 'people' ? ['Team'] : ['Team', tab === 'groups' ? 'Groups' : 'Roles']}
+      crumbs={tab === "people" ? ["Team"] : ["Team", tab === "groups" ? "Groups" : "Roles"]}
       title="Team"
       description={description}
-      actions={tab === 'people' ? <Button type="button">Invite people</Button> : undefined}
+      actions={
+        tab === "people" ? (
+          <DisabledAction
+            reason="Team invites stay with your identity provider — console invite is fixture-only and not available yet"
+            data-testid="team-invite-people"
+          >
+            Invite people
+          </DisabledAction>
+        ) : undefined
+      }
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="team-data-source">
-        Team source: {source === 'loading' ? '…' : source === 'live' ? 'Org roster' : 'Demo fixture'}
+        Team source:{" "}
+        {source === "loading" ? "…" : source === "live" ? "Org roster" : "Demo fixture"}
       </p>
-      {tab === 'people' ? (
+      {tab === "people" ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950">
           <p>
-            Everyone signs in through your identity provider. Approvals need a security key, and each person must
-            register at least two.
+            Everyone signs in through your identity provider. Approvals need a security key, and
+            each person must register at least two.
           </p>
           <Link href="/settings" className="font-medium text-sky-700 hover:underline">
             Sign-in settings
@@ -109,18 +119,18 @@ export function TeamPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'people', label: 'People', count: people.length },
-          { id: 'groups', label: 'Groups', count: groups.length },
-          { id: 'roles', label: 'Roles', count: roles.length },
+          { id: "people", label: "People", count: people.length },
+          { id: "groups", label: "Groups", count: groups.length },
+          { id: "roles", label: "Roles", count: roles.length },
         ]}
       />
 
-      {tab === 'groups' ? <GroupsPanel groups={groups} /> : null}
-      {tab === 'roles' ? <RolesPanel roles={roles} /> : null}
+      {tab === "groups" ? <GroupsPanel groups={groups} /> : null}
+      {tab === "roles" ? <RolesPanel roles={roles} /> : null}
 
-      {tab === 'people' ? (
+      {tab === "people" ? (
         <>
-          {people.length === 0 && source !== 'loading' ? (
+          {people.length === 0 && source !== "loading" ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="team-empty"
@@ -149,30 +159,30 @@ export function TeamPage() {
                         <p className="text-xs text-slate-500">{person.email}</p>
                       </td>
                       <td className="px-4 py-3 text-slate-700">{person.role}</td>
-                      <td className="px-4 py-3 text-slate-600">{person.groups.join(', ')}</td>
+                      <td className="px-4 py-3 text-slate-600">{person.groups.join(", ")}</td>
                       <td className="px-4 py-3 text-slate-600">
-                        {person.canApproveSummary ?? (person.canApprove ? 'Yes' : 'Nothing')}
+                        {person.canApproveSummary ?? (person.canApprove ? "Yes" : "Nothing")}
                       </td>
                       <td className="px-4 py-3">
                         <span
                           className={cn(
-                            'rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                            "rounded-md px-1.5 py-0.5 text-[11px] font-semibold",
                             person.keysReady
-                              ? 'bg-emerald-100 text-emerald-800'
+                              ? "bg-emerald-100 text-emerald-800"
                               : person.invitePending
-                                ? 'bg-slate-200 text-slate-700'
-                                : 'bg-amber-100 text-amber-900',
+                                ? "bg-slate-200 text-slate-700"
+                                : "bg-amber-100 text-amber-900"
                           )}
                         >
-                          {person.keysLabel ?? (person.keysReady ? 'Ready' : 'Needs setup')}
+                          {person.keysLabel ?? (person.keysReady ? "Ready" : "Needs setup")}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-slate-600">{person.lastActive}</td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center justify-end gap-3">
                           {showViewAs &&
-                          person.role !== 'Org admin' &&
-                          person.role !== 'Owner' &&
+                          person.role !== "Org admin" &&
+                          person.role !== "Owner" &&
                           person.id !== session.userId ? (
                             <SupportViewAsButton
                               targetUserId={person.id}
@@ -180,9 +190,14 @@ export function TeamPage() {
                               targetDisplayName={person.name}
                             />
                           ) : null}
-                          <button type="button" className="text-sky-700 hover:underline">
+                          <DisabledAction
+                            asLink
+                            reason="Per-person console manage UI is deferred — change roles in your identity provider"
+                            className="text-sky-400"
+                            data-testid={`team-manage-${person.id}`}
+                          >
                             Manage
-                          </button>
+                          </DisabledAction>
                         </div>
                       </td>
                     </tr>
@@ -197,12 +212,18 @@ export function TeamPage() {
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">Approvers</h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Who can approve what agents ask for. The rules themselves live in Review, Approval policies.
+                  Who can approve what agents ask for. The rules themselves live in Review, Approval
+                  policies.
                 </p>
               </div>
-              <Button type="button" variant="outline" size="sm">
+              <DisabledAction
+                variant="outline"
+                size="sm"
+                reason="Approver areas are edited in Review → Approval policies (deferred here)"
+                data-testid="team-edit-approvers"
+              >
                 Edit approvers
-              </Button>
+              </DisabledAction>
             </div>
             {approvers.length === 0 ? (
               <p className="mt-4 text-sm text-slate-500" data-testid="team-approvers-empty">
@@ -224,7 +245,7 @@ export function TeamPage() {
           </section>
 
           <p className="mt-4 text-xs text-slate-500">
-            Agents aren&apos;t team members. Their access comes from keys in{' '}
+            Agents aren&apos;t team members. Their access comes from keys in{" "}
             <Link href="/connections" className="text-sky-700 hover:underline">
               Connections & keys
             </Link>
@@ -233,7 +254,7 @@ export function TeamPage() {
         </>
       ) : null}
     </PageChrome>
-  )
+  );
 }
 
 function GroupsPanel({ groups }: { groups: TeamGroup[] }) {
@@ -245,7 +266,7 @@ function GroupsPanel({ groups }: { groups: TeamGroup[] }) {
       >
         No groups synced yet.
       </p>
-    )
+    );
   }
   return (
     <div className="space-y-4" data-testid="team-groups">
@@ -272,14 +293,15 @@ function GroupsPanel({ groups }: { groups: TeamGroup[] }) {
         </table>
       </div>
       <p className="text-xs text-slate-500">
-        People groups are separate from key groups. Key groups decide what agents&apos; keys can reach, in{' '}
+        People groups are separate from key groups. Key groups decide what agents&apos; keys can
+        reach, in{" "}
         <Link href="/connections" className="text-sky-700 hover:underline">
           Connections & keys
         </Link>
         .
       </p>
     </div>
-  )
+  );
 }
 
 function RolesPanel({ roles }: { roles: TeamRole[] }) {
@@ -291,10 +313,13 @@ function RolesPanel({ roles }: { roles: TeamRole[] }) {
       >
         No console roles configured yet.
       </p>
-    )
+    );
   }
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm" data-testid="team-roles">
+    <div
+      className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm"
+      data-testid="team-roles"
+    >
       <table className="w-full min-w-[52rem] text-left text-sm">
         <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
           <tr>
@@ -321,5 +346,5 @@ function RolesPanel({ roles }: { roles: TeamRole[] }) {
         </tbody>
       </table>
     </div>
-  )
+  );
 }
