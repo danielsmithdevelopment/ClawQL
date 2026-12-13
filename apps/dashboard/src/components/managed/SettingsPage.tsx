@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
+import { DisabledAction } from "@/components/managed/DisabledAction";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
@@ -10,6 +11,11 @@ import { Button } from "@/components/ui/button";
 import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import { cn } from "@/lib/utils";
+
+const NETWORK_STORE_REASON =
+  "Webhook host and egress allowlists need the Network settings store (not on go-live)";
+const RETENTION_STORE_REASON =
+  "Retention edits need the org settings store (not on go-live — platform defaults apply)";
 
 type Section = "general" | "signin" | "privacy" | "network" | "advanced";
 
@@ -246,7 +252,17 @@ export function SettingsPage() {
             className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
             data-testid="settings-privacy"
           >
-            <h2 className="text-sm font-semibold text-slate-900">Retention</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">Retention</h2>
+              <DisabledAction
+                size="sm"
+                variant="outline"
+                reason={RETENTION_STORE_REASON}
+                data-testid="settings-retention-edit"
+              >
+                Edit retention
+              </DisabledAction>
+            </div>
             <ul className="mt-4 space-y-3">
               {(settings?.retention ?? []).map((row) => (
                 <li
@@ -257,12 +273,25 @@ export function SettingsPage() {
                     <p className="font-medium text-slate-800">{row.label}</p>
                     <p className="text-xs text-slate-500">{row.help}</p>
                   </div>
-                  <p className="text-slate-700">{row.value}</p>
+                  <div className="flex items-center gap-3">
+                    <p className="text-slate-700">{row.value}</p>
+                    {row.locked ? null : (
+                      <DisabledAction
+                        asLink
+                        reason={RETENTION_STORE_REASON}
+                        className="text-sky-400"
+                        data-testid={`settings-retention-change-${row.label}`}
+                      >
+                        Change
+                      </DisabledAction>
+                    )}
+                  </div>
                 </li>
               ))}
               {!settings?.retention?.length ? (
-                <li className="text-sm text-slate-500">
-                  Retention defaults apply once the org is provisioned.
+                <li className="text-sm text-slate-500" data-testid="settings-retention-empty">
+                  Retention defaults apply once the org is provisioned. Console edits need the
+                  settings store.
                 </li>
               ) : null}
             </ul>
@@ -272,32 +301,73 @@ export function SettingsPage() {
         {section === "network" ? (
           <div className="space-y-4" data-testid="settings-network">
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">Webhook hosts</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Webhook hosts</h2>
+                <DisabledAction
+                  size="sm"
+                  variant="outline"
+                  reason={NETWORK_STORE_REASON}
+                  data-testid="settings-add-host"
+                >
+                  Add host
+                </DisabledAction>
+              </div>
               {(settings?.webhookHosts.length ?? 0) === 0 ? (
                 <p className="mt-3 text-sm text-slate-500" data-testid="settings-webhooks-empty">
-                  No webhook hosts allowlisted yet.
+                  No webhook hosts allowlisted yet. Allowlist edits need the Network settings store.
                 </p>
               ) : (
                 <ul className="mt-3 space-y-2 text-sm">
                   {settings!.webhookHosts.map((h) => (
                     <li key={h.host} className="flex justify-between gap-2">
                       <span className="font-mono text-slate-800">{h.host}</span>
-                      <span className="text-slate-500">{h.subscriptions} subscriptions</span>
+                      <span className="flex items-center gap-3 text-slate-500">
+                        {h.subscriptions} subscriptions
+                        <DisabledAction
+                          asLink
+                          reason={NETWORK_STORE_REASON}
+                          className="text-sky-400"
+                          data-testid={`settings-remove-host-${h.host}`}
+                        >
+                          Remove
+                        </DisabledAction>
+                      </span>
                     </li>
                   ))}
                 </ul>
               )}
             </section>
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="text-sm font-semibold text-slate-900">Egress domains</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Egress domains</h2>
+                <DisabledAction
+                  size="sm"
+                  variant="outline"
+                  reason={NETWORK_STORE_REASON}
+                  data-testid="settings-add-egress"
+                >
+                  Add domain
+                </DisabledAction>
+              </div>
               {(settings?.egressDomains.length ?? 0) === 0 ? (
                 <p className="mt-3 text-sm text-slate-500" data-testid="settings-egress-empty">
-                  No egress allowlist entries yet.
+                  No egress allowlist entries yet. Domain allowlist edits need the Network settings
+                  store.
                 </p>
               ) : (
                 <ul className="mt-3 space-y-1 font-mono text-sm text-slate-700">
                   {settings!.egressDomains.map((d) => (
-                    <li key={d}>{d}</li>
+                    <li key={d} className="flex items-center justify-between gap-2">
+                      <span>{d}</span>
+                      <DisabledAction
+                        asLink
+                        reason={NETWORK_STORE_REASON}
+                        className="font-sans text-sky-400"
+                        data-testid={`settings-remove-egress-${d}`}
+                      >
+                        Remove
+                      </DisabledAction>
+                    </li>
                   ))}
                 </ul>
               )}
