@@ -13,6 +13,12 @@
 
 `/privacy-policy` and `/data-handling` describe self-serve console erasure and support-assisted deletion via `hello@clawql.com` with a **5 business days** acknowledgment turnaround.
 
+## Follow-ups (landed)
+
+- Org delete unlinks `orgId` from **all** identities that list it (`removeOrgIdFromAll`).
+- Account delete refuses when the user is in `billingAdminTenantIds` but has no `members[]` row.
+- Job / API field rename: `vaultNotesErased` → `orgHomesErased` (legacy JSON migrated on load).
+
 ## Human follow-up
 
 - Confirm whether **5 business days** is the correct public SLA for deletion-request acknowledgment (no measured deletion turnaround was found in-repo; the phrase appears elsewhere for SoD review windows).
