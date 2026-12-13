@@ -133,8 +133,8 @@ export function UsageBillingPage() {
     tab === "plan"
       ? "Your plan, prepaid credits, and every invoice."
       : tab === "payment"
-        ? "How you pay, and an alert budget for org spend."
-        : "What your agents are spending, where it goes, and an alert budget for the org.";
+        ? "How you pay, and a monthly budget shown against forecast."
+        : "What your agents are spending, where it goes, and a monthly budget shown against forecast.";
 
   return (
     <PageChrome
@@ -227,7 +227,7 @@ export function UsageBillingPage() {
                 ...prev.payment,
                 monthlyBudget: patch.monthBudget,
                 at100: "alert",
-                alerts: "Alert threshold only (hard stop not enforced yet)",
+                alerts: "Shown against forecast (no notifications yet)",
               },
             }));
           }}
@@ -396,7 +396,7 @@ export function UsageBillingPage() {
             <ul className="mt-3 space-y-2 text-sm text-slate-600">
               <li>
                 <strong className="text-slate-800">Org budget:</strong> $
-                {usage.monthBudget.toLocaleString()} a month. Alerts at 80% and 100%; requests keep
+                {usage.monthBudget.toLocaleString()} a month. Shown against forecast; requests keep
                 running past it.
               </li>
               <li>
@@ -563,7 +563,9 @@ function PaymentLimitsPanel({
       monthBudget: Number.isFinite(month) ? month : 0,
     })
       .then((res) => {
-        setMessage(res.source === "live" ? "Alert budget saved." : "Alert budget saved (demo).");
+        setMessage(
+          res.source === "live" ? "Monthly budget saved." : "Monthly budget saved (demo)."
+        );
         onSaved({
           monthBudget: Number.isFinite(month) ? month : 0,
         });
@@ -628,15 +630,17 @@ function PaymentLimitsPanel({
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">Org alert budget</h2>
+        <h2 className="text-sm font-semibold text-slate-900">
+          Monthly budget (shown against forecast)
+        </h2>
         <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
           {payment.forecastNote ||
             (forecast > 0
-              ? `Forecast about $${forecast.toLocaleString()} against a $${monthBudget.toLocaleString()} alert budget.`
-              : "Set a monthly alert budget once usage metering is connected.")}
+              ? `Forecast about $${forecast.toLocaleString()} against a $${monthBudget.toLocaleString()} monthly budget.`
+              : "Set a monthly budget once usage metering is connected.")}
         </div>
         <label className="mt-4 block text-sm">
-          <span className="font-medium text-slate-800">Monthly budget (alert threshold)</span>
+          <span className="font-medium text-slate-800">Monthly budget</span>
           <div className="mt-1.5 flex items-center gap-2">
             <span className="text-slate-500">$</span>
             <input
@@ -646,7 +650,9 @@ function PaymentLimitsPanel({
               className="h-9 w-32 rounded-lg border border-slate-200 px-3"
               data-testid="usage-month-budget"
             />
-            <span className="text-xs text-slate-500">alert only — does not pause spend</span>
+            <span className="text-xs text-slate-500">
+              shown against forecast — does not pause spend
+            </span>
           </div>
         </label>
         <label
@@ -663,10 +669,7 @@ function PaymentLimitsPanel({
           Hard stop at 100% (not available yet)
         </label>
         <p className="mt-3 text-sm text-slate-600">
-          <strong className="text-slate-800">Alerts:</strong>{" "}
-          {payment.alerts === "Not configured"
-            ? "Alert threshold only (hard stop not enforced yet)"
-            : payment.alerts}
+          Compared to forecast on the Usage tab. Does not pause spend or send notifications.
         </p>
       </section>
 
@@ -721,7 +724,7 @@ function PaymentLimitsPanel({
         </div>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-slate-500">
-            Saving the alert budget records an entry in Audit for this console session.
+            Saving the monthly budget records an entry in Audit for this console session.
           </p>
           <Button
             type="button"
@@ -729,7 +732,7 @@ function PaymentLimitsPanel({
             onClick={saveLimits}
             data-testid="usage-save-limits"
           >
-            {busy ? "Saving…" : "Save alert budget"}
+            {busy ? "Saving…" : "Save monthly budget"}
           </Button>
         </div>
         {error ? (
