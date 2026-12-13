@@ -1,7 +1,8 @@
 /**
- * Persist Usage & billing org alert budget under org-scoped $CLAWQL_HOME.
+ * Persist Usage & billing org monthly budget under org-scoped $CLAWQL_HOME.
  *
- * Launch honesty: only the monthly alert budget is live. Hard-stop and team
+ * Launch honesty: only the monthly budget (shown against forecast) is live.
+ * It does not send notifications or enforce a hard stop. Hard-stop and team
  * budgets are not enforced by metering/gateway yet — do not persist them as if
  * they were.
  */
@@ -116,7 +117,7 @@ export const saveManagedUsageLimitsEffect = (input: {
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "billing.limits",
-      outcome: `Saved alert budget ($${payload.monthBudget ?? "—"})`,
+      outcome: `Saved monthly budget ($${payload.monthBudget ?? "—"})`,
       tone: "ok",
     });
 

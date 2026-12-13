@@ -184,8 +184,8 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
     monthlyBudget: 3000,
     forecast: 7800,
     forecastNote:
-      "October is forecast at about $7,800. With alerts only, spending keeps going past the $3,000 budget. Turn on a hard stop if that shouldn't happen.",
-    alerts: "At 80% and 100%",
+      "October is forecast at about $7,800 against a $3,000 monthly budget. Spend continues past the budget; hard stop is not available yet.",
+    alerts: "Shown against forecast (no notifications yet)",
     at100: "alert",
     teamBudgets: [
       { team: "documents", amount: 1200 },
@@ -362,11 +362,11 @@ export const loadManagedUsageEffect = (
         payment: {
           ...snapshot.payment,
           monthlyBudget: monthBudget,
-          // Hard stop is not enforced by metering/gateway yet — alert framing only.
+          // Hard stop is not enforced — budget is display/forecast comparison only.
           at100: "alert" as const,
           alerts:
             snapshot.payment.alerts === "Not configured"
-              ? "Alert threshold only (hard stop not enforced yet)"
+              ? "Shown against forecast (no notifications yet)"
               : snapshot.payment.alerts,
         },
       } satisfies ManagedUsageSnapshot;
