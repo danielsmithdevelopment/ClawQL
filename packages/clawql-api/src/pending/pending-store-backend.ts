@@ -6,10 +6,15 @@
  * - `file`: JSON + lockfile — single-process only.
  *
  * Selection:
- * 1. Managed multi-node signals → **always** postgres (ignore `CLAWQL_PENDING_STORE=sqlite|file`)
+ * 1. Multi-node gateway signals → **always** postgres (ignore `CLAWQL_PENDING_STORE=sqlite|file`)
  * 2. Else explicit `CLAWQL_PENDING_STORE=postgres|sqlite|file`
  * 3. Else if `CLAWQL_PENDING_DATABASE_URL` set → postgres
  * 4. Else sqlite
+ *
+ * Console surface alone (`CLAWQL_CONSOLE_SURFACE=managed`) does **not** force postgres —
+ * D6b / single-node managed console wire tests set that with `CLAWQL_PENDING_STORE=sqlite`.
+ * Multi-node is signaled by `CLAWQL_MANAGED_GATEWAY=1`, `CLAWQL_GATEWAY_REPLICAS>1`, or
+ * `CLAWQL_PENDING_REQUIRE_POSTGRES=1` (Helm injects these when replicas/managed are on).
  *
  * Without `CLAWQL_PENDING_DATABASE_URL`, postgres open fail-closes (see pending-execution-postgres).
  */
@@ -20,8 +25,6 @@ export type PendingStoreBackend = "postgres" | "sqlite" | "file";
 export function requiresSharedPendingPostgres(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.CLAWQL_PENDING_REQUIRE_POSTGRES?.trim() === "1") return true;
   if (env.CLAWQL_MANAGED_GATEWAY?.trim() === "1") return true;
-  const surface = env.CLAWQL_CONSOLE_SURFACE?.trim().toLowerCase();
-  if (surface === "cloud" || surface === "managed") return true;
   const replicas = Number(env.CLAWQL_GATEWAY_REPLICAS?.trim() || "1");
   if (Number.isFinite(replicas) && replicas > 1) return true;
   return false;

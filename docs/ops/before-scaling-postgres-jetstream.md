@@ -48,16 +48,16 @@ Atomic JSON under `$CLAWQL_HOME` is launch-safe for a **single writer host**. Sc
 
 ## 2. Pending executions — `CLAWQL_PENDING_*` (already fail-closed)
 
-**Code:** `requiresSharedPendingPostgres` / `pendingStoreBackend` in `packages/clawql-api`. Managed signals **force** postgres (explicit `CLAWQL_PENDING_STORE=sqlite|file` is ignored). Opening postgres without `CLAWQL_PENDING_DATABASE_URL` throws.
+**Code:** `requiresSharedPendingPostgres` / `pendingStoreBackend` in `packages/clawql-api`. Multi-node gateway signals **force** postgres (explicit `CLAWQL_PENDING_STORE=sqlite|file` is ignored). Opening postgres without `CLAWQL_PENDING_DATABASE_URL` throws. Console surface alone (`CLAWQL_CONSOLE_SURFACE=managed`) does not force postgres — single-node managed / D6b wire may keep sqlite.
 
 **Required when any of:**
 
-| Signal          | Env / Helm                                                                                        |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| Explicit        | `CLAWQL_PENDING_REQUIRE_POSTGRES=1`                                                               |
-| Managed / cloud | `CLAWQL_MANAGED_GATEWAY=1`, `CLAWQL_CONSOLE_SURFACE=cloud\|managed`                               |
-| Multi-replica   | `CLAWQL_GATEWAY_REPLICAS` &gt; `1`                                                                |
-| Helm            | `pendingRequirePostgres` / `replicaCount` &gt; 1 / `managedGateway.enabled` → inject require flag |
+| Signal        | Env / Helm                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| Explicit      | `CLAWQL_PENDING_REQUIRE_POSTGRES=1`                                                               |
+| Managed GW    | `CLAWQL_MANAGED_GATEWAY=1`                                                                        |
+| Multi-replica | `CLAWQL_GATEWAY_REPLICAS` &gt; `1`                                                                |
+| Helm          | `pendingRequirePostgres` / `replicaCount` &gt; 1 / `managedGateway.enabled` → inject require flag |
 
 **Operator checklist:**
 
