@@ -248,54 +248,54 @@ export function SettingsPage() {
         ) : null}
 
         {section === "privacy" ? (
-          <section
-            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-            data-testid="settings-privacy"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900">Retention</h2>
-              <DisabledAction
-                size="sm"
-                variant="outline"
-                reason={RETENTION_STORE_REASON}
-                data-testid="settings-retention-edit"
-              >
-                Edit retention
-              </DisabledAction>
-            </div>
-            <ul className="mt-4 space-y-3">
-              {(settings?.retention ?? []).map((row) => (
-                <li
-                  key={row.label}
-                  className="flex flex-wrap items-start justify-between gap-2 text-sm"
+          <div className="space-y-4" data-testid="settings-privacy">
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900">Retention</h2>
+                <DisabledAction
+                  size="sm"
+                  variant="outline"
+                  reason={RETENTION_STORE_REASON}
+                  data-testid="settings-retention-edit"
                 >
-                  <div>
-                    <p className="font-medium text-slate-800">{row.label}</p>
-                    <p className="text-xs text-slate-500">{row.help}</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <p className="text-slate-700">{row.value}</p>
-                    {row.locked ? null : (
-                      <DisabledAction
-                        asLink
-                        reason={RETENTION_STORE_REASON}
-                        className="text-sky-400"
-                        data-testid={`settings-retention-change-${row.label}`}
-                      >
-                        Change
-                      </DisabledAction>
-                    )}
-                  </div>
-                </li>
-              ))}
-              {!settings?.retention?.length ? (
-                <li className="text-sm text-slate-500" data-testid="settings-retention-empty">
-                  Retention defaults apply once the org is provisioned. Console edits need the
-                  settings store.
-                </li>
-              ) : null}
-            </ul>
-          </section>
+                  Edit retention
+                </DisabledAction>
+              </div>
+              <ul className="mt-4 space-y-3">
+                {(settings?.retention ?? []).map((row) => (
+                  <li
+                    key={row.label}
+                    className="flex flex-wrap items-start justify-between gap-2 text-sm"
+                  >
+                    <div>
+                      <p className="font-medium text-slate-800">{row.label}</p>
+                      <p className="text-xs text-slate-500">{row.help}</p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <p className="text-slate-700">{row.value}</p>
+                      {row.locked ? null : (
+                        <DisabledAction
+                          asLink
+                          reason={RETENTION_STORE_REASON}
+                          className="text-sky-400"
+                          data-testid={`settings-retention-change-${row.label}`}
+                        >
+                          Change
+                        </DisabledAction>
+                      )}
+                    </div>
+                  </li>
+                ))}
+                {!settings?.retention?.length ? (
+                  <li className="text-sm text-slate-500" data-testid="settings-retention-empty">
+                    Retention defaults apply once the org is provisioned. Console edits need the
+                    settings store.
+                  </li>
+                ) : null}
+              </ul>
+            </section>
+            <ExportOrgDataSection readOnly={memberReadOnly} orgName={orgName} />
+          </div>
         ) : null}
 
         {section === "network" ? (
@@ -380,6 +380,75 @@ export function SettingsPage() {
         ) : null}
       </div>
     </PageChrome>
+  );
+}
+
+function ExportOrgDataSection({
+  readOnly = false,
+  orgName,
+}: {
+  readOnly?: boolean;
+  orgName: string;
+}) {
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <h2 className="text-sm font-semibold text-slate-900">Export org data</h2>
+      <p className="mt-1 text-sm text-slate-500">
+        Download a zip of {orgName}&apos;s org home with secrets removed, plus API key metadata
+        (hashes and prefixes only — never raw secrets) and the console audit log view. Billing
+        admins only. See the public data-handling page for what is and is not included.
+      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={readOnly || busy}
+          data-testid="settings-export-org"
+          onClick={() => {
+            setBusy(true);
+            setMessage(null);
+            void (async () => {
+              try {
+                const res = await fetch("/org/export", { method: "GET" });
+                if (!res.ok) {
+                  const body = (await res.json().catch(() => ({}))) as { error?: string };
+                  setMessage(body.error ?? `Export refused (${res.status})`);
+                  return;
+                }
+                const blob = await res.blob();
+                const disposition = res.headers.get("content-disposition") ?? "";
+                const match = /filename="([^"]+)"/.exec(disposition);
+                const filename = match?.[1] ?? "clawql-org-export.zip";
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = filename;
+                a.rel = "noopener";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                setMessage("Export downloaded");
+              } catch (err) {
+                setMessage(err instanceof Error ? err.message : "Export failed");
+              } finally {
+                setBusy(false);
+              }
+            })();
+          }}
+        >
+          {busy ? "Exporting…" : "Export org data"}
+        </Button>
+        {message ? (
+          <p className="text-sm text-slate-700" data-testid="settings-export-org-message">
+            {message}
+          </p>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
