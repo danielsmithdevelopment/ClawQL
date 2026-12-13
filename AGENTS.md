@@ -8,6 +8,7 @@ For Cursor/Codex agents in this monorepo. MCP clients behind an enterprise JWT/A
 npm run lint && npm run format:check && npm test
 npm run check:effect-every-package
 npm run check:agent-claims
+npm run check:customer-facing-wording
 npm run check:skills-mirror
 ```
 
