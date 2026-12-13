@@ -10,13 +10,13 @@ Marketing comparison tables previously listed illustrative uptime figures (e.g. 
 
 ## 2. Billing and metering reality (measured / documented)
 
-| Topic | Reality |
-| ----- | ------- |
-| Money movement | **Stripe** subscriptions / Checkout / invoices for managed plans |
-| Executions | Hosted tiers advertise **unlimited MCP executions** — ClawQL does **not** price per-call execution metering on public managed pricing |
-| What is priced | Hosting model, storage, and plugin bundles (gateway / memory / IDP) |
-| Credits | Optional **closed-loop** credits redeemable only for ClawQL services; not bank deposits; not FDIC insured |
-| Credits enforcement | Managed hosting forces off cross-tenant P2P and agent compensation (`CLAWQL_MANAGED_HOSTING=1`) |
+| Topic               | Reality                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Money movement      | **Stripe** subscriptions / Checkout / invoices for managed plans                                                                      |
+| Executions          | Hosted tiers advertise **unlimited MCP executions** — ClawQL does **not** price per-call execution metering on public managed pricing |
+| What is priced      | Hosting model, storage, and plugin bundles (gateway / memory / IDP)                                                                   |
+| Credits             | Optional **closed-loop** credits redeemable only for ClawQL services; not bank deposits; not FDIC insured                             |
+| Credits enforcement | Managed hosting forces off cross-tenant P2P and agent compensation (`CLAWQL_MANAGED_HOSTING=1`)                                       |
 
 **Service credits / refunds for downtime:** **None published.** Any credit mechanism is **TBD — counsel + finance**.
 

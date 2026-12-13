@@ -5,11 +5,11 @@
 
 ## 1. Roles
 
-| Role | Party | Applies when |
-| ---- | ----- | ------------ |
-| **Controller** (or equivalent) | Customer | Customer determines purposes of Customer Personal Data in Managed Services |
-| **Processor** (or equivalent) | ClawQL | ClawQL processes Customer Personal Data / Customer Content to provide Managed Services |
-| **Independent controller** | ClawQL | Marketing site waitlist, first-party analytics (with consent), and ClawQL’s own billing records |
+| Role                           | Party    | Applies when                                                                                    |
+| ------------------------------ | -------- | ----------------------------------------------------------------------------------------------- |
+| **Controller** (or equivalent) | Customer | Customer determines purposes of Customer Personal Data in Managed Services                      |
+| **Processor** (or equivalent)  | ClawQL   | ClawQL processes Customer Personal Data / Customer Content to provide Managed Services          |
+| **Independent controller**     | ClawQL   | Marketing site waitlist, first-party analytics (with consent), and ClawQL’s own billing records |
 
 Self-hosted deployments: ClawQL is generally **not** a processor of Customer Content (no phone-home by design).
 

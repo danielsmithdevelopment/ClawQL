@@ -4,12 +4,12 @@
 
 These Markdown files are for Human / lawyer review before any production publication. Marketing mirrors under `apps/www/src/app/legal/` carry the same DRAFT banner and `noindex`.
 
-| Draft | Path | Purpose |
-| ----- | ---- | ------- |
-| Terms of Service | [`DRAFT-terms-of-service.md`](./DRAFT-terms-of-service.md) | Managed Cloud + site use |
-| Data Processing Agreement | [`DRAFT-dpa.md`](./DRAFT-dpa.md) | Processor terms for managed Customer Content |
-| Subprocessors | [`DRAFT-subprocessors.md`](./DRAFT-subprocessors.md) | Vendors derived from shipped / documented deps only |
-| Service level (billing-aligned) | [`DRAFT-service-level.md`](./DRAFT-service-level.md) | No invented uptime %; tied to Stripe / credits reality |
+| Draft                           | Path                                                       | Purpose                                                |
+| ------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------ |
+| Terms of Service                | [`DRAFT-terms-of-service.md`](./DRAFT-terms-of-service.md) | Managed Cloud + site use                               |
+| Data Processing Agreement       | [`DRAFT-dpa.md`](./DRAFT-dpa.md)                           | Processor terms for managed Customer Content           |
+| Subprocessors                   | [`DRAFT-subprocessors.md`](./DRAFT-subprocessors.md)       | Vendors derived from shipped / documented deps only    |
+| Service level (billing-aligned) | [`DRAFT-service-level.md`](./DRAFT-service-level.md)       | No invented uptime %; tied to Stripe / credits reality |
 
 ## Ground rules for edits
 

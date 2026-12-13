@@ -21,13 +21,13 @@ These draft Terms would govern access to **managed** ClawQL offerings operated b
 
 Measured / configured product reality (not invented):
 
-| Topic | Fact in repo |
-| ----- | ------------ |
-| Settlement | Managed plans use **Stripe** Checkout / subscriptions / Customer Portal (`clawql-payments`) |
-| Execution metering | Public pricing states **unlimited MCP executions** on hosted tiers — ClawQL prices **hosting, storage, and plugin bundles**, not per-call execution metering |
-| Credits | Optional **closed-loop platform credits** redeemable only for ClawQL services; **not** FDIC-insured bank deposits |
-| Managed restrictions | `CLAWQL_MANAGED_HOSTING=1` forces off cross-tenant Venmo-like P2P and agent compensation on managed fleets |
-| Self-host payment rails | Additional processors (e.g. PayPal, Adyen, Ramp, offramps) exist as **self-hosted opt-in** code paths — not default managed SaaS offerings |
+| Topic                   | Fact in repo                                                                                                                                                 |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Settlement              | Managed plans use **Stripe** Checkout / subscriptions / Customer Portal (`clawql-payments`)                                                                  |
+| Execution metering      | Public pricing states **unlimited MCP executions** on hosted tiers — ClawQL prices **hosting, storage, and plugin bundles**, not per-call execution metering |
+| Credits                 | Optional **closed-loop platform credits** redeemable only for ClawQL services; **not** FDIC-insured bank deposits                                            |
+| Managed restrictions    | `CLAWQL_MANAGED_HOSTING=1` forces off cross-tenant Venmo-like P2P and agent compensation on managed fleets                                                   |
+| Self-host payment rails | Additional processors (e.g. PayPal, Adyen, Ramp, offramps) exist as **self-hosted opt-in** code paths — not default managed SaaS offerings                   |
 
 Fees are as quoted at Checkout or in an Order Form. Taxes may apply. Failed payment may suspend Managed Services.
 
