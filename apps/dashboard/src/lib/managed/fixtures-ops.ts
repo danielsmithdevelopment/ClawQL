@@ -1,5 +1,7 @@
 /** Fixture data for Review, Gateway, Skills, Memory, Audit, Team, Sessions, Automations, Settings, Profile. */
 
+import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
+
 export type ReviewKind = "change" | "source" | "decision" | "skill";
 
 export type ReviewItem = {
@@ -1577,7 +1579,7 @@ export const PLAN_CREDITS = {
   renews: "Billed monthly, renews Nov 1",
   members: "5 seats · billed per member",
   modelUsage: "Inference billed on usage after included credits",
-  included: "Gateway, Review, Audit, Memory, Skills, Automations",
+  included: MANAGED_LAUNCH_INCLUDED_SURFACES,
   auditRetention: "1 year included · extendable in Data & privacy",
   creditBalance: "$250.00",
   creditNote: "Used before your card is charged. At October's pace this covers about one day.",

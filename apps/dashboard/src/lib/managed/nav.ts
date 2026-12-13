@@ -48,6 +48,14 @@ export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
   { href: "/settings", label: "Settings", implemented: true },
 ];
 
+/**
+ * Usage Plan “Included” copy for launch honesty.
+ * Only claim managed launch-nav surfaces (not {@link MANAGED_NAV_HIDDEN_UNTIL_READY}).
+ * Short labels — do not invent Gateway / Memory / Skills / Automations / Sessions.
+ */
+export const MANAGED_LAUNCH_INCLUDED_SURFACES =
+  "Review, Audit, Connections, Team, Settings, Usage" as const;
+
 export function withReviewBadge(
   items: readonly ManagedNavItem[],
   pendingCount: number,

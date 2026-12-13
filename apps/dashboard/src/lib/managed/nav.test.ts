@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   isManagedNavActive,
+  MANAGED_LAUNCH_INCLUDED_SURFACES,
   MANAGED_NAV_HIDDEN_UNTIL_READY,
   MANAGED_PRIMARY_NAV,
   MANAGED_SECONDARY_NAV,
@@ -30,6 +31,15 @@ describe("managed nav", () => {
       "/skills",
       "/memory",
     ]);
+  });
+
+  it("Usage plan Included copy only lists launch-ready surfaces", () => {
+    expect(MANAGED_LAUNCH_INCLUDED_SURFACES).toBe(
+      "Review, Audit, Connections, Team, Settings, Usage",
+    );
+    expect(MANAGED_LAUNCH_INCLUDED_SURFACES).not.toMatch(
+      /Gateway|Memory|Skills|Automations|Sessions/,
+    );
   });
 
   it("applies a live review pending badge only when count > 0", () => {

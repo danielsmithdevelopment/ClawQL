@@ -65,8 +65,16 @@ describe("anti-demo fixture string gate", () => {
       "example.com documentation",
       "invoice #42421",
       "Team plan",
+      "Review, Audit, Connections, Team, Settings, Usage",
     ].join("\n");
     expect(findBannedFixtureLeaks(clean)).toEqual([]);
+  });
+
+  it("flags dishonest plan Included claims for nav-hidden shells", () => {
+    const hits = findBannedFixtureLeaks(
+      "Included: Gateway, Review, Audit, Memory, Skills, Automations",
+    );
+    expect(hits.map((h) => h.id)).toContain("plan-included-nav-hidden-shells");
   });
 
   it("assertNoBannedFixtureLeaks throws a useful message", () => {

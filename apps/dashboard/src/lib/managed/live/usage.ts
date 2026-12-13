@@ -8,6 +8,7 @@ import {
   readManagedDataSource,
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
+import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 
 export type ManagedUsagePlan = {
   readonly planId: string;
@@ -115,7 +116,7 @@ const EMPTY_PLAN: ManagedUsagePlan = {
   renews: "No billing cycle yet",
   members: "No seats yet",
   modelUsage: "Usage appears after metering is connected",
-  included: "Gateway, Review, Audit, Memory, Skills, Automations",
+  included: MANAGED_LAUNCH_INCLUDED_SURFACES,
   auditRetention: "1 year included",
   creditBalance: "$0.00",
   creditNote: "Prepaid credits appear after your first top-up or plan provision.",
@@ -153,7 +154,7 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
     renews: "Billed monthly, renews Nov 1",
     members: "5 seats · billed per member",
     modelUsage: "Inference billed on usage after included credits",
-    included: "Gateway, Review, Audit, Memory, Skills, Automations",
+    included: MANAGED_LAUNCH_INCLUDED_SURFACES,
     auditRetention: "1 year included · extendable in Data & privacy",
     creditBalance: "$250.00",
     creditNote: "Used before your card is charged. At October's pace this covers about one day.",
@@ -305,7 +306,7 @@ export const loadManagedUsageEffect = (
               ? `${memberCount} seat${memberCount === 1 ? "" : "s"}`
               : "No seats yet",
           modelUsage: "Inference billed on usage after included credits",
-          included: "Gateway, Review, Audit, Memory, Skills, Automations",
+          included: MANAGED_LAUNCH_INCLUDED_SURFACES,
           auditRetention: "1 year included · extendable in Data & privacy",
           creditBalance,
           creditNote:
