@@ -29,7 +29,7 @@ Lean and TLA+ (or Quint) are the mature tools for those halves. Bend is watch-on
 | SQLite          | Default single-node self-host                                                                                                                 | Yes (shared file)  | No                             |
 | File + lockfile | `CLAWQL_PENDING_STORE=file`                                                                                                                   | Shared volume only | No                             |
 
-Managed cloud **must** set `CLAWQL_PENDING_DATABASE_URL` (Helm: `pendingDatabaseUrl`). Without it, consume fails closed rather than silently using per-node SQLite. Two-process race tests cover both SQLite and Postgres.
+Managed cloud **must** set `CLAWQL_PENDING_DATABASE_URL` (Helm: `pendingDatabaseUrl`). Without it, consume fails closed rather than silently using per-node SQLite. Explicit `CLAWQL_PENDING_STORE=sqlite|file` is **ignored** when managed multi-node signals are set. Two-process race tests cover both SQLite and Postgres. Operator checklist: [`docs/ops/before-scaling-postgres-jetstream.md`](../ops/before-scaling-postgres-jetstream.md).
 
 ### Outcome-unknown retries
 

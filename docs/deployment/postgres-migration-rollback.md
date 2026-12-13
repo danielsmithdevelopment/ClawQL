@@ -17,6 +17,8 @@ ClawQL Postgres migrations are **forward-only** idempotent DDL tracked in per-pa
 
 SQLite `memory.db` / JSONL stores are **out of scope** here — they have their own backup story under [`restore-drill.md`](./restore-drill.md) and the local-home drill [`docs/ops/backup-restore-drill.md`](../ops/backup-restore-drill.md).
 
+**Before multi-replica / multi-writer Cloud:** pending Postgres + JetStream gates and `$CLAWQL_HOME` JSON→Postgres inventory — [`docs/ops/before-scaling-postgres-jetstream.md`](../ops/before-scaling-postgres-jetstream.md) (post-go-live stretch; not a launch blocker).
+
 ## Rules for authors
 
 1. **Forward only in code** — add a new integer version with `INSERT … ON CONFLICT DO NOTHING`. Never rewrite an already-shipped version’s DDL.
