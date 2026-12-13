@@ -15,7 +15,7 @@ ClawQL Postgres migrations are **forward-only** idempotent DDL tracked in per-pa
 | `clawql-ouroboros` | glue migrations                           | (events DDL; see package)            |
 | `clawql-payments`  | audit store bootstrap                     | `clawql_payments_audit` (+ meta)     |
 
-SQLite `memory.db` / JSONL stores are **out of scope** here — they have their own backup story under restore-drill.
+SQLite `memory.db` / JSONL stores are **out of scope** here — they have their own backup story under [`restore-drill.md`](./restore-drill.md) and the local-home drill [`docs/ops/backup-restore-drill.md`](../ops/backup-restore-drill.md).
 
 ## Rules for authors
 
