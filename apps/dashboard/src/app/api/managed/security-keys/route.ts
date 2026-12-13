@@ -11,9 +11,11 @@ import {
   accessTokenAuthTimeSec,
   issueEnrollChallengeEffect,
   issueEnrollGateChallengeEffect,
+  issueRevokeChallengeEffect,
   listApproveCredentialsEffect,
   originFromRequest,
   rpIdFromRequest,
+  verifyAndRevokeCredentialEffect,
   verifyEnrollResponseEffect,
   warnIfPasskeyEnrollNotifyUnset,
 } from "@/lib/managed/approve-webauthn";
@@ -62,17 +64,23 @@ export async function POST(req: Request) {
 
   if (!sessionCanApprove(session)) {
     return NextResponse.json(
-      { error: "Approver role required to enroll a passkey" },
+      { error: "Approver role required to manage passkeys" },
       { status: 403 },
     );
   }
 
   try {
     const body = (await req.json().catch(() => ({}))) as {
-      action?: "enroll_gate_challenge" | "enroll_challenge" | "enroll_verify";
+      action?:
+        | "enroll_gate_challenge"
+        | "enroll_challenge"
+        | "enroll_verify"
+        | "revoke_challenge"
+        | "revoke_verify";
       response?: unknown;
       gateResponse?: unknown;
       label?: string;
+      credentialId?: string;
     };
 
     const rpId = rpIdFromRequest(req);
@@ -158,8 +166,115 @@ export async function POST(req: Request) {
       });
     }
 
+    if (body.action === "revoke_challenge") {
+      const credentialId = body.credentialId?.trim();
+      if (!credentialId) {
+        return NextResponse.json({ error: "credentialId required" }, { status: 400 });
+      }
+      const exit = await Effect.runPromiseExit(
+        issueRevokeChallengeEffect({
+          userId: session.userId,
+          credentialId,
+          rpId,
+          orgId: session.orgId,
+        }),
+      );
+      if (exit._tag === "Failure") {
+        const detail = effectExitFailureMessage(exit, "");
+        if (detail.includes("two_key_rule")) {
+          return NextResponse.json(
+            {
+              error: "Blocked — two-key rule",
+              explanation: "You must keep at least two security keys that can approve",
+              detail: detail || undefined,
+            },
+            { status: 403 },
+          );
+        }
+        if (detail.includes("credential_not_found")) {
+          return NextResponse.json({ error: "Security key not found" }, { status: 404 });
+        }
+        return NextResponse.json(
+          {
+            error: detail.includes("no_other_passkey")
+              ? "Prove a different enrolled passkey, or sign in again and revoke with fresh sign-in"
+              : "Could not issue revoke challenge",
+            detail: detail || undefined,
+          },
+          { status: 403 },
+        );
+      }
+      return NextResponse.json({
+        options: exit.value.options,
+        challenge: exit.value.challenge,
+        freshSignInAccepted: exit.value.freshSignInAccepted,
+      });
+    }
+
+    if (body.action === "revoke_verify") {
+      const credentialId = body.credentialId?.trim();
+      if (!credentialId) {
+        return NextResponse.json({ error: "credentialId required" }, { status: 400 });
+      }
+      const exit = await Effect.runPromiseExit(
+        verifyAndRevokeCredentialEffect({
+          userId: session.userId,
+          email: session.email,
+          orgId: session.orgId,
+          credentialId,
+          response: body.response,
+          rpId,
+          origin,
+          authTimeSec:
+            accessTokenAuthTimeSec(session.accessToken) ??
+            (session.mode === "mock" ? Math.floor(Date.now() / 1000) : undefined),
+        }),
+      );
+      if (exit._tag === "Failure") {
+        const detail = effectExitFailureMessage(exit, "");
+        if (detail.includes("two_key_rule")) {
+          return NextResponse.json(
+            {
+              error: "Blocked — two-key rule",
+              explanation: "You must keep at least two security keys that can approve",
+              detail: detail || undefined,
+            },
+            { status: 403 },
+          );
+        }
+        if (detail.includes("credential_not_found")) {
+          return NextResponse.json({ error: "Security key not found" }, { status: 404 });
+        }
+        if (detail.includes("recent_sign_in") || detail.includes("other_passkey_required")) {
+          return NextResponse.json(
+            {
+              error:
+                "Confirm with a different passkey, or sign in again before removing this key",
+              detail: detail || undefined,
+            },
+            { status: 403 },
+          );
+        }
+        return NextResponse.json(
+          { error: "Revoke verification failed", detail: detail || undefined },
+          { status: 403 },
+        );
+      }
+      return NextResponse.json({
+        ok: true,
+        revoked: {
+          id: exit.value.revoked.credentialId,
+          label: exit.value.revoked.label ?? "Passkey",
+        },
+        gate: exit.value.gate,
+      });
+    }
+
     return NextResponse.json(
-      { error: "action must be enroll_gate_challenge, enroll_challenge, or enroll_verify" },
+      {
+        error:
+          "action must be enroll_gate_challenge, enroll_challenge, enroll_verify, revoke_challenge, or revoke_verify",
+      },
       { status: 400 },
     );
   } catch (cause) {
@@ -168,6 +283,6 @@ export async function POST(req: Request) {
       method: "POST",
       orgId: session.orgId,
     });
-    return NextResponse.json({ error: "Passkey enroll failed" }, { status: 500 });
+    return NextResponse.json({ error: "Passkey request failed" }, { status: 500 });
   }
 }

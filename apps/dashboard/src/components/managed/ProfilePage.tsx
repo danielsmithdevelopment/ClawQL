@@ -8,9 +8,14 @@ import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { Button } from "@/components/ui/button";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
-import { enrollManagedPasskey, listManagedSecurityKeys } from "@/lib/managed/enroll-passkey.client";
+import {
+  enrollManagedPasskey,
+  listManagedSecurityKeys,
+  revokeManagedPasskey,
+} from "@/lib/managed/enroll-passkey.client";
 
 type ProfileKey = {
+  id?: string;
   name: string;
   badge: string;
   detail: string;
@@ -55,6 +60,8 @@ export function ProfilePage() {
   const [endOthersBusy, setEndOthersBusy] = useState(false);
   const [addKeyBusy, setAddKeyBusy] = useState(false);
   const [addKeyError, setAddKeyError] = useState<string | null>(null);
+  const [revokeBusyId, setRevokeBusyId] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +72,7 @@ export function ProfilePage() {
         if (!cancelled && managed.length > 0) {
           setKeys(
             managed.map((k) => ({
+              id: k.id,
               name: k.label,
               badge: k.canApprove ? "Can approve" : "Sign-in only",
               detail: "Passkey (WebAuthn).",
@@ -79,7 +87,13 @@ export function ProfilePage() {
         const body = (await res.json()) as {
           people?: {
             name: string;
-            keys: { label: string; status: string; kind: string; revoked?: boolean }[];
+            keys: {
+              id?: string;
+              label: string;
+              status: string;
+              kind: string;
+              revoked?: boolean;
+            }[];
           }[];
         };
         const person = body.people?.find((p) => p.name === session.displayName) ?? body.people?.[0];
@@ -87,6 +101,7 @@ export function ProfilePage() {
         const mapped = person.keys
           .filter((k) => !k.revoked)
           .map((k) => ({
+            id: (k as { id?: string }).id,
             name: k.label,
             badge: k.status,
             detail:
@@ -204,6 +219,7 @@ export function ProfilePage() {
                       const label = `Security key ${new Date().toLocaleDateString()}`;
                       const enrolled = await enrollManagedPasskey({ label });
                       const row: ProfileKey = {
+                        id: enrolled.id,
                         name: enrolled.label,
                         badge: enrolled.canApprove ? "Can approve" : "Sign-in only",
                         detail: "Passkey (WebAuthn).",
@@ -235,17 +251,27 @@ export function ProfilePage() {
                 {addKeyError}
               </p>
             ) : null}
+            {revokeError ? (
+              <p
+                className="mt-2 text-sm text-red-600"
+                data-testid="profile-revoke-key-error"
+                role="alert"
+              >
+                {revokeError}
+              </p>
+            ) : null}
             <p className="mt-1 text-sm text-slate-500">
               You meet the org rule: two keys that can approve.
             </p>
             <ul className="mt-4 space-y-3" data-testid="profile-security-keys">
               {keys.map((key) => (
                 <li
-                  key={key.name}
+                  key={key.id ?? key.name}
                   className="rounded-lg border border-slate-200 px-3 py-3"
                   data-testid="profile-security-key"
                   data-key-label={key.name}
                   data-key-badge={key.badge}
+                  data-key-id={key.id}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -269,12 +295,43 @@ export function ProfilePage() {
                       >
                         Rename
                       </DisabledAction>
-                      <DisabledAction
-                        asLink
-                        reason="Coming soon"
-                      >
-                        Remove
-                      </DisabledAction>
+                      {key.id ? (
+                        <button
+                          type="button"
+                          className="text-sky-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
+                          data-testid="profile-revoke-key"
+                          disabled={revokeBusyId !== null}
+                          onClick={() => {
+                            const credentialId = key.id!;
+                            setRevokeError(null);
+                            setRevokeBusyId(credentialId);
+                            void (async () => {
+                              try {
+                                const confirmed = window.confirm(
+                                  `Remove "${key.name}"? You will confirm with a different passkey (or a fresh sign-in). You must keep at least two keys that can approve.`,
+                                );
+                                if (!confirmed) return;
+                                await revokeManagedPasskey({ credentialId });
+                                setKeys((prev) =>
+                                  prev.filter((k) => k.id !== credentialId && k.name !== key.name),
+                                );
+                              } catch (err) {
+                                setRevokeError(
+                                  err instanceof Error ? err.message : "Could not remove key",
+                                );
+                              } finally {
+                                setRevokeBusyId(null);
+                              }
+                            })();
+                          }}
+                        >
+                          {revokeBusyId === key.id ? "Removing…" : "Remove"}
+                        </button>
+                      ) : (
+                        <DisabledAction asLink reason="Coming soon">
+                          Remove
+                        </DisabledAction>
+                      )}
                     </div>
                   </div>
                 </li>
