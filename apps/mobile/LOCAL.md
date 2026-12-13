@@ -31,7 +31,7 @@ Not using IBM Carbon (enterprise web) — wrong fit for Expo native.
 | Agents roster (status / spend / waiting) | ✅ |
 | Morning digest preview | ✅ |
 | Notification inbox (fixture pushes / digest) | ✅ |
-| Team invite / roles / groups | ✅ fixtures (+ `/api/managed/team`) |
+| Team roles / groups / roster | ✅ fixtures (`GET /api/managed/team`; invite POST fixture/e2e only — 501 live) |
 | Approval policies (list + detail) | ✅ read-only |
 | Seeded decided archive (Activity drill-in) | ✅ |
 | Review filters (change / source / decision / skill) | ✅ |

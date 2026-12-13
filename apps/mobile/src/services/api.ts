@@ -841,7 +841,10 @@ export function inviteTeammateEffect(input: {
               acceptAuditRecorded: input.acceptAuditRecorded,
             }),
           });
-          if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+          if (!r.ok) {
+            const reason = r.status === 501 ? "coming_soon" : `http_${r.status}`;
+            throw Object.assign(new Error(reason), { status: r.status });
+          }
           return r.json() as Promise<{ person: Teammate }>;
         },
         catch: (cause) =>

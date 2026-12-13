@@ -166,7 +166,7 @@ export default function TeammatesScreen() {
       <SectionHeader
         icon="people"
         title="Team"
-        subtitle="People, roles, and groups — invite from this phone with the same acceptance checks as the console."
+        subtitle="People, roles, and groups. Production email invites are coming soon — fixture demos only."
       />
       <Meta color={brand.inkMuted}>
         {`${approvers} approvers · ${people.length} people${pending ? ` · ${pending} invited` : ""}`}
@@ -205,7 +205,10 @@ export default function TeammatesScreen() {
         <>
           <SurfaceCard testID="teammates-invite" tint="soft">
             <Subtitle>Invite people</Subtitle>
-            <Meta>Acceptance checkboxes are required before the invite sends.</Meta>
+            <Meta>
+              Coming soon for live orgs. Fixture / reviewer demos still require the acceptance
+              checkboxes below.
+            </Meta>
             <TextInput
               testID="teammates-invite-email"
               value={email}
