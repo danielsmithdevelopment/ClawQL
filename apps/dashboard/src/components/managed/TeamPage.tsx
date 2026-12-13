@@ -105,8 +105,7 @@ export function TeamPage() {
       {tab === "people" ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-700">
           <p>
-            Roster shows people who have already signed into this org. Console email invites and
-            directory sync are not self-serve yet — contact sales for SSO setup when you need it.
+            Teammates: coming soon. Today each org has one person unless set up with sales.
             Approvals still require registered security keys.
           </p>
           <Link href="/settings" className="font-medium text-sky-700 hover:underline">
@@ -136,8 +135,8 @@ export function TeamPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="team-empty"
             >
-              No people in this org yet. Console invites are coming soon — people appear here after
-              they sign in.
+              No teammates listed yet. Invites are coming soon — today each org has one person
+              unless set up with sales.
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">

@@ -185,7 +185,7 @@ export async function POST(req: Request) {
           return NextResponse.json(
             {
               error: "Blocked — two-key rule",
-              explanation: "You must keep at least two security keys that can approve",
+              explanation: "Add a replacement key first, then remove the lost one",
               detail: detail || undefined,
             },
             { status: 403 },
@@ -236,7 +236,7 @@ export async function POST(req: Request) {
           return NextResponse.json(
             {
               error: "Blocked — two-key rule",
-              explanation: "You must keep at least two security keys that can approve",
+              explanation: "Add a replacement key first, then remove the lost one",
               detail: detail || undefined,
             },
             { status: 403 },
