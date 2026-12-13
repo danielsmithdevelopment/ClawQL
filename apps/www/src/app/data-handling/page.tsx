@@ -30,6 +30,8 @@ export default function Page() {
       <p className="text-sm text-mist-600 dark:text-mist-400">
         Not legal advice. Related: <Link href={site.urls.privacy}>/privacy-policy</Link>
         {' · '}
+        <Link href={site.urls.legal}>/legal (DRAFT)</Link>
+        {' · '}
         <Link href={site.urls.security}>/security</Link>
         {' · '}
         <Link href={site.urls.governance}>/governance</Link>
@@ -69,8 +71,9 @@ export default function Page() {
               </td>
               <td>Name, email, company, billing details (cards are handled by Stripe, never stored by us)</td>
               <td>
-                Managed region not configured pre-GA (planned AWS; region not published). EU residency for Enterprise is
-                planned, not configured today.
+                GA region(s) not published. Marketing/docs on Cloudflare. Managed Dev/Teams design uses Cloudflare edge
+                (Workers/R2/KV/D1). AWS EKS is IDP-tier scaffolding/planned — not confirmed as customer production
+                residency today. EU residency for Enterprise is planned, not configured in open evidence.
               </td>
               <td>Life of the account, plus what law requires</td>
             </tr>
@@ -169,12 +172,18 @@ export default function Page() {
 
       <h2>Where your data lives</h2>
       <p>
-        Managed hosting region(s) are not configured / not published pre-GA (planned on AWS). EU residency for
-        Enterprise is planned, not configured today. Self-hosting and bring-your-own-cloud keep data entirely in
-        infrastructure you control. ClawQL holds no FedRAMP authorization today.
+        Managed GA region(s) are <strong>not published</strong>. Repo-documented design: Cloudflare for the public sites
+        and Dev/Teams edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
+        not a confirmed customer residency claim today. EU residency for Enterprise is planned, not configured in open
+        evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no FedRAMP
+        authorization today.
       </p>
 
       <h2>Service providers</h2>
+      <p className="text-sm text-mist-600 dark:text-mist-400">
+        Derived from shipped deps / documented managed surfaces only. Counsel draft list:{' '}
+        <Link href={site.urls.legalDpa}>/legal/dpa</Link>.
+      </p>
       <div className="overflow-x-auto">
         <table>
           <thead>
@@ -189,23 +198,37 @@ export default function Page() {
               <td>Payments for managed plans</td>
             </tr>
             <tr>
-              <td>AWS (planned)</td>
-              <td>Managed Cloud infrastructure — region not configured / not published pre-GA</td>
+              <td>Supabase</td>
+              <td>Human Auth for managed signup/login when configured (`clawql-supabase`)</td>
+            </tr>
+            <tr>
+              <td>Cloudflare</td>
+              <td>Site hosting/CDN; edge Workers + R2/KV/D1 for Dev/Teams managed design</td>
+            </tr>
+            <tr>
+              <td>AWS</td>
+              <td>
+                IDP-tier / EKS scaffolding (Pulumi + GTM) — <strong>planned</strong>; GA region not published
+              </td>
             </tr>
             <tr>
               <td>FormSubmit</td>
               <td>Waitlist and newsletter form submissions to hello@clawql.com</td>
             </tr>
             <tr>
-              <td>ClawQL first-party analytics</td>
+              <td>PostHog (optional)</td>
               <td>
-                Optional marketing/docs pageviews when analytics is enabled — session id in localStorage; not a
-                third-party ad cookie
+                Product/docs pageviews only when analytics is explicitly enabled — pseudonymous session id after consent;
+                not a third-party ad cookie; not “anonymous”
               </td>
             </tr>
             <tr>
               <td>Transactional email</td>
-              <td>Provider not configured pre-GA (account and security notices) — not a published delivery SLA</td>
+              <td>
+                Provider <strong>not configured</strong> pre-GA for account/security notices. Resend exists only as an
+                optional self-host credits invite-email adapter (dry-run by default) — not a managed GA subprocessor
+                claim
+              </td>
             </tr>
           </tbody>
         </table>
