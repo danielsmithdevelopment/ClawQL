@@ -79,6 +79,33 @@ describe("IdentityStoreService", () => {
     expect(user.userId).not.toBe("supabase:abc");
   });
 
+  it("removeOrgIdFromAll detaches the org from every user that lists it", async () => {
+    const layer = await layerForTemp();
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* IdentityStoreService;
+        const a = yield* svc.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "member-a",
+        });
+        const b = yield* svc.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "member-b",
+        });
+        yield* svc.recordOrgId({ userId: a.userId, orgId: "shared-org" });
+        yield* svc.recordOrgId({ userId: b.userId, orgId: "shared-org" });
+        yield* svc.recordOrgId({ userId: a.userId, orgId: "other-org" });
+        const unlink = yield* svc.removeOrgIdFromAll({ orgId: "shared-org" });
+        const afterA = yield* svc.getByUserId(a.userId);
+        const afterB = yield* svc.getByUserId(b.userId);
+        return { unlink, afterA, afterB };
+      }).pipe(Effect.provide(layer))
+    );
+    expect(result.unlink.removedFrom).toBe(2);
+    expect(result.afterA?.orgIds).toEqual(["other-org"]);
+    expect(result.afterB?.orgIds).toEqual([]);
+  });
+
   it("deletes the identity record", async () => {
     const dir = await mkdtemp(join(tmpdir(), "clawql-identities-"));
     dirs.push(dir);

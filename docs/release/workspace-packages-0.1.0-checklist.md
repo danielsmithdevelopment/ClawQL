@@ -72,11 +72,12 @@ npm run test:npm-pack-audit-wedge   # if audit wedge pack path is in scope
 
 ## Exceptions (do not reset to `0.1.0`)
 
-| Package              | In-tree | Reason                                               |
-| -------------------- | ------- | ---------------------------------------------------- |
-| `clawql-mcp`         | 8.0.0   | Gateway major line                                   |
-| `clawql-ouroboros`   | 0.1.1   | Already on npm at 0.1.1                              |
-| `mcp-grpc-transport` | 1.0.0   | Already on npm at 0.2.0; next publish is major 1.0.0 |
+| Package              | In-tree | Reason                                                                                                                                      |
+| -------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clawql-mcp`         | 8.0.0   | Gateway major line                                                                                                                          |
+| `clawql-providers`   | 0.2.0   | First publish is 0.2.0 (staged `providers/`); before api/mcp — see [`npm-publish-providers-api-mcp.md`](./npm-publish-providers-api-mcp.md) |
+| `clawql-ouroboros`   | 0.1.1   | Already on npm at 0.1.1                                                                                                                     |
+| `mcp-grpc-transport` | 1.0.0   | Already on npm at 0.2.0; next publish is major 1.0.0                                                                                        |
 
 ---
 
@@ -87,6 +88,7 @@ When cutting **`v8.0.0`**, the npm publish workflow walks [`npm-publish-order.js
 Confirm after publish:
 
 ```bash
+npm view clawql-providers version    # → 0.2.0 (must land before api/mcp)
 npm view clawql-api version          # → 0.1.0 (first time)
 npm view clawql-mcp version          # → 8.0.0
 npm view clawql-ouroboros version    # → 0.1.1 (unchanged until bumped)

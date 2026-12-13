@@ -229,6 +229,7 @@ Posture hardened across MCP, webhooks, NATS, gRPC, resume, GraphQL, LangExtract,
 | Package                                       | Version   | Notes                                                       |
 | --------------------------------------------- | --------- | ----------------------------------------------------------- |
 | `clawql-mcp`                                  | **8.0.0** | Gateway consumer surface                                    |
+| `clawql-providers`                            | **0.2.0** | Staged `providers/` tree; **publish before** api / mcp      |
 | `mcp-grpc-transport`                          | **1.0.0** | Major vs npm **0.2.0**                                      |
 | `mcp-api-adapter`                             | **0.1.0** | First registry publish                                      |
 | `clawql-ouroboros`                            | **0.1.1** | Aligns with npm (monorepo catch-up)                         |
@@ -238,7 +239,7 @@ Posture hardened across MCP, webhooks, NATS, gRPC, resume, GraphQL, LangExtract,
 | `clawql-network` / `clawql-analytics`         | **0.1.0** | Network mesh CLI; docs analytics adapter                    |
 | `clawql-harness`                              | **0.1.0** | Bench / scenario harness                                    |
 
-Full policy: [`docs/release/clawql-workspace-package-versioning.md`](clawql-workspace-package-versioning.md).
+Full policy: [`docs/release/clawql-workspace-package-versioning.md`](clawql-workspace-package-versioning.md). Ordered publish note: [`npm-publish-providers-api-mcp.md`](npm-publish-providers-api-mcp.md).
 
 ---
 

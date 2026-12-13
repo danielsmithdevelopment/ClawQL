@@ -1,79 +1,89 @@
-'use client'
+"use client";
 
-import { useEffect, useState } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 
-import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
-import { PageChrome } from '@/components/managed/PageChrome'
-import { StatusDot } from '@/components/managed/StatusDot'
-import { Button } from '@/components/ui/button'
-import { fetchManagedSettings } from '@/lib/managed/client'
-import type { ManagedSettingsBundle } from '@/lib/managed/live/settings'
-import { cn } from '@/lib/utils'
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { StatusDot } from "@/components/managed/StatusDot";
+import { Button } from "@/components/ui/button";
+import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client";
+import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
+import { cn } from "@/lib/utils";
 
-type Section = 'general' | 'signin' | 'privacy' | 'network' | 'advanced'
+type Section = "general" | "signin" | "privacy" | "network" | "advanced";
 
 const SECTIONS: readonly { id: Section; label: string }[] = [
-  { id: 'general', label: 'General' },
-  { id: 'signin', label: 'Sign-in & security' },
-  { id: 'privacy', label: 'Data & privacy' },
-  { id: 'network', label: 'Network' },
-  { id: 'advanced', label: 'Advanced' },
-]
+  { id: "general", label: "General" },
+  { id: "signin", label: "Sign-in & security" },
+  { id: "privacy", label: "Data & privacy" },
+  { id: "network", label: "Network" },
+  { id: "advanced", label: "Advanced" },
+];
 
 const CRUMB: Record<Section, string> = {
-  general: 'General',
-  signin: 'Sign-in & security',
-  privacy: 'Data & privacy',
-  network: 'Network',
-  advanced: 'Advanced',
-}
+  general: "General",
+  signin: "Sign-in & security",
+  privacy: "Data & privacy",
+  network: "Network",
+  advanced: "Advanced",
+};
 
 export function SettingsPage() {
-  const session = useManagedSession()
-  const orgName = session.orgName || 'your organization'
-  const [section, setSection] = useState<Section>('general')
-  const searchParams = useSearchParams()
-  const e2eRole = searchParams.get('e2eRole')
-  const memberReadOnly = e2eRole === 'member'
-  const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null)
-  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
+  const session = useManagedSession();
+  const orgName = session.orgName || "your organization";
+  const [section, setSection] = useState<Section>("general");
+  const searchParams = useSearchParams();
+  const e2eRole = searchParams.get("e2eRole");
+  const memberReadOnly = e2eRole === "member";
+  const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null);
+  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [nameDraft, setNameDraft] = useState(orgName);
+  const [timeZoneDraft, setTimeZoneDraft] = useState("");
+  const [securityContactDraft, setSecurityContactDraft] = useState("");
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void fetchManagedSettings()
       .then((res) => {
-        if (cancelled) return
-        const { source: src, ...data } = res
-        setSettings(data)
-        setSource(src)
+        if (cancelled) return;
+        const { source: src, ...data } = res;
+        setSettings(data);
+        setSource(src);
+        setNameDraft(data.org.name);
+        setTimeZoneDraft(data.org.timeZone);
+        setSecurityContactDraft(data.org.securityContact);
       })
       .catch(() => {
-        if (cancelled) return
-        setSettings(null)
-        setSource('live')
-      })
+        if (cancelled) return;
+        setSettings(null);
+        setSource("live");
+      });
     return () => {
-      cancelled = true
-    }
-  }, [])
+      cancelled = true;
+    };
+  }, []);
 
   const org = settings?.org ?? {
     name: orgName,
-    consoleAddress: 'cloud.clawql.com',
-    dataRegion: '—',
-    timeZone: '—',
-    securityContact: '',
-  }
+    consoleAddress: "cloud.clawql.com",
+    dataRegion: "—",
+    timeZone: "—",
+    securityContact: "",
+  };
 
   return (
     <PageChrome
-      crumbs={['Settings', CRUMB[section]]}
+      crumbs={["Settings", CRUMB[section]]}
       title="Settings"
       description={`Org-wide rules for ${orgName}. Every change here is recorded in the audit log.`}
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="settings-data-source">
-        Settings source: {source === 'loading' ? '…' : source === 'live' ? 'Org record' : 'Demo fixture'}
+        Settings source:{" "}
+        {source === "loading" ? "…" : source === "live" ? "Org record" : "Demo fixture"}
       </p>
       {memberReadOnly ? (
         <div
@@ -91,10 +101,10 @@ export function SettingsPage() {
               type="button"
               onClick={() => setSection(id)}
               className={cn(
-                'block w-full rounded-lg px-3 py-2 text-left text-sm',
+                "block w-full rounded-lg px-3 py-2 text-left text-sm",
                 section === id
-                  ? 'bg-white font-medium text-slate-900 shadow-sm ring-1 ring-slate-200'
-                  : 'text-slate-600 hover:bg-white/60',
+                  ? "bg-white font-medium text-slate-900 shadow-sm ring-1 ring-slate-200"
+                  : "text-slate-600 hover:bg-white/60"
               )}
               data-testid={`settings-nav-${id}`}
             >
@@ -103,19 +113,25 @@ export function SettingsPage() {
           ))}
         </nav>
 
-        {section === 'general' ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" data-testid="settings-general">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Organization</p>
+        {section === "general" ? (
+          <section
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+            data-testid="settings-general"
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Organization
+            </p>
             <div className="mt-4 space-y-5">
               <label className="block text-sm">
                 <span className="font-medium text-slate-800">Name</span>
                 <input
                   type="text"
-                  defaultValue={org.name}
-                  key={org.name}
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
                   disabled={memberReadOnly}
                   readOnly={memberReadOnly}
                   className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
+                  data-testid="settings-org-name"
                 />
               </label>
               <div className="flex flex-wrap items-start justify-between gap-3 text-sm">
@@ -132,34 +148,83 @@ export function SettingsPage() {
               </div>
               <label className="block text-sm">
                 <span className="font-medium text-slate-800">Default time zone</span>
-                <select
-                  className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-2"
-                  defaultValue={org.timeZone}
-                  key={org.timeZone}
-                >
-                  <option>{org.timeZone || '—'}</option>
-                </select>
+                <input
+                  type="text"
+                  value={timeZoneDraft}
+                  onChange={(e) => setTimeZoneDraft(e.target.value)}
+                  disabled={memberReadOnly}
+                  readOnly={memberReadOnly}
+                  className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
+                  data-testid="settings-org-timezone"
+                />
               </label>
               <label className="block text-sm">
                 <span className="font-medium text-slate-800">Security contact</span>
                 <input
                   type="email"
-                  defaultValue={org.securityContact}
-                  key={org.securityContact || 'empty'}
+                  value={securityContactDraft}
+                  onChange={(e) => setSecurityContactDraft(e.target.value)}
+                  disabled={memberReadOnly}
+                  readOnly={memberReadOnly}
                   placeholder="Not set"
-                  className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3"
+                  className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
+                  data-testid="settings-org-security-contact"
                 />
               </label>
             </div>
-            <div className="mt-6 flex justify-end">
-              <Button type="button" disabled={memberReadOnly}>
-                Save changes
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
+              {saveError ? (
+                <p className="text-sm text-rose-700" role="alert" data-testid="settings-save-error">
+                  {saveError}
+                </p>
+              ) : null}
+              {saveMessage ? (
+                <p className="text-sm text-emerald-800" data-testid="settings-save-ok">
+                  {saveMessage}
+                </p>
+              ) : null}
+              <Button
+                type="button"
+                disabled={memberReadOnly || saveBusy}
+                data-testid="settings-save"
+                onClick={() => {
+                  setSaveBusy(true);
+                  setSaveError(null);
+                  setSaveMessage(null);
+                  void saveManagedSettings({
+                    name: nameDraft.trim() || org.name,
+                    timeZone: timeZoneDraft.trim() || org.timeZone,
+                    securityContact: securityContactDraft.trim(),
+                  })
+                    .then(() => {
+                      setSaveMessage("Settings saved.");
+                      setSettings((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              org: {
+                                ...prev.org,
+                                name: nameDraft.trim() || org.name,
+                                timeZone: timeZoneDraft.trim() || org.timeZone,
+                                securityContact: securityContactDraft.trim(),
+                              },
+                            }
+                          : prev
+                      );
+                    })
+                    .catch((e: unknown) => {
+                      setSaveError(e instanceof Error ? e.message : String(e));
+                    })
+                    .finally(() => setSaveBusy(false));
+                }}
+              >
+                {saveBusy ? "Saving…" : "Save changes"}
               </Button>
             </div>
           </section>
         ) : null}
 
-        {section === 'signin' ? (
+        {section === "signin" ? (
           <div className="space-y-4" data-testid="settings-signin">
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-center justify-between gap-2">
@@ -169,18 +234,25 @@ export function SettingsPage() {
                 </span>
               </div>
               <p className="mt-3 text-sm text-slate-600">
-                Signed in as {session.email}. Org SSO and passkeys are managed by your identity provider.
+                Signed in as {session.email}. Org SSO and passkeys are managed by your identity
+                provider.
               </p>
             </section>
           </div>
         ) : null}
 
-        {section === 'privacy' ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" data-testid="settings-privacy">
+        {section === "privacy" ? (
+          <section
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+            data-testid="settings-privacy"
+          >
             <h2 className="text-sm font-semibold text-slate-900">Retention</h2>
             <ul className="mt-4 space-y-3">
               {(settings?.retention ?? []).map((row) => (
-                <li key={row.label} className="flex flex-wrap items-start justify-between gap-2 text-sm">
+                <li
+                  key={row.label}
+                  className="flex flex-wrap items-start justify-between gap-2 text-sm"
+                >
                   <div>
                     <p className="font-medium text-slate-800">{row.label}</p>
                     <p className="text-xs text-slate-500">{row.help}</p>
@@ -189,13 +261,15 @@ export function SettingsPage() {
                 </li>
               ))}
               {!settings?.retention?.length ? (
-                <li className="text-sm text-slate-500">Retention defaults apply once the org is provisioned.</li>
+                <li className="text-sm text-slate-500">
+                  Retention defaults apply once the org is provisioned.
+                </li>
               ) : null}
             </ul>
           </section>
         ) : null}
 
-        {section === 'network' ? (
+        {section === "network" ? (
           <div className="space-y-4" data-testid="settings-network">
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="text-sm font-semibold text-slate-900">Webhook hosts</h2>
@@ -231,36 +305,28 @@ export function SettingsPage() {
           </div>
         ) : null}
 
-        {section === 'advanced' ? (
+        {section === "advanced" ? (
           <AdvancedSection readOnly={memberReadOnly} orgName={orgName} />
         ) : null}
       </div>
     </PageChrome>
-  )
+  );
 }
 
-function AdvancedSection({
-  readOnly = false,
-  orgName,
-}: {
-  readOnly?: boolean
-  orgName: string
-}) {
-  const [message, setMessage] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+function AdvancedSection({ readOnly = false, orgName }: { readOnly?: boolean; orgName: string }) {
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const enforcementOn =
-    typeof process !== 'undefined' &&
-    (process.env.NEXT_PUBLIC_CLAWQL_PANGUARD_ENFORCEMENT === '1' ||
-      process.env.NEXT_PUBLIC_CLAWQL_AI_ENFORCEMENT === '1')
+    typeof process !== "undefined" &&
+    (process.env.NEXT_PUBLIC_CLAWQL_PANGUARD_ENFORCEMENT === "1" ||
+      process.env.NEXT_PUBLIC_CLAWQL_AI_ENFORCEMENT === "1");
 
   return (
     <div className="space-y-4" data-testid="settings-advanced">
       <section
         className={cn(
-          'rounded-xl border p-5 shadow-sm',
-          enforcementOn
-            ? 'border-emerald-200 bg-emerald-50/60'
-            : 'border-amber-300 bg-amber-50',
+          "rounded-xl border p-5 shadow-sm",
+          enforcementOn ? "border-emerald-200 bg-emerald-50/60" : "border-amber-300 bg-amber-50"
         )}
         data-testid="settings-ai-enforcement"
       >
@@ -269,18 +335,27 @@ function AdvancedSection({
           {enforcementOn ? (
             <>
               Gateway enforcement is marked <strong>on</strong> for this deployment
-              (`CLAWQL_PANGUARD_PROXY_PLUGIN` / in-process hooks). Tool calls are gated before execute.
+              (`CLAWQL_PANGUARD_PROXY_PLUGIN` / in-process hooks). Tool calls are gated before
+              execute.
             </>
           ) : (
             <>
-              <strong>Residual risk:</strong> managed Cloud defaults expect Panguard (or another blocking
-              pre-execute provider) to be enabled on the gateway. Until operators set{' '}
-              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_PANGUARD_PROXY_PLUGIN=1</code> and{' '}
-              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_PANGUARD_IN_PROCESS=1</code>, tool
-              calls may run without ATR/policy hooks. Do not set{' '}
-              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_ALLOW_NO_ENFORCEMENT=1</code> in
-              production. See{' '}
-              <span className="font-mono text-xs">docs/security/ai-enforcement-default-posture.md</span>.
+              <strong>Residual risk:</strong> managed Cloud defaults expect Panguard (or another
+              blocking pre-execute provider) to be enabled on the gateway. Until operators set{" "}
+              <code className="rounded bg-white/80 px-1 text-xs">
+                CLAWQL_PANGUARD_PROXY_PLUGIN=1
+              </code>{" "}
+              and{" "}
+              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_PANGUARD_IN_PROCESS=1</code>
+              , tool calls may run without ATR/policy hooks. Do not set{" "}
+              <code className="rounded bg-white/80 px-1 text-xs">
+                CLAWQL_ALLOW_NO_ENFORCEMENT=1
+              </code>{" "}
+              in production. See{" "}
+              <span className="font-mono text-xs">
+                docs/security/ai-enforcement-default-posture.md
+              </span>
+              .
             </>
           )}
         </p>
@@ -301,60 +376,60 @@ function AdvancedSection({
             disabled={readOnly || busy}
             data-testid="settings-delete-org"
             onClick={() => {
-              setBusy(true)
-              setMessage(null)
+              setBusy(true);
+              setMessage(null);
               void (async () => {
                 try {
-                  const challengeRes = await fetch('/org/delete', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({ action: 'delete_challenge' }),
-                  })
+                  const challengeRes = await fetch("/org/delete", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ action: "delete_challenge" }),
+                  });
                   const challenged = (await challengeRes.json().catch(() => ({}))) as {
-                    options?: Record<string, unknown>
-                    error?: string
-                  }
+                    options?: Record<string, unknown>;
+                    error?: string;
+                  };
                   if (!challengeRes.ok || !challenged.options) {
-                    setMessage(challenged.error ?? `Delete refused (${challengeRes.status})`)
-                    return
+                    setMessage(challenged.error ?? `Delete refused (${challengeRes.status})`);
+                    return;
                   }
-                  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
-                    setMessage('WebAuthn is not available in this browser')
-                    return
+                  if (typeof window === "undefined" || !window.PublicKeyCredential) {
+                    setMessage("WebAuthn is not available in this browser");
+                    return;
                   }
-                  const { startAuthentication } = await import('@simplewebauthn/browser')
+                  const { startAuthentication } = await import("@simplewebauthn/browser");
                   const response = await startAuthentication({
                     optionsJSON: challenged.options as unknown as Parameters<
                       typeof startAuthentication
-                    >[0]['optionsJSON'],
-                  })
-                  const res = await fetch('/org/delete', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
+                    >[0]["optionsJSON"],
+                  });
+                  const res = await fetch("/org/delete", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
                     body: JSON.stringify({
-                      approvalProof: { method: 'webauthn', response },
+                      approvalProof: { method: "webauthn", response },
                     }),
-                  })
+                  });
                   const body = (await res.json().catch(() => ({}))) as {
-                    error?: string
-                    message?: string
-                    deletionCertificate?: string
-                  }
+                    error?: string;
+                    message?: string;
+                    deletionCertificate?: string;
+                  };
                   if (!res.ok) {
-                    setMessage(body.error ?? `Delete refused (${res.status})`)
-                    return
+                    setMessage(body.error ?? `Delete refused (${res.status})`);
+                    return;
                   }
                   setMessage(
                     body.deletionCertificate
-                      ? body.message ?? 'Deletion complete'
-                      : body.message ?? 'Deletion requested',
-                  )
+                      ? (body.message ?? "Deletion complete")
+                      : (body.message ?? "Deletion requested")
+                  );
                 } catch (err) {
-                  setMessage(err instanceof Error ? err.message : 'Delete failed')
+                  setMessage(err instanceof Error ? err.message : "Delete failed");
                 } finally {
-                  setBusy(false)
+                  setBusy(false);
                 }
-              })()
+              })();
             }}
           >
             Delete organization
@@ -367,5 +442,5 @@ function AdvancedSection({
         </div>
       </section>
     </div>
-  )
+  );
 }

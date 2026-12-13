@@ -8,6 +8,7 @@ import {
   readManagedDataSource,
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
+import { loadManagedUsageLimitsEffect } from "@/lib/managed/live/usage-limits";
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 
 export type ManagedUsagePlan = {
@@ -208,7 +209,7 @@ export const loadManagedUsageEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<{ readonly usage: ManagedUsageSnapshot; readonly source: "live" | "fixture" }> => {
   const env = input.env ?? process.env;
   const orgId = (input.orgId ?? managedOrgId(env) ?? "").trim() || undefined;
@@ -278,7 +279,7 @@ export const loadManagedUsageEffect = (
         summary.members[0]?.email?.trim() ||
         "";
 
-      return {
+      const snapshot = {
         monthSpent,
         monthBudget: Math.max(creditsDollars, monthSpent, 0),
         forecast: monthSpent > 0 ? Math.round(monthSpent * 2.5) : 0,
@@ -302,9 +303,7 @@ export const loadManagedUsageEffect = (
             ? `Billing mode: ${org.billingMode.replace(/_/g, " ")}`
             : "No billing cycle linked yet",
           members:
-            memberCount > 0
-              ? `${memberCount} seat${memberCount === 1 ? "" : "s"}`
-              : "No seats yet",
+            memberCount > 0 ? `${memberCount} seat${memberCount === 1 ? "" : "s"}` : "No seats yet",
           modelUsage: "Inference billed on usage after included credits",
           included: MANAGED_LAUNCH_INCLUDED_SURFACES,
           auditRetention: "1 year included · extendable in Data & privacy",
@@ -331,7 +330,7 @@ export const loadManagedUsageEffect = (
               ? `Projected from recent WORM spend (~$${Math.round(monthSpent * 2.5).toLocaleString()}).`
               : "Forecasts appear once usage metering is connected.",
           alerts: "Not configured",
-          at100: "alert",
+          at100: "alert" as const,
           teamBudgets: teamRows.map((row) => ({
             team: row.team,
             amount: Math.round(row.budget),
@@ -345,6 +344,37 @@ export const loadManagedUsageEffect = (
           poolSpendableCents: summary.poolSpendableCents,
           memberCount: summary.members.length,
           generatedAt: summary.generatedAt,
+        },
+      } satisfies ManagedUsageSnapshot;
+
+      const saved = yield* loadManagedUsageLimitsEffect({ orgId, env }).pipe(
+        Effect.catch(() => Effect.succeed(null))
+      );
+      if (!saved) return snapshot;
+
+      const monthBudget =
+        typeof saved.monthBudget === "number" && Number.isFinite(saved.monthBudget)
+          ? saved.monthBudget
+          : snapshot.monthBudget;
+      const teamBudgets =
+        Array.isArray(saved.teamBudgets) && saved.teamBudgets.length > 0
+          ? saved.teamBudgets.map((row) => ({ team: row.team, amount: row.amount }))
+          : snapshot.payment.teamBudgets;
+      const hardStop = Boolean(saved.hardStop);
+
+      return {
+        ...snapshot,
+        monthBudget,
+        payment: {
+          ...snapshot.payment,
+          monthlyBudget: monthBudget,
+          at100: hardStop ? ("hard-stop" as const) : ("alert" as const),
+          alerts: hardStop
+            ? "Hard stop at 100% of monthly budget"
+            : snapshot.payment.alerts === "Not configured"
+              ? "Alerts only (no hard stop)"
+              : snapshot.payment.alerts,
+          teamBudgets,
         },
       } satisfies ManagedUsageSnapshot;
     }),

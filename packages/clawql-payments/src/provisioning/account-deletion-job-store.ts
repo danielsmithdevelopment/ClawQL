@@ -21,9 +21,36 @@ export type AccountDeletionStepState = {
   readonly keysRevoked?: number;
   readonly orgsDeleted?: number;
   readonly stripeCustomersDeleted?: number;
-  readonly vaultNotesErased?: number;
+  /** Org home trees wiped under `$CLAWQL_HOME/orgs/<orgId>` (and sibling registries). */
+  readonly orgHomesErased?: number;
   readonly supabaseUserDeleted?: boolean;
 };
+
+/** Pre-rename field kept only for migrate-on-read of in-flight job JSON. */
+type LegacyVaultStepFields = {
+  readonly vaultNotesErased?: number;
+};
+
+/**
+ * Prefer `orgHomesErased`; once-migrate legacy `vaultNotesErased` from persisted job JSON.
+ */
+export function migrateAccountDeletionStepState(
+  step: AccountDeletionStepState & LegacyVaultStepFields
+): AccountDeletionStepState {
+  const legacy = step.vaultNotesErased;
+  if (step.orgHomesErased !== undefined || legacy === undefined) {
+    if (legacy === undefined) return step;
+    const { vaultNotesErased: _drop, ...rest } = step;
+    return rest;
+  }
+  const { vaultNotesErased: _drop, ...rest } = step;
+  return { ...rest, orgHomesErased: legacy };
+}
+
+export const migrateAccountDeletionStepStateEffect = (
+  step: AccountDeletionStepState & LegacyVaultStepFields
+): Effect.Effect<AccountDeletionStepState> =>
+  Effect.sync(() => migrateAccountDeletionStepState(step));
 
 export type AccountDeletionJobStatus = "pending" | "in_progress" | "failed" | "completed";
 
@@ -114,6 +141,16 @@ function errMsg(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function migrateJobSteps(job: AccountDeletionJob): AccountDeletionJob {
+  const steps = { ...job.steps };
+  for (const id of ACCOUNT_DELETION_STEPS) {
+    steps[id] = migrateAccountDeletionStepState(
+      steps[id] as AccountDeletionStepState & LegacyVaultStepFields
+    );
+  }
+  return { ...job, steps };
+}
+
 /** ENOENT → empty; corrupt / wrong shape throws (fail closed). */
 function loadJobsSync(path: string): AccountDeletionJobFile {
   if (!existsSync(path)) return emptyStore();
@@ -137,7 +174,10 @@ function loadJobsSync(path: string): AccountDeletionJobFile {
   if (!Array.isArray(file.jobs)) {
     throw new Error(`corrupt account-deletion jobs store (expected jobs array): ${path}`);
   }
-  return { version: 1, jobs: file.jobs };
+  return {
+    version: 1,
+    jobs: file.jobs.map((job) => migrateJobSteps(job)),
+  };
 }
 
 const isOpenStatus = (status: AccountDeletionJobStatus): boolean =>

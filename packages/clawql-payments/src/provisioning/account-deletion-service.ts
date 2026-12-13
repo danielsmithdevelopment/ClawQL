@@ -151,7 +151,8 @@ export type DeleteAccountResult = {
   readonly orgsDeleted: number;
   readonly stripeCustomersDeleted: number;
   readonly supabaseUserDeleted: boolean;
-  readonly vaultNotesErased: number;
+  /** Org home trees erased (formerly `vaultNotesErased`). */
+  readonly orgHomesErased: number;
   readonly keysRevoked: number;
   readonly steps: AccountDeletionJob["steps"];
   readonly wormWritten: boolean;
@@ -207,7 +208,7 @@ const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccou
       orgsDeleted: job.steps.org.orgsDeleted ?? job.orgIds.length,
       stripeCustomersDeleted: job.steps.stripe.stripeCustomersDeleted ?? 0,
       supabaseUserDeleted: job.steps.supabase.supabaseUserDeleted === true,
-      vaultNotesErased: job.steps.vault.vaultNotesErased ?? 0,
+      orgHomesErased: job.steps.vault.orgHomesErased ?? 0,
       keysRevoked: job.steps.keys.keysRevoked ?? 0,
       steps: job.steps,
       wormWritten: job.wormWritten,
@@ -412,11 +413,12 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                     new AccountDeletionError({ reason: `failed to delete org ${orgId}`, cause })
                 )
               );
-            yield* identities.removeOrgId({ userId: job.clawqlUserId, orgId }).pipe(
+            // Unlink every identity that listed this org (not only the requester).
+            yield* identities.removeOrgIdFromAll({ orgId }).pipe(
               Effect.mapError(
                 (cause) =>
                   new AccountDeletionError({
-                    reason: `failed to detach org ${orgId} from identity`,
+                    reason: `failed to detach org ${orgId} from identities`,
                     cause,
                   })
               )
@@ -515,13 +517,13 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             return yield* persist(
               yield* patchStep(job, "vault", {
                 status: "skipped",
-                vaultNotesErased: 0,
+                orgHomesErased: 0,
                 completedAt,
               })
             );
           }
           const home = resolveClawqlHome(env ?? process.env);
-          let vaultNotesErased = 0;
+          let orgHomesErased = 0;
           for (const orgId of job.orgIds) {
             const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env });
             // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
@@ -541,13 +543,13 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             }).pipe(Effect.mapError(mapOrgIdPathError));
             yield* wipePathEffect(networkRoot);
 
-            vaultNotesErased += 1;
+            orgHomesErased += 1;
           }
           const completedAt = yield* nowIsoEffect();
           return yield* persist(
             yield* patchStep(job, "vault", {
               status: "completed",
-              vaultNotesErased,
+              orgHomesErased,
               completedAt,
             })
           );
@@ -756,12 +758,24 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 )
               );
             if (!org) continue;
+            const hasMembershipEntry = org.members.some((m) => m.memberTenantId === userId);
+            const listedAsBillingAdmin = org.billingAdminTenantIds.includes(userId);
             const isMember =
               org.members.some(
                 (m) =>
                   m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
               ) || user.orgIds.includes(org.orgId);
             if (!isMember && !isBillingAdmin(org, userId)) continue;
+
+            // Safe direction: billingAdminTenantIds without a members[] row is inconsistent —
+            // refuse rather than leave a dangling admin listing after identity wipe.
+            if (listedAsBillingAdmin && !hasMembershipEntry) {
+              return yield* Effect.fail(
+                new AccountDeletionError({
+                  reason: `cannot delete account while listed as billing admin of org ${org.orgId} without a membership record; transfer billing admin or delete the organization first`,
+                })
+              );
+            }
 
             if (mayAutoDestroyOrg(org, userId)) {
               orgIds.push(org.orgId);

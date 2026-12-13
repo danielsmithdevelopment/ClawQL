@@ -14,8 +14,9 @@ This pass is a **hard release gate**. Do **not** tag or publish `clawql-mcp@8.0.
 1. **Release candidate only.** Run this pass on the **exact signed OCI image** that will be tagged / promoted as `v8.0.0` (digest-pinned). A pass on a local/dev build, `latest`, or any other digest does **not** prove what ships. Record the digest in §0 and on the sign-off; after tag day, the published `v8.0.0` image digest must match.
 2. **Every advertised event** must get a **real producer trigger** and a **real ChatGPT webhook delivery**. CI producer tests are not a substitute. Protocol smoke (bottom) only proves wire format.
 3. **Evidence with every tick.** For each delivery (and each required negative), record **`eventId`** and the matching **WORM** entry so sign-off can be verified later — _verify us, don't trust us_. Do not tick Delivery without filling the evidence columns.
+4. **Agents cannot complete this gate.** Coding agents may run protocol smoke and draft digest/env prep ([`chatgpt-live-pass-rc-prep.md`](../../release/chatgpt-live-pass-rc-prep.md)); they **cannot** connect the ChatGPT Apps / MCP plugin, receive ChatGPT webhooks, or sign off Delivery / PASS.
 
-**Prerequisite:** MCP protocol `2026-07-28`, `CLAWQL_ENABLE_MCP_EVENTS` not disabled, schedule + notify (+ IDP / inference as needed) enabled, WORM sink wired for MCP Events (`wormAppend` / host dual-write so `mcp_events.delivery` / `mcp_events.subscribe` land in the trail), and (for enterprise) `CLAWQL_MCP_EVENTS_CALLBACK_ALLOWLIST` including ChatGPT receiver hosts. Production-like runs must set `CLAWQL_SCHEDULE_PROJECTION_KEY` (or `CLAWQL_SECRET_SCHEDULE_PROJECTION_KEY`).
+**Prerequisite:** MCP protocol `2026-07-28`, `CLAWQL_ENABLE_MCP_EVENTS` not disabled, schedule + notify (+ IDP / inference as needed) enabled, WORM sink wired for MCP Events (`wormAppend` / host dual-write so `mcp_events.delivery` / `mcp_events.subscribe` land in the trail), and (for enterprise) `CLAWQL_MCP_EVENTS_CALLBACK_ALLOWLIST` including ChatGPT receiver hosts. Production-like runs must set `CLAWQL_SCHEDULE_PROJECTION_KEY` (or `CLAWQL_SECRET_SCHEDULE_PROJECTION_KEY`). Env table + WORM recording: [`chatgpt-live-pass-rc-prep.md`](../../release/chatgpt-live-pass-rc-prep.md) §§2–4.
 
 ## 0. Release candidate under test (required before §A)
 
@@ -98,14 +99,22 @@ ChatGPT has no `terminated` notices; this event is how subscribers learn the pol
 17. [ ] Stop monitoring in ChatGPT → `events/unsubscribe` → further producers do not deliver. Record unsubscribe audit/WORM if present: _______________
 18. [ ] With allowlist set, a non-allowlisted callback URL is rejected (`-32015` / `allowlist_blocked`).
 
-## Protocol smoke (CI — not a substitute for this gate)
+## Protocol smoke (CI / agent — not a substitute for this gate)
+
+**Do not treat green protocol smoke as a ChatGPT live pass.** Prefer the existing harness wrapper (does not invent duplicate producer tests):
+
+```bash
+bash scripts/release/smoke-mcp-events-protocol.sh
+```
+
+Equivalent raw commands:
 
 ```bash
 npm run test -w clawql-mcp-events
 npm run test -w clawql-automation -- src/schedule/schedule-change-detect.test.ts src/schedule/change-detect.test.ts src/schedule/schedule.test.ts src/schedule/projection-store.test.ts
 ```
 
-Producer → signed delivery coverage: `packages/clawql-mcp-events/src/producers.test.ts` (all seven names).
+Producer → signed **local** webhook coverage: `packages/clawql-mcp-events/src/producers.test.ts` (all seven names). Optional wire check only: `CLAWQL_MCP_EVENTS_SMOKE_URL` → `events/list` (still not ChatGPT).
 
 ## Sign-off
 
