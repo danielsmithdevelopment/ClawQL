@@ -93,6 +93,25 @@ export async function enrollManagedPasskey(input: { label?: string }): Promise<E
   return verified.json.key as EnrolledKeySummary;
 }
 
+function revokeFailureMessage(
+  json: Record<string, unknown>,
+  fallback: string,
+): string {
+  if (typeof json.explanation === "string" && json.explanation.trim()) {
+    return json.explanation.trim();
+  }
+  if (typeof json.error === "string" && json.error.trim()) {
+    return json.error.trim();
+  }
+  return fallback;
+}
+
+function isTwoKeyRuleBlock(json: Record<string, unknown>): boolean {
+  const err = typeof json.error === "string" ? json.error : "";
+  const detail = typeof json.detail === "string" ? json.detail : "";
+  return /two-key|two_key_rule/i.test(err) || detail.includes("two_key_rule");
+}
+
 /**
  * Revoke an enrolled passkey.
  * Prefers assertion with a different enrolled key; accepts fresh sign-in (5 minutes) as an alternate gate.
@@ -123,24 +142,22 @@ export async function revokeManagedPasskey(input: {
       >[0]["optionsJSON"],
     });
   } else if (challenge.status === 403) {
-    const err =
-      typeof challenge.json.error === "string"
-        ? challenge.json.error
-        : `Could not start revoke confirmation (${challenge.status})`;
-    // Two-key block or missing other key — still try fresh-sign-in verify when not a hard two-key fail.
-    if (/two-key/i.test(err)) {
+    // Hard two-key floor — do not attempt fresh-sign-in verify.
+    if (isTwoKeyRuleBlock(challenge.json)) {
       throw new Error(
-        typeof challenge.json.explanation === "string"
-          ? `${err}. ${challenge.json.explanation}`
-          : err,
+        revokeFailureMessage(
+          challenge.json,
+          "Add a replacement key first, then remove the lost one",
+        ),
       );
     }
     // Fall through to revoke_verify with fresh sign-in only.
   } else if (!challenge.ok) {
     throw new Error(
-      typeof challenge.json.error === "string"
-        ? challenge.json.error
-        : `Could not start revoke confirmation (${challenge.status})`,
+      revokeFailureMessage(
+        challenge.json,
+        `Could not start revoke confirmation (${challenge.status})`,
+      ),
     );
   }
 
@@ -151,9 +168,10 @@ export async function revokeManagedPasskey(input: {
   });
   if (!verified.ok || !verified.json.revoked) {
     throw new Error(
-      typeof verified.json.error === "string"
-        ? verified.json.error
-        : `Revoke verification failed (${verified.status})`,
+      revokeFailureMessage(
+        verified.json,
+        `Revoke verification failed (${verified.status})`,
+      ),
     );
   }
   const revoked = verified.json.revoked as { id: string; label: string };

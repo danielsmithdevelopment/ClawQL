@@ -152,7 +152,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error?: string; explanation?: string };
     expect(body.error).toMatch(/two-key/i);
-    expect(body.explanation).toMatch(/at least two/i);
+    expect(body.explanation).toMatch(/replacement key first/i);
   });
 
   it("revoke_verify with three keys + fresh auth_time → ok and audit", async () => {

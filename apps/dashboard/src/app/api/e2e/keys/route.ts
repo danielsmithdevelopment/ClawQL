@@ -134,7 +134,10 @@ export async function POST(req: Request) {
         if (active.length <= 2) {
           appendAudit(person.name, "security_key.remove", "Blocked — two-key rule");
           return NextResponse.json(
-            { error: "Blocked — two-key rule", explanation: "You must keep at least two security keys" },
+            {
+              error: "Blocked — two-key rule",
+              explanation: "Add a replacement key first, then remove the lost one",
+            },
             { status: 403 },
           );
         }

@@ -308,7 +308,7 @@ export function ProfilePage() {
                             void (async () => {
                               try {
                                 const confirmed = window.confirm(
-                                  `Remove "${key.name}"? You will confirm with a different passkey (or a fresh sign-in). You must keep at least two keys that can approve.`,
+                                  `Remove "${key.name}"? Confirm with a different passkey (or a fresh sign-in). If you only have two approver keys, add a replacement first, then remove the lost one.`,
                                 );
                                 if (!confirmed) return;
                                 await revokeManagedPasskey({ credentialId });
