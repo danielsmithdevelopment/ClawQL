@@ -6,14 +6,14 @@ ClawQL is **not** a human password identity provider for the managed console. Lo
 
 ## Matrix
 
-| Surface                                                | Who owns rate limit / lockout                               | ClawQL control                                                                                                |
-| ------------------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Cloud console / clawql.com human login (Supabase Auth) | **Supabase project** (Auth rate limits, email OTP, CAPTCHA) | Configure in Supabase dashboard; document in runbook                                                          |
-| Enterprise SSO (Okta / Entra / Keycloak)               | **Customer identity provider** policies                     | Org SSO domain + SCIM offboard → key revoke                                                                   |
-| Managed console sensitive routes (export / delete / passkeys / team / keys / …) | **ClawQL** | In-process token bucket per user + IP — `apps/dashboard/src/lib/managed/rate-limit.ts` (HTTP 429 `code: rate_limited`) |
-| MCP OAuth authorize / token                            | **ClawQL**                                                  | `CLAWQL_MCP_OAUTH_RATE_LIMIT_PER_MIN` (default 120) in `packages/clawql-auth/src/inbound/oauth-rate-limit.ts` |
-| Stripe / webhook ingress                               | **ClawQL**                                                  | Per-route limiters on MCP HTTP                                                                                |
-| PhoneApprove mobile sign-in                            | Same as console identity provider                           | Mobile does not implement a parallel password store                                                           |
+| Surface                                                                         | Who owns rate limit / lockout                               | ClawQL control                                                                                                         |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Cloud console / clawql.com human login (Supabase Auth)                          | **Supabase project** (Auth rate limits, email OTP, CAPTCHA) | Configure in Supabase dashboard; document in runbook                                                                   |
+| Enterprise SSO (Okta / Entra / Keycloak)                                        | **Customer identity provider** policies                     | Org SSO domain + SCIM offboard → key revoke                                                                            |
+| Managed console sensitive routes (export / delete / passkeys / team / keys / …) | **ClawQL**                                                  | In-process token bucket per user + IP — `apps/dashboard/src/lib/managed/rate-limit.ts` (HTTP 429 `code: rate_limited`) |
+| MCP OAuth authorize / token                                                     | **ClawQL**                                                  | `CLAWQL_MCP_OAUTH_RATE_LIMIT_PER_MIN` (default 120) in `packages/clawql-auth/src/inbound/oauth-rate-limit.ts`          |
+| Stripe / webhook ingress                                                        | **ClawQL**                                                  | Per-route limiters on MCP HTTP                                                                                         |
+| PhoneApprove mobile sign-in                                                     | Same as console identity provider                           | Mobile does not implement a parallel password store                                                                    |
 
 ## Operator checklist (before production)
 

@@ -29,13 +29,13 @@ Implementation plan: [`7.0-observability-profiles-plan.md`](./7.0-observability-
 
 ## Bundle index
 
-| Layer                         | Shipped in ClawQL repo                                                | Operator action                                                        |
-| ----------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| **Prometheus `/metrics`**     | Yes — `GET /metrics` on MCP HTTP                                      | Enable chart `metrics.prometheusScrapeAnnotations` or `serviceMonitor` |
-| **Grafana dashboards**        | Yes — [`docs/grafana/`](../grafana/)                                  | Import JSON; point at your Prometheus                                  |
-| **Loki audit push**           | Yes — `CLAWQL_LOKI_PUSH_URL`; opt-out **`CLAWQL_ENABLE_LOKI_PUSH=0`** | Optional; pairs with Grafana Loki datasource                           |
+| Layer                         | Shipped in ClawQL repo                                                | Operator action                                                                                      |
+| ----------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Prometheus `/metrics`**     | Yes — `GET /metrics` on MCP HTTP                                      | Enable chart `metrics.prometheusScrapeAnnotations` or `serviceMonitor`                               |
+| **Grafana dashboards**        | Yes — [`docs/grafana/`](../grafana/)                                  | Import JSON; point at your Prometheus                                                                |
+| **Loki audit push**           | Yes — `CLAWQL_LOKI_PUSH_URL`; opt-out **`CLAWQL_ENABLE_LOKI_PUSH=0`** | Optional; pairs with Grafana Loki datasource                                                         |
 | **Distributed traces (OTLP)** | Partial — `CLAWQL_ENABLE_OTEL_TRACING` on MCP + managed console       | Export to Tempo via collector; dashboard uses same flags (`service.name` default `clawql-dashboard`) |
-| **Langfuse (work traces)**    | **Opt-out emission** (ADR 0005); BYO deploy                           | Bundled profile or existing `LANGFUSE_HOST`                            |
+| **Langfuse (work traces)**    | **Opt-out emission** (ADR 0005); BYO deploy                           | Bundled profile or existing `LANGFUSE_HOST`                                                          |
 
 Deep guide: **[`idp-trace-and-metrics-guide.md`](./idp-trace-and-metrics-guide.md)**.
 
