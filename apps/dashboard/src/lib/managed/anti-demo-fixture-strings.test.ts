@@ -65,7 +65,7 @@ describe("anti-demo fixture string gate", () => {
       "example.com documentation",
       "invoice #42421",
       "Team plan",
-      "Review, Audit, Connections, Team, Settings, Usage",
+      "Review, Memory, Audit, Connections, Team, Settings, Usage",
     ].join("\n");
     expect(findBannedFixtureLeaks(clean)).toEqual([]);
   });

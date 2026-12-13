@@ -58,11 +58,11 @@ export const ANTI_DEMO_ACCESS_TOKEN = 'anti-demo-empty-org-token'
 /**
  * Nav-hidden surfaces still reachable by URL (aligned with
  * `MANAGED_NAV_HIDDEN_UNTIL_READY`). Not in launch `SIDEBAR_ROUTES`.
+ * Memory is launch-nav (read-only vault list) — not listed here.
  */
 export const ANTI_DEMO_DEEP_LINK_ROUTES = [
   { href: '/sessions', testId: 'managed-nav-sessions', crumb: 'Sessions' },
   { href: '/skills', testId: 'managed-nav-skills', crumb: 'Skills' },
-  { href: '/memory', testId: 'managed-nav-memory', crumb: 'Memory' },
   { href: '/gateway', testId: 'managed-nav-gateway', crumb: 'Gateway' },
   { href: '/automations', testId: 'managed-nav-automations', crumb: 'Automations' },
 ] as const

@@ -74,7 +74,7 @@ export function MemoryPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="memory-data-source">
         Memory source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org memory index" : "Demo fixture"}
+        {source === "loading" ? "…" : source === "live" ? "Org vault notes" : "Demo fixture"}
       </p>
       <TabBar
         testIdPrefix="memory-tab"
@@ -106,8 +106,8 @@ export function MemoryPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
             >
-              No memory results for this org. Upload a document or ask after agents have ingested
-              notes.
+              No vault notes for this org yet. Ingest via MCP memory_ingest (or gateway); console
+              upload stays deferred.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(14rem,22rem)_1fr]">

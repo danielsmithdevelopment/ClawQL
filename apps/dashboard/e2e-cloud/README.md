@@ -80,8 +80,8 @@ string renders on a managed page.
 persona/org names, card copy, and Acme/Northwind tokens present in those
 files) — see `anti-demo-fixture-strings.ts`. Not a short hand-maintained list.
 
-**Coverage:** launch `SIDEBAR_ROUTES` plus nav-hidden deep links
-(`/sessions`, `/skills`, `/memory`, `/gateway`, `/automations`) and `/profile`.
+**Coverage:** launch `SIDEBAR_ROUTES` (includes `/memory`) plus nav-hidden deep links
+(`/sessions`, `/skills`, `/gateway`, `/automations`) and `/profile`.
 Hidden surfaces stay off the launch sidebar (#1710) but are still crawled so
 direct URL visits cannot leak Acme/fixture copy.
 

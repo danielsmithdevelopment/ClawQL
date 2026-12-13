@@ -34,10 +34,10 @@ test('anti-demo: banned fixture markers are derived from fixtures', () => {
   expect(ANTI_DEMO_DEEP_LINK_ROUTES.map((r) => r.href)).toEqual([
     '/sessions',
     '/skills',
-    '/memory',
     '/gateway',
     '/automations',
   ])
+  expect(SIDEBAR_ROUTES.some((r) => r.href === '/memory')).toBe(true)
   // Launch SIDEBAR must stay exclusive of hidden surfaces (#1710 leave-hidden).
   for (const deep of ANTI_DEMO_DEEP_LINK_ROUTES) {
     expect(

@@ -12,11 +12,35 @@ import {
   MEMORY_RESULTS,
   MEMORY_UPLOADS,
 } from "@/lib/managed/fixtures-ops";
+import {
+  filterVaultNotes,
+  getOrgVaultNoteEffect,
+  listOrgVaultNotesEffect,
+  type VaultMemoryNote,
+} from "@/lib/managed/live/memory-vault";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
-export type ManagedMemoryResult = (typeof MEMORY_RESULTS)[number];
+export type ManagedMemoryResult = {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly badge: string;
+  readonly badgeTone: "neutral" | "ok" | "warn";
+};
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
 export type ManagedMemoryUpload = (typeof MEMORY_UPLOADS)[number];
+
+function vaultToResult(note: VaultMemoryNote): ManagedMemoryResult {
+  return {
+    id: note.id,
+    kind: note.kind,
+    title: note.title,
+    summary: note.summary,
+    badge: note.badge,
+    badgeTone: note.badgeTone,
+  };
+}
 
 export type ManagedErasurePreview = {
   readonly subject: string;
@@ -111,6 +135,18 @@ function filterFixtureResults(input?: {
   });
 }
 
+const listLiveVaultResultsEffect = (input: {
+  readonly query?: string;
+  readonly kind?: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<ManagedMemoryResult[]> =>
+  listOrgVaultNotesEffect({ orgId: input.orgId, env: input.env }).pipe(
+    Effect.map((notes) => filterVaultNotes(notes, input).map(vaultToResult)),
+    // Missing / unreadable Memory/ → honest empty live list (not fixture bleed).
+    Effect.catch(() => Effect.succeed([] as ManagedMemoryResult[])),
+  );
+
 export const listManagedMemoryEffect = (
   input: {
     readonly query?: string;
@@ -130,8 +166,7 @@ export const listManagedMemoryEffect = (
     empty: [],
     env,
     isLiveUseful: (rows) => rows.length > 0,
-    // Fixtures removed — empty state until a memory index backend exists for managed console.
-    live: Effect.succeed([] as ManagedMemoryResult[]),
+    live: listLiveVaultResultsEffect(input),
   }).pipe(Effect.map(({ data, source }) => ({ results: data, source })));
 };
 
@@ -156,13 +191,24 @@ export const getManagedMemoryEffect = (
     result: fixtureResult,
     fields: fixtureResult ? MEMORY_FIELDS : [],
   };
+  const liveDetail: Effect.Effect<Detail> = getOrgVaultNoteEffect(id, {
+    orgId: input.orgId,
+    env,
+  }).pipe(
+    Effect.map((note): Detail =>
+      note
+        ? { result: vaultToResult(note), fields: [] }
+        : { result: null, fields: [] },
+    ),
+    Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail)),
+  );
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
     fixture: fixtureDetail,
     empty: { result: null, fields: [] },
     env,
     isLiveUseful: (d) => d.result != null,
-    live: Effect.succeed({ result: null, fields: [] } satisfies Detail),
+    live: liveDetail,
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };
 
