@@ -3,7 +3,9 @@ import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
 import { refuseSharedMultiTenantDeployScoped } from "@/lib/managed/deploy-scoped";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { createManagedPortalSessionEffect } from "@/lib/managed/live/billing-portal";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -14,9 +16,16 @@ export async function POST(req: Request) {
   }
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
+
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "billing-portal",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
+
   const deployScoped = refuseSharedMultiTenantDeployScoped();
   if (deployScoped) return deployScoped;
-
 
   const body = (await req.json().catch(() => ({}))) as { returnUrl?: string };
   const requestUrl = new URL(req.url);
@@ -40,6 +49,11 @@ export async function POST(req: Request) {
   );
 
   if (!result.ok) {
+    captureManagedServerError(new Error(result.error), {
+      route: "/api/managed/billing/portal",
+      method: "POST",
+      orgId: auth.session.orgId,
+    });
     return NextResponse.json({ error: result.error }, { status: 400 });
   }
   return NextResponse.json({

@@ -2,12 +2,14 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
   issueManagedKeyEffect,
   listManagedKeysEffect,
   revokeManagedKeyEffect,
 } from "@/lib/managed/live/keys";
 import { resolveTrustedOrgIdEffect } from "@/lib/managed/org-scope";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 import { requireManagedAdminSession } from "@/lib/api-auth";
 
 export const runtime = "nodejs";
@@ -37,6 +39,12 @@ export async function POST(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "api-keys",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
 
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
@@ -107,6 +115,11 @@ export async function POST(req: Request) {
     })
   );
   if (exit._tag === "Failure") {
+    captureManagedServerError(new Error("Issue failed"), {
+      route: "/api/managed/keys",
+      method: "POST",
+      orgId,
+    });
     return NextResponse.json(
       {
         error:

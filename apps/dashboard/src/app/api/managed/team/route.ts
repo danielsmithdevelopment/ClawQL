@@ -2,11 +2,13 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
   allowManagedTeamInvite,
   inviteManagedTeamPersonEffect,
   listManagedTeamEffect,
 } from "@/lib/managed/live/team";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -35,6 +37,13 @@ export async function POST(req: Request) {
   if (denied) return denied;
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
+
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "team-invite",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
 
   // Fail closed for live/production managed: no roster-add without email accept.
   // Fixture + CLAWQL_E2E_HARNESS remain available for demos and Playwright.
@@ -85,6 +94,13 @@ export async function POST(req: Request) {
         : msg.includes("required")
           ? "acceptance_required"
           : "invite_failed";
+    if (reason === "invite_failed") {
+      captureManagedServerError(cause, {
+        route: "/api/managed/team",
+        method: "POST",
+        orgId: auth.session.orgId,
+      });
+    }
     return NextResponse.json({ error: reason, detail: msg }, { status: 400 });
   }
 }
