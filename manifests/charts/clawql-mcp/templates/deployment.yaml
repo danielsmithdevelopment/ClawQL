@@ -316,11 +316,27 @@ spec:
             - name: CLAWQL_INSTANCE_SPEC_FILE
               value: {{ printf "%s/horizontalTierSpec.json" (.Values.instanceSpec.mountPath | default "/etc/clawql/instance") | quote }}
             {{- end }}
-            {{- if .Values.ouroborosDatabaseUrl }}
+            {{- $ouroborosUrlSecret := .Values.ouroborosDatabaseUrlExistingSecret | default dict }}
+            {{- if $ouroborosUrlSecret.name }}
+            - name: CLAWQL_OUROBOROS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $ouroborosUrlSecret.name | quote }}
+                  key: {{ $ouroborosUrlSecret.key | default "url" | quote }}
+            {{- else if .Values.ouroborosDatabaseUrl }}
             - name: CLAWQL_OUROBOROS_DATABASE_URL
               value: {{ .Values.ouroborosDatabaseUrl | quote }}
             {{- end }}
-            {{- if .Values.pendingDatabaseUrl }}
+            {{- $pendingUrlSecret := .Values.pendingDatabaseUrlExistingSecret | default dict }}
+            {{- if $pendingUrlSecret.name }}
+            - name: CLAWQL_PENDING_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pendingUrlSecret.name | quote }}
+                  key: {{ $pendingUrlSecret.key | default "url" | quote }}
+            - name: CLAWQL_PENDING_STORE
+              value: "postgres"
+            {{- else if .Values.pendingDatabaseUrl }}
             - name: CLAWQL_PENDING_DATABASE_URL
               value: {{ .Values.pendingDatabaseUrl | quote }}
             - name: CLAWQL_PENDING_STORE
@@ -334,7 +350,7 @@ spec:
               value: {{ .Values.replicaCount | quote }}
             {{- end }}
             {{- end }}
-            {{- if and .Values.ouroborosPostgres.enabled (not .Values.ouroborosDatabaseUrl) }}
+            {{- if and .Values.ouroborosPostgres.enabled (not .Values.ouroborosDatabaseUrl) (not $ouroborosUrlSecret.name) }}
             - name: CLAWQL_OUROBOROS_DB_HOST
               value: {{ include "clawql-mcp.ouroborosPostgresName" . | quote }}
             - name: CLAWQL_OUROBOROS_DB_PORT
