@@ -9,10 +9,10 @@
 
 ## Agent vs Human (honesty)
 
-| Who    | Can do                                                                                                                                                          | Cannot do                                                                                          |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Agent  | Run protocol smoke / producer harnesses; assert seven-event catalog; draft digest pin commands; fill prep tables with Git SHA / local image ids; link evidence paths | Connect ChatGPT Apps / MCP plugin to ClawQL; receive ChatGPT webhooks; claim live Delivery ticks   |
-| Human  | Deploy digest-pinned RC; connect ChatGPT; trigger all seven events + negatives; fill Event ID + WORM columns; Cosign verify; sign off PASS                      | Skip protocol smoke (agents should already have green CI)                                          |
+| Who   | Can do                                                                                                                                                               | Cannot do                                                                                        |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Agent | Run protocol smoke / producer harnesses; assert seven-event catalog; draft digest pin commands; fill prep tables with Git SHA / local image ids; link evidence paths | Connect ChatGPT Apps / MCP plugin to ClawQL; receive ChatGPT webhooks; claim live Delivery ticks |
+| Human | Deploy digest-pinned RC; connect ChatGPT; trigger all seven events + negatives; fill Event ID + WORM columns; Cosign verify; sign off PASS                           | Skip protocol smoke (agents should already have green CI)                                        |
 
 **Agents must not** tick Delivery / sign-off, or claim ChatGPT delivery from local echo receivers / vitest.
 
@@ -39,14 +39,14 @@ cosign verify ghcr.io/danielsmithdevelopment/clawql-mcp@sha256:<digest> …
 
 Deploy / point ChatGPT at **`ghcr.io/danielsmithdevelopment/clawql-mcp@sha256:…` only** (pod/spec must show digest, not a floating tag alone).
 
-| Field                                      | Value (fill)                                                                                         |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| Git commit SHA                             |                                                                                                      |
-| Local image tag (optional smoke only)      | `clawql-mcp:rc-8.0.0`                                                                                |
-| Local manifest list Id (**not** release)   |                                                                                                      |
-| **GHCR digest → checklist §0**             | `ghcr.io/danielsmithdevelopment/clawql-mcp@sha256:…`                                                 |
-| Cosign verified                            | [ ]                                                                                                  |
-| Confirmed: this digest will be tagged `v8.0.0` | [ ]                                                                                              |
+| Field                                          | Value (fill)                                         |
+| ---------------------------------------------- | ---------------------------------------------------- |
+| Git commit SHA                                 |                                                      |
+| Local image tag (optional smoke only)          | `clawql-mcp:rc-8.0.0`                                |
+| Local manifest list Id (**not** release)       |                                                      |
+| **GHCR digest → checklist §0**                 | `ghcr.io/danielsmithdevelopment/clawql-mcp@sha256:…` |
+| Cosign verified                                | [ ]                                                  |
+| Confirmed: this digest will be tagged `v8.0.0` | [ ]                                                  |
 
 **Important:** A local `docker build` digest is **not** the release digest. Checklist §0 requires the **signed OCI image**.
 
@@ -62,18 +62,18 @@ docker build -f docker/Dockerfile --target runtime \
 
 Leave MCP Events **on** (default). Set producers + WORM + enterprise allowlist as needed:
 
-| Env | Role for live pass |
-| --- | --- |
-| `CLAWQL_ENABLE_MCP_EVENTS` | Must **not** be `0` (default on) |
-| `CLAWQL_ENABLE_SCHEDULE=1` | `schedule.completed`, `schedule.paused`, `stream.changed` producers |
-| `CLAWQL_ENABLE_NOTIFY=1` + Slack auth | `notification.sent` |
-| Documents / IDP stack not disabled | `document.processed` (`CLAWQL_ENABLE_DOCUMENTS` default on; pipeline as you use today) |
-| Inference / virtual-key budget path | `budget.exhausted` |
-| Policy / ATR / hook block path | `hook.blocked` |
-| `CLAWQL_SCHEDULE_PROJECTION_KEY` or `CLAWQL_SECRET_SCHEDULE_PROJECTION_KEY` | Required production-like for `stream.changed` projections |
-| `CLAWQL_SCHEDULE_AUTH_FAILURE_THRESHOLD` | Optional (default `3`) for `schedule.paused` |
-| `CLAWQL_MCP_EVENTS_CALLBACK_ALLOWLIST` | Enterprise: include ChatGPT receiver hosts (e.g. `*.oaiusercontent.com`) |
-| WORM sink / host dual-write | So `mcp_events.delivery` / `mcp_events.subscribe` land in the durable trail (`$CLAWQL_HOME/worm` default sqlite) |
+| Env                                                                         | Role for live pass                                                                                               |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `CLAWQL_ENABLE_MCP_EVENTS`                                                  | Must **not** be `0` (default on)                                                                                 |
+| `CLAWQL_ENABLE_SCHEDULE=1`                                                  | `schedule.completed`, `schedule.paused`, `stream.changed` producers                                              |
+| `CLAWQL_ENABLE_NOTIFY=1` + Slack auth                                       | `notification.sent`                                                                                              |
+| Documents / IDP stack not disabled                                          | `document.processed` (`CLAWQL_ENABLE_DOCUMENTS` default on; pipeline as you use today)                           |
+| Inference / virtual-key budget path                                         | `budget.exhausted`                                                                                               |
+| Policy / ATR / hook block path                                              | `hook.blocked`                                                                                                   |
+| `CLAWQL_SCHEDULE_PROJECTION_KEY` or `CLAWQL_SECRET_SCHEDULE_PROJECTION_KEY` | Required production-like for `stream.changed` projections                                                        |
+| `CLAWQL_SCHEDULE_AUTH_FAILURE_THRESHOLD`                                    | Optional (default `3`) for `schedule.paused`                                                                     |
+| `CLAWQL_MCP_EVENTS_CALLBACK_ALLOWLIST`                                      | Enterprise: include ChatGPT receiver hosts (e.g. `*.oaiusercontent.com`)                                         |
+| WORM sink / host dual-write                                                 | So `mcp_events.delivery` / `mcp_events.subscribe` land in the durable trail (`$CLAWQL_HOME/worm` default sqlite) |
 
 Dev-only (never for the signed RC live pass): `CLAWQL_MCP_EVENTS_ALLOW_LOCALHOST=1`, `CLAWQL_MCP_EVENTS_OPEN_ACCESS=1`.
 
@@ -97,12 +97,12 @@ No `mandate.completed` / `clawql.notification`. Rows, triggers, and negatives: c
 
 For every Delivery (and required negative) on [`mcp-events-chatgpt-checklist.md`](../specs/mcp/mcp-events-chatgpt-checklist.md) §B:
 
-| Evidence | Where |
-| -------- | ----- |
-| **Event ID** | MCP Events `eventId` (= Standard Webhooks `webhook-id` header). Same id across retries. Paste into §B **Event ID**. |
+| Evidence                         | Where                                                                                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Event ID**                     | MCP Events `eventId` (= Standard Webhooks `webhook-id` header). Same id across retries. Paste into §B **Event ID**.                                                            |
 | **WORM (`mcp_events.delivery`)** | Durable trail entry type `mcp_events.delivery` whose payload includes that `eventId`. Record `worm_ref` / entry hash / Merkle leaf id as your store exposes it in §B **WORM**. |
-| **Subscribe** | Type `mcp_events.subscribe` once challenge succeeds (§B shared row). |
-| **Negatives** | Event ID = `none (expected)` + time window / query proving **no** matching `mcp_events.delivery`. |
+| **Subscribe**                    | Type `mcp_events.subscribe` once challenge succeeds (§B shared row).                                                                                                           |
+| **Negatives**                    | Event ID = `none (expected)` + time window / query proving **no** matching `mcp_events.delivery`.                                                                              |
 
 How operators typically pull evidence:
 
@@ -139,11 +139,11 @@ Missing WORM for a delivery → tick incomplete; fix sink and re-run that event.
 
 Existing harnesses (prefer these; do not invent duplicate producer tests):
 
-| Harness | What it proves |
-| ------- | -------------- |
-| `npm run test -w clawql-mcp-events` | Wire format, challenge/SSRF/allowlist, **all seven producers → signed local webhook** (`producers.test.ts`) |
-| Schedule change-detect tests below | `stream.changed` projection precision / volatile immunity (not ChatGPT) |
-| `scripts/release/smoke-mcp-events-protocol.sh` | Thin wrapper: catalog assert + same tests; loud **not a substitute** banner |
+| Harness                                        | What it proves                                                                                              |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `npm run test -w clawql-mcp-events`            | Wire format, challenge/SSRF/allowlist, **all seven producers → signed local webhook** (`producers.test.ts`) |
+| Schedule change-detect tests below             | `stream.changed` projection precision / volatile immunity (not ChatGPT)                                     |
+| `scripts/release/smoke-mcp-events-protocol.sh` | Thin wrapper: catalog assert + same tests; loud **not a substitute** banner                                 |
 
 ```bash
 # Preferred one-shot (agentable):
