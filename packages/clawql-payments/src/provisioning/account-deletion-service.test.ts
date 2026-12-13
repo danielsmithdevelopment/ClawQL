@@ -365,9 +365,7 @@ describe("AccountDeletionService", () => {
   it("property: after org delete, org home / memory.db content is gone", async () => {
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     const { userId, orgId } = await provisionUser();
-    const orgRoot = await Effect.runPromise(
-      resolveOrgDataRootEffect({ orgId, env: process.env })
-    );
+    const orgRoot = await Effect.runPromise(resolveOrgDataRootEffect({ orgId, env: process.env }));
     const memoryDir = join(orgRoot, "Memory");
     await mkdir(memoryDir, { recursive: true });
     const notePath = join(memoryDir, "secret-slug-note.md");

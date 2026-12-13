@@ -306,12 +306,14 @@ export function accountDeletionLiveLayer(): Layer.Layer<
         predicate: (subjectId: string) => boolean
       ): Effect.Effect<number, AccountDeletionError> =>
         Effect.gen(function* () {
-          const active = yield* apiKeys.listActive({ orgId }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new AccountDeletionError({ reason: `failed to list keys for ${orgId}`, cause })
-            )
-          );
+          const active = yield* apiKeys
+            .listActive({ orgId })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({ reason: `failed to list keys for ${orgId}`, cause })
+              )
+            );
           let keysRevoked = 0;
           for (const key of active.filter((k) => predicate(k.subjectId))) {
             const revoked = yield* apiKeys.revoke(key.id).pipe(
@@ -666,9 +668,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               })
             );
           }
-          const stripeIds = org.stripeCustomerId?.trim()
-            ? [org.stripeCustomerId.trim()]
-            : [];
+          const stripeIds = org.stripeCustomerId?.trim() ? [org.stripeCustomerId.trim()] : [];
           return {
             user,
             scope: "org" as const,
@@ -710,7 +710,8 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               if (org.stripeCustomerId?.trim()) stripeIds.add(org.stripeCustomerId.trim());
             } else if (
               org.members.some(
-                (m) => m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
+                (m) =>
+                  m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
               ) ||
               user.orgIds.includes(org.orgId)
             ) {
