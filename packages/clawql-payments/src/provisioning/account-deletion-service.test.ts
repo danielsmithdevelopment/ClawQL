@@ -369,6 +369,53 @@ describe("AccountDeletionService", () => {
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 
+  it("deleteOrg unlinks the org from every identity that listed it", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    const teammateId = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        const teammate = yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "sb-teammate-unlink",
+          email: "teammate@acme.com",
+        });
+        const credits = yield* OrgCreditsService;
+        yield* credits.addMember({
+          orgId,
+          memberTenantId: teammate.userId,
+          actorTenantId: userId,
+          orgRole: "member",
+          allocationRoleId: "employee",
+          bypassSeatCheck: true,
+        });
+        yield* ids.recordOrgId({ userId: teammate.userId, orgId });
+        return teammate.userId;
+      })
+    );
+
+    await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      })
+    );
+
+    const after = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        const admin = yield* ids.getByUserId(userId);
+        const teammate = yield* ids.getByUserId(teammateId);
+        return { admin, teammate };
+      })
+    );
+    expect(after.admin).toBeTruthy();
+    expect(after.teammate).toBeTruthy();
+    expect(after.admin?.orgIds.map((id) => id.toLowerCase())).not.toContain(orgId.toLowerCase());
+    expect(after.teammate?.orgIds.map((id) => id.toLowerCase())).not.toContain(orgId.toLowerCase());
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
   it("deleteOrg revokes every org key, not only the requester's", async () => {
     const { userId, orgId } = await provisionUser();
     await runPaymentsEffect(
@@ -476,6 +523,57 @@ describe("AccountDeletionService", () => {
     ).rejects.toBeInstanceOf(AccountDeletionError);
 
     expect(await getOrg("deleteco", process.env)).toBeTruthy();
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("deleteAccount refuses when billingAdminTenantIds lists the user without a members[] entry", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    await runPaymentsEffect(
+      Effect.gen(function* () {
+        const credits = yield* OrgCreditsService;
+        yield* credits.addMember({
+          orgId,
+          memberTenantId: "usr_teammate_keep",
+          actorTenantId: userId,
+          orgRole: "member",
+          allocationRoleId: "employee",
+          bypassSeatCheck: true,
+        });
+      })
+    );
+
+    // Simulate inconsistent store: still billing admin, membership row removed.
+    const creditsPath = resolveOrgCreditsPath(process.env);
+    const file = JSON.parse(await readFile(creditsPath, "utf8")) as {
+      version: 1;
+      orgs: Record<
+        string,
+        {
+          billingAdminTenantIds: string[];
+          members: Array<{ memberTenantId: string }>;
+        }
+      >;
+    };
+    const org = file.orgs[orgId.toLowerCase()];
+    expect(org).toBeTruthy();
+    expect(org!.billingAdminTenantIds).toContain(userId);
+    org!.members = org!.members.filter((m) => m.memberTenantId !== userId);
+    expect(org!.members.some((m) => m.memberTenantId === userId)).toBe(false);
+    await writeFile(creditsPath, JSON.stringify(file, null, 2), "utf8");
+
+    const err = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteAccount({ clawqlUserId: userId });
+      })
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(err).toBeInstanceOf(AccountDeletionError);
+    expect(String((err as AccountDeletionError).reason)).toMatch(/without a membership record/i);
+    expect(await getOrg(orgId, process.env)).toBeTruthy();
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 

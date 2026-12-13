@@ -118,6 +118,13 @@ export class IdentityStoreService extends Context.Service<
       userId: string;
       orgId: string;
     }) => Effect.Effect<ClawqlUserRecord, IdentityStoreError>;
+    /**
+     * Detach `orgId` from every identity that lists it (org-delete unlink of all members).
+     * Returns how many users were updated.
+     */
+    readonly removeOrgIdFromAll: (input: {
+      orgId: string;
+    }) => Effect.Effect<{ readonly removedFrom: number }, IdentityStoreError>;
     readonly recordStripeCustomerId: (input: {
       userId: string;
       stripeCustomerId: string;
@@ -303,6 +310,27 @@ export function createIdentityStoreLayer(
                 users: file.users.map((u) => (u.userId === user.userId ? updated : u)),
               },
               value: updated,
+            };
+          })
+        ),
+      removeOrgIdFromAll: (input) =>
+        mutate((file) =>
+          Effect.sync(() => {
+            const orgId = input.orgId.trim().toLowerCase();
+            const now = new Date().toISOString();
+            let removedFrom = 0;
+            const users = file.users.map((u) => {
+              if (u.deletedAt || !u.orgIds.includes(orgId)) return u;
+              removedFrom += 1;
+              return {
+                ...u,
+                orgIds: u.orgIds.filter((id) => id !== orgId),
+                updatedAt: now,
+              };
+            });
+            return {
+              store: { version: 1 as const, users },
+              value: { removedFrom },
             };
           })
         ),

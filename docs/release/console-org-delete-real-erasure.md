@@ -13,6 +13,12 @@
 
 `/privacy-policy` and `/data-handling` describe self-serve console erasure and support-assisted deletion via `hello@clawql.com`. The **5 business days** acknowledgment target from prior go-live copy is labeled **pending Human confirmation** (aspirational; not measured; not a contractual SLA). Managed region, audit retention, and transactional email provider are labeled **not configured / pre-GA** — no invented SLAs.
 
+## Follow-ups (landed)
+
+- Org delete unlinks `orgId` from **all** identities that list it (`removeOrgIdFromAll`).
+- Account delete refuses when the user is in `billingAdminTenantIds` but has no `members[]` row.
+- Job / API field rename: `vaultNotesErased` → `orgHomesErased` (legacy JSON migrated on load).
+
 ## Human follow-up
 
 - Confirm whether **5 business days** should become a public acknowledgment commitment (no measured deletion turnaround was found in-repo; the phrase appears elsewhere for SoD review windows). Until confirmed, public pages must keep the pending-Human label — do not invent counsel answers.
