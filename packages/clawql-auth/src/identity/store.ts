@@ -114,6 +114,10 @@ export class IdentityStoreService extends Context.Service<
       userId: string;
       orgId: string;
     }) => Effect.Effect<ClawqlUserRecord, IdentityStoreError>;
+    readonly removeOrgId: (input: {
+      userId: string;
+      orgId: string;
+    }) => Effect.Effect<ClawqlUserRecord, IdentityStoreError>;
     readonly recordStripeCustomerId: (input: {
       userId: string;
       stripeCustomerId: string;
@@ -264,6 +268,33 @@ export function createIdentityStoreLayer(
             const updated: ClawqlUserRecord = {
               ...user,
               orgIds: [...user.orgIds, orgId],
+              updatedAt: new Date().toISOString(),
+            };
+            return {
+              store: {
+                version: 1 as const,
+                users: file.users.map((u) => (u.userId === user.userId ? updated : u)),
+              },
+              value: updated,
+            };
+          })
+        ),
+      removeOrgId: (input) =>
+        mutate((file) =>
+          Effect.gen(function* () {
+            const user = file.users.find((u) => u.userId === input.userId.trim() && !u.deletedAt);
+            if (!user) {
+              return yield* Effect.fail(
+                new IdentityStoreError({ reason: `Unknown ClawQL user: ${input.userId}` })
+              );
+            }
+            const orgId = input.orgId.trim().toLowerCase();
+            if (!user.orgIds.includes(orgId)) {
+              return { store: file, value: user };
+            }
+            const updated: ClawqlUserRecord = {
+              ...user,
+              orgIds: user.orgIds.filter((id) => id !== orgId),
               updatedAt: new Date().toISOString(),
             };
             return {

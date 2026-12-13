@@ -1,15 +1,24 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { IdentityStoreService, identityStoreLiveLayer } from "clawql-auth";
+import {
+  IdentityStoreService,
+  IssuedApiKeyStoreService,
+  identityStoreLiveLayer,
+} from "clawql-auth";
 import { AuditLive, resetDefaultAuditRingBufferForTests } from "clawql-core";
 import { SupabaseAuthError, SupabaseAuthService } from "clawql-supabase";
 import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
 import { lokiPushLiveLayer } from "../audit/loki.js";
 import { paymentsConfigLiveLayer } from "../config/payments-config-service.js";
-import { getOrg, orgCreditsLiveLayer, resetOrgCreditsForTests } from "../credits/org.js";
+import {
+  getOrg,
+  orgCreditsLiveLayer,
+  resetOrgCreditsForTests,
+  OrgCreditsService,
+} from "../credits/org.js";
 import { CreditsLedgerService } from "../credits/ledger.js";
 import { paymentAuditLiveLayer } from "../plugin/payment-audit-service.js";
 import {
@@ -23,6 +32,7 @@ import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
   accountDeletionLiveLayer,
+  resolveOrgDataRootEffect,
 } from "./account-deletion-service.js";
 import {
   AccountDeletionJobStoreService,
@@ -271,5 +281,159 @@ describe("AccountDeletionService", () => {
       })
     );
     expect(leftover).toBeUndefined();
+  });
+
+  it("deleteOrg erases only the named org and leaves sibling memberships intact", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    const other = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        const user = yield* ids.getByUserId(userId);
+        const svc = yield* ProvisionOrgService;
+        const provisioned = yield* svc.provisionOrg({
+          orgName: "Client Co",
+          orgId: "clientco",
+          ownerEmail: "gone@acme.com",
+          planId: "pro",
+          createdVia: "self_serve",
+          billingMode: "credits_only",
+          ownerMemberTenantId: userId,
+          clawqlUserId: userId,
+          stripeCustomerId: "cus_client_other",
+        });
+        yield* ids.recordOrgId({ userId, orgId: provisioned.orgId });
+        return { orgId: provisioned.orgId, user };
+      })
+    );
+
+    const deleted = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      })
+    );
+
+    expect(deleted.status).toBe("completed");
+    expect(deleted.orgsDeleted).toBe(1);
+    expect(await getOrg(orgId, process.env)).toBeUndefined();
+    expect(await getOrg(other.orgId, process.env)).toBeTruthy();
+
+    const stillThere = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        return yield* ids.getByUserId(userId);
+      })
+    );
+    expect(stillThere).toBeTruthy();
+    expect(stillThere?.orgIds).not.toContain(orgId);
+    expect(stillThere?.orgIds.map((id) => id.toLowerCase())).toContain(other.orgId.toLowerCase());
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("deleteOrg revokes every org key, not only the requester's", async () => {
+    const { userId, orgId } = await provisionUser();
+    await runPaymentsEffect(
+      Effect.gen(function* () {
+        const keys = yield* IssuedApiKeyStoreService;
+        yield* keys.issue({
+          subjectId: "usr_other_member",
+          orgId,
+          role: "member",
+          scope: ["mcp"],
+          label: "other-member",
+        });
+      })
+    );
+
+    await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      })
+    );
+
+    const leftover = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const keys = yield* IssuedApiKeyStoreService;
+        return yield* keys.listActive({ orgId });
+      })
+    );
+    expect(leftover).toHaveLength(0);
+  });
+
+  it("property: after org delete, org home / memory.db content is gone", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    const orgRoot = await Effect.runPromise(
+      resolveOrgDataRootEffect({ orgId, env: process.env })
+    );
+    const memoryDir = join(orgRoot, "Memory");
+    await mkdir(memoryDir, { recursive: true });
+    const notePath = join(memoryDir, "secret-slug-note.md");
+    const marker = `ORG_SECRET_${orgId}_TITLE`;
+    await writeFile(notePath, `# ${marker}\nbody\n`, "utf8");
+    await writeFile(join(orgRoot, "memory.db"), `sqlite-placeholder:${marker}`, "utf8");
+
+    await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      })
+    );
+
+    await expect(readFile(notePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(join(orgRoot, "memory.db"), "utf8")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("deleteAccount destroys only sole-owner orgs and leaves multi-admin orgs", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    const shared = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const svc = yield* ProvisionOrgService;
+        const provisioned = yield* svc.provisionOrg({
+          orgName: "Shared Co",
+          orgId: "sharedco",
+          ownerEmail: "gone@acme.com",
+          planId: "team",
+          createdVia: "self_serve",
+          billingMode: "credits_only",
+          ownerMemberTenantId: userId,
+          clawqlUserId: userId,
+        });
+        const credits = yield* OrgCreditsService;
+        const afterAdd = yield* credits.addMember({
+          orgId: provisioned.orgId,
+          memberTenantId: "usr_co_admin",
+          actorTenantId: userId,
+          orgRole: "billing_admin",
+          allocationRoleId: "staff",
+          bypassSeatCheck: true,
+        });
+        return {
+          orgId: provisioned.orgId,
+          admins: [...afterAdd.billingAdminTenantIds],
+        };
+      })
+    );
+    expect(shared.admins).toContain(userId);
+    expect(shared.admins).toContain("usr_co_admin");
+    expect(shared.admins.length).toBeGreaterThanOrEqual(2);
+
+    const result = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteAccount({ clawqlUserId: userId });
+      })
+    );
+    expect(result.orgsDeleted).toBe(1);
+
+    expect(await getOrg(orgId, process.env)).toBeUndefined();
+    expect(await getOrg(shared.orgId, process.env)).toBeTruthy();
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 });

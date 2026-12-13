@@ -189,8 +189,9 @@ export const runOrgAccountDeletionEffect = (input: {
           return await runPaymentsEffect(
             Effect.gen(function* () {
               const svc = yield* AccountDeletionService;
-              return yield* svc.deleteAccount({
+              return yield* svc.deleteOrg({
                 clawqlUserId: identity.user.userId,
+                orgId: input.session.orgId,
                 correlationId: input.correlationId,
                 env,
               });

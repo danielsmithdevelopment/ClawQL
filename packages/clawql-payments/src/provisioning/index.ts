@@ -69,6 +69,7 @@ export {
   accountDeletionJobStoreLiveLayer,
   createAccountDeletionJobStoreLayer,
   type AccountDeletionJob,
+  type AccountDeletionScope,
   type AccountDeletionStepId,
 } from "./account-deletion-job-store.js";
 export {

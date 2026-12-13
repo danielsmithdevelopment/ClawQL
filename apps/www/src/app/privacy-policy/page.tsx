@@ -121,9 +121,11 @@ export default function Page() {
 
         <h2>Deletion requests</h2>
         <p>
-          Managed Cloud org admins can start organization erasure in the console (Settings → Advanced) after a fresh
-          sign-in and a passkey assertion. That flow runs the account-deletion job (API keys → org → Stripe → vault →
-          identity). A completion certificate is issued only when every step finishes successfully.
+          Managed Cloud billing admins can start organization erasure in the console (Settings → Advanced) after a
+          fresh sign-in and a passkey assertion. That flow deletes only the active organization: every API key in the
+          org, the org record and its Stripe customer, and the org’s home folder (including memory.db). It does not
+          delete other orgs the admin belongs to, and it does not delete the admin’s login identity. A completion
+          certificate is issued only when every step finishes successfully.
         </p>
         <p>
           You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}
