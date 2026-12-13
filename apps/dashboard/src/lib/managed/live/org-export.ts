@@ -1,6 +1,10 @@
 /**
  * Managed console org data export — billing-admin zip of the contained org home
  * (secrets stripped) plus key metadata and the audit log view.
+ *
+ * Limits (customer-visible): at most ORG_EXPORT_MAX_FILES files and
+ * ORG_EXPORT_MAX_UNCOMPRESSED_BYTES of uncompressed payload before zip.
+ * Requires a fresh sign-in (same 5-minute window as org delete).
  */
 import {
   OrgIdPathError,
@@ -12,9 +16,22 @@ import { zipSync, strToU8 } from "fflate";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 
+import {
+  accessTokenAuthTimeSec,
+  recentAuthSatisfied,
+} from "@/lib/managed/approve-webauthn";
 import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import type { ManagedSession } from "@/lib/managed/session";
+
+/** Match org-delete / KEY-09 default (5 minutes). */
+export const ORG_EXPORT_FRESH_SIGN_IN_SECONDS = 300;
+
+/** Hard cap on zip entry count (org-home + metadata). Customer-visible on overflow. */
+export const ORG_EXPORT_MAX_FILES = 5_000;
+
+/** Hard cap on uncompressed payload bytes before zip. Customer-visible on overflow. */
+export const ORG_EXPORT_MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024; // 100 MiB
 
 export class OrgExportError extends Error {
   readonly status: number;
@@ -27,6 +44,11 @@ export class OrgExportError extends Error {
   }
 }
 
+export type OrgExportSkippedFile = {
+  readonly path: string;
+  readonly reason: string;
+};
+
 export type OrgExportResult = {
   readonly filename: string;
   readonly bytes: Uint8Array;
@@ -34,15 +56,19 @@ export type OrgExportResult = {
   readonly fileCount: number;
   readonly redactedFieldCount: number;
   readonly skippedFiles: number;
+  readonly skipped: readonly OrgExportSkippedFile[];
 };
 
 /** JSON object keys whose values must never leave the server as plaintext. */
 const SECRET_FIELD_RE =
   /^(secret|password|passwd|passphrase|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|raw[_-]?secret|api[_-]?key|bearer|authorization|credential|credentials)$/i;
 
-/** Hashes / prefixes already shown in the console are allowed. */
+/** Prefix / last-four already shown in the console are allowed. Hashes/salt are omitted. */
 const ALLOWED_SECRET_ADJACENT_RE =
-  /^(secretHash|secret_hash|salt|keyPrefix|key_prefix|prefix|lastFour|last_four|id)$/i;
+  /^(keyPrefix|key_prefix|prefix|lastFour|last_four|id)$/i;
+
+/** Credential-adjacent fields that must be dropped entirely from exports. */
+const OMIT_FIELD_RE = /^(secretHash|secret_hash|salt)$/i;
 
 /** Relative paths that must not appear in the zip at all. */
 const SKIP_PATH_RE =
@@ -101,6 +127,10 @@ export const redactSecretFields = (
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (OMIT_FIELD_RE.test(k)) {
+        stats.redacted += 1;
+        continue;
+      }
       if (ALLOWED_SECRET_ADJACENT_RE.test(k)) {
         out[k] = v;
         continue;
@@ -136,6 +166,75 @@ export const looksLikeRawApiKeySecret = (value: string): boolean => {
   return parts.length >= 3 && (parts[2]?.length ?? 0) >= 8;
 };
 
+const freshSignInOrFail = (
+  session: ManagedSession,
+  env: NodeJS.ProcessEnv,
+): Effect.Effect<void, OrgExportError> =>
+  Effect.gen(function* () {
+    const authTime =
+      accessTokenAuthTimeSec(session.accessToken) ??
+      (session.mode === "mock" ? Math.floor(Date.now() / 1000) : undefined);
+    const maxAgeRaw = env.CLAWQL_ACCOUNT_DELETE_MAX_AUTH_AGE_SECONDS?.trim();
+    const maxAge =
+      maxAgeRaw && Number.isFinite(Number(maxAgeRaw))
+        ? Math.floor(Number(maxAgeRaw))
+        : ORG_EXPORT_FRESH_SIGN_IN_SECONDS;
+    if (!recentAuthSatisfied(authTime, maxAge)) {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: session.orgId,
+        actor: session.displayName || session.email,
+        action: "org.export",
+        outcome: "Asked to sign in again before downloading org data",
+        tone: "warn",
+      });
+      return yield* Effect.fail(
+        new OrgExportError(
+          "sign in again before exporting org data",
+          401,
+          "reauthentication_required",
+        ),
+      );
+    }
+  });
+
+type TreeBudget = {
+  fileCount: number;
+  uncompressedBytes: number;
+};
+
+const assertWithinExportBudget = (
+  budget: TreeBudget,
+  nextBytes: number,
+): void => {
+  if (budget.fileCount + 1 > ORG_EXPORT_MAX_FILES) {
+    throw new OrgExportError(
+      `Org export exceeds the ${ORG_EXPORT_MAX_FILES.toLocaleString("en-US")} file limit. Contact hello@clawql.com for a support-assisted export.`,
+      413,
+      "export_too_large",
+    );
+  }
+  if (budget.uncompressedBytes + nextBytes > ORG_EXPORT_MAX_UNCOMPRESSED_BYTES) {
+    const mib = Math.floor(ORG_EXPORT_MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
+    throw new OrgExportError(
+      `Org export exceeds the ${mib} MiB uncompressed size limit. Contact hello@clawql.com for a support-assisted export.`,
+      413,
+      "export_too_large",
+    );
+  }
+};
+
+const putZipEntry = (
+  files: Record<string, Uint8Array>,
+  budget: TreeBudget,
+  path: string,
+  bytes: Uint8Array,
+): void => {
+  assertWithinExportBudget(budget, bytes.byteLength);
+  files[path] = bytes;
+  budget.fileCount += 1;
+  budget.uncompressedBytes += bytes.byteLength;
+};
+
 const readOrgTreeEffect = (input: {
   readonly orgRoot: string;
 }): Effect.Effect<
@@ -143,6 +242,8 @@ const readOrgTreeEffect = (input: {
     readonly files: Record<string, Uint8Array>;
     readonly redactedFieldCount: number;
     readonly skippedFiles: number;
+    readonly skipped: readonly OrgExportSkippedFile[];
+    readonly budget: TreeBudget;
   },
   OrgExportError
 > =>
@@ -150,8 +251,13 @@ const readOrgTreeEffect = (input: {
     try: async () => {
       const files: Record<string, Uint8Array> = {};
       const stats = { redacted: 0 };
-      let skippedFiles = 0;
+      const skipped: OrgExportSkippedFile[] = [];
+      const budget: TreeBudget = { fileCount: 0, uncompressedBytes: 0 };
       const orgRoot = resolve(input.orgRoot);
+
+      const noteSkip = (path: string, reason: string): void => {
+        skipped.push({ path, reason });
+      };
 
       const walk = async (dir: string): Promise<void> => {
         let entries;
@@ -165,7 +271,7 @@ const readOrgTreeEffect = (input: {
         for (const entry of entries) {
           const abs = join(dir, entry.name);
           if (!isPathContainedInOrgHome(orgRoot, abs)) {
-            skippedFiles += 1;
+            noteSkip(relative(orgRoot, abs).split(sep).join("/") || entry.name, "path_escape");
             continue;
           }
           if (entry.isDirectory()) {
@@ -175,43 +281,55 @@ const readOrgTreeEffect = (input: {
           if (!entry.isFile()) continue;
           const rel = relative(orgRoot, abs).split(sep).join("/");
           if (!rel || rel.startsWith("..")) {
-            skippedFiles += 1;
+            noteSkip(rel || entry.name, "path_escape");
             continue;
           }
           if (shouldSkipExportPath(rel)) {
-            skippedFiles += 1;
+            noteSkip(`org-home/${rel}`, "credential_path");
             continue;
           }
           const buf = await readFile(abs);
           const lower = rel.toLowerCase();
+          const zipPath = `org-home/${rel}`;
           if (lower.endsWith(".json") || lower.endsWith(".jsonl")) {
             const text = buf.toString("utf8");
             if (lower.endsWith(".jsonl")) {
+              let lineSkipped = 0;
               const lines = text.split("\n").map((line) => {
                 if (!line.trim()) return line;
                 try {
                   const parsed = JSON.parse(line) as unknown;
                   return JSON.stringify(redactSecretFields(parsed, stats));
                 } catch {
-                  return line.includes("cqk_") && looksLikeRawApiKeySecret(
-                    line.match(/cqk_[^\s"',}]+/)?.[0] ?? "",
-                  )
-                    ? REDACTED
-                    : line;
+                  lineSkipped += 1;
+                  // Never emit raw unparsed secret-bearing buffers.
+                  return JSON.stringify({ _skipped: "unparseable_jsonl_line" });
                 }
               });
-              files[`org-home/${rel}`] = strToU8(lines.join("\n"));
+              if (lineSkipped > 0) {
+                noteSkip(
+                  zipPath,
+                  `unparseable_jsonl_lines:${lineSkipped}`,
+                );
+              }
+              putZipEntry(files, budget, zipPath, strToU8(lines.join("\n")));
             } else {
               try {
                 const parsed = JSON.parse(text) as unknown;
                 const redacted = redactSecretFields(parsed, stats);
-                files[`org-home/${rel}`] = strToU8(`${JSON.stringify(redacted, null, 2)}\n`);
+                putZipEntry(
+                  files,
+                  budget,
+                  zipPath,
+                  strToU8(`${JSON.stringify(redacted, null, 2)}\n`),
+                );
               } catch {
-                files[`org-home/${rel}`] = new Uint8Array(buf);
+                // Never copy unparseable JSON raw into the zip.
+                noteSkip(zipPath, "unparseable_json");
               }
             }
           } else {
-            files[`org-home/${rel}`] = new Uint8Array(buf);
+            putZipEntry(files, budget, zipPath, new Uint8Array(buf));
           }
         }
       };
@@ -228,16 +346,58 @@ const readOrgTreeEffect = (input: {
       return {
         files,
         redactedFieldCount: stats.redacted,
-        skippedFiles,
+        skippedFiles: skipped.length,
+        skipped,
+        budget,
       };
     },
-    catch: (cause) =>
-      new OrgExportError(
+    catch: (cause) => {
+      if (cause instanceof OrgExportError) return cause;
+      return new OrgExportError(
         cause instanceof Error ? cause.message : "failed to read org home for export",
         500,
         "export_read_failed",
-      ),
+      );
+    },
   });
+
+/** Non-secret key fields only — never secretHash/salt/plaintext. */
+export const exportKeyMetadataFields = (
+  key: Record<string, unknown>,
+): Record<string, unknown> => {
+  const stats = { redacted: 0 };
+  const cleaned = redactSecretFields(key, stats) as Record<string, unknown>;
+  const {
+    secret: _secret,
+    secretHash: _secretHash,
+    salt: _salt,
+    ...rest
+  } = cleaned as Record<string, unknown> & {
+    secret?: unknown;
+    secretHash?: unknown;
+    salt?: unknown;
+  };
+  void _secret;
+  void _secretHash;
+  void _salt;
+  return {
+    id: rest.id,
+    label: rest.label ?? rest.name,
+    name: rest.name ?? rest.label,
+    subjectId: rest.subjectId,
+    role: rest.role,
+    scope: rest.scope,
+    scopes: rest.scopes ?? rest.scope,
+    orgId: rest.orgId,
+    teamId: rest.teamId,
+    createdAt: rest.createdAt,
+    expiresAt: rest.expiresAt,
+    revokedAt: rest.revokedAt,
+    lastUsedAt: rest.lastUsedAt,
+    keyPrefix: rest.keyPrefix ?? rest.prefix,
+    prefix: rest.prefix ?? rest.keyPrefix,
+  };
+};
 
 const extractKeyMetadata = (
   files: Record<string, Uint8Array>,
@@ -249,32 +409,7 @@ const extractKeyMetadata = (
       keys?: readonly Record<string, unknown>[];
     };
     const keys = Array.isArray(parsed.keys) ? parsed.keys : [];
-    return keys.map((k) => {
-      const stats = { redacted: 0 };
-      const cleaned = redactSecretFields(k, stats) as Record<string, unknown>;
-      // Never include a plaintext secret field even if redaction missed a synonym.
-      const { secret: _secret, ...rest } = cleaned as Record<string, unknown> & {
-        secret?: unknown;
-      };
-      void _secret;
-      return {
-        id: rest.id,
-        label: rest.label,
-        subjectId: rest.subjectId,
-        role: rest.role,
-        scope: rest.scope,
-        orgId: rest.orgId,
-        teamId: rest.teamId,
-        createdAt: rest.createdAt,
-        expiresAt: rest.expiresAt,
-        revokedAt: rest.revokedAt,
-        lastUsedAt: rest.lastUsedAt,
-        // Hashes / salt / prefix only — already console-safe.
-        secretHash: rest.secretHash,
-        salt: rest.salt,
-        keyPrefix: rest.keyPrefix ?? rest.prefix,
-      };
-    });
+    return keys.map((k) => exportKeyMetadataFields(k));
   } catch {
     return [];
   }
@@ -286,6 +421,8 @@ export const buildOrgDataExportZipEffect = (input: {
 }): Effect.Effect<OrgExportResult, OrgExportError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    yield* freshSignInOrFail(input.session, env);
+
     const orgId = yield* sanitizeOrgIdEffect(input.session.orgId).pipe(
       Effect.mapError(mapOrgIdPathError),
     );
@@ -309,9 +446,16 @@ export const buildOrgDataExportZipEffect = (input: {
       },
       notes: [
         "Org home files are included under org-home/ with secret fields redacted.",
-        "API key plaintext secrets are never included; secretHash/salt/prefix are allowed.",
+        "API key plaintext secrets, secretHash, and salt are never included; id/prefix/scopes/timestamps only.",
+        "Unparseable JSON files are skipped (listed under skipped) — raw buffers are never emitted.",
+        `Size limits: at most ${ORG_EXPORT_MAX_FILES} files and ${Math.floor(ORG_EXPORT_MAX_UNCOMPRESSED_BYTES / (1024 * 1024))} MiB uncompressed before zip.`,
         "audit-view.json is the managed console audit feed for this org (not the full WORM store).",
       ],
+      limits: {
+        maxFiles: ORG_EXPORT_MAX_FILES,
+        maxUncompressedBytes: ORG_EXPORT_MAX_UNCOMPRESSED_BYTES,
+      },
+      skipped: tree.skipped,
       counts: {
         orgHomeFiles: Object.keys(tree.files).length,
         redactedFieldCount: tree.redactedFieldCount,
@@ -321,11 +465,26 @@ export const buildOrgDataExportZipEffect = (input: {
       },
     };
 
-    const zipFiles: Record<string, Uint8Array> = {
-      ...tree.files,
-      "metadata/export-manifest.json": strToU8(`${JSON.stringify(manifest, null, 2)}\n`),
-      "metadata/api-keys.json": strToU8(`${JSON.stringify({ version: 1, keys: keyMetadata }, null, 2)}\n`),
-      "metadata/audit-view.json": strToU8(
+    const zipFiles: Record<string, Uint8Array> = { ...tree.files };
+    const budget: TreeBudget = { ...tree.budget };
+
+    putZipEntry(
+      zipFiles,
+      budget,
+      "metadata/export-manifest.json",
+      strToU8(`${JSON.stringify(manifest, null, 2)}\n`),
+    );
+    putZipEntry(
+      zipFiles,
+      budget,
+      "metadata/api-keys.json",
+      strToU8(`${JSON.stringify({ version: 1, keys: keyMetadata }, null, 2)}\n`),
+    );
+    putZipEntry(
+      zipFiles,
+      budget,
+      "metadata/audit-view.json",
+      strToU8(
         `${JSON.stringify(
           {
             source: audit.source,
@@ -336,8 +495,9 @@ export const buildOrgDataExportZipEffect = (input: {
           2,
         )}\n`,
       ),
-    };
+    );
 
+    // zipSync keeps the archive in memory; hard caps above bound peak size.
     const bytes = yield* Effect.try({
       try: () => zipSync(zipFiles, { level: 6 }),
       catch: (cause) =>
@@ -352,7 +512,7 @@ export const buildOrgDataExportZipEffect = (input: {
       orgId,
       actor: input.session.displayName || input.session.email,
       action: "org.export",
-      outcome: `Exported org data zip (${Object.keys(zipFiles).length} entries)`,
+      outcome: `Exported org data zip (${Object.keys(zipFiles).length} entries, ${tree.skippedFiles} skipped)`,
       tone: "ok",
     });
 
@@ -364,5 +524,6 @@ export const buildOrgDataExportZipEffect = (input: {
       fileCount: Object.keys(zipFiles).length,
       redactedFieldCount: tree.redactedFieldCount,
       skippedFiles: tree.skippedFiles,
+      skipped: tree.skipped,
     };
   });
