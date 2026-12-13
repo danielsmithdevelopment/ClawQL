@@ -11,6 +11,7 @@ import {
   saveManagedUsageLimits,
 } from "@/lib/managed/client";
 import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
+import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 import { cn } from "@/lib/utils";
 
 type Tab = "usage" | "plan" | "payment";
@@ -32,7 +33,7 @@ const EMPTY_USAGE: ManagedUsageSnapshot = {
     renews: "No billing cycle yet",
     members: "No seats yet",
     modelUsage: "Usage appears after metering is connected",
-    included: "Gateway, Review, Audit, Memory, Skills, Automations",
+    included: MANAGED_LAUNCH_INCLUDED_SURFACES,
     auditRetention: "1 year included",
     creditBalance: "$0.00",
     creditNote: "Prepaid credits appear after your first top-up or plan provision.",

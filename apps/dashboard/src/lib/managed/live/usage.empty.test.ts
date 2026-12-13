@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
+
 import { loadManagedUsageEffect, managedPaymentMethodLabel } from "./usage";
 
 describe("managed usage empty org", () => {
@@ -20,6 +22,8 @@ describe("managed usage empty org", () => {
     expect(result.usage.teamRows).toEqual([]);
     expect(result.usage.daily).toEqual([]);
     expect(result.usage.plan.creditBalance).toBe("$0.00");
+    expect(result.usage.plan.included).toBe(MANAGED_LAUNCH_INCLUDED_SURFACES);
+    expect(result.usage.plan.included).not.toMatch(/Gateway|Memory|Skills|Automations|Sessions/);
     expect(result.usage.payment.card).not.toMatch(/4242/);
     expect(result.usage.payment.invoiceEmail).not.toMatch(/acme\.example/i);
   });

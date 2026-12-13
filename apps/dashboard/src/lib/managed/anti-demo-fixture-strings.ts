@@ -134,6 +134,23 @@ function deriveBannedFixtureStrings(): readonly {
 }
 
 /**
+ * Launch-honesty bans (not derived from Acme fixtures): empty-org Usage plan
+ * must not claim nav-hidden shells as included entitlements.
+ * See docs/release/console-live-empty-org-honesty.md + MANAGED_NAV_HIDDEN_UNTIL_READY.
+ */
+const LAUNCH_HONESTY_BANS: readonly {
+  readonly id: string;
+  readonly pattern: RegExp;
+  readonly note: string;
+}[] = [
+  {
+    id: "plan-included-nav-hidden-shells",
+    pattern: /Gateway,\s*Review,\s*Audit,\s*Memory,\s*Skills,\s*Automations/i,
+    note: "Usage plan Included must not claim Gateway/Memory/Skills/Automations (nav-hidden until ready)",
+  },
+];
+
+/**
  * Literal / regex markers that must not appear in managed console HTML for an
  * empty production org. Case-insensitive matching unless noted.
  */
@@ -141,7 +158,7 @@ export const BANNED_FIXTURE_STRINGS: readonly {
   readonly id: string;
   readonly pattern: RegExp;
   readonly note: string;
-}[] = deriveBannedFixtureStrings();
+}[] = [...deriveBannedFixtureStrings(), ...LAUNCH_HONESTY_BANS];
 
 export type BannedFixtureHit = {
   readonly id: string;

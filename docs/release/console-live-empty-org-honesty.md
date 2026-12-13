@@ -13,6 +13,7 @@
 - Production/`live` paths **remove demo fixtures** and show **empty states** for a new org on Home, Sessions, Memory, Skills, Team, Gateway, Automations, Settings, Usage/Billing, Review, and Connections.
 - Real live backends today: keys, usage/spend summary, review, connections, billing Customer Portal.
 - Usage **Payment** tab: when the live payload has no Stripe payment-method digits, billed/Stripe-linked orgs show **Managed in Stripe** with a Customer Portal link — never invented card last4, and never “No payment method on file” for paying customers just because Stripe PM data was not loaded.
+- Usage **Plan** “Included” copy (`MANAGED_LAUNCH_INCLUDED_SURFACES`): only launch-nav surfaces — Review, Audit, Connections, Team, Settings, Usage. Never claim Gateway, Memory, Skills, Automations, or Sessions (nav-hidden empty shells).
 - **Sessions, Memory, Skills** load via `fetchManaged*` → `/api/managed/*` and show honest empty UI for a new org (no Acme fixtures on `live` / production). They are **nav-hidden for launch** (same list as Gateway/Automations); empty pages are not launch destinations.
 - **Settings** stays in managed launch nav (org name / console host empty shell; saved general fields round-trip via `Dashboard/settings.json` when present).
 - **Gateway**, **Automations**, **Sessions**, **Memory**, and **Skills** are **hidden from managed launch nav** (and e2e sidebar catalog) until inventory backends exist. Direct URL routes remain for harness/debug; prefer hide over always-empty sidebar entries.

@@ -12,6 +12,7 @@ import {
   findBannedFixtureLeaks,
   formatBannedFixtureLeaks,
 } from '../../src/lib/managed/anti-demo-fixture-strings'
+import { MANAGED_LAUNCH_INCLUDED_SURFACES } from '../../src/lib/managed/nav'
 import {
   clickAllTabs,
   expectNoPageError,
@@ -100,7 +101,7 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
         renews: 'No billing cycle yet',
         members: 'No seats yet',
         modelUsage: 'Usage appears after metering is connected',
-        included: 'Gateway, Review, Audit, Memory, Skills, Automations',
+        included: MANAGED_LAUNCH_INCLUDED_SURFACES,
         auditRetention: '1 year included',
         creditBalance: '$0.00',
         creditNote: 'Prepaid credits appear after your first top-up or plan provision.',
