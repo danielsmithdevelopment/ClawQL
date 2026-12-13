@@ -8,8 +8,12 @@ import {
   enrollApproveCredentialEffect,
   issueApproveChallengeEffect,
   issueEnrollChallengeEffect,
+  issueRevokeChallengeEffect,
   listApproveCredentialsEffect,
   recentAuthSatisfied,
+  revokeApproveCredentialEffect,
+  verifyAndRevokeCredentialEffect,
+  wouldViolateTwoKeyRule,
 } from "./approve-webauthn";
 
 describe("approve-webauthn store", () => {
@@ -117,5 +121,144 @@ describe("approve-webauthn store", () => {
     expect(recentAuthSatisfied(now - 30, 300, now)).toBe(true);
     expect(recentAuthSatisfied(now - 400, 300, now)).toBe(false);
     expect(recentAuthSatisfied(undefined, 300, now)).toBe(false);
+  });
+
+  it("blocks revoke that would leave fewer than two approver keys", async () => {
+    await Effect.runPromise(
+      enrollApproveCredentialEffect(
+        {
+          subjectId: "user_1",
+          credentialId: "cred_a",
+          publicKeyBase64Url: Buffer.from("a").toString("base64url"),
+          counter: 0,
+          canApprove: true,
+        },
+        env,
+      ),
+    );
+    await Effect.runPromise(
+      enrollApproveCredentialEffect(
+        {
+          subjectId: "user_1",
+          credentialId: "cred_b",
+          publicKeyBase64Url: Buffer.from("b").toString("base64url"),
+          counter: 0,
+          canApprove: true,
+        },
+        env,
+      ),
+    );
+    const listed = await Effect.runPromise(listApproveCredentialsEffect("user_1", env));
+    expect(wouldViolateTwoKeyRule(listed, "user_1", "cred_a")).toBe(true);
+
+    const challengeExit = await Effect.runPromiseExit(
+      issueRevokeChallengeEffect({
+        userId: "user_1",
+        credentialId: "cred_a",
+        rpId: "localhost",
+        env,
+      }),
+    );
+    expect(challengeExit._tag).toBe("Failure");
+
+    const revokeExit = await Effect.runPromiseExit(
+      verifyAndRevokeCredentialEffect({
+        userId: "user_1",
+        email: "a@example.com",
+        orgId: "org_test",
+        credentialId: "cred_a",
+        rpId: "localhost",
+        origin: "http://localhost",
+        authTimeSec: Math.floor(Date.now() / 1000),
+        env,
+      }),
+    );
+    expect(revokeExit._tag).toBe("Failure");
+    const still = await Effect.runPromise(listApproveCredentialsEffect("user_1", env));
+    expect(still).toHaveLength(2);
+  });
+
+  it("revokes after fresh sign-in when three approver keys exist", async () => {
+    for (const id of ["cred_a", "cred_b", "cred_c"] as const) {
+      await Effect.runPromise(
+        enrollApproveCredentialEffect(
+          {
+            subjectId: "user_1",
+            credentialId: id,
+            publicKeyBase64Url: Buffer.from(id).toString("base64url"),
+            counter: 0,
+            label: id,
+            canApprove: true,
+          },
+          env,
+        ),
+      );
+    }
+
+    const challenge = await Effect.runPromise(
+      issueRevokeChallengeEffect({
+        userId: "user_1",
+        credentialId: "cred_a",
+        rpId: "localhost",
+        env,
+      }),
+    );
+    expect(challenge.challenge.length).toBeGreaterThan(8);
+    expect(challenge.freshSignInAccepted).toBe(true);
+    const allow = challenge.options.allowCredentials as Array<{ id: string }> | undefined;
+    expect(allow?.some((c) => c.id === "cred_a")).toBe(false);
+    expect(allow?.some((c) => c.id === "cred_b" || c.id === "cred_c")).toBe(true);
+
+    const result = await Effect.runPromise(
+      verifyAndRevokeCredentialEffect({
+        userId: "user_1",
+        email: "a@example.com",
+        orgId: "org_test",
+        credentialId: "cred_a",
+        rpId: "localhost",
+        origin: "http://localhost",
+        authTimeSec: Math.floor(Date.now() / 1000),
+        env,
+      }),
+    );
+    expect(result.gate).toBe("fresh_sign_in");
+    expect(result.revoked.credentialId).toBe("cred_a");
+
+    const remaining = await Effect.runPromise(listApproveCredentialsEffect("user_1", env));
+    expect(remaining.map((c) => c.credentialId).sort()).toEqual(["cred_b", "cred_c"]);
+
+    const { listSupportAuditRuntimeEffect } = await import("./live/impersonation");
+    const audit = await Effect.runPromise(listSupportAuditRuntimeEffect("org_test"));
+    expect(
+      audit.some(
+        (e) =>
+          e.action === "passkey.revoke" &&
+          /Revoked passkey/i.test(e.outcome) &&
+          e.actor === "a@example.com",
+      ),
+    ).toBe(true);
+  });
+
+  it("revokeApproveCredentialEffect removes the credential from the store", async () => {
+    await Effect.runPromise(
+      enrollApproveCredentialEffect(
+        {
+          subjectId: "user_1",
+          credentialId: "cred_x",
+          publicKeyBase64Url: Buffer.from("x").toString("base64url"),
+          counter: 0,
+          canApprove: true,
+        },
+        env,
+      ),
+    );
+    await Effect.runPromise(
+      revokeApproveCredentialEffect(
+        { subjectId: "user_1", credentialId: "cred_x" },
+        env,
+      ),
+    );
+    const listed = await Effect.runPromise(listApproveCredentialsEffect("user_1", env));
+    expect(listed).toHaveLength(0);
   });
 });
