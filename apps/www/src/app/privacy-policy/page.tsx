@@ -15,16 +15,12 @@ export const metadata = pageMetadata({
 export default function Page() {
   return (
     <>
-      <DocumentCentered
-        id="document"
-        headline="Privacy Policy"
-        subheadline={<p>Last updated on December 12, 2026.</p>}
-      >
+      <DocumentCentered id="document" headline="Privacy Policy" subheadline={<p>Last updated on December 13, 2026.</p>}>
         <p>
           ClawQL (&quot;<strong>we</strong>,&quot; &quot;<strong>us</strong>,&quot; or &quot;<strong>our</strong>&quot;)
           respects your privacy. This policy describes how we collect, use, and protect information when you use the
-          ClawQL marketing site, docs site, waitlists, contact forms, or managed Cloud hosting (collectively, the
-          &quot;<strong>Services</strong>&quot;).
+          ClawQL marketing site, docs site, waitlists, contact forms, or managed Cloud hosting (collectively, the &quot;
+          <strong>Services</strong>&quot;).
         </p>
 
         <h2>Self-hosted ClawQL (designed for no product telemetry)</h2>
@@ -93,6 +89,13 @@ export default function Page() {
             <strong>FormSubmit</strong> (or equivalent form relay) — contact form delivery when configured
           </li>
           <li>
+            <strong>AWS (planned)</strong> — managed Cloud infrastructure; region not configured / not published pre-GA
+          </li>
+          <li>
+            <strong>Transactional email</strong> — provider not configured pre-GA (account and security notices); no
+            published delivery SLA
+          </li>
+          <li>
             <strong>PostHog</strong> — optional product analytics only when explicitly enabled for a managed surface;
             not used for self-hosted gateways
           </li>
@@ -115,25 +118,26 @@ export default function Page() {
         <h2>Your rights (EEA/UK and similar)</h2>
         <p>
           Depending on your location, you may have rights to access, correct, delete, restrict, or port personal
-          information, and to withdraw consent. Contact{' '}
-          <a href={site.urls.contactEmail}>hello@clawql.com</a> to exercise those rights.
+          information, and to withdraw consent. Contact <a href={site.urls.contactEmail}>hello@clawql.com</a> to
+          exercise those rights.
         </p>
 
         <h2>Deletion requests</h2>
         <p>
-          Managed Cloud billing admins can start organization erasure in the console (Settings → Advanced) after a
-          fresh sign-in and a passkey assertion. That flow deletes only the active organization: every API key in the
-          org, the org record and its Stripe customer, the org’s home folder (including memory.db), and org-scoped
-          agent/network registry folders. It does not delete other orgs the admin belongs to, and it does not delete
-          the admin’s login identity. Write-once audit and billing records may retain opaque job references and
-          historical event metadata after erasure; they are not replayable product data. A completion certificate is
-          issued only when every step finishes successfully.
+          Managed Cloud billing admins can start organization erasure in the console (Settings → Advanced) after a fresh
+          sign-in and a passkey assertion. That flow deletes only the active organization: every API key in the org, the
+          org record and its Stripe customer, the org’s home folder (including memory.db), and org-scoped agent/network
+          registry folders. It does not delete other orgs the admin belongs to, and it does not delete the admin’s login
+          identity. Write-once audit and billing records may retain opaque job references and historical event metadata
+          after erasure; they are not replayable product data. A completion certificate is issued only when every step
+          finishes successfully.
         </p>
         <p>
           You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}
-          <strong>Account deletion request</strong> for support-assisted deletion. We respond to verified deletion
-          requests within <strong>5 business days</strong> (acknowledgment and next steps; full erasure timing depends
-          on verification and system steps).
+          <strong>Account deletion request</strong> for support-assisted deletion. We acknowledge verified deletion
+          requests and share next steps (full erasure timing depends on verification and system steps). A{' '}
+          <strong>5 business days</strong> acknowledgment target from prior go-live copy remains{' '}
+          <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
         </p>
 
         <h2>Security</h2>
@@ -146,8 +150,8 @@ export default function Page() {
         <p>
           <strong>ClawQL</strong>
           <br />
-          Email:{' '}
-          <a href={site.urls.contactEmail}>hello@clawql.com</a> · <Link href={site.urls.contact}>Contact page</Link>
+          Email: <a href={site.urls.contactEmail}>hello@clawql.com</a> ·{' '}
+          <Link href={site.urls.contact}>Contact page</Link>
         </p>
       </DocumentCentered>
     </>
