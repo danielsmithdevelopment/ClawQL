@@ -572,9 +572,7 @@ describe("AccountDeletionService", () => {
       (e: unknown) => e
     );
     expect(err).toBeInstanceOf(AccountDeletionError);
-    expect(String((err as AccountDeletionError).reason)).toMatch(
-      /without a membership record/i
-    );
+    expect(String((err as AccountDeletionError).reason)).toMatch(/without a membership record/i);
     expect(await getOrg(orgId, process.env)).toBeTruthy();
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
