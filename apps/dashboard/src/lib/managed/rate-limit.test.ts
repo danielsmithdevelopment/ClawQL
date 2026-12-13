@@ -2,10 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 
 import {
+  clientIpFromForwardedFor,
   clientIpFromRequest,
   enforceManagedRateLimit,
   enforceManagedRateLimitEffect,
+  managedRateLimitBucketCountForTests,
   managedRateLimitBudgets,
+  managedRateLimitMaxBuckets,
   resetManagedRateLimitBucketsForTests,
   takeTokenBucket,
 } from "./rate-limit";
@@ -36,11 +39,94 @@ describe("managed rate-limit token bucket", () => {
     expect(takeTokenBucket("refill", spec, t0 + 60_000).ok).toBe(true);
   });
 
-  it("reads client IP from X-Forwarded-For first hop", () => {
+  it("prefers cf-connecting-ip over X-Forwarded-For", () => {
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: {
+        "cf-connecting-ip": "198.51.100.20",
+        "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+      },
+    });
+    expect(clientIpFromRequest(req)).toBe("198.51.100.20");
+  });
+
+  it("prefers x-vercel-forwarded-for over untrusted X-Forwarded-For", () => {
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: {
+        "x-vercel-forwarded-for": "198.51.100.30, 10.0.0.2",
+        "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+      },
+    });
+    expect(clientIpFromRequest(req)).toBe("198.51.100.30");
+  });
+
+  it("does not trust the first X-Forwarded-For hop when trusted proxy count is 0", () => {
     const req = new Request("http://127.0.0.1/org/delete", {
       headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
     });
-    expect(clientIpFromRequest(req)).toBe("203.0.113.9");
+    expect(clientIpFromRequest(req, { CLAWQL_TRUSTED_PROXY_COUNT: "0" })).toBe("unknown");
+    expect(clientIpFromRequest(req, {})).toBe("unknown");
+  });
+
+  it("uses XFF hop after stripping trusted proxies from the right", () => {
+    // spoofed, real-client, edge-proxy — with 1 trusted proxy → real-client
+    expect(clientIpFromForwardedFor("203.0.113.9, 198.51.100.40, 10.0.0.1", 1)).toBe(
+      "198.51.100.40"
+    );
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: { "x-forwarded-for": "203.0.113.9, 198.51.100.40, 10.0.0.1" },
+    });
+    expect(clientIpFromRequest(req, { CLAWQL_TRUSTED_PROXY_COUNT: "1" })).toBe("198.51.100.40");
+  });
+
+  it("falls back to x-real-ip when XFF is untrusted", () => {
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: {
+        "x-forwarded-for": "203.0.113.9",
+        "x-real-ip": "198.51.100.50",
+      },
+    });
+    expect(clientIpFromRequest(req, { CLAWQL_TRUSTED_PROXY_COUNT: "0" })).toBe("198.51.100.50");
+  });
+
+  it("bounds the bucket map under many spoofed IPs", () => {
+    const max = 500;
+    const env = { CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS: String(max) };
+    expect(managedRateLimitMaxBuckets(env)).toBe(max);
+    const spec = { capacity: 1, refillPerMs: 0 };
+    const t0 = 3_000_000;
+    for (let i = 0; i < 100_000; i++) {
+      takeTokenBucket(`org-delete:ip:203.0.113.${i % 256}.${Math.floor(i / 256)}`, spec, t0, env);
+    }
+    expect(managedRateLimitBucketCountForTests()).toBeLessThanOrEqual(max);
+    expect(managedRateLimitBucketCountForTests()).toBe(max);
+  });
+
+  it("still enforces per-user budgets on signed-in routes", async () => {
+    const env = {
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_PER_MIN: "2",
+      // Generous IP so user bucket is the binding constraint across IPs.
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_IP_PER_MIN: "100",
+    };
+    const mk = (ip: string) =>
+      new Request("http://127.0.0.1/org/delete", {
+        method: "POST",
+        headers: { "cf-connecting-ip": ip },
+      });
+
+    expect(
+      enforceManagedRateLimit({ req: mk("198.51.100.1"), route: "org-delete", userId: "u1", env })
+    ).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req: mk("198.51.100.2"), route: "org-delete", userId: "u1", env })
+    ).toBeNull();
+    const limited = enforceManagedRateLimit({
+      req: mk("198.51.100.3"),
+      route: "org-delete",
+      userId: "u1",
+      env,
+    });
+    expect(limited).not.toBeNull();
+    expect(limited!.status).toBe(429);
   });
 
   it("enforces per-IP then per-user budgets with 429 JSON", async () => {
@@ -55,7 +141,7 @@ describe("managed rate-limit token bucket", () => {
     const mk = () =>
       new Request("http://127.0.0.1/org/delete", {
         method: "POST",
-        headers: { "x-forwarded-for": "198.51.100.4" },
+        headers: { "cf-connecting-ip": "198.51.100.4" },
       });
 
     expect(enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u1", env })).toBeNull();
@@ -87,7 +173,7 @@ describe("managed rate-limit token bucket", () => {
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_IP_PER_MIN: "1",
     };
     const req = new Request("http://127.0.0.1/org/export", {
-      headers: { "x-forwarded-for": "192.0.2.10" },
+      headers: { "cf-connecting-ip": "192.0.2.10" },
     });
     await Effect.runPromise(
       enforceManagedRateLimitEffect({ req, route: "org-export", userId: "u2", env })
