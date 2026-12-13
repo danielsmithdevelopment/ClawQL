@@ -23,7 +23,7 @@ describe("managed ops surfaces", () => {
     const gateway = await Effect.runPromise(
       listManagedGatewayEffect({
         env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
-      }),
+      })
     );
     expect(gateway.endpoints.some((e) => e.path === "/v1")).toBe(true);
     expect(gateway.routes.some((r) => r.id === "standard")).toBe(true);
@@ -33,7 +33,7 @@ describe("managed ops surfaces", () => {
     const gateway = await Effect.runPromise(
       listManagedGatewayEffect({
         env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "live" },
-      }),
+      })
     );
     expect(gateway.source).toBe("live");
     expect(gateway.routes).toEqual([]);
@@ -45,14 +45,14 @@ describe("managed ops surfaces", () => {
     const automations = await Effect.runPromise(
       listManagedAutomationsEffect({
         env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
-      }),
+      })
     );
     expect(automations.automations.some((a) => a.id === "sec_slack")).toBe(true);
     const audit = await Effect.runPromise(
       listManagedAuditEffect({
         orgId: "org_fixture",
         env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
-      }),
+      })
     );
     expect(audit.source).toBe("fixture");
     expect(audit.incident?.incidentId).toBe("inc_1005_01");
@@ -66,7 +66,7 @@ describe("managed ops surfaces", () => {
           CLAWQL_MANAGED_MULTI_TENANT: "1",
           CLAWQL_MANAGED_DATA_SOURCE: "live",
         },
-      }),
+      })
     );
     expect(liveEmpty.source).toBe("live");
     expect(liveEmpty.entries).toEqual([]);
@@ -74,7 +74,7 @@ describe("managed ops surfaces", () => {
     const settings = await Effect.runPromise(
       getManagedSettingsEffect({
         env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
-      }),
+      })
     );
     expect(settings.org.name).toMatch(/Acme/);
     expect(settings.webhookHosts.length).toBeGreaterThan(0);
@@ -84,11 +84,13 @@ describe("managed ops surfaces", () => {
         orgId: "org_new",
         orgName: "New Org",
         env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "live" },
-      }),
+      })
     );
     expect(liveSettings.source).toBe("live");
     expect(liveSettings.org.name).toBe("New Org");
     expect(liveSettings.webhookHosts).toEqual([]);
+    expect(liveSettings.egressDomains).toEqual([]);
+    expect(liveSettings.retention).toEqual([]);
     expect(liveSettings.org.securityContact).not.toMatch(/acme\.example/i);
   });
 
@@ -120,14 +122,14 @@ describe("managed ops surfaces", () => {
           securityContact: "sec@example.com",
         },
         env,
-      }),
+      })
     );
     const loaded = await Effect.runPromise(
       getManagedSettingsEffect({
         orgId: session.orgId,
         orgName: "Session Name Should Not Win",
         env,
-      }),
+      })
     );
     expect(loaded.source).toBe("live");
     expect(loaded.org.name).toBe("Saved Org Name");
@@ -149,7 +151,7 @@ describe("managed ops surfaces", () => {
         acceptIrreversible: true,
         acceptAuditKept: true,
         env,
-      }),
+      })
     );
     expect(erased.ok).toBe(true);
     expect(erased.jobId).toMatch(/^era_/);
@@ -171,14 +173,10 @@ describe("managed ops surfaces", () => {
         acceptAuditKept: true,
         orgId: "org_a",
         env,
-      }),
+      })
     );
-    const a = await Effect.runPromise(
-      listManagedMemoryUploadsEffect({ orgId: "org_a", env }),
-    );
-    const b = await Effect.runPromise(
-      listManagedMemoryUploadsEffect({ orgId: "org_b", env }),
-    );
+    const a = await Effect.runPromise(listManagedMemoryUploadsEffect({ orgId: "org_a", env }));
+    const b = await Effect.runPromise(listManagedMemoryUploadsEffect({ orgId: "org_b", env }));
     expect(a.erasedSubjects).toContain("Secret Subject");
     expect(b.erasedSubjects).not.toContain("Secret Subject");
   });
