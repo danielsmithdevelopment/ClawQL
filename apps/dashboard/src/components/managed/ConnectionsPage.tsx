@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { CreateKeyModal } from "@/components/managed/CreateKeyModal";
+import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -101,16 +102,28 @@ export function ConnectionsPage() {
               Create a key
             </Button>
           ) : tab === "groups" ? (
-            <Button type="button">New key group</Button>
+            <DisabledAction
+              reason="Key group authoring UI is deferred — groups appear from teamId on issued keys"
+              data-testid="connections-new-key-group"
+            >
+              New key group
+            </DisabledAction>
           ) : (
-            <Button type="button">Add connection</Button>
+            <DisabledAction
+              reason="Add-connection wizard is deferred — propose sources via agents or Review"
+              data-testid="connections-add"
+            >
+              Add connection
+            </DisabledAction>
           )
         }
       >
         {tab === "keys" ? (
           <p className="mb-3 text-xs text-slate-500" data-testid="keys-data-source">
             Keys source:{" "}
-            {keysSource === "live" ? "IssuedApiKeyStore ($CLAWQL_HOME)" : "Demo fixture (local UI only)"}
+            {keysSource === "live"
+              ? "IssuedApiKeyStore ($CLAWQL_HOME)"
+              : "Demo fixture (local UI only)"}
           </p>
         ) : null}
         {tab === "connections" ? (
@@ -201,9 +214,14 @@ export function ConnectionsPage() {
                       </h2>
                       <p className="text-sm text-slate-500">{selected.detailSubtitle}</p>
                     </div>
-                    <Button type="button" variant="outline" size="sm">
+                    <DisabledAction
+                      variant="outline"
+                      size="sm"
+                      reason="Adding accounts to a connection is deferred"
+                      data-testid="connections-add-account"
+                    >
                       Add account
-                    </Button>
+                    </DisabledAction>
                   </div>
 
                   {selected.accounts.length > 0 ? (
@@ -226,13 +244,17 @@ export function ConnectionsPage() {
                                 {account.ownershipLabel}
                               </span>
                             </div>
-                            <Button
-                              type="button"
+                            <DisabledAction
                               size="sm"
                               variant={account.action === "reconnect" ? "default" : "outline"}
+                              reason={
+                                account.action === "reconnect"
+                                  ? "Account reconnect OAuth flow is deferred"
+                                  : "Per-account manage UI is deferred"
+                              }
                             >
                               {account.action === "reconnect" ? "Reconnect" : "Manage"}
-                            </Button>
+                            </DisabledAction>
                           </div>
                           <p className="mt-2 text-xs text-slate-600">{account.detail}</p>
                         </div>
@@ -253,9 +275,14 @@ export function ConnectionsPage() {
                   <div className="mt-6">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-slate-900">What agents can do</h3>
-                      <button type="button" className="text-xs text-sky-700 hover:underline">
+                      <DisabledAction
+                        asLink
+                        reason="Operation override editor is deferred — defaults come from the API spec"
+                        className="text-xs text-sky-400"
+                        data-testid="connections-override-op"
+                      >
                         Override an operation
-                      </button>
+                      </DisabledAction>
                     </div>
                     <div className="mt-3 grid gap-2 sm:grid-cols-3">
                       <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
@@ -318,9 +345,14 @@ export function ConnectionsPage() {
                     <strong>experiments</strong> expires in 28 days. Rotate it before Nov 2 so
                     whatever uses it doesn&apos;t stop mid-task.
                   </p>
-                  <Button type="button" size="sm" variant="outline">
+                  <DisabledAction
+                    size="sm"
+                    variant="outline"
+                    reason="Key rotation confirmation UI is deferred — revoke and create a new key"
+                    data-testid="connections-rotate-key"
+                  >
                     Rotate now
-                  </Button>
+                  </DisabledAction>
                 </div>
               ) : null}
               <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/5">
@@ -365,9 +397,14 @@ export function ConnectionsPage() {
                           {key.expiresLabel}
                         </td>
                         <td className="px-4 py-3">
-                          <button type="button" className="text-sky-700 hover:underline">
+                          <DisabledAction
+                            asLink
+                            reason="Key edit UI is deferred — revoke and create a new key to change scope or caps"
+                            className="text-sky-400"
+                            data-testid={`connections-edit-key-${key.id}`}
+                          >
                             Edit
-                          </button>
+                          </DisabledAction>
                         </td>
                       </tr>
                     ))}
@@ -470,12 +507,13 @@ function KeyGroupsMatrix({
               <th className="px-4 py-3 font-medium">Reaches</th>
               {columns.map((col) => (
                 <th key={col.id} className="px-4 py-3 font-medium">
-                  <button
-                    type="button"
-                    className="text-left text-sky-700 underline-offset-2 hover:underline"
+                  <DisabledAction
+                    asLink
+                    reason="Key group detail editor is deferred"
+                    className="text-left text-sky-400 underline-offset-2"
                   >
                     {col.name}
-                  </button>
+                  </DisabledAction>
                   <span className="mt-0.5 block font-normal normal-case text-slate-400">
                     {col.keys} keys
                   </span>

@@ -1,88 +1,103 @@
-'use client'
+"use client";
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState } from "react";
 
-import { PageChrome } from '@/components/managed/PageChrome'
-import { StatusDot } from '@/components/managed/StatusDot'
-import { TabBar } from '@/components/managed/TabBar'
-import { Button } from '@/components/ui/button'
-import { fetchManagedAutomations } from '@/lib/managed/client'
-import type { ManagedAutomationsBundle } from '@/lib/managed/live/automations'
-import { cn } from '@/lib/utils'
+import { DisabledAction } from "@/components/managed/DisabledAction";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { StatusDot } from "@/components/managed/StatusDot";
+import { TabBar } from "@/components/managed/TabBar";
+import { fetchManagedAutomations } from "@/lib/managed/client";
+import type { ManagedAutomationsBundle } from "@/lib/managed/live/automations";
+import { cn } from "@/lib/utils";
 
-type Tab = 'subscriptions' | 'watched' | 'webhooks' | 'schedules'
+type Tab = "subscriptions" | "watched" | "webhooks" | "schedules";
 
 const CRUMB: Record<Tab, string | null> = {
   subscriptions: null,
-  watched: 'Watched sources',
-  webhooks: 'Inbound webhooks',
-  schedules: 'Schedules',
-}
+  watched: "Watched sources",
+  webhooks: "Inbound webhooks",
+  schedules: "Schedules",
+};
 
 export function AutomationsPage() {
-  const [tab, setTab] = useState<Tab>('subscriptions')
-  const [bundle, setBundle] = useState<ManagedAutomationsBundle | null>(null)
-  const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [tab, setTab] = useState<Tab>("subscriptions");
+  const [bundle, setBundle] = useState<ManagedAutomationsBundle | null>(null);
+  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false
+    let cancelled = false;
     void fetchManagedAutomations()
       .then((res) => {
-        if (cancelled) return
-        const { source: src, ...data } = res
-        setBundle(data)
-        setSource(src)
-        setSelectedId(data.automations[0]?.id ?? null)
+        if (cancelled) return;
+        const { source: src, ...data } = res;
+        setBundle(data);
+        setSource(src);
+        setSelectedId(data.automations[0]?.id ?? null);
       })
       .catch(() => {
-        if (cancelled) return
-        setBundle(null)
-        setSource('live')
-      })
+        if (cancelled) return;
+        setBundle(null);
+        setSource("live");
+      });
     return () => {
-      cancelled = true
-    }
-  }, [])
+      cancelled = true;
+    };
+  }, []);
 
-  const automations = bundle?.automations ?? []
-  const watched = bundle?.watched ?? []
-  const webhooks = bundle?.webhooks ?? []
-  const schedules = bundle?.schedules ?? []
-  const selected = automations.find((a) => a.id === selectedId) ?? automations[0] ?? null
+  const automations = bundle?.automations ?? [];
+  const watched = bundle?.watched ?? [];
+  const webhooks = bundle?.webhooks ?? [];
+  const schedules = bundle?.schedules ?? [];
+  const selected = automations.find((a) => a.id === selectedId) ?? automations[0] ?? null;
 
   return (
     <PageChrome
-      crumbs={CRUMB[tab] ? ['Automations', CRUMB[tab]!] : ['Automations']}
+      crumbs={CRUMB[tab] ? ["Automations", CRUMB[tab]!] : ["Automations"]}
       title="Automations"
       description="What runs on its own: events you send out, sources you watch, webhooks you receive, and schedules."
       actions={
-        tab === 'watched' ? (
-          <Button type="button">Watch a source</Button>
-        ) : tab === 'schedules' ? (
-          <Button type="button">New schedule</Button>
-        ) : tab === 'webhooks' ? undefined : (
-          <Button type="button">New subscription</Button>
+        tab === "watched" ? (
+          <DisabledAction
+            reason="Watched-source setup UI is deferred — configure watches on the gateway"
+            data-testid="automations-watch-source"
+          >
+            Watch a source
+          </DisabledAction>
+        ) : tab === "schedules" ? (
+          <DisabledAction
+            reason="Schedule authoring UI is deferred"
+            data-testid="automations-new-schedule"
+          >
+            New schedule
+          </DisabledAction>
+        ) : tab === "webhooks" ? undefined : (
+          <DisabledAction
+            reason="Event subscription authoring UI is deferred"
+            data-testid="automations-new-subscription"
+          >
+            New subscription
+          </DisabledAction>
         )
       }
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="automations-data-source">
-        Automations source:{' '}
-        {source === 'loading' ? '…' : source === 'live' ? 'Org event store' : 'Demo fixture'}
+        Automations source:{" "}
+        {source === "loading" ? "…" : source === "live" ? "Org event store" : "Demo fixture"}
       </p>
       <TabBar
         testIdPrefix="automations-tab"
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: 'subscriptions', label: 'Subscriptions', count: automations.length },
-          { id: 'watched', label: 'Watched sources', count: watched.length },
-          { id: 'webhooks', label: 'Inbound webhooks', count: webhooks.length },
-          { id: 'schedules', label: 'Schedules', count: schedules.length },
+          { id: "subscriptions", label: "Subscriptions", count: automations.length },
+          { id: "watched", label: "Watched sources", count: watched.length },
+          { id: "webhooks", label: "Inbound webhooks", count: webhooks.length },
+          { id: "schedules", label: "Schedules", count: schedules.length },
         ]}
       />
 
-      {tab === 'subscriptions' ? (
+      {tab === "subscriptions" ? (
         automations.length === 0 ? (
           <Empty message="No event subscriptions yet." testId="automations-empty" />
         ) : (
@@ -94,10 +109,10 @@ export function AutomationsPage() {
                     type="button"
                     onClick={() => setSelectedId(a.id)}
                     className={cn(
-                      'w-full rounded-xl border px-3 py-3 text-left',
+                      "w-full rounded-xl border px-3 py-3 text-left",
                       selected?.id === a.id
-                        ? 'border-amber-200 bg-amber-50/70'
-                        : 'border-slate-200 bg-white hover:border-slate-300',
+                        ? "border-amber-200 bg-amber-50/70"
+                        : "border-slate-200 bg-white hover:border-slate-300"
                     )}
                   >
                     <p className="text-sm font-semibold text-slate-900">{a.name}</p>
@@ -123,7 +138,7 @@ export function AutomationsPage() {
         )
       ) : null}
 
-      {tab === 'watched' ? (
+      {tab === "watched" ? (
         watched.length === 0 ? (
           <Empty message="No watched sources yet." testId="automations-watched-empty" />
         ) : (
@@ -160,7 +175,7 @@ export function AutomationsPage() {
         )
       ) : null}
 
-      {tab === 'webhooks' ? (
+      {tab === "webhooks" ? (
         webhooks.length === 0 ? (
           <Empty message="No inbound webhooks configured." testId="automations-webhooks-empty" />
         ) : (
@@ -184,7 +199,7 @@ export function AutomationsPage() {
         )
       ) : null}
 
-      {tab === 'schedules' ? (
+      {tab === "schedules" ? (
         schedules.length === 0 ? (
           <Empty message="No schedules yet." testId="automations-schedules-empty" />
         ) : (
@@ -202,7 +217,7 @@ export function AutomationsPage() {
         )
       ) : null}
     </PageChrome>
-  )
+  );
 }
 
 function Empty({ message, testId }: { message: string; testId: string }) {
@@ -213,5 +228,5 @@ function Empty({ message, testId }: { message: string; testId: string }) {
     >
       {message}
     </p>
-  )
+  );
 }
