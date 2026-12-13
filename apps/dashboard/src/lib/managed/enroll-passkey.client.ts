@@ -92,3 +92,72 @@ export async function enrollManagedPasskey(input: { label?: string }): Promise<E
   }
   return verified.json.key as EnrolledKeySummary;
 }
+
+/**
+ * Revoke an enrolled passkey.
+ * Prefers assertion with a different enrolled key; accepts fresh sign-in (5 minutes) as an alternate gate.
+ * Server refuses revokes that would leave fewer than two approver keys.
+ */
+export async function revokeManagedPasskey(input: {
+  credentialId: string;
+}): Promise<{ id: string; label: string; gate: "other_passkey" | "fresh_sign_in" }> {
+  const credentialId = input.credentialId.trim();
+  if (!credentialId) {
+    throw new Error("credentialId required");
+  }
+
+  let response: unknown;
+  const challenge = await postSecurityKeys({
+    action: "revoke_challenge",
+    credentialId,
+  });
+
+  if (challenge.ok && challenge.json.options) {
+    if (typeof window === "undefined" || !window.PublicKeyCredential) {
+      throw new Error("WebAuthn is not available in this browser");
+    }
+    const { startAuthentication } = await import("@simplewebauthn/browser");
+    response = await startAuthentication({
+      optionsJSON: challenge.json.options as Parameters<
+        typeof startAuthentication
+      >[0]["optionsJSON"],
+    });
+  } else if (challenge.status === 403) {
+    const err =
+      typeof challenge.json.error === "string"
+        ? challenge.json.error
+        : `Could not start revoke confirmation (${challenge.status})`;
+    // Two-key block or missing other key — still try fresh-sign-in verify when not a hard two-key fail.
+    if (/two-key/i.test(err)) {
+      throw new Error(
+        typeof challenge.json.explanation === "string"
+          ? `${err}. ${challenge.json.explanation}`
+          : err,
+      );
+    }
+    // Fall through to revoke_verify with fresh sign-in only.
+  } else if (!challenge.ok) {
+    throw new Error(
+      typeof challenge.json.error === "string"
+        ? challenge.json.error
+        : `Could not start revoke confirmation (${challenge.status})`,
+    );
+  }
+
+  const verified = await postSecurityKeys({
+    action: "revoke_verify",
+    credentialId,
+    response,
+  });
+  if (!verified.ok || !verified.json.revoked) {
+    throw new Error(
+      typeof verified.json.error === "string"
+        ? verified.json.error
+        : `Revoke verification failed (${verified.status})`,
+    );
+  }
+  const revoked = verified.json.revoked as { id: string; label: string };
+  const gate =
+    verified.json.gate === "fresh_sign_in" ? "fresh_sign_in" : "other_passkey";
+  return { id: revoked.id, label: revoked.label, gate };
+}

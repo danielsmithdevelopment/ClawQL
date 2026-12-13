@@ -38,6 +38,16 @@ export type ApproveChallengeRecord = {
 /** Default max age (seconds) of auth_time / iat for first-passkey enrollment (BB2). */
 export const FIRST_PASSKEY_RECENT_AUTH_SECONDS = 300;
 
+/** Org rule: keep at least two approver keys (mirrors e2e KEY-04 / `/api/e2e/keys` remove). */
+export const MIN_APPROVER_KEYS = 2;
+
+/** Default max age for fresh sign-in alternate gate on passkey revoke. */
+export const REVOKE_FRESH_SIGN_IN_SECONDS = 300;
+
+export const REVOKE_REVIEW_ID = "__revoke__";
+export const REVOKE_KIND = "revoke";
+export const REVOKE_DECISION = "revoke";
+
 function clawqlHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
   return (
     env.CLAWQL_HOME?.trim() ||
@@ -202,6 +212,51 @@ export function enrollApproveCredentialEffect(
   });
 }
 
+/**
+ * Remove an enrolled approver credential from the WebAuthn store under `$CLAWQL_HOME`.
+ * Callers must enforce the two-key rule and confirmation gate before invoking.
+ */
+export function revokeApproveCredentialEffect(
+  input: {
+    readonly subjectId: string;
+    readonly credentialId: string;
+    readonly orgId?: string | null;
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): Effect.Effect<ApproveCredentialRecord, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const orgId = input.orgId;
+      const credentialId = input.credentialId.trim();
+      if (!credentialId) {
+        throw new Error("credential_id_required");
+      }
+      const all = await readCredentials(env, orgId);
+      const target = all.find(
+        (c) => c.subjectId === input.subjectId && c.credentialId === credentialId,
+      );
+      if (!target) {
+        throw new Error("credential_not_found");
+      }
+      const next = all.filter((c) => c.credentialId !== credentialId);
+      await writeCredentials(next, env, orgId);
+      return target;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** True when revoking `credentialId` would leave fewer than {@link MIN_APPROVER_KEYS} approver keys. */
+export function wouldViolateTwoKeyRule(
+  credentials: readonly ApproveCredentialRecord[],
+  subjectId: string,
+  credentialId: string,
+): boolean {
+  const approvers = credentials.filter((c) => c.subjectId === subjectId && c.canApprove);
+  const remaining = approvers.filter((c) => c.credentialId !== credentialId.trim());
+  return remaining.length < MIN_APPROVER_KEYS;
+}
+
 export function updateCredentialCounterEffect(
   credentialId: string,
   counter: number,
@@ -234,16 +289,28 @@ export function issueApproveChallengeEffect(input: {
   readonly rpId: string;
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  /** Exclude these credential ids from allowCredentials (revoke must use a different key). */
+  readonly excludeCredentialIds?: readonly string[];
 }): Effect.Effect<ApproveChallengeOptions, Error> {
   return Effect.tryPromise({
     try: async () => {
       const env = input.env ?? process.env;
       const orgId = input.orgId;
+      const exclude = new Set(
+        (input.excludeCredentialIds ?? []).map((id) => id.trim()).filter(Boolean),
+      );
       const creds = (await readCredentials(env, orgId)).filter(
-        (c) => c.subjectId === input.userId && c.canApprove,
+        (c) =>
+          c.subjectId === input.userId &&
+          c.canApprove &&
+          !exclude.has(c.credentialId),
       );
       if (creds.length === 0) {
-        throw new Error("no_passkey — register a passkey before approving");
+        throw new Error(
+          exclude.size > 0
+            ? "no_other_passkey — prove a different enrolled passkey"
+            : "no_passkey — register a passkey before approving",
+        );
       }
       const changeHash = input.changeHash.trim();
       if (!changeHash) {
@@ -442,6 +509,210 @@ export function issueEnrollGateChallengeEffect(input: {
     rpId: input.rpId,
     orgId: input.orgId,
     env: input.env,
+  });
+}
+
+/**
+ * Issue a revoke confirmation challenge that excludes the target credential so
+ * the user must assert a different enrolled approver key.
+ */
+export function issueRevokeChallengeEffect(input: {
+  readonly userId: string;
+  readonly credentialId: string;
+  readonly rpId: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  ApproveChallengeOptions & { readonly freshSignInAccepted: boolean },
+  Error
+> {
+  return Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId;
+    const credentialId = input.credentialId.trim();
+    if (!credentialId) {
+      return yield* Effect.fail(new Error("credential_id_required"));
+    }
+    const all = yield* Effect.tryPromise({
+      try: () => readCredentials(env, orgId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const target = all.find(
+      (c) => c.subjectId === input.userId && c.credentialId === credentialId,
+    );
+    if (!target) {
+      return yield* Effect.fail(new Error("credential_not_found"));
+    }
+    if (wouldViolateTwoKeyRule(all, input.userId, credentialId)) {
+      return yield* Effect.fail(
+        new Error(
+          "two_key_rule — you must keep at least two security keys that can approve",
+        ),
+      );
+    }
+    const issued = yield* issueApproveChallengeEffect({
+      userId: input.userId,
+      reviewId: REVOKE_REVIEW_ID,
+      kind: REVOKE_KIND,
+      decision: REVOKE_DECISION,
+      changeHash: credentialId,
+      rpId: input.rpId,
+      orgId,
+      env,
+      excludeCredentialIds: [credentialId],
+    });
+    return { ...issued, freshSignInAccepted: true };
+  });
+}
+
+/**
+ * Revoke an approver passkey after either:
+ * - assertion with a *different* enrolled key (preferred when ≥2 keys exist), or
+ * - fresh interactive sign-in within {@link REVOKE_FRESH_SIGN_IN_SECONDS}.
+ */
+export function verifyAndRevokeCredentialEffect(input: {
+  readonly userId: string;
+  readonly email: string;
+  readonly orgId: string;
+  readonly credentialId: string;
+  readonly response?: unknown;
+  readonly rpId: string;
+  readonly origin: string | string[];
+  readonly authTimeSec?: number;
+  readonly freshSignInMaxAgeSec?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  {
+    readonly revoked: ApproveCredentialRecord;
+    readonly gate: "other_passkey" | "fresh_sign_in";
+  },
+  Error
+> {
+  return Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId;
+    const credentialId = input.credentialId.trim();
+    if (!credentialId) {
+      return yield* Effect.fail(new Error("credential_id_required"));
+    }
+
+    const all = yield* Effect.tryPromise({
+      try: () => readCredentials(env, orgId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const target = all.find(
+      (c) => c.subjectId === input.userId && c.credentialId === credentialId,
+    );
+    if (!target) {
+      return yield* Effect.fail(new Error("credential_not_found"));
+    }
+    if (wouldViolateTwoKeyRule(all, input.userId, credentialId)) {
+      yield* Effect.tryPromise({
+        try: async () => {
+          const { appendManagedAuditRuntimeEffect } = await import(
+            "@/lib/managed/live/impersonation"
+          );
+          await Effect.runPromise(
+            appendManagedAuditRuntimeEffect({
+              orgId,
+              actor: input.email || input.userId,
+              action: "passkey.revoke",
+              outcome: "Blocked — two-key rule",
+              tone: "warn",
+            }),
+          );
+        },
+        catch: () => undefined,
+      }).pipe(Effect.catch(() => Effect.void));
+      return yield* Effect.fail(
+        new Error(
+          "two_key_rule — you must keep at least two security keys that can approve",
+        ),
+      );
+    }
+
+    const otherApprovers = all.filter(
+      (c) =>
+        c.subjectId === input.userId &&
+        c.canApprove &&
+        c.credentialId !== credentialId,
+    );
+    const hasOtherKey = otherApprovers.length > 0;
+    let gate: "other_passkey" | "fresh_sign_in";
+
+    if (input.response != null) {
+      const response = input.response as {
+        id?: string;
+        rawId?: string;
+      };
+      const assertedId = String(response.id ?? response.rawId ?? "").trim();
+      if (assertedId && assertedId === credentialId) {
+        return yield* Effect.fail(
+          new Error("revoke_must_use_different_passkey — prove a different enrolled key"),
+        );
+      }
+      yield* verifyApproveAssertionEffect({
+        userId: input.userId,
+        reviewId: REVOKE_REVIEW_ID,
+        kind: REVOKE_KIND,
+        decision: REVOKE_DECISION,
+        changeHash: credentialId,
+        response: input.response,
+        rpId: input.rpId,
+        origin: input.origin,
+        orgId,
+        env,
+      });
+      gate = "other_passkey";
+    } else if (
+      recentAuthSatisfied(
+        input.authTimeSec,
+        input.freshSignInMaxAgeSec ?? REVOKE_FRESH_SIGN_IN_SECONDS,
+      )
+    ) {
+      // Alternate gate (same 5-minute window as org delete); client prefers other-key when available.
+      gate = "fresh_sign_in";
+    } else if (hasOtherKey) {
+      return yield* Effect.fail(
+        new Error(
+          "other_passkey_required — prove a different enrolled passkey (or sign in again)",
+        ),
+      );
+    } else {
+      return yield* Effect.fail(
+        new Error(
+          "recent_sign_in_required — sign in again before revoking this passkey",
+        ),
+      );
+    }
+
+    const revoked = yield* revokeApproveCredentialEffect(
+      { subjectId: input.userId, credentialId, orgId },
+      env,
+    );
+
+    yield* Effect.tryPromise({
+      try: async () => {
+        const { appendManagedAuditRuntimeEffect } = await import(
+          "@/lib/managed/live/impersonation"
+        );
+        await Effect.runPromise(
+          appendManagedAuditRuntimeEffect({
+            orgId,
+            actor: input.email || input.userId,
+            action: "passkey.revoke",
+            outcome:
+              gate === "other_passkey"
+                ? `Revoked passkey (${revoked.label ?? "Passkey"}) after other-key confirmation`
+                : `Revoked passkey (${revoked.label ?? "Passkey"}) after fresh sign-in`,
+            tone: "ok",
+          }),
+        );
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.catch(() => Effect.void));
+
+    return { revoked, gate };
   });
 }
 
