@@ -126,8 +126,10 @@ export default function Page() {
         <h2>Your rights (EEA/UK and similar)</h2>
         <p>
           Depending on your location, you may have rights to access, correct, delete, restrict, or port personal
-          information, and to withdraw consent. Contact <a href={site.urls.contactEmail}>hello@clawql.com</a> to
-          exercise those rights.
+          information, and to withdraw consent. Managed Cloud billing admins can download an organization data export
+          from the console (Settings → Data &amp; privacy → Export org data): a zip of the org home with secrets
+          removed, plus API key metadata (hashes/prefixes only) and the console audit log view. You can also contact{' '}
+          <a href={site.urls.contactEmail}>hello@clawql.com</a> to exercise those rights.
         </p>
 
         <h2>Deletion requests</h2>

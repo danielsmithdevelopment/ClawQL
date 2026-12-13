@@ -240,6 +240,16 @@ export default function Page() {
         Security reports: same address with a clear security subject (see <Link href={SECURITY_MD}>SECURITY.md</Link>).
       </p>
 
+      <h2>How export works</h2>
+      <p>
+        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
+        data. The download is a zip of that org&apos;s home folder with secret fields removed (API key hashes and
+        prefixes that already appear in the console may be included; raw secrets never are), plus key metadata and the
+        console audit log view. Path resolution uses the same org-id sanitization and containment checks as deletion.
+        Support-assisted export remains available by emailing{' '}
+        <a href={site.urls.contactEmail}>hello@clawql.com</a>.
+      </p>
+
       <h2>How deletion works</h2>
       <p>
         <strong>Self-serve (managed console):</strong> Billing admins use Settings → Advanced → Delete organization. The
