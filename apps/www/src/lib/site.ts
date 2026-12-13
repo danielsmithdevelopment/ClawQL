@@ -55,6 +55,7 @@ export const site = {
     /** Agentic Platform marketing landing — Streams + ontology + /mcp-ui + TEE. */
     agents: '/agents',
     privacy: '/privacy-policy',
+
     /** HTML contact page (agents: also /contact.md). */
     contact: '/contact',
     contactEmail: 'mailto:hello@clawql.com',

@@ -70,7 +70,7 @@ export function ReviewPage() {
     decision: 'approve' | 'decline' | 'mark_applied' | 'mark_not_applied' | 'retry_with_key',
   ) => {
     if (!selected || (selected.kind !== 'change' && selected.kind !== 'source')) {
-      setActionError('This review kind is fixture-only until its backend lands.')
+      setActionError('This review action is coming soon.')
       return
     }
     setBusyId(selected.id)
@@ -113,7 +113,7 @@ export function ReviewPage() {
       actions={
         section === 'policies' ? (
           <DisabledAction
-            reason="Approval policy authoring editor is deferred — edit existing rules in the policies panel when live"
+            reason="Coming soon"
             data-testid="review-new-rule"
           >
             New rule
@@ -390,11 +390,11 @@ function ApprovalPoliciesPanel({
             <div className="flex gap-2">
               <DisabledAction
                 variant="outline"
-                reason="Policy draft discard needs the policy editor (deferred)"
+                reason="Coming soon"
               >
                 Discard
               </DisabledAction>
-              <DisabledAction reason="Saving new approval rules needs the policy editor (deferred)">
+              <DisabledAction reason="Coming soon">
                 Save with security key
               </DisabledAction>
             </div>
@@ -427,7 +427,7 @@ function ReviewDetail({
             <h2 className="text-lg font-semibold text-slate-900">{item.title}</h2>
             <p className="mt-1 text-sm text-slate-600">
               Learned from 6 sessions by legal-ops agent. Skills stays off launch
-              nav until the registry API is wired.
+              nav — skill promotion is coming soon.
             </p>
           </div>
         </div>
@@ -469,15 +469,15 @@ function ReviewDetail({
           />
         </label>
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button type="button" disabled title="Skill promotion stays fixture-only until the skills registry API is wired">
+          <Button type="button" disabled title="Coming soon">
             Promote with security key
           </Button>
-          <Button type="button" variant="outline" disabled title="Skill promotion stays fixture-only until the skills registry API is wired">
+          <Button type="button" variant="outline" disabled title="Coming soon">
             Decline
           </Button>
         </div>
         <p className="mt-3 text-xs text-slate-500">
-          Skill promotion stays fixture-only until the skills registry API is wired.
+          Skill promotion is coming soon.
         </p>
       </>
     )
@@ -676,17 +676,17 @@ function ReviewDetail({
         </div>
         <p className="mt-2 text-xs text-amber-800">Scores not calibrated yet · 112 of 300 labeled examples</p>
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button type="button" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
+          <Button type="button" disabled title="Coming soon">
             Submit answer
           </Button>
-          <Button type="button" variant="outline" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
+          <Button type="button" variant="outline" disabled title="Coming soon">
             Skip for now
           </Button>
-          <Button type="button" variant="ghost" disabled title="Label Studio / decision HITL stays fixture-only in this slice">
+          <Button type="button" variant="ghost" disabled title="Coming soon">
             Ask a teammate
           </Button>
         </div>
-        <p className="mt-3 text-xs text-slate-500">Label Studio / decision HITL stays fixture-only in this slice.</p>
+        <p className="mt-3 text-xs text-slate-500">Human review actions are coming soon.</p>
       </>
     )
   }

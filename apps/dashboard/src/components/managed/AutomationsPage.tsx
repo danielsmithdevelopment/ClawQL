@@ -59,21 +59,21 @@ export function AutomationsPage() {
       actions={
         tab === "watched" ? (
           <DisabledAction
-            reason="Watched-source setup UI is deferred — configure watches on the gateway"
+            reason="Coming soon"
             data-testid="automations-watch-source"
           >
             Watch a source
           </DisabledAction>
         ) : tab === "schedules" ? (
           <DisabledAction
-            reason="Schedule authoring UI is deferred"
+            reason="Coming soon"
             data-testid="automations-new-schedule"
           >
             New schedule
           </DisabledAction>
         ) : tab === "webhooks" ? undefined : (
           <DisabledAction
-            reason="Event subscription authoring UI is deferred"
+            reason="Coming soon"
             data-testid="automations-new-subscription"
           >
             New subscription

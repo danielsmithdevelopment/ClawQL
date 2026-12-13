@@ -411,6 +411,7 @@ export function getAgentMarkdownMap(origin = getSiteOriginString()): Record<stri
     '/about': `# About ClawQL\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI.\n\nSee ${origin}/about/ for mission and ecosystem overview.`,
     '/signup': `# Sign up\n\nRequest early access (managed waitlist) or self-host free.\n\n${origin}/signup/`,
     '/privacy-policy': `# Privacy Policy\n\nSee ${origin}/privacy-policy/ for the full policy.`,
+
     '/industries': `# Industries\n\nVertical workflows for lending, real estate, surveillance, government, healthcare, legal, insurance, and education.\n\n${origin}/industries/`,
     '/idp': `# Intelligent Document Processing\n\nClawQL IDP — full document lifecycle (ingest → VDR), flat Starter pricing vs ABBYY / Hyperscience / Intralinks, Helm deploy or request early access.\n\nSee ${origin}/idp/.`,
     '/agents': `# Agentic Platform\n\nClawQL agents decide when to act, enumerate institutional knowledge exactly, scaffold their own browser interfaces via /mcp-ui, and prove everything on a WORM trail. Streams + ontology structured recall + clawql-tee.\n\nSee ${origin}/agents/.\n\nSpecs: ${docs}/streams/clawql-streams · ${docs}/mcp/mcp-ui · ${docs}/streams/clawql-tee`,

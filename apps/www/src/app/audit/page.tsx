@@ -101,7 +101,7 @@ export default function Page() {
       </p>
       <p>
         ClawQL computes and exposes those batch roots as the handoff for that external anchoring. Publishing a root onto
-        public chains is an operator / integrator step on top of the trail (not a single hard-wired vendor chain).
+        public chains is an operator / integrator step on top of the trail (not a single fixed vendor chain).
       </p>
       <p>
         This matters for exactly the situations where &quot;trust our logs&quot; isn&apos;t good enough: an audit by a

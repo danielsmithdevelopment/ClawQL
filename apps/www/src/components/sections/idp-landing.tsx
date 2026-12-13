@@ -70,7 +70,7 @@ const differentiators = [
   },
   {
     title: 'Close the VDR loop',
-    body: 'Incumbent IDPs stop at the archive. ConeShare VDR is in the same subscription: trackable rooms for counsel, counterparties, and auditors — not a second six-figure contract.',
+    body: 'Incumbent IDPs stop at the archive. ConeShare VDR is in the same subscription: trackable rooms for legal teams, counterparties, and auditors — not a second six-figure contract.',
   },
   {
     title: 'Prove it cryptographically',
@@ -346,7 +346,7 @@ export function IdpLanding() {
             </p>
             <blockquote className="border-l-2 border-mist-950/20 pl-4 text-sm/7 text-mist-800 dark:border-white/20 dark:text-mist-200">
               “Ingest the closing package from Nextcloud, redact SSNs, archive to Onyx, and open a ConeShare room for
-              counsel with watermarked PDFs.”
+              legal teams with watermarked PDFs.”
             </blockquote>
             <p className="text-sm/7 text-mist-700 dark:text-mist-300">
               Same MCP endpoint your agents already use — MCP-native IDP pipeline on the gateway. See

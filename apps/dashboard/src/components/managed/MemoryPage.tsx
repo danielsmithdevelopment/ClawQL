@@ -68,7 +68,7 @@ export function MemoryPage() {
       description="What your agents can recall: notes, extracted fields, and uploaded documents — scoped to this org."
       actions={
         <DisabledAction
-          reason="Console document upload BFF is deferred — ingest via gateway /memory"
+          reason="Coming soon"
           data-testid="memory-upload"
         >
           Upload
@@ -77,7 +77,7 @@ export function MemoryPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="memory-data-source">
         Memory source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org vault notes" : "Demo fixture"}
+        {source === "loading" ? "…" : source === "live" ? "Org vault notes" : "Sample data"}
       </p>
       <TabBar
         testIdPrefix="memory-tab"
@@ -118,8 +118,7 @@ export function MemoryPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
             >
-              No vault notes for this org yet. Ingest via MCP memory_ingest (or gateway); console
-              upload stays deferred.
+              No vault notes for this org yet. Ingest via MCP memory_ingest (or gateway). Console upload is coming soon.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(14rem,22rem)_1fr]">

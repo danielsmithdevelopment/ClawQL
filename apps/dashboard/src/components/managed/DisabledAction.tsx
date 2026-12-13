@@ -9,7 +9,7 @@ type ButtonProps = ComponentProps<typeof Button>
 
 /**
  * Explicitly non-interactive control with a visible UX reason (title + optional hint).
- * Use when a console action is intentionally deferred for go-live.
+ * Use when a console action is not yet available to customers.
  */
 export function DisabledAction({
   reason,
