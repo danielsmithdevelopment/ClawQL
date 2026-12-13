@@ -1,6 +1,5 @@
 'use client'
 
-import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 
 import { PageChrome } from '@/components/managed/PageChrome'
@@ -427,10 +426,8 @@ function ReviewDetail({
             <p className="text-xs font-medium text-slate-500">Skill promotion</p>
             <h2 className="text-lg font-semibold text-slate-900">{item.title}</h2>
             <p className="mt-1 text-sm text-slate-600">
-              Learned from 6 sessions by legal-ops agent.{' '}
-              <Link href="/skills" className="text-sky-700 hover:underline">
-                Open in Skills
-              </Link>
+              Learned from 6 sessions by legal-ops agent. Skills stays off launch
+              nav until the registry API is wired.
             </p>
           </div>
         </div>
@@ -519,9 +516,7 @@ function ReviewDetail({
           ) : (
             <>
               Requested by legal-ops agent in session{' '}
-              <Link href="/sessions" className="font-mono text-sky-700 hover:underline">
-                sess_7f2a91c4
-              </Link>
+              <span className="font-mono text-slate-700">sess_7f2a91c4</span>
               , run by Priya Shah in Claude Code, 18 minutes ago.
             </>
           )}

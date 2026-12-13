@@ -24,7 +24,9 @@ export type ManagedNavItem = {
 /**
  * Launch sidebar — Gateway, Automations, Sessions, Skills, and Memory stay off
  * nav until inventory backends exist (routes remain reachable by URL). Settings
- * stays in secondary nav. See docs/release/console-live-empty-org-honesty.md.
+ * stays in secondary nav.
+ * Launch lock: do not re-show Sessions/Skills/Memory empty pages in nav or as
+ * primary Home/Review CTAs — docs/release/console-live-empty-org-honesty.md.
  */
 export const MANAGED_PRIMARY_NAV: readonly ManagedNavItem[] = [
   { href: "/", label: "Home", implemented: true },
