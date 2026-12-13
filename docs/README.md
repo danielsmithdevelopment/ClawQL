@@ -24,7 +24,7 @@ This directory is organized by purpose so operational guides, product docs, and 
 
 ## Legal drafts (counsel review — not binding)
 
-- **Index:** [`legal/README.md`](legal/README.md) — DRAFT ToS, DPA, subprocessors, service-level wording pending counsel. Not legal advice. WWW mirrors: `/legal` (noindex).
+- **Index:** [`legal/README.md`](legal/README.md) — DRAFT ToS, DPA, subprocessors, service-level wording pending counsel. Not legal advice. Not published on www until approved.
 
 ## Contributing
 

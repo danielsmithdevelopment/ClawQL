@@ -30,8 +30,6 @@ export default function Page() {
       <p className="text-sm text-mist-600 dark:text-mist-400">
         Not legal advice. Related: <Link href={site.urls.privacy}>/privacy-policy</Link>
         {' · '}
-        <Link href={site.urls.legal}>/legal (DRAFT)</Link>
-        {' · '}
         <Link href={site.urls.security}>/security</Link>
         {' · '}
         <Link href={site.urls.governance}>/governance</Link>
@@ -181,8 +179,8 @@ export default function Page() {
 
       <h2>Service providers</h2>
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Derived from shipped deps / documented managed surfaces only. Counsel draft list:{' '}
-        <Link href={site.urls.legalDpa}>/legal/dpa</Link>.
+        Derived from shipped deps / documented managed surfaces only. We do not invent vendors. Enterprise DPA
+        available on request.
       </p>
       <div className="overflow-x-auto">
         <table>
