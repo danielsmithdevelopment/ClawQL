@@ -7,6 +7,7 @@
  * memory / keys on a shared volume. Single-tenant (neither flag) keeps the
  * historical flat layout under `$CLAWQL_HOME`.
  */
+import { OrgIdPathError, sanitizeOrgIdEffect } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { join } from "node:path";
 
@@ -43,37 +44,24 @@ export const isManagedMultiTenantModeEffect = (
     return Boolean(org);
   });
 
-/** Reject empty ids and path-traversal / separator characters. */
+/** Reject empty ids and path-traversal / separator characters (shared via clawql-core). */
 export const sanitizeManagedOrgIdEffect = (
   orgId: string | null | undefined,
 ): Effect.Effect<string, OrgHomeError> =>
-  Effect.sync(() => (orgId ?? "").trim()).pipe(
-    Effect.flatMap((id) => {
-      if (!id) {
-        return Effect.fail(
-          new OrgHomeError({
-            reason: "org_required",
-            detail:
-              "orgId required when CLAWQL_MANAGED_ORG_ID or CLAWQL_MANAGED_MULTI_TENANT is set",
-          }),
-        );
+  sanitizeOrgIdEffect(orgId).pipe(
+    Effect.mapError((err: OrgIdPathError) => {
+      if (err.reason === "org_required") {
+        return new OrgHomeError({
+          reason: "org_required",
+          detail:
+            err.detail ??
+            "orgId required when CLAWQL_MANAGED_ORG_ID or CLAWQL_MANAGED_MULTI_TENANT is set",
+        });
       }
-      if (
-        id === "." ||
-        id.startsWith(".") ||
-        id.includes("..") ||
-        id.includes("/") ||
-        id.includes("\\") ||
-        id.includes("\0")
-      ) {
-        return Effect.fail(
-          new OrgHomeError({
-            reason: "org_invalid",
-            detail: "orgId must not contain path separators, .., or leading dots",
-          }),
-        );
-      }
-      return Effect.succeed(id);
+      return new OrgHomeError({
+        reason: "org_invalid",
+        detail: err.detail ?? "orgId must not contain path separators, .., or leading dots",
+      });
     }),
   );
 

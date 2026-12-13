@@ -219,9 +219,10 @@ export default function Page() {
         <strong>Self-serve (managed console):</strong> Billing admins use Settings → Advanced → Delete organization.
         The server requires a recent sign-in and a verified passkey assertion (client-side “PIN verified” flags are
         not trusted). Erasure runs as a resumable job for that org only: all org API keys → org record → that org’s
-        Stripe customer → wipe of the org home folder (including memory.db). Other memberships and the admin’s login
-        stay. Audit shows <em>Deletion requested</em> until the job completes; a certificate is issued only on
-        success.
+        Stripe customer → wipe of the org home folder (including memory.db) and org-scoped agent/network registries.
+        Other memberships and the admin’s login stay. Write-once audit and billing history may keep opaque job
+        references after erasure. Audit shows <em>Deletion requested</em> until the job completes; a certificate is
+        issued only on success.
       </p>
       <p>
         <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject

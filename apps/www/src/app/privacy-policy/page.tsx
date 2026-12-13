@@ -123,9 +123,11 @@ export default function Page() {
         <p>
           Managed Cloud billing admins can start organization erasure in the console (Settings → Advanced) after a
           fresh sign-in and a passkey assertion. That flow deletes only the active organization: every API key in the
-          org, the org record and its Stripe customer, and the org’s home folder (including memory.db). It does not
-          delete other orgs the admin belongs to, and it does not delete the admin’s login identity. A completion
-          certificate is issued only when every step finishes successfully.
+          org, the org record and its Stripe customer, the org’s home folder (including memory.db), and org-scoped
+          agent/network registry folders. It does not delete other orgs the admin belongs to, and it does not delete
+          the admin’s login identity. Write-once audit and billing records may retain opaque job references and
+          historical event metadata after erasure; they are not replayable product data. A completion certificate is
+          issued only when every step finishes successfully.
         </p>
         <p>
           You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}

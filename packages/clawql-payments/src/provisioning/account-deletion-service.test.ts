@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Layer } from "effect";
@@ -13,6 +13,7 @@ import { SupabaseAuthError, SupabaseAuthService } from "clawql-supabase";
 import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
 import { lokiPushLiveLayer } from "../audit/loki.js";
 import { paymentsConfigLiveLayer } from "../config/payments-config-service.js";
+import { resolveClawqlHome, resolveOrgCreditsPath } from "../config/paths.js";
 import {
   getOrg,
   orgCreditsLiveLayer,
@@ -29,6 +30,7 @@ import { stripeBillingLiveLayer, StripeBillingService } from "../stripe/stripe-b
 import { stripeClientLiveLayer } from "../stripe/stripe-client-service.js";
 import { StripeApiError } from "../stripe/stripe-errors.js";
 import {
+  AccountDeletionError,
   AccountDeletionIncompleteError,
   AccountDeletionService,
   accountDeletionLiveLayer,
@@ -39,6 +41,42 @@ import {
   accountDeletionJobStoreLiveLayer,
 } from "./account-deletion-job-store.js";
 import { issuedApiKeyStoreLiveLayer, ProvisionOrgService } from "./provision-org-service.js";
+
+async function collectPathsWithNeedle(
+  root: string,
+  needle: string,
+  skipRelPrefixes: readonly string[]
+): Promise<string[]> {
+  const hits: string[] = [];
+  const walk = async (dir: string, rel: string): Promise<void> => {
+    if (skipRelPrefixes.some((p) => rel === p || rel.startsWith(`${p}/`))) return;
+    let entries: Awaited<ReturnType<typeof readdir>>;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const nextRel = rel ? `${rel}/${ent.name}` : ent.name;
+      if (skipRelPrefixes.some((p) => nextRel === p || nextRel.startsWith(`${p}/`))) continue;
+      const abs = join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (ent.name.includes(needle)) hits.push(nextRel);
+        await walk(abs, nextRel);
+        continue;
+      }
+      if (ent.name.includes(needle)) hits.push(nextRel);
+      try {
+        const body = await readFile(abs, "utf8");
+        if (body.includes(needle)) hits.push(nextRel);
+      } catch {
+        /* binary / unreadable */
+      }
+    }
+  };
+  await walk(root, "");
+  return hits;
+}
 
 const supabaseDeleteStubLayer = (): Layer.Layer<SupabaseAuthService> =>
   Layer.succeed(
@@ -362,16 +400,34 @@ describe("AccountDeletionService", () => {
     expect(leftover).toHaveLength(0);
   });
 
-  it("property: after org delete, org home / memory.db content is gone", async () => {
+  it("refuses path-escape org ids before wipe", async () => {
+    const exit = await Effect.runPromiseExit(
+      resolveOrgDataRootEffect({ orgId: "../etc", env: process.env })
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+  });
+
+  it("after org delete, no org id remains under CLAWQL_HOME (except retained WORM/job metadata)", async () => {
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     const { userId, orgId } = await provisionUser();
+    const home = resolveClawqlHome(process.env);
     const orgRoot = await Effect.runPromise(resolveOrgDataRootEffect({ orgId, env: process.env }));
     const memoryDir = join(orgRoot, "Memory");
     await mkdir(memoryDir, { recursive: true });
-    const notePath = join(memoryDir, "secret-slug-note.md");
-    const marker = `ORG_SECRET_${orgId}_TITLE`;
-    await writeFile(notePath, `# ${marker}\nbody\n`, "utf8");
-    await writeFile(join(orgRoot, "memory.db"), `sqlite-placeholder:${marker}`, "utf8");
+    await writeFile(join(memoryDir, "secret-slug-note.md"), `# note for ${orgId}\n`, "utf8");
+    await writeFile(join(orgRoot, "memory.db"), `sqlite:${orgId}`, "utf8");
+    await mkdir(join(home, "agents", "registry", "orgs", orgId), { recursive: true });
+    await writeFile(
+      join(home, "agents", "registry", "orgs", orgId, "instances.json"),
+      JSON.stringify({ version: 1, instances: { a1: { orgId } } }),
+      "utf8"
+    );
+    await mkdir(join(home, "network", "registry", "orgs", orgId), { recursive: true });
+    await writeFile(
+      join(home, "network", "registry", "orgs", orgId, "gateways.json"),
+      JSON.stringify({ version: 1, gateways: { g1: { orgId } } }),
+      "utf8"
+    );
 
     await runDeletion(
       Effect.gen(function* () {
@@ -380,10 +436,46 @@ describe("AccountDeletionService", () => {
       })
     );
 
-    await expect(readFile(notePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(readFile(join(orgRoot, "memory.db"), "utf8")).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    expect(await getOrg(orgId, process.env)).toBeUndefined();
+    const creditsRaw = await readFile(resolveOrgCreditsPath(process.env), "utf8");
+    expect(creditsRaw).not.toContain(orgId);
+
+    const hits = await collectPathsWithNeedle(home, orgId, [
+      "Payments/audit.jsonl",
+      "Payments/audit.meta.json",
+      "Auth/account-deletion-jobs.json",
+    ]);
+    expect(hits).toEqual([]);
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("deleteAccount refuses when sole billing admin still has active teammates", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId } = await provisionUser();
+    await runPaymentsEffect(
+      Effect.gen(function* () {
+        const credits = yield* OrgCreditsService;
+        yield* credits.addMember({
+          orgId: "deleteco",
+          memberTenantId: "usr_teammate",
+          actorTenantId: userId,
+          orgRole: "member",
+          allocationRoleId: "employee",
+          bypassSeatCheck: true,
+        });
+      })
+    );
+
+    await expect(
+      runDeletion(
+        Effect.gen(function* () {
+          const del = yield* AccountDeletionService;
+          return yield* del.deleteAccount({ clawqlUserId: userId });
+        })
+      )
+    ).rejects.toBeInstanceOf(AccountDeletionError);
+
+    expect(await getOrg("deleteco", process.env)).toBeTruthy();
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 

@@ -6,11 +6,17 @@
 
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
+import {
+  OrgIdPathError,
+  resolveContainedOrgHomeEffect,
+  resolveContainedOrgSubpathEffect,
+  sanitizeOrgIdEffect,
+} from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { SupabaseAuthService } from "clawql-supabase";
 import { buildAccountDeletedEntry } from "../audit/events.js";
+import { resolveClawqlHome } from "../config/paths.js";
 import { OrgCreditsService, type OrgRecord } from "../credits/org.js";
 import { PaymentError } from "../errors/payment-errors.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
@@ -56,7 +62,8 @@ export type DeleteAccountInput = {
   readonly env?: NodeJS.ProcessEnv;
   /**
    * `org` — erase only `orgId` (billing admin required). Does not delete identity/Supabase.
-   * `account` — delete identity; destroy only orgs where the user is the sole billing admin.
+   * `account` — delete identity; destroy only orgs where the user is the sole active member
+   * (and sole billing admin). Sole admin with teammates must transfer admin or delete the org first.
    * Default: `org` when `orgId` is set, otherwise `account`.
    */
   readonly scope?: AccountDeletionScope;
@@ -64,20 +71,26 @@ export type DeleteAccountInput = {
   readonly orgId?: string;
 };
 
+const mapOrgIdPathError = (err: OrgIdPathError): AccountDeletionError =>
+  new AccountDeletionError({
+    reason: err.detail ?? `invalid org id for erasure (${err.reason})`,
+    cause: err,
+  });
+
 /**
- * Org durable-data root for erasure.
- * Always `CLAWQL_HOME/orgs/<orgId>` — never the bare home (wiping home would
- * destroy Auth/, sibling orgs, and job stores).
+ * Org durable-data root for erasure: `$CLAWQL_HOME/orgs/<orgId>` after sanitize +
+ * containment (never bare home; never path escape).
  */
 export const resolveOrgDataRootEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<string> =>
-  Effect.sync(() => {
+}): Effect.Effect<string, AccountDeletionError> =>
+  Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const home = env.CLAWQL_HOME?.trim() || join(process.cwd(), ".clawql");
-    const orgId = input.orgId.trim().toLowerCase();
-    return join(home, "orgs", orgId);
+    const home = resolveClawqlHome(env);
+    return yield* resolveContainedOrgHomeEffect({ home, orgId: input.orgId }).pipe(
+      Effect.mapError(mapOrgIdPathError)
+    );
   });
 
 const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionError> =>
@@ -117,6 +130,16 @@ const isSoleBillingAdmin = (org: OrgRecord, userId: string): boolean => {
   ]);
   return adminIds.size === 1 && adminIds.has(id);
 };
+
+const isSoleActiveMember = (org: OrgRecord, userId: string): boolean => {
+  const id = userId.trim();
+  const active = org.members.filter((m) => m.status === "active");
+  return active.length === 1 && active[0]?.memberTenantId === id;
+};
+
+/** Destroy only when sole billing admin AND sole active member. */
+const mayAutoDestroyOrg = (org: OrgRecord, userId: string): boolean =>
+  isSoleBillingAdmin(org, userId) && isSoleActiveMember(org, userId);
 
 const jobScope = (job: AccountDeletionJob): AccountDeletionScope => job.scope ?? "account";
 
@@ -337,6 +360,15 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           // Destroyed orgs: revoke every member's keys (not only the requester).
           for (const orgId of job.orgIds) {
             keysRevoked += yield* revokeKeysForOrg(orgId, () => true);
+            yield* apiKeys.purgeByOrgId(orgId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to purge key records for ${orgId}`,
+                    cause,
+                  })
+              )
+            );
           }
           // Left orgs (account scope): revoke only this user's keys.
           for (const orgId of job.leaveOrgIds ?? []) {
@@ -488,11 +520,27 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               })
             );
           }
+          const home = resolveClawqlHome(env ?? process.env);
           let vaultNotesErased = 0;
           for (const orgId of job.orgIds) {
             const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env });
             // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
             yield* wipePathEffect(orgRoot);
+
+            const agentsRoot = yield* resolveContainedOrgSubpathEffect({
+              home,
+              orgId,
+              segmentsBeforeOrgs: ["agents", "registry"],
+            }).pipe(Effect.mapError(mapOrgIdPathError));
+            yield* wipePathEffect(agentsRoot);
+
+            const networkRoot = yield* resolveContainedOrgSubpathEffect({
+              home,
+              orgId,
+              segmentsBeforeOrgs: ["network", "registry"],
+            }).pipe(Effect.mapError(mapOrgIdPathError));
+            yield* wipePathEffect(networkRoot);
+
             vaultNotesErased += 1;
           }
           const completedAt = yield* nowIsoEffect();
@@ -649,7 +697,10 @@ export function accountDeletionLiveLayer(): Layer.Layer<
       const snapshotOrgTargets = (userId: string, orgIdRaw: string) =>
         Effect.gen(function* () {
           const user = yield* loadUser(userId);
-          const orgId = orgIdRaw.trim().toLowerCase();
+          const orgId = yield* sanitizeOrgIdEffect(orgIdRaw).pipe(
+            Effect.map((id) => id.toLowerCase()),
+            Effect.mapError(mapOrgIdPathError)
+          );
           const org = yield* orgs
             .get(orgId)
             .pipe(
@@ -705,16 +756,29 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 )
               );
             if (!org) continue;
-            if (isSoleBillingAdmin(org, userId)) {
-              orgIds.push(org.orgId);
-              if (org.stripeCustomerId?.trim()) stripeIds.add(org.stripeCustomerId.trim());
-            } else if (
+            const isMember =
               org.members.some(
                 (m) =>
-                  m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
-              ) ||
-              user.orgIds.includes(org.orgId)
-            ) {
+                  m.memberTenantId === userId &&
+                  (m.status === "active" || m.status === "suspended")
+              ) || user.orgIds.includes(org.orgId);
+            if (!isMember && !isBillingAdmin(org, userId)) continue;
+
+            if (mayAutoDestroyOrg(org, userId)) {
+              orgIds.push(org.orgId);
+              if (org.stripeCustomerId?.trim()) stripeIds.add(org.stripeCustomerId.trim());
+              continue;
+            }
+
+            if (isSoleBillingAdmin(org, userId) && !isSoleActiveMember(org, userId)) {
+              return yield* Effect.fail(
+                new AccountDeletionError({
+                  reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; transfer billing admin or delete the organization first`,
+                })
+              );
+            }
+
+            if (isMember) {
               leaveOrgIds.push(org.orgId);
             }
           }
