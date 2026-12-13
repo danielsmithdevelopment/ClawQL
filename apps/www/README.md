@@ -25,6 +25,8 @@ Open [http://localhost:3000](http://localhost:3000).
 | `/pricing`        | Full pricing tiers and comparison table                              |
 | `/about`          | Mission and ecosystem overview                                       |
 | `/privacy-policy` | Privacy policy                                                       |
+| `/data-handling`  | Practical data-handling narrative                                    |
+| `/legal`          | DRAFT counsel-review pack (ToS / DPA / SLA) — noindex, not binding   |
 
 ## Key files
 
