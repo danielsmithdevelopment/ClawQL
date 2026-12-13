@@ -759,8 +759,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             const isMember =
               org.members.some(
                 (m) =>
-                  m.memberTenantId === userId &&
-                  (m.status === "active" || m.status === "suspended")
+                  m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
               ) || user.orgIds.includes(org.orgId);
             if (!isMember && !isBillingAdmin(org, userId)) continue;
 
