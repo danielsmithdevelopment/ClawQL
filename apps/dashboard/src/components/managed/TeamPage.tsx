@@ -77,7 +77,7 @@ export function TeamPage() {
   const orgName = session.orgName || "your organization";
   const description =
     tab === "groups"
-      ? "Groups come from your identity provider. Use them to grant roles and to say who answers or approves what."
+      ? "Groups appear here when directory sync is available. Use them to grant roles and to say who answers or approves what."
       : tab === "roles"
         ? "Roles decide what people can do in the console. Approval areas sit on top, set per rule in Review."
         : `Who's in ${orgName}, what they can do, and who can approve what agents ask for.`;
@@ -90,7 +90,7 @@ export function TeamPage() {
       actions={
         tab === "people" ? (
           <DisabledAction
-            reason="Invite teammates from your identity provider — console invites are coming soon"
+            reason="Coming soon"
             data-testid="team-invite-people"
           >
             Invite people
@@ -103,10 +103,11 @@ export function TeamPage() {
         {source === "loading" ? "…" : source === "live" ? "Org roster" : "Demo fixture"}
       </p>
       {tab === "people" ? (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-700">
           <p>
-            Everyone signs in through your identity provider. Approvals need a security key, and
-            each person must register at least two.
+            Roster shows people who have already signed into this org. Console email invites and
+            directory sync are not self-serve yet — contact sales for SSO setup when you need it.
+            Approvals still require registered security keys.
           </p>
           <Link href="/settings" className="font-medium text-sky-700 hover:underline">
             Sign-in settings
@@ -135,7 +136,8 @@ export function TeamPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="team-empty"
             >
-              No people in this org yet. Invite teammates or wait for identity-provider sync.
+              No people in this org yet. Console invites are coming soon — people appear here after
+              they sign in.
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -192,7 +194,7 @@ export function TeamPage() {
                           ) : null}
                           <DisabledAction
                             asLink
-                            reason="Change roles in your identity provider — console role edits are coming soon"
+                            reason="Coming soon"
                             className="text-sky-400"
                             data-testid={`team-manage-${person.id}`}
                           >
@@ -264,7 +266,7 @@ function GroupsPanel({ groups }: { groups: TeamGroup[] }) {
         className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
         data-testid="team-groups-empty"
       >
-        No groups synced yet.
+        No groups yet. Directory sync is not self-serve in the console.
       </p>
     );
   }
