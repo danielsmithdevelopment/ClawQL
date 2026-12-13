@@ -8,15 +8,15 @@ Atomic JSON under `$CLAWQL_HOME` is launch-safe for a **single writer host**. Sc
 
 ## Related (shipped)
 
-| Topic | Where |
-| ----- | ----- |
-| JetStream before multi-replica (release bar) | [`docs/release/v8.0.0-checklist.md`](../release/v8.0.0-checklist.md) § Managed JetStream |
+| Topic                                              | Where                                                                                                                                                               |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| JetStream before multi-replica (release bar)       | [`docs/release/v8.0.0-checklist.md`](../release/v8.0.0-checklist.md) § Managed JetStream                                                                            |
 | Spec: JetStream / SSE resume / webhook queue group | [`docs/specs/inference/gateway-ladder-v0.1.md`](../specs/inference/gateway-ladder-v0.1.md) · [`docs/specs/mcp/mcp-events-v0.1.md`](../specs/mcp/mcp-events-v0.1.md) |
-| Pending Postgres (mandate consume) | [`docs/specs/risk/execute-pause-resume-v0.1.md`](../specs/risk/execute-pause-resume-v0.1.md) · [ADR 0014](../adr/0014-formal-methods-tla-lean.md) |
-| Postgres DDL rollback (forward-only) | [`docs/deployment/postgres-migration-rollback.md`](../deployment/postgres-migration-rollback.md) |
-| Design note (JSON ≠ multi-replica DB) | [`docs/design/clawql-optimization-review-index.md`](../design/clawql-optimization-review-index.md) § Before scaling |
-| Helm NATS JetStream | [`docs/deployment/helm.md`](../deployment/helm.md)#nats-jetstream-deep-dive |
-| Release-facing short list | [`docs/release/before-scaling-checklist.md`](../release/before-scaling-checklist.md) |
+| Pending Postgres (mandate consume)                 | [`docs/specs/risk/execute-pause-resume-v0.1.md`](../specs/risk/execute-pause-resume-v0.1.md) · [ADR 0014](../adr/0014-formal-methods-tla-lean.md)                   |
+| Postgres DDL rollback (forward-only)               | [`docs/deployment/postgres-migration-rollback.md`](../deployment/postgres-migration-rollback.md)                                                                    |
+| Design note (JSON ≠ multi-replica DB)              | [`docs/design/clawql-optimization-review-index.md`](../design/clawql-optimization-review-index.md) § Before scaling                                                 |
+| Helm NATS JetStream                                | [`docs/deployment/helm.md`](../deployment/helm.md)#nats-jetstream-deep-dive                                                                                         |
+| Release-facing short list                          | [`docs/release/before-scaling-checklist.md`](../release/before-scaling-checklist.md)                                                                                |
 
 ---
 
@@ -26,12 +26,12 @@ Atomic JSON under `$CLAWQL_HOME` is launch-safe for a **single writer host**. Sc
 
 **Required when any of:**
 
-| Signal | Env / Helm |
-| ------ | ---------- |
-| Explicit | `CLAWQL_EVENTS_REQUIRE_JETSTREAM=1` |
-| Managed / cloud surface | `CLAWQL_CONSOLE_SURFACE=managed\|cloud` or `CLAWQL_MANAGED_GATEWAY=1` |
-| Multi-replica | `CLAWQL_GATEWAY_REPLICAS` &gt; `1` (Helm sets this when `replicaCount` &gt; 1) |
-| Helm opt-in | `eventsRequireJetstream: true` (also auto when `replicaCount` &gt; 1 or `managedGateway.enabled`) |
+| Signal                  | Env / Helm                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------- |
+| Explicit                | `CLAWQL_EVENTS_REQUIRE_JETSTREAM=1`                                                               |
+| Managed / cloud surface | `CLAWQL_CONSOLE_SURFACE=managed\|cloud` or `CLAWQL_MANAGED_GATEWAY=1`                             |
+| Multi-replica           | `CLAWQL_GATEWAY_REPLICAS` &gt; `1` (Helm sets this when `replicaCount` &gt; 1)                    |
+| Helm opt-in             | `eventsRequireJetstream: true` (also auto when `replicaCount` &gt; 1 or `managedGateway.enabled`) |
 
 **Operator checklist (no deploy invented here):**
 
@@ -52,12 +52,12 @@ Atomic JSON under `$CLAWQL_HOME` is launch-safe for a **single writer host**. Sc
 
 **Required when any of:**
 
-| Signal | Env / Helm |
-| ------ | ---------- |
-| Explicit | `CLAWQL_PENDING_REQUIRE_POSTGRES=1` |
-| Managed / cloud | `CLAWQL_MANAGED_GATEWAY=1`, `CLAWQL_CONSOLE_SURFACE=cloud\|managed` |
-| Multi-replica | `CLAWQL_GATEWAY_REPLICAS` &gt; `1` |
-| Helm | `pendingRequirePostgres` / `replicaCount` &gt; 1 / `managedGateway.enabled` → inject require flag |
+| Signal          | Env / Helm                                                                                        |
+| --------------- | ------------------------------------------------------------------------------------------------- |
+| Explicit        | `CLAWQL_PENDING_REQUIRE_POSTGRES=1`                                                               |
+| Managed / cloud | `CLAWQL_MANAGED_GATEWAY=1`, `CLAWQL_CONSOLE_SURFACE=cloud\|managed`                               |
+| Multi-replica   | `CLAWQL_GATEWAY_REPLICAS` &gt; `1`                                                                |
+| Helm            | `pendingRequirePostgres` / `replicaCount` &gt; 1 / `managedGateway.enabled` → inject require flag |
 
 **Operator checklist:**
 
@@ -82,44 +82,44 @@ These stores use atomic write + fail-closed corrupt reads today. They remain **s
 
 ### Auth / identity (priority for Cloud multi-writer)
 
-| Path (under `$CLAWQL_HOME`) | Package / role |
-| --------------------------- | -------------- |
-| `Auth/identities.json` | `clawql-auth` identity store |
-| `Auth/api-keys.json` | Issued API keys |
+| Path (under `$CLAWQL_HOME`)       | Package / role                                  |
+| --------------------------------- | ----------------------------------------------- |
+| `Auth/identities.json`            | `clawql-auth` identity store                    |
+| `Auth/api-keys.json`              | Issued API keys                                 |
 | `Auth/account-deletion-jobs.json` | Org / account deletion jobs (`clawql-payments`) |
 
 ### Payments / billing
 
-| Path | Role |
-| ---- | ---- |
-| `Payments/credits-ledger.json` | Credits ledger truth |
-| `Payments/org-credits.json` | Org pool + membership |
-| `Payments/directory.json` | Pay-by-email / username directory |
-| `Payments/contacts.json` | Contacts |
-| `Payments/money-requests.json` | Money requests |
-| `Payments/usage.json` | Plan entitlements / usage |
-| `Payments/step-up-totp.json` | Step-up secrets (mode `0600`) |
-| `Payments/accounting-map.json` | Optional CoA overrides |
-| Other `Payments/*.json` | Wallets, MPP intents, compensation, etc. — inventory before cutover |
+| Path                           | Role                                                                |
+| ------------------------------ | ------------------------------------------------------------------- |
+| `Payments/credits-ledger.json` | Credits ledger truth                                                |
+| `Payments/org-credits.json`    | Org pool + membership                                               |
+| `Payments/directory.json`      | Pay-by-email / username directory                                   |
+| `Payments/contacts.json`       | Contacts                                                            |
+| `Payments/money-requests.json` | Money requests                                                      |
+| `Payments/usage.json`          | Plan entitlements / usage                                           |
+| `Payments/step-up-totp.json`   | Step-up secrets (mode `0600`)                                       |
+| `Payments/accounting-map.json` | Optional CoA overrides                                              |
+| Other `Payments/*.json`        | Wallets, MPP intents, compensation, etc. — inventory before cutover |
 
 ### Inference / network (when those surfaces scale)
 
-| Path | Role |
-| ---- | ---- |
-| `Inference/virtual-keys.json` | Virtual keys + budgets |
-| `Inference/tier-map.json` / `fallback-chains.json` / `pipeline.json` | Escalation / pipeline |
-| `network/registry/orgs/<orgId>/gateways.json` | Gateway registry |
-| `agents/registry/orgs/<orgId>/instances.json` | Agent instances |
+| Path                                                                 | Role                   |
+| -------------------------------------------------------------------- | ---------------------- |
+| `Inference/virtual-keys.json`                                        | Virtual keys + budgets |
+| `Inference/tier-map.json` / `fallback-chains.json` / `pipeline.json` | Escalation / pipeline  |
+| `network/registry/orgs/<orgId>/gateways.json`                        | Gateway registry       |
+| `agents/registry/orgs/<orgId>/instances.json`                        | Agent instances        |
 
 ### Already on (or optional) Postgres
 
-| Concern | Env / package |
-| ------- | ------------- |
-| Hybrid memory / vectors | `clawql-memory` migrations (`clawql_pg_schema_migrations`) |
-| Inference gateway tables | `clawql-inference` migrations |
-| Ouroboros lineage | `CLAWQL_OUROBOROS_DATABASE_URL` |
-| Pending mandate consume | `CLAWQL_PENDING_DATABASE_URL` (this checklist §2) |
-| Surveillance (opt-in) | `CLAWQL_SURVEILLANCE_DATABASE_URL` |
+| Concern                  | Env / package                                              |
+| ------------------------ | ---------------------------------------------------------- |
+| Hybrid memory / vectors  | `clawql-memory` migrations (`clawql_pg_schema_migrations`) |
+| Inference gateway tables | `clawql-inference` migrations                              |
+| Ouroboros lineage        | `CLAWQL_OUROBOROS_DATABASE_URL`                            |
+| Pending mandate consume  | `CLAWQL_PENDING_DATABASE_URL` (this checklist §2)          |
+| Surveillance (opt-in)    | `CLAWQL_SURVEILLANCE_DATABASE_URL`                         |
 
 ### Migration helper checklist (incremental — eng later)
 
@@ -136,12 +136,12 @@ Do **not** rewrite stores in this stretch. When an eng PR migrates a store:
 
 ## 4. Scaling decision matrix
 
-| Goal | Blocker until ready | Safe interim |
-| ---- | ------------------- | ------------ |
-| `replicaCount` &gt; 1 for MCP with Events / webhooks | JetStream + publisher (§1) | Stay at 1 replica |
-| Multi-node mandate resume / execute | Pending Postgres URL (§2) | Single node + SQLite |
-| Multi-writer Cloud console / billing / API keys | JSON → shared DB (§3) | Single writer host + atomic JSON |
-| Schema rollback of any Postgres package | Restore / PITR policy | Forward-only migrations only |
+| Goal                                                 | Blocker until ready        | Safe interim                     |
+| ---------------------------------------------------- | -------------------------- | -------------------------------- |
+| `replicaCount` &gt; 1 for MCP with Events / webhooks | JetStream + publisher (§1) | Stay at 1 replica                |
+| Multi-node mandate resume / execute                  | Pending Postgres URL (§2)  | Single node + SQLite             |
+| Multi-writer Cloud console / billing / API keys      | JSON → shared DB (§3)      | Single writer host + atomic JSON |
+| Schema rollback of any Postgres package              | Restore / PITR policy      | Forward-only migrations only     |
 
 ---
 
