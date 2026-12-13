@@ -86,7 +86,7 @@ Producers publish **once** to JetStream (`clawql.events.<type>.<tenant>`). Webho
 
 #### Managed / multi-replica release requirement (`cloud.clawql.com`)
 
-Wiring `EventStreamPublisher` to JetStream is **required** before managed launch (env `CLAWQL_EVENTS_REQUIRE_JETSTREAM=1` or `CLAWQL_CONSOLE_SURFACE=managed`). Without it:
+Wiring `EventStreamPublisher` to JetStream is **required** before managed launch (env `CLAWQL_EVENTS_REQUIRE_JETSTREAM=1`, `CLAWQL_CONSOLE_SURFACE=managed`, or `CLAWQL_GATEWAY_REPLICAS` &gt; 1). Operator checklist: [`docs/ops/before-scaling-postgres-jetstream.md`](../../ops/before-scaling-postgres-jetstream.md). Without it:
 
 - An SSE client that reconnects to a **different replica** cannot resume from `Last-Event-ID` (each process has its own ring buffer).
 - Each replica may run webhook delivery and send **duplicate** signed webhooks for the same event.

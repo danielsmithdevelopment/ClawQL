@@ -74,6 +74,7 @@ This directory is organized by purpose so operational guides, product docs, and 
 
 ## Deployment and Platform Operations
 
+- **Before scaling** (Postgres JSON stores + JetStream — post-go-live stretch): [`ops/before-scaling-postgres-jetstream.md`](ops/before-scaling-postgres-jetstream.md) · [`release/before-scaling-checklist.md`](release/before-scaling-checklist.md) · `node scripts/ops/before-scaling-env-check.mjs`
 - **Deployment & Operations Guide** (shipped Helm paths): [`deployment/clawql-deployment-operations-guide.md`](deployment/clawql-deployment-operations-guide.md) — [`/deployment/operations-guide`](https://docs.clawql.com/deployment/operations-guide)
 - **Operator scaffold (opt-in CRD + reconcile):** [`deployment/clawql-operator-helm.md`](deployment/clawql-operator-helm.md) ([#255](https://github.com/danielsmithdevelopment/ClawQL/issues/255))
 - **Operator target architecture** (full CRD / tiers roadmap): [`design/operator-target-architecture.md`](design/operator-target-architecture.md)

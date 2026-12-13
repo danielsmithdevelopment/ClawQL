@@ -242,3 +242,5 @@ All closed and merged.
 ## Before scaling (Cloud follow-up)
 
 **Durable customer state still lives in local JSON files** under `$CLAWQL_HOME` (API keys, identities, credits ledger, directory, contacts, org credits, …). Atomic write + fail-closed reads close the wipe-on-corrupt launch blocker; they do **not** replace a multi-replica database. Before scaling Cloud beyond a single writer host, move these stores to Postgres (or an equivalent shared durable store) with the same fail-closed semantics — tracked as a post-go-live item, not a launch blocker once atomic IO ships.
+
+**Operator / agent prep (no production deploy):** JetStream + pending Postgres fail-closed gates, JSON store inventory, and migration helper checklist — [`docs/ops/before-scaling-postgres-jetstream.md`](../ops/before-scaling-postgres-jetstream.md) · short list [`docs/release/before-scaling-checklist.md`](../release/before-scaling-checklist.md) · `node scripts/ops/before-scaling-env-check.mjs`.
