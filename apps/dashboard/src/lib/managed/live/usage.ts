@@ -347,20 +347,14 @@ export const loadManagedUsageEffect = (
         },
       } satisfies ManagedUsageSnapshot;
 
-      const saved = yield* loadManagedUsageLimitsEffect({ orgId, env }).pipe(
-        Effect.catch(() => Effect.succeed(null))
-      );
+      // Fail closed on corrupt usage-limits.json (do not catch → empty overlay).
+      const saved = yield* loadManagedUsageLimitsEffect({ orgId, env });
       if (!saved) return snapshot;
 
       const monthBudget =
         typeof saved.monthBudget === "number" && Number.isFinite(saved.monthBudget)
           ? saved.monthBudget
           : snapshot.monthBudget;
-      const teamBudgets =
-        Array.isArray(saved.teamBudgets) && saved.teamBudgets.length > 0
-          ? saved.teamBudgets.map((row) => ({ team: row.team, amount: row.amount }))
-          : snapshot.payment.teamBudgets;
-      const hardStop = Boolean(saved.hardStop);
 
       return {
         ...snapshot,
@@ -368,13 +362,12 @@ export const loadManagedUsageEffect = (
         payment: {
           ...snapshot.payment,
           monthlyBudget: monthBudget,
-          at100: hardStop ? ("hard-stop" as const) : ("alert" as const),
-          alerts: hardStop
-            ? "Hard stop at 100% of monthly budget"
-            : snapshot.payment.alerts === "Not configured"
-              ? "Alerts only (no hard stop)"
+          // Hard stop is not enforced by metering/gateway yet — alert framing only.
+          at100: "alert" as const,
+          alerts:
+            snapshot.payment.alerts === "Not configured"
+              ? "Alert threshold only (hard stop not enforced yet)"
               : snapshot.payment.alerts,
-          teamBudgets,
         },
       } satisfies ManagedUsageSnapshot;
     }),
