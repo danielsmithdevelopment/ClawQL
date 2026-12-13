@@ -5,11 +5,7 @@ import {
   readManagedDataSource,
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
-import {
-  SETTINGS_NETWORK,
-  SETTINGS_ORG,
-  SETTINGS_PRIVACY,
-} from "@/lib/managed/fixtures-ops";
+import { SETTINGS_NETWORK, SETTINGS_ORG, SETTINGS_PRIVACY } from "@/lib/managed/fixtures-ops";
 import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
 
 export type ManagedSettingsOrg = {
@@ -52,7 +48,10 @@ function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
 function emptySettings(env: NodeJS.ProcessEnv, orgId?: string): ManagedSettingsBundle {
   const id = (orgId ?? managedOrgId(env) ?? "").trim();
   const name = id
-    ? id.replace(/^org_/, "").replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+    ? id
+        .replace(/^org_/, "")
+        .replace(/[_-]+/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase())
     : "Your organization";
   return {
     org: {
@@ -64,12 +63,8 @@ function emptySettings(env: NodeJS.ProcessEnv, orgId?: string): ManagedSettingsB
     },
     webhookHosts: [],
     egressDomains: [],
-    retention: SETTINGS_PRIVACY.retention.map((row) => ({
-      label: row.label,
-      help: row.help,
-      value: "locked" in row && row.locked ? row.value : "—",
-      locked: "locked" in row ? Boolean(row.locked) : undefined,
-    })),
+    // Empty until a fuller settings store exists (hosts/retention are shells).
+    retention: [],
   };
 }
 
@@ -86,7 +81,7 @@ function applyStoredOverlay(
     readonly name: string;
     readonly timeZone: string;
     readonly securityContact: string;
-  },
+  }
 ): ManagedSettingsBundle {
   return {
     ...base,
@@ -104,20 +99,19 @@ export const getManagedSettingsEffect = (
     readonly orgId?: string | null;
     readonly orgName?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<ManagedSettingsBundle & { readonly source: "live" | "fixture" }> => {
   const env = input.env ?? process.env;
   const orgId = (input.orgId ?? managedOrgId(env) ?? "").trim();
   const shell = emptySettings(env, orgId || undefined);
-  const withName =
-    input.orgName?.trim()
-      ? { ...shell, org: { ...shell.org, name: input.orgName.trim() } }
-      : shell;
+  const withName = input.orgName?.trim()
+    ? { ...shell, org: { ...shell.org, name: input.orgName.trim() } }
+    : shell;
 
   const liveLoad: Effect.Effect<ManagedSettingsBundle> = orgId
     ? loadStoredSettingsEffect({ orgId, env }).pipe(
         Effect.map((stored) => (stored ? applyStoredOverlay(withName, stored) : withName)),
-        Effect.orElseSucceed(() => withName),
+        Effect.orElseSucceed(() => withName)
       )
     : Effect.succeed(withName);
 
