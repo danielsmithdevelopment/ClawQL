@@ -78,26 +78,34 @@ export default function Page() {
         <AnalyticsConsentControl />
 
         <h2>Subprocessors</h2>
+        <p className="text-sm text-mist-600 dark:text-mist-400">
+          Counsel-review draft (not binding): <Link href={site.urls.legalDpa}>/legal/dpa</Link>. List is
+          repo-derived — we do not invent vendors.
+        </p>
         <ul>
           <li>
-            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com
+            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com; Dev/Teams edge design
+            (Workers, R2, KV, D1)
           </li>
           <li>
             <strong>Stripe</strong> — managed-plan payments
           </li>
           <li>
-            <strong>FormSubmit</strong> (or equivalent form relay) — contact form delivery when configured
+            <strong>Supabase</strong> — human Auth for managed signup/login when configured
           </li>
           <li>
-            <strong>AWS (planned)</strong> — managed Cloud infrastructure; region not configured / not published pre-GA
-          </li>
-          <li>
-            <strong>Transactional email</strong> — provider not configured pre-GA (account and security notices); no
-            published delivery SLA
+            <strong>FormSubmit</strong> — waitlist / contact form delivery when configured
           </li>
           <li>
             <strong>PostHog</strong> — optional product analytics only when explicitly enabled for a managed surface;
-            not used for self-hosted gateways
+            not used for self-hosted gateways; session ids are pseudonymous (never “anonymous”)
+          </li>
+          <li>
+            <strong>AWS</strong> — IDP-tier / EKS scaffolding (planned); managed GA region not published
+          </li>
+          <li>
+            <strong>Transactional email</strong> — provider not configured pre-GA for account/security notices; no
+            published delivery SLA. Resend is an optional self-host invite-email adapter only
           </li>
         </ul>
 

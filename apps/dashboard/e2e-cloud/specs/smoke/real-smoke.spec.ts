@@ -40,7 +40,10 @@ import {
   uploadDocument,
   waitForServer,
 } from '../../helpers/harness'
-import { registerSecurityKeyViaCdp } from '../../helpers/webauthn-ceremony'
+import {
+  approveReviewViaCdp,
+  registerSecurityKeyViaCdp,
+} from '../../helpers/webauthn-ceremony'
 
 const NORTHWIND_ARGS = { contract: 'northwind', annualValue: 52000 } as const
 const PII =
@@ -67,7 +70,7 @@ test('SU-01 Sign up via Stripe test card lands in console', async ({ page }) => 
   await expect(page.getByRole('heading', { name: /Welcome back|Get started|First run/i })).toBeVisible()
 })
 
-test('SU-08 Fixture store_iap verify provisions Pro entitlements', async () => {
+test('SU-08 Fixture store_iap verify + product billing portal honesty', async ({ page }) => {
   await control({
     setPlan: { planId: 'free', billingMode: 'credits_only', clearStore: true },
   })
@@ -96,6 +99,22 @@ test('SU-08 Fixture store_iap verify provisions Pro entitlements', async () => {
       (e) => e.action === 'billing.store_iap' && /Provisioned/i.test(e.outcome),
     ),
   ).toBe(true)
+
+  // Pass-when: product /api/managed/billing/portal — fixture must refuse inventing a Stripe URL.
+  const portal = await page.request.post('/api/managed/billing/portal', {
+    data: { returnUrl: 'http://127.0.0.1:3040/usage' },
+  })
+  expect(portal.status()).toBe(400)
+  const portalBody = (await portal.json()) as { error?: string; url?: string }
+  expect(portalBody.url).toBeFalsy()
+  expect(portalBody.error ?? '').toMatch(/fixture|CLAWQL_MANAGED_DATA_SOURCE|Stripe portal/i)
+
+  await openManagedConsole(page)
+  await page.goto('/usage')
+  await page.getByRole('button', { name: /Manage plan/i }).click()
+  await expect(
+    page.locator('p[role="alert"]').filter({ hasText: /Stripe portal|fixture|CLAWQL_MANAGED_DATA_SOURCE/i }),
+  ).toBeVisible()
 })
 
 test('SU-04 First-run key issue blocked until security keys', async ({ page }) => {
@@ -110,15 +129,32 @@ test('SU-04 First-run key issue blocked until security keys', async ({ page }) =
   await expect(page.getByText(/Keys each person must register/i)).toBeVisible()
 })
 
-test('SI-01 Okta sign-in — Home, no password', async ({ page }) => {
+test('SI-01 Identity-provider SSO surfaces — no password; product /api/auth/sso', async ({
+  page,
+}) => {
+  // Pass-when: managed console UI + product SSO start route (not POST /api/e2e/scenario).
+  // Full browser IdP login remains a remaining gap when Supabase/OIDC secrets are absent.
   await openManagedConsole(page)
   await expect(page.getByRole('heading', { name: /Welcome back/i })).toBeVisible()
+  await expect(page.locator('form input[type="password"]')).toHaveCount(0)
+
   await page.goto('/settings')
   await page.getByTestId('settings-nav-signin').click()
-  await expect(page.getByText(/Okta connected/i)).toBeVisible()
-  await expect(page.getByText(/Password sign-in is off/i)).toBeVisible()
-  await page.goto('/')
+  await expect(page.getByTestId('settings-signin')).toBeVisible()
+  await expect(page.getByText(/identity provider/i).first()).toBeVisible()
+  await expect(page.getByText(/Single sign-on/i)).toBeVisible()
   await expect(page.locator('form input[type="password"]')).toHaveCount(0)
+
+  const sso = await page.request.get('/api/auth/sso', { maxRedirects: 0 })
+  // Honest product outcomes only: redirect to IdP when configured, else 503/404/400 — never invent green.
+  expect([302, 303, 307, 400, 503, 404]).toContain(sso.status())
+  if (sso.status() >= 400) {
+    const body = (await sso.json().catch(() => ({}))) as { error?: string }
+    expect(String(body.error ?? '')).toMatch(/Supabase|SSO|Managed console|provider/i)
+  } else {
+    const loc = sso.headers()['location'] ?? ''
+    expect(loc.length).toBeGreaterThan(0)
+  }
 })
 
 test('KEY-01 Register device-bound key shows Can approve', async ({ page }) => {
@@ -190,7 +226,17 @@ test('REV-01 adjust_contract_value requires mandate; badges agree', async ({ pag
   await expect(page.getByText(/Needs action/i).first()).toBeVisible()
 })
 
-test('REV-02 Propose → approve → write CRM $52,000.00', async () => {
+test('REV-02 Propose → CDP WebAuthn approve → write CRM $52,000.00', async ({ page }) => {
+  // Pass-when: CDP ceremony + CRM + /audit — not approveReview({ keyKind }) façade.
+  await page.goto('/profile')
+  const reg = await registerSecurityKeyViaCdp({
+    page,
+    person: 'Dana Reyes',
+    kind: 'device-bound',
+    label: 'REV-02 Smoke YubiKey',
+  })
+  expect(reg.status).toBe(200)
+
   const propose = await mcpCallTool({
     key: KEYS.legalOps,
     name: 'adjust_contract_value',
@@ -199,11 +245,11 @@ test('REV-02 Propose → approve → write CRM $52,000.00', async () => {
   expect(propose.status).toBe(402)
   const requestId = String(propose.body.requestId)
 
-  const approval = await approveReview({
+  const approval = await approveReviewViaCdp({
+    page,
     requestId,
-    actor: 'Dana Reyes',
-    keyKind: 'device-bound',
-    pinVerified: true,
+    person: 'Dana Reyes',
+    authenticator: reg.authenticator,
   })
   expect(approval.status).toBe(200)
   expect(approval.body.mandateId).toBeTruthy()
