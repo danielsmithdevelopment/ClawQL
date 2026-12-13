@@ -21,7 +21,6 @@ function copyText(value: string) {
 
 export function HomePage() {
   const session = useManagedSession()
-  const [query, setQuery] = useState('')
   const [status, setStatus] = useState<HomeStatusCard[]>([])
   const [actions, setActions] = useState<HomeActionItem[]>([])
   const [activity, setActivity] = useState<HomeActivityItem[]>([])
@@ -142,7 +141,7 @@ export function HomePage() {
         <input
           id="cloud-search"
           type="search"
-          placeholder="Search sessions, events, memory"
+          placeholder="Search review, audit, keys…"
           className="h-9 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none ring-slate-300 placeholder:text-slate-400 focus:ring-2"
         />
       </div>
@@ -178,36 +177,6 @@ export function HomePage() {
             Loading org status…
           </p>
         ) : null}
-      </section>
-
-      <section className="mt-6 rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm shadow-slate-900/5">
-        <h2 className="text-sm font-semibold text-slate-900">Ask your memory, or add a document</h2>
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ask a question about your org memory"
-            className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm outline-none ring-slate-300 focus:bg-white focus:ring-2"
-            aria-label="Ask memory"
-          />
-          <div className="flex gap-2">
-            <Link
-              href={query.trim() ? `/memory?q=${encodeURIComponent(query.trim())}` : '/memory'}
-              className="inline-flex h-8 items-center rounded-lg bg-slate-900 px-3 text-sm font-medium text-white hover:bg-slate-800"
-            >
-              Ask
-            </Link>
-            <Link
-              href="/memory"
-              className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50"
-            >
-              Upload
-            </Link>
-          </div>
-        </div>
-        <p className="mt-2 text-xs text-slate-500">
-          PDFs, Office files, and email. Personal data is redacted before anything is stored.
-        </p>
       </section>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
