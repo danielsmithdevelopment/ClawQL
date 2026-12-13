@@ -1,8 +1,8 @@
 # Production empty-org anti-demo gate (launch blocker).
 #
 # Runs `npm run test:e2e:cloud:anti-demo --prefix apps/dashboard`.
-# Expected RED until #1702 (live empty-org page wiring) lands — still add the
-# check so go-live cannot merge while Acme/Northwind/fixture ids leak.
+# Crawls launch sidebar + nav-hidden deep links (/sessions, /skills, /memory,
+# /gateway, /automations) + /profile; fails closed on Acme/fixture bleed.
 name: Console anti-demo
 
 on:

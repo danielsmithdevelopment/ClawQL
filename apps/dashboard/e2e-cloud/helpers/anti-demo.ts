@@ -1,6 +1,6 @@
 /**
  * Production empty-org anti-demo gate helpers.
- * Walks the same managed console surface as UX-01 (SIDEBAR_ROUTES + tabs + profile)
+ * Crawls launch sidebar routes + nav-hidden deep links + profile (with tabs)
  * and fails if Acme / Northwind / 4242 / acme.example (etc.) render.
  */
 import { expect, type Page } from '@playwright/test'
@@ -54,9 +54,22 @@ export {
 
 export const ANTI_DEMO_ACCESS_TOKEN = 'anti-demo-empty-org-token'
 
-/** Paths crawled for fixture leaks (sidebar + profile). */
+/**
+ * Nav-hidden surfaces still reachable by URL (aligned with
+ * `MANAGED_NAV_HIDDEN_UNTIL_READY`). Not in launch `SIDEBAR_ROUTES`.
+ */
+export const ANTI_DEMO_DEEP_LINK_ROUTES = [
+  { href: '/sessions', testId: 'managed-nav-sessions', crumb: 'Sessions' },
+  { href: '/skills', testId: 'managed-nav-skills', crumb: 'Skills' },
+  { href: '/memory', testId: 'managed-nav-memory', crumb: 'Memory' },
+  { href: '/gateway', testId: 'managed-nav-gateway', crumb: 'Gateway' },
+  { href: '/automations', testId: 'managed-nav-automations', crumb: 'Automations' },
+] as const
+
+/** Paths crawled for fixture leaks (launch sidebar + deep links + profile). */
 export const ANTI_DEMO_ROUTES = [
   ...SIDEBAR_ROUTES,
+  ...ANTI_DEMO_DEEP_LINK_ROUTES,
   { href: '/profile', testId: 'managed-nav-profile', crumb: 'Profile' },
 ] as const
 
@@ -273,7 +286,7 @@ export async function assertPageHasNoFixtureLeaks(page: Page, context: string): 
   expect(hits, formatBannedFixtureLeaks(hits, context)).toEqual([])
 }
 
-/** UX-01-shaped crawl: every sidebar route, every tab, profile. */
+/** Crawl launch sidebar + nav-hidden deep links + tabs + profile for fixture leaks. */
 export async function crawlManagedConsoleForFixtureLeaks(page: Page): Promise<void> {
   await openEmptyOrgConsole(page)
 
