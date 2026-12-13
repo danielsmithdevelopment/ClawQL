@@ -381,7 +381,7 @@ export default function Page() {
                   Teams: false,
                   Starter: false,
                   Business: false,
-                  Professional: true,
+                  Professional: 'Sales-assisted setup',
                 },
               },
             ],

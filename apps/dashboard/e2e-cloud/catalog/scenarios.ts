@@ -306,9 +306,9 @@ export const CLOUD_E2E_SCENARIOS: readonly Scenario[] = [
     id: "SI-01",
     run: "Smoke",
     area: "sign-in",
-    title: "Home and Settings show identity-provider SSO; no password form",
+    title: "Home and Settings show sales-assisted identity-provider SSO; no password form",
     passWhen:
-      "Home has no password form; Settings Sign-in shows identity-provider SSO; GET /api/auth/sso is the product SSO start (503 without Supabase, or redirect when configured) — not POST /api/e2e/scenario",
+      "Home has no password form; Settings Sign-in shows sales-assisted identity-provider SSO (no self-serve wizard); GET /api/auth/sso is the product SSO start (503 without Supabase, or redirect when configured) — not POST /api/e2e/scenario",
   },
   {
     id: "SI-02",

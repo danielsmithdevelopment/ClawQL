@@ -205,14 +205,14 @@ export const pricing = {
     pluginBundle: 'idp' as const,
     valueAnchor: 'Vertical deployments — lending, legal, real estate. One fine-tune adapter included.',
     subheadline:
-      'Full IDP bundle + dedicated namespace, SSO/SAML, one vertical fine-tune adapter. Enterprise SLA available on request.',
+      'Full IDP bundle + dedicated namespace, SSO/SAML (sales-assisted setup), one vertical fine-tune adapter. Enterprise SLA available on request.',
     features: [
       'Unlimited MCP executions',
       '75,000 documents/month',
       'Unlimited users · 2 TB storage',
       'Dedicated namespace + priority queue',
       'One vertical fine-tune adapter',
-      'SSO/SAML · Slack Connect · Enterprise SLA available on request',
+      'SSO/SAML (sales-assisted setup) · Slack Connect · Enterprise SLA available on request',
     ],
   },
   enterprise: {

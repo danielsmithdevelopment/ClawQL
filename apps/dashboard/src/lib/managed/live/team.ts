@@ -122,7 +122,6 @@ export const listManagedTeamEffect = (
             keysReady: false,
             lastActive: "Live org member",
             canApproveSummary: "From org spend roster",
-            keysLabel: "Managed via identity provider",
           };
         });
         return people;
@@ -139,6 +138,15 @@ export const listManagedTeamEffect = (
     };
   });
 
+/**
+ * Console team invites are fixture / e2e-harness only for launch.
+ * Live managed production must fail closed (no roster-add without email accept).
+ */
+export function allowManagedTeamInvite(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CLAWQL_E2E_HARNESS === "1") return true;
+  return readManagedDataSource(env) === "fixture";
+}
+
 export const inviteManagedTeamPersonEffect = (
   input: ManagedTeamInviteInput & {
     readonly orgId?: string | null;
@@ -147,6 +155,9 @@ export const inviteManagedTeamPersonEffect = (
 ): Effect.Effect<{ readonly person: ManagedTeamPerson; readonly source: "fixture" }, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    if (!allowManagedTeamInvite(env)) {
+      return yield* Effect.fail(new Error("coming_soon"));
+    }
     const orgKey = (input.orgId ?? managedOrgId(env) ?? "").trim();
     if (!orgKey) {
       return yield* Effect.fail(new Error("orgId required"));

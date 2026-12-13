@@ -236,12 +236,13 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900">Single sign-on</h2>
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
-                  <StatusDot tone="neutral" /> Configured via identity provider
+                  <StatusDot tone="neutral" /> Sales-assisted setup
                 </span>
               </div>
               <p className="mt-3 text-sm text-slate-600">
-                Signed in as {session.email}. Org SSO and passkeys are managed by your identity
-                provider.
+                Signed in as {session.email}. Enterprise SSO/SAML is sales-assisted — there is no
+                self-serve console SSO wizard. When configured, humans sign in through your
+                organization&apos;s identity provider; passkeys and MFA stay with that provider.
               </p>
             </section>
           </div>

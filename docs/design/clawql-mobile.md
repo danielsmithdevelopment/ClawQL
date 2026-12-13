@@ -23,7 +23,7 @@ See [`docs/specs/mobile/console-parity-v0.1.md`](../specs/mobile/console-parity-
 | Audit                                                  | Recent entries + chain incident                                                         |
 | Settings                                               | Org + network + retention                                                               |
 | Voice / Workflows                                      | Phone-native assistant + fixture program start                                          |
-| Spend / Agents / Digest / Inbox / Teammates / Policies | Console-parity secondary surfaces (Team invite + Usage + billing portal)                |
+| Spend / Agents / Digest / Inbox / Teammates / Policies | Console-parity secondary surfaces (Team roster + Usage + billing portal; invite coming soon) |
 
 ## Auth
 
