@@ -1,6 +1,9 @@
 /**
  * Self-contained catalog scenario runners for arrange-only `/api/e2e/scenario`.
- * Not for Pass-when — prefer production-shaped witnesses.
+ * Not for Pass-when — prefer production-shaped witnesses
+ * (`/v1`, `/mcp`, `/billing/*`, `/api/managed/billing/portal`, `/api/auth/sso`,
+ * CDP WebAuthn, managed console UI). Smoke KEY/REV/auth/portal cases in
+ * `e2e-cloud/specs/smoke/real-smoke.spec.ts` must not use these as Pass-when.
  * Each Nightly/Smoke ID mutates or asserts against the in-process world.
  * Manual IDs return { ok: true, manual: true, skipped: true }.
  */

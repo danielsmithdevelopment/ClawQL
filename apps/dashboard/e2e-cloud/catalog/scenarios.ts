@@ -292,7 +292,7 @@ export const CLOUD_E2E_SCENARIOS: readonly Scenario[] = [
     area: "sign-up",
     title: "Provision Pro via fixture store_iap verify (PhoneApprove rail)",
     passWhen:
-      "Entitlements show plan Pro and billingMode store_iap; audit records billing.store_iap Provisioned",
+      "Entitlements show plan Pro and billingMode store_iap; audit records billing.store_iap Provisioned; Usage Manage plan hits product /api/managed/billing/portal and refuses inventing a Stripe URL under fixture",
   },
   {
     id: "SU-09",
@@ -306,8 +306,9 @@ export const CLOUD_E2E_SCENARIOS: readonly Scenario[] = [
     id: "SI-01",
     run: "Smoke",
     area: "sign-in",
-    title: "Sign in through Okta",
-    passWhen: "You land on Home; no password sign-in is offered",
+    title: "Home and Settings show identity-provider SSO; no password form",
+    passWhen:
+      "Home has no password form; Settings Sign-in shows identity-provider SSO; GET /api/auth/sso is the product SSO start (503 without Supabase, or redirect when configured) — not POST /api/e2e/scenario",
   },
   {
     id: "SI-02",
@@ -455,9 +456,9 @@ export const CLOUD_E2E_SCENARIOS: readonly Scenario[] = [
     id: "REV-02",
     run: "Smoke",
     area: "review",
-    title: "Dana approves it with her security key",
+    title: "Dana approves it with her security key (CDP WebAuthn)",
     passWhen:
-      "One single-use mandate is issued, and the agent's write succeeds once. The CRM shows $52,000.00. Audit links request, mandate and write.",
+      "Approve uses CDP WebAuthn ceremony (not keyKind façade). One single-use mandate is issued, the agent's write succeeds once, CRM shows $52,000.00, and audit links request, mandate and write.",
   },
   {
     id: "REV-03",

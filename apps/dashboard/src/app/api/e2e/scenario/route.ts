@@ -10,7 +10,11 @@ import { E2eHarness, runE2eEffect } from "@/lib/managed/e2e/service";
 
 export const dynamic = "force-dynamic";
 
-/** POST { id } — run a self-contained pass-when check for a catalog scenario. */
+/**
+ * POST { id } — arrange-only catalog runner (in-process world mutation).
+ * Not Pass-when: Smoke/Nightly specs must witness production-shaped surfaces
+ * (`/v1`, `/mcp`, `/billing/*`, `/audit`, managed portal/SSO, CDP WebAuthn, UI).
+ */
 export async function POST(req: Request) {
   return runE2eEffect(
     Effect.gen(function* () {
