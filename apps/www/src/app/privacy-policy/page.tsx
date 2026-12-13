@@ -127,8 +127,9 @@ export default function Page() {
         <p>
           Depending on your location, you may have rights to access, correct, delete, restrict, or port personal
           information, and to withdraw consent. Managed Cloud billing admins can download an organization data export
-          from the console (Settings → Data &amp; privacy → Export org data): a zip of the org home with secrets
-          removed, plus API key metadata (hashes/prefixes only) and the console audit log view. You can also contact{' '}
+          from the console (Settings → Data &amp; privacy → Export org data) after a fresh sign-in: a zip of the org
+          home with secrets removed, plus API key metadata (id/prefix/scopes/timestamps only — never hashes or salt)
+          and the console audit log view, capped at 5,000 files / 100 MiB uncompressed. You can also contact{' '}
           <a href={site.urls.contactEmail}>hello@clawql.com</a> to exercise those rights.
         </p>
 
