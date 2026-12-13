@@ -56,7 +56,7 @@ npm pack -w clawql-providers --pack-destination "$PACK_DIR"
 npm pack -w clawql-api --pack-destination "$PACK_DIR"
 npm pack --pack-destination "$PACK_DIR"
 ls -1 "$PACK_DIR"
-# expect: clawql-providers-0.2.0.tgz, clawql-api-0.1.0.tgz, clawql-mcp-8.0.0.tgz
+# expect three versioned packs: providers 0.2.0, api 0.1.0, mcp 8.0.0
 ```
 
 Confirm dry-run output includes **`clawql-providers` before `clawql-api` before `clawql-mcp`** (providers is row 2 of `packages[]`; mcp is last).
@@ -79,9 +79,9 @@ npm view clawql-api version         # → 0.1.0
 # C. remaining workspace packages per npm-publish-order.json (or full workflow)
 #    … clawql-supabase … clawql-chatgpt-extensions … etc.
 
-# D. clawql-mcp last (root tarball)
+# D. clawql-mcp last (root pack from npm pack, then publish that file)
 npm pack
-npm publish clawql-mcp-8.0.0.tgz --provenance --access public
+npm publish "$(ls -1 clawql-mcp-*.tgz | head -1)" --provenance --access public
 npm view clawql-mcp version         # → 8.0.0
 ```
 
