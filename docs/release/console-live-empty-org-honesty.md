@@ -1,6 +1,6 @@
 # Managed console — fixtures removed / empty states (honesty)
 
-**Scope:** W1 go-live slice that stops Acme/Northwind/4242 fixture bleed on managed console pages (`cursor/console-live-data-f7e8` / [#1702](https://github.com/danielsmithdevelopment/ClawQL/pull/1702)), plus launch-nav honesty (`cursor/console-wire-hide-empty-f7e8`, lock `cursor/console-leave-hidden-lock-f7e8`), and Memory read-only vault viewer (`cursor/memory-readonly-viewer-f7e8`).
+**Scope:** W1 go-live slice that stops Acme/Northwind/4242 fixture bleed on managed console pages (`cursor/console-live-data-f7e8` / [#1702](https://github.com/danielsmithdevelopment/ClawQL/pull/1702)), launch-nav honesty (`cursor/console-wire-hide-empty-f7e8`, lock `cursor/console-leave-hidden-lock-f7e8` / [#1710](https://github.com/danielsmithdevelopment/ClawQL/pull/1710)), Usage Plan **Included** honesty ([#1712](https://github.com/danielsmithdevelopment/ClawQL/pull/1712)), anti-demo deep-link crawl ([#1715](https://github.com/danielsmithdevelopment/ClawQL/pull/1715)), and Memory read-only vault viewer (`cursor/memory-readonly-viewer-f7e8`).
 
 ## Launch lock (do not reopen)
 
@@ -20,6 +20,8 @@
 - **Memory** loads via `fetchManagedMemory` → `/api/managed/memory` from org vault notes; empty org → empty explorer (not fixtures). In launch primary nav.
 - **Settings** stays in managed launch nav (org name / console host empty shell; saved general fields round-trip via `Dashboard/settings.json` when present). Network (hosts / egress) and retention CTAs use `DisabledAction` with clear titles — no fake allowlist/retention store. General **Save changes** stays live.
 - **Gateway**, **Automations**, **Sessions**, and **Skills** are **hidden from managed launch nav** (and e2e sidebar catalog) until inventory backends exist. Direct URL routes remain for harness/debug; prefer hide over always-empty sidebar entries.
+- **Home → Your gateway** still shows the public gateway base + static endpoint paths for copy (default `https://cloud.clawql.com`). That is not Acme fixture host bleed, and it is not the nav-hidden Gateway inventory page.
+- **Anti-demo** (`ANTI_DEMO_DEEP_LINK_ROUTES`, derived from `MANAGED_NAV_HIDDEN_UNTIL_READY`): Playwright crawls nav-hidden routes for fixture-string leaks **without** putting those routes back in launch `SIDEBAR_ROUTES`. Memory is launch-nav (not deep-link-only).
 
 ## Still pending real backends
 
