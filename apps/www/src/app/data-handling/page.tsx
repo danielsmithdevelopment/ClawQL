@@ -28,8 +28,7 @@ export default function Page() {
       }
     >
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Not legal advice. Related:{' '}
-        <Link href={site.urls.privacy}>/privacy-policy</Link>
+        Not legal advice. Related: <Link href={site.urls.privacy}>/privacy-policy</Link>
         {' · '}
         <Link href={site.urls.security}>/security</Link>
         {' · '}
@@ -69,7 +68,10 @@ export default function Page() {
                 <strong>Account</strong>
               </td>
               <td>Name, email, company, billing details (cards are handled by Stripe, never stored by us)</td>
-              <td>Managed region TBD before GA (planned AWS); EU residency available on Enterprise</td>
+              <td>
+                Managed region not configured pre-GA (planned AWS; region not published). EU residency for Enterprise is
+                planned, not configured today.
+              </td>
               <td>Life of the account, plus what law requires</td>
             </tr>
             <tr>
@@ -106,7 +108,8 @@ export default function Page() {
                 regulated profile when configured
               </td>
               <td>
-                Retention period TBD with counsel (see Deletion). Key destruction makes retained entries unreadable.
+                Retention window not configured pre-GA (counsel confirmation pending; not a published SLA). Key
+                destruction makes retained entries unreadable. See Deletion.
               </td>
             </tr>
             <tr>
@@ -166,9 +169,9 @@ export default function Page() {
 
       <h2>Where your data lives</h2>
       <p>
-        Managed hosting region(s) will be published before general availability (planned on AWS). EU residency is
-        available on Enterprise. Self-hosting and bring-your-own-cloud keep data entirely in infrastructure you control.
-        ClawQL holds no FedRAMP authorization today.
+        Managed hosting region(s) are not configured / not published pre-GA (planned on AWS). EU residency for
+        Enterprise is planned, not configured today. Self-hosting and bring-your-own-cloud keep data entirely in
+        infrastructure you control. ClawQL holds no FedRAMP authorization today.
       </p>
 
       <h2>Service providers</h2>
@@ -187,7 +190,7 @@ export default function Page() {
             </tr>
             <tr>
               <td>AWS (planned)</td>
-              <td>Managed Cloud infrastructure — confirm region before GA</td>
+              <td>Managed Cloud infrastructure — region not configured / not published pre-GA</td>
             </tr>
             <tr>
               <td>FormSubmit</td>
@@ -202,7 +205,7 @@ export default function Page() {
             </tr>
             <tr>
               <td>Transactional email</td>
-              <td>Provider TBD before managed GA (account and security notices)</td>
+              <td>Provider not configured pre-GA (account and security notices) — not a published delivery SLA</td>
             </tr>
           </tbody>
         </table>
@@ -216,19 +219,20 @@ export default function Page() {
 
       <h2>How deletion works</h2>
       <p>
-        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Advanced → Delete organization.
-        The server requires a recent sign-in and a verified passkey assertion (client-side “PIN verified” flags are
-        not trusted). Erasure runs as a resumable job for that org only: all org API keys → org record → that org’s
-        Stripe customer → wipe of the org home folder (including memory.db) and org-scoped agent/network registries.
-        Other memberships and the admin’s login stay. Write-once audit and billing history may keep opaque job
-        references after erasure. Audit shows <em>Deletion requested</em> until the job completes; a certificate is
-        issued only on success.
+        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Advanced → Delete organization. The
+        server requires a recent sign-in and a verified passkey assertion (client-side “PIN verified” flags are not
+        trusted). Erasure runs as a resumable job for that org only: all org API keys → org record → that org’s Stripe
+        customer → wipe of the org home folder (including memory.db) and org-scoped agent/network registries. Other
+        memberships and the admin’s login stay. Write-once audit and billing history may keep opaque job references
+        after erasure. Audit shows <em>Deletion requested</em> until the job completes; a certificate is issued only on
+        success.
       </p>
       <p>
         <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject
-        “Account deletion request.” We respond to verified requests within <strong>5 business days</strong> with
-        acknowledgment and next steps. Self-hosted deployments delete data on your infrastructure — ClawQL does not
-        hold a copy by default.
+        “Account deletion request.” We acknowledge verified requests and share next steps. A{' '}
+        <strong>5 business days</strong> acknowledgment target from prior go-live copy remains{' '}
+        <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
+        Self-hosted deployments delete data on your infrastructure — ClawQL does not hold a copy by default.
       </p>
     </DocumentCentered>
   )
