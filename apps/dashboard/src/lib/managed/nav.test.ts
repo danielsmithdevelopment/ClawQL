@@ -16,29 +16,29 @@ describe("managed nav", () => {
     expect(all.find((i) => i.href === "/review")?.badge).toBeUndefined();
   });
 
-  it("hides Gateway, Automations, Sessions, Skills, and Memory from launch nav", () => {
+  it("hides Gateway, Automations, Sessions, and Skills; Memory is in launch nav", () => {
     const hrefs = MANAGED_PRIMARY_NAV.map((i) => i.href);
+    expect(hrefs).toContain("/memory");
     expect(hrefs).not.toContain("/gateway");
     expect(hrefs).not.toContain("/automations");
     expect(hrefs).not.toContain("/sessions");
     expect(hrefs).not.toContain("/skills");
-    expect(hrefs).not.toContain("/memory");
     expect(MANAGED_SECONDARY_NAV.map((i) => i.href)).toContain("/settings");
     expect(MANAGED_NAV_HIDDEN_UNTIL_READY).toEqual([
       "/gateway",
       "/automations",
       "/sessions",
       "/skills",
-      "/memory",
     ]);
+    expect(MANAGED_NAV_HIDDEN_UNTIL_READY).not.toContain("/memory");
   });
 
   it("Usage plan Included copy only lists launch-ready surfaces", () => {
     expect(MANAGED_LAUNCH_INCLUDED_SURFACES).toBe(
-      "Review, Audit, Connections, Team, Settings, Usage",
+      "Review, Memory, Audit, Connections, Team, Settings, Usage",
     );
     expect(MANAGED_LAUNCH_INCLUDED_SURFACES).not.toMatch(
-      /Gateway|Memory|Skills|Automations|Sessions/,
+      /Gateway|Skills|Automations|Sessions/,
     );
   });
 

@@ -103,6 +103,8 @@ export async function fetchManagedMemory(input?: {
   erasedSubjects?: string[];
   erasurePreview?: unknown;
   source: "live" | "fixture";
+  capped?: boolean;
+  capMessage?: string | null;
 }> {
   const params = new URLSearchParams();
   if (input?.id) params.set("id", input.id);
@@ -202,13 +204,11 @@ export async function saveManagedSettings(input: {
 
 export async function saveManagedUsageLimits(input: {
   monthBudget?: number;
-  hardStop?: boolean;
-  teamBudgets?: { team: string; amount: number }[];
 }): Promise<{ ok: true; source: string }> {
   const res = await fetch("/api/managed/usage", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "save_limits", ...input }),
+    body: JSON.stringify({ action: "save_limits", monthBudget: input.monthBudget }),
   });
   const body = (await res.json().catch(() => ({}))) as {
     ok?: true;

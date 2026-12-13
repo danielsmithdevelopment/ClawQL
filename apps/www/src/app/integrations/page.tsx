@@ -36,7 +36,7 @@ export default function Page() {
       <h2>Agents and editors</h2>
       <p>
         ClawQL is an MCP server. Any MCP-capable client can connect — Cursor, Claude Code, Codex, and other MCP hosts
-        are shipped paths. OpenClaw and similar harnesses work when configured as MCP clients. One-click Cloud harness
+        are shipped paths. OpenClaw and similar agent hosts work when configured as MCP clients. One-click Cloud starter
         installs remain planned.
       </p>
 

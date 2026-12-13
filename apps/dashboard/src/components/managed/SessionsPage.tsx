@@ -136,7 +136,7 @@ export function SessionsPage() {
                   <DisabledAction
                     variant="outline"
                     size="sm"
-                    reason="Ending agent sessions from the console needs the sessions BFF (deferred)"
+                    reason="Coming soon"
                     data-testid="sessions-end"
                   >
                     End session

@@ -1,9 +1,7 @@
 /**
  * Persist org Settings general fields under org-scoped $CLAWQL_HOME.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
 import { SETTINGS_ORG } from "@/lib/managed/fixtures-ops";
@@ -52,19 +50,56 @@ export const resolveSettingsPathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-async function readStored(path: string): Promise<StoredSettings | null> {
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as StoredSettings;
-    if (parsed?.version !== 1) return null;
-    return parsed;
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw e;
+function parseStored(path: string, parsed: Record<string, unknown>): StoredSettings {
+  if (parsed.version !== 1) {
+    throw new Error(`corrupt settings file (unsupported version): ${path}`);
   }
+  const name = parsed.name;
+  const timeZone = parsed.timeZone;
+  const securityContact = parsed.securityContact;
+  const updatedAt = parsed.updatedAt;
+  if (
+    typeof name !== "string" ||
+    typeof timeZone !== "string" ||
+    typeof securityContact !== "string"
+  ) {
+    throw new Error(`corrupt settings file (string fields): ${path}`);
+  }
+  if (typeof updatedAt !== "string" || !updatedAt.trim()) {
+    throw new Error(`corrupt settings file (updatedAt): ${path}`);
+  }
+  const idleTimeoutMinutes = parsed.idleTimeoutMinutes;
+  const maxSessionMinutes = parsed.maxSessionMinutes;
+  if (
+    idleTimeoutMinutes !== undefined &&
+    (typeof idleTimeoutMinutes !== "number" || !Number.isFinite(idleTimeoutMinutes))
+  ) {
+    throw new Error(`corrupt settings file (idleTimeoutMinutes): ${path}`);
+  }
+  if (
+    maxSessionMinutes !== undefined &&
+    (typeof maxSessionMinutes !== "number" || !Number.isFinite(maxSessionMinutes))
+  ) {
+    throw new Error(`corrupt settings file (maxSessionMinutes): ${path}`);
+  }
+  return {
+    version: 1,
+    name,
+    timeZone,
+    securityContact,
+    idleTimeoutMinutes: typeof idleTimeoutMinutes === "number" ? idleTimeoutMinutes : undefined,
+    maxSessionMinutes: typeof maxSessionMinutes === "number" ? maxSessionMinutes : undefined,
+    updatedAt,
+  };
 }
 
-/** Load Dashboard/settings.json when present; null if missing or unreadable shape. */
+async function readStored(path: string): Promise<StoredSettings | null> {
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return null;
+  return parseStored(path, parsed);
+}
+
+/** Load Dashboard/settings.json when present; null only if missing. Corrupt files fail. */
 export const loadStoredSettingsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -85,6 +120,7 @@ export const saveManagedSettingsEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const path = yield* resolveSettingsPathEffect({ orgId: input.session.orgId, env });
+    // Fail closed: unreadable / corrupt existing file must not be treated as empty.
     const existing = yield* loadStoredSettingsEffect({ orgId: input.session.orgId, env });
     const next: StoredSettings = {
       version: 1,
@@ -93,17 +129,17 @@ export const saveManagedSettingsEffect = (input: {
         (input.patch.timeZone ?? existing?.timeZone ?? SETTINGS_ORG.timeZone).trim() ||
         SETTINGS_ORG.timeZone,
       securityContact:
-        (input.patch.securityContact ?? existing?.securityContact ?? SETTINGS_ORG.securityContact).trim() ||
-        SETTINGS_ORG.securityContact,
+        (
+          input.patch.securityContact ??
+          existing?.securityContact ??
+          SETTINGS_ORG.securityContact
+        ).trim() || SETTINGS_ORG.securityContact,
       idleTimeoutMinutes: input.patch.idleTimeoutMinutes ?? existing?.idleTimeoutMinutes,
       maxSessionMinutes: input.patch.maxSessionMinutes ?? existing?.maxSessionMinutes,
       updatedAt: new Date().toISOString(),
     };
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-      },
+      try: () => writeJsonObjectFileAtomic(path, next, { mode: 0o600 }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect({

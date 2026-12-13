@@ -18,6 +18,7 @@ import {
   SIDEBAR_ROUTES,
   crawlManagedConsoleForFixtureLeaks,
 } from '../../helpers/anti-demo'
+import { MANAGED_NAV_HIDDEN_UNTIL_READY } from '../../../src/lib/managed/nav'
 
 test('anti-demo: banned fixture markers are derived from fixtures', () => {
   expect(BANNED_FIXTURE_STRINGS.length).toBeGreaterThan(20)
@@ -31,13 +32,14 @@ test('anti-demo: banned fixture markers are derived from fixtures', () => {
   expect(ANTI_DEMO_ROUTES.length).toBe(
     SIDEBAR_ROUTES.length + ANTI_DEMO_DEEP_LINK_ROUTES.length + 1,
   )
+  // Deep links track MANAGED_NAV_HIDDEN_UNTIL_READY (hiding a page auto-adds crawl).
   expect(ANTI_DEMO_DEEP_LINK_ROUTES.map((r) => r.href)).toEqual([
-    '/sessions',
-    '/skills',
-    '/memory',
-    '/gateway',
-    '/automations',
+    ...MANAGED_NAV_HIDDEN_UNTIL_READY,
   ])
+  expect(ANTI_DEMO_DEEP_LINK_ROUTES.length).toBe(MANAGED_NAV_HIDDEN_UNTIL_READY.length)
+  // Memory is launch-nav (read-only vault) — not deep-link-only.
+  expect(SIDEBAR_ROUTES.some((r) => r.href === '/memory')).toBe(true)
+  expect(MANAGED_NAV_HIDDEN_UNTIL_READY.includes('/memory')).toBe(false)
   // Launch SIDEBAR must stay exclusive of hidden surfaces (#1710 leave-hidden).
   for (const deep of ANTI_DEMO_DEEP_LINK_ROUTES) {
     expect(

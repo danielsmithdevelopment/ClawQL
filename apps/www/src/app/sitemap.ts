@@ -30,6 +30,7 @@ const ROUTES: Array<{
   { path: '/agents', changeFrequency: 'weekly', priority: 0.95 },
   { path: '/streams', changeFrequency: 'monthly', priority: 0.95 },
   { path: '/privacy-policy', changeFrequency: 'yearly', priority: 0.3 },
+  // Counsel-review legal drafts live under docs/legal/ only — no public /legal routes
   { path: '/auth', changeFrequency: 'monthly', priority: 0.85 },
   { path: '/audit', changeFrequency: 'monthly', priority: 0.85 },
   { path: '/industries', changeFrequency: 'monthly', priority: 0.75 },

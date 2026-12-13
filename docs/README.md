@@ -22,6 +22,10 @@ This directory is organized by purpose so operational guides, product docs, and 
 - **ClawQL GTM playbook** (zero → shared tenancy — Cloudflare→AWS hybrid, phases, unit economics, GPU staging, risk register): [`gtm/clawql-gtm-playbook.md`](gtm/clawql-gtm-playbook.md)
 - **Immutable releases — hybrid decentralized GitHub alternative** (Layer 0: `clawql-release`, Arweave, Radicle, Rift, release manifest): [`vision/clawql-hybrid-decentralized-github-alternative.md`](vision/clawql-hybrid-decentralized-github-alternative.md) — [`/vision/immutable-releases`](https://docs.clawql.com/vision/immutable-releases)
 
+## Legal drafts (counsel review — not binding)
+
+- **Index:** [`legal/README.md`](legal/README.md) — DRAFT ToS, DPA, subprocessors, service-level wording pending counsel. Not legal advice. Not published on www until approved.
+
 ## Contributing
 
 - **Contributor Technical Specification** (Plugin contracts, Effect-TS patterns, architecture rules, vertical/provider guides, CI): [`contributing/clawql-contributor-technical-specification.md`](contributing/clawql-contributor-technical-specification.md) — [`/contributing/technical-specification`](https://docs.clawql.com/contributing/technical-specification)

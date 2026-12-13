@@ -151,7 +151,7 @@ export default function Page() {
       <p>
         Every authentication event — a token issued, a token refused, a refresh that succeeded or failed, a
         re-authorization requested — is emitted through ClawQL&apos;s auth event sink into the append-only audit trail
-        when a host has wired one (for example process WORM via <code>clawql-audit</code>). See{' '}
+        when a host has connected one (for example process WORM via <code>clawql-audit</code>). See{' '}
         <Link href="/audit">Audit Trail</Link> for how that trail is structured and verified.
       </p>
 

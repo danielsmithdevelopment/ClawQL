@@ -111,9 +111,18 @@ node -e "console.log(require('clawql-mcp/package.json').version)"
 test -d node_modules/clawql-providers/providers || test -d node_modules/clawql-providers/digests
 ! test -d node_modules/clawql-mcp/providers
 
-# Pre-publish local equivalent (no registry)
+# Pre-publish local — critical subset (no registry publish)
+# Packs api-wave peers + clawql-mcp; installs providers/api from tarballs; inspects mcp tarball.
+# CI: distribution-npm-pack-providers-api-mcp in .github/workflows/ci.yml
+bash scripts/dev/test-npm-pack-providers-api-mcp.sh
+
+# Full publish-order pack → clean install (heavier; mcp clawql-* closure ≈ entire order)
 bash scripts/dev/test-npm-pack-install.sh
 ```
+
+### Why CI uses the providers→api subset (not full order every time)
+
+`clawql-api` needs only ~7 workspace packages (merkle, providers, gdp, audit, core, auth, api). `clawql-mcp` depends on nearly every `clawql-*` row in [`npm-publish-order.json`](../../scripts/release/npm-publish-order.json) (~28 packages). Packing and **installing** that full graph is already covered by [`scripts/dev/test-npm-pack-install.sh`](../../scripts/dev/test-npm-pack-install.sh). The subset job still builds once (mcp `dist/` requires it), packs the api-wave via [`pack-workspace-packages.mjs --roots=…`](../../scripts/release/pack-workspace-packages.mjs), packs `clawql-mcp` with `prepack` + `--ignore-scripts` (no second full build), installs **only** the api-wave into an empty temp project, and asserts the mcp tarball ships `bin/` + `dist/` with **no** `providers/` tree and an exact `clawql-providers@0.2.0` pin.
 
 ---
 

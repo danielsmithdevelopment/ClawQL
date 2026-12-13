@@ -366,11 +366,11 @@ export default function Page() {
                 name: 'SLA',
                 value: {
                   'Self-hosted': '—',
-                  Developer: 'None',
-                  Teams: '99% uptime',
-                  Starter: '99% uptime',
-                  Business: '99.5% uptime',
-                  Professional: '99.9% uptime',
+                  Developer: 'None published',
+                  Teams: 'None published',
+                  Starter: 'None published',
+                  Business: 'None published',
+                  Professional: 'Order Form only',
                 },
               },
               {
@@ -413,8 +413,8 @@ export default function Page() {
         headline={`Enterprise from ${pricing.enterprise.priceFrom}${pricing.enterprise.period}`}
         subheadline={
           <p>
-            {pricing.enterprise.subheadline} Contact sales for annual terms, EU residency, and custom SLAs beyond
-            Professional.
+            {pricing.enterprise.subheadline} Contact sales for annual terms, EU residency, and Order Form SLAs.
+            Enterprise SLA available on request.
           </p>
         }
       >

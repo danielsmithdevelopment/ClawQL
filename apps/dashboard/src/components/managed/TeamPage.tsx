@@ -90,7 +90,7 @@ export function TeamPage() {
       actions={
         tab === "people" ? (
           <DisabledAction
-            reason="Team invites stay with your identity provider — console invite is fixture-only and not available yet"
+            reason="Invite teammates from your identity provider — console invites are coming soon"
             data-testid="team-invite-people"
           >
             Invite people
@@ -192,7 +192,7 @@ export function TeamPage() {
                           ) : null}
                           <DisabledAction
                             asLink
-                            reason="Per-person console manage UI is deferred — change roles in your identity provider"
+                            reason="Change roles in your identity provider — console role edits are coming soon"
                             className="text-sky-400"
                             data-testid={`team-manage-${person.id}`}
                           >
@@ -219,7 +219,7 @@ export function TeamPage() {
               <DisabledAction
                 variant="outline"
                 size="sm"
-                reason="Approver areas are edited in Review → Approval policies (deferred here)"
+                reason="Edit approver areas under Review → Approval policies"
                 data-testid="team-edit-approvers"
               >
                 Edit approvers

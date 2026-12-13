@@ -194,7 +194,7 @@ export default function Page() {
           even while that owner was frozen rather than dead. The rule is now that expiry is never proof of death.
         </li>
         <li>
-          <strong>A grading bug.</strong> Our own test harness once counted a timed-out status check as a lost intent.
+          <strong>A grading bug.</strong> Our own test suite once counted a timed-out status check as a lost intent.
           It now records those as unknown, and every reclassification is published side by side with the original.
         </li>
         <li>

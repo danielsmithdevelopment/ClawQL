@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,11 @@ import { cn } from "@/lib/utils";
 
 type Tab = "usage" | "plan" | "payment";
 type Breakdown = "team" | "key" | "model" | "connection";
+
+const HARD_STOP_REASON =
+  "Coming soon";
+const TEAM_BUDGET_REASON =
+  "Coming soon";
 
 const EMPTY_USAGE: ManagedUsageSnapshot = {
   monthSpent: 0,
@@ -127,8 +133,8 @@ export function UsageBillingPage() {
     tab === "plan"
       ? "Your plan, prepaid credits, and every invoice."
       : tab === "payment"
-        ? "How you pay, and the limits that keep spend in check."
-        : "What your agents are spending, where it goes, and the limits that keep it in check.";
+        ? "How you pay, and a monthly budget shown against forecast."
+        : "What your agents are spending, where it goes, and a monthly budget shown against forecast.";
 
   return (
     <PageChrome
@@ -220,11 +226,8 @@ export function UsageBillingPage() {
               payment: {
                 ...prev.payment,
                 monthlyBudget: patch.monthBudget,
-                at100: patch.hardStop ? "hard-stop" : "alert",
-                alerts: patch.hardStop
-                  ? "Hard stop at 100% of monthly budget"
-                  : "Alerts only (no hard stop)",
-                teamBudgets: patch.teamBudgets,
+                at100: "alert",
+                alerts: "Shown against forecast (no notifications yet)",
               },
             }));
           }}
@@ -393,7 +396,7 @@ export function UsageBillingPage() {
             <ul className="mt-3 space-y-2 text-sm text-slate-600">
               <li>
                 <strong className="text-slate-800">Org budget:</strong> $
-                {usage.monthBudget.toLocaleString()} a month. Alerts at 80% and 100%; requests keep
+                {usage.monthBudget.toLocaleString()} a month. Shown against forecast; requests keep
                 running past it.
               </li>
               <li>
@@ -539,50 +542,30 @@ function PaymentLimitsPanel({
   monthBudget: number;
   forecast: number;
   payment: ManagedUsageSnapshot["payment"];
-  onSaved: (patch: {
-    monthBudget: number;
-    hardStop: boolean;
-    teamBudgets: { team: string; amount: number }[];
-  }) => void;
+  onSaved: (patch: { monthBudget: number }) => void;
 }) {
   const initialBudget = monthBudget || payment.monthlyBudget || 0;
   const [budget, setBudget] = useState(String(initialBudget));
-  const [teamAmounts, setTeamAmounts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(payment.teamBudgets.map((row) => [row.team, String(row.amount)]))
-  );
-  const [hardStop, setHardStop] = useState(payment.at100 === "hard-stop");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setBudget(String(monthBudget || payment.monthlyBudget || 0));
-    setTeamAmounts(
-      Object.fromEntries(payment.teamBudgets.map((row) => [row.team, String(row.amount)]))
-    );
-    setHardStop(payment.at100 === "hard-stop");
-  }, [monthBudget, payment.monthlyBudget, payment.at100, payment.teamBudgets]);
+  }, [monthBudget, payment.monthlyBudget]);
 
   const saveLimits = () => {
     setBusy(true);
     setError(null);
     setMessage(null);
     const month = Number(budget);
-    const teamBudgets = payment.teamBudgets.map((row) => ({
-      team: row.team,
-      amount: Number(teamAmounts[row.team] ?? row.amount) || 0,
-    }));
     void saveManagedUsageLimits({
       monthBudget: Number.isFinite(month) ? month : 0,
-      hardStop,
-      teamBudgets,
     })
       .then((res) => {
-        setMessage(res.source === "live" ? "Limits saved." : "Limits saved (demo).");
+        setMessage("Monthly budget saved.");
         onSaved({
           monthBudget: Number.isFinite(month) ? month : 0,
-          hardStop,
-          teamBudgets,
         });
       })
       .catch((e: unknown) => {
@@ -645,11 +628,13 @@ function PaymentLimitsPanel({
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-sm font-semibold text-slate-900">Org limit</h2>
+        <h2 className="text-sm font-semibold text-slate-900">
+          Monthly budget (shown against forecast)
+        </h2>
         <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
           {payment.forecastNote ||
             (forecast > 0
-              ? `Forecast about $${forecast.toLocaleString()} against a $${monthBudget.toLocaleString()} budget.`
+              ? `Forecast about $${forecast.toLocaleString()} against a $${monthBudget.toLocaleString()} monthly budget.`
               : "Set a monthly budget once usage metering is connected.")}
         </div>
         <label className="mt-4 block text-sm">
@@ -663,20 +648,26 @@ function PaymentLimitsPanel({
               className="h-9 w-32 rounded-lg border border-slate-200 px-3"
               data-testid="usage-month-budget"
             />
-            <span className="text-xs text-slate-500">for the whole organization</span>
+            <span className="text-xs text-slate-500">
+              shown against forecast — does not pause spend
+            </span>
           </div>
         </label>
-        <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+        <label
+          className="mt-3 flex cursor-not-allowed items-center gap-2 text-sm text-slate-400"
+          title={HARD_STOP_REASON}
+        >
           <input
             type="checkbox"
-            checked={hardStop}
-            onChange={(e) => setHardStop(e.target.checked)}
+            checked={false}
+            disabled
+            title={HARD_STOP_REASON}
             data-testid="usage-hard-stop"
           />
-          Hard stop at 100% (otherwise alert only)
+          Hard stop at 100% (not available yet)
         </label>
         <p className="mt-3 text-sm text-slate-600">
-          <strong className="text-slate-800">Alerts:</strong> {payment.alerts}
+          Compared to forecast on the Usage tab. Does not pause spend or send notifications.
         </p>
       </section>
 
@@ -693,37 +684,53 @@ function PaymentLimitsPanel({
         </div>
         {payment.teamBudgets.length === 0 ? (
           <p className="mt-4 text-sm text-slate-500" data-testid="usage-team-budgets-empty">
-            No team budgets yet.
+            No team spend rows yet. Team budget edits need metering enforcement.
           </p>
         ) : (
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             {payment.teamBudgets.map((row) => (
-              <label key={row.team} className="block text-sm">
+              <label
+                key={row.team}
+                className="block cursor-not-allowed text-sm"
+                title={TEAM_BUDGET_REASON}
+              >
                 <span className="font-medium text-slate-800">{row.team}</span>
                 <div className="mt-1.5 flex items-center gap-2">
                   <span className="text-slate-500">$</span>
                   <input
                     type="number"
-                    value={teamAmounts[row.team] ?? String(row.amount)}
-                    onChange={(e) =>
-                      setTeamAmounts((prev) => ({ ...prev, [row.team]: e.target.value }))
-                    }
-                    className="h-9 w-full rounded-lg border border-slate-200 px-3"
+                    value={String(row.amount)}
+                    disabled
+                    title={TEAM_BUDGET_REASON}
+                    className="h-9 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 text-slate-500"
+                    data-testid={`usage-team-budget-${row.team}`}
                   />
                 </div>
               </label>
             ))}
           </div>
         )}
+        <div className="mt-3">
+          <DisabledAction
+            size="sm"
+            variant="outline"
+            reason={TEAM_BUDGET_REASON}
+            data-testid="usage-team-budgets-edit"
+          >
+            Edit team budgets
+          </DisabledAction>
+        </div>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-slate-500">Changes to limits are recorded in the audit log.</p>
+          <p className="text-xs text-slate-500">
+            Saving the monthly budget records an entry in Audit for this console session.
+          </p>
           <Button
             type="button"
             disabled={busy}
             onClick={saveLimits}
             data-testid="usage-save-limits"
           >
-            {busy ? "Saving…" : "Save limits"}
+            {busy ? "Saving…" : "Save monthly budget"}
           </Button>
         </div>
         {error ? (

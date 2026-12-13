@@ -695,11 +695,24 @@ onyx:
 enableOuroboros: false
 # Langfuse eval webhook + ouroboros_propose_seed_revision_from_eval (#250).
 enableLangfuseEval: false
-# When set, injects CLAWQL_OUROBOROS_DATABASE_URL. Prefer envFromSecret / extraEnv if the URL contains credentials.
+# When set, injects CLAWQL_OUROBOROS_DATABASE_URL as a plaintext env value.
+# Labs / non-prod only — Pass 7 refuses plaintext unless values.devAllowWeakSecrets=true.
+# Production MUST use ouroborosDatabaseUrlExistingSecret (secretKeyRef); do not put DB passwords in Helm values.
 ouroborosDatabaseUrl: ""
+# Prefer in production: injects CLAWQL_OUROBOROS_DATABASE_URL via valueFrom.secretKeyRef.
+# Takes precedence over ouroborosDatabaseUrl when name is non-empty.
+ouroborosDatabaseUrlExistingSecret:
+  name: ""
+  key: url
 # Mandate pending-execution store (multi-replica consume). Injects CLAWQL_PENDING_DATABASE_URL + CLAWQL_PENDING_STORE=postgres.
 # Required when replicaCount > 1 or managedGateway is enabled — SQLite is not cross-node safe.
+# Plaintext pendingDatabaseUrl is labs / non-prod only (same Pass 7 rule as ouroborosDatabaseUrl).
 pendingDatabaseUrl: ""
+# Prefer in production: injects CLAWQL_PENDING_DATABASE_URL via valueFrom.secretKeyRef.
+# Takes precedence over pendingDatabaseUrl when name is non-empty.
+pendingDatabaseUrlExistingSecret:
+  name: ""
+  key: url
 pendingRequirePostgres: false
 # MCP Events / inference SSE: require EventStreamPublisher → NATS JetStream (fail-closed at service construction).
 # Chart injects CLAWQL_EVENTS_REQUIRE_JETSTREAM=1 when this is true, replicaCount > 1, or managedGateway.enabled.

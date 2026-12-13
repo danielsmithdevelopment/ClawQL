@@ -78,7 +78,7 @@ export function SkillsPage() {
       description="Reusable procedures your agents have learned or your team has written. Every skill proves itself before it's trusted, and stays sandboxed after."
       actions={
         <DisabledAction
-          reason="Manual skill authoring UI is deferred — propose skills via agents or the skills registry API"
+          reason="Coming soon"
           data-testid="skills-add"
         >
           Add a skill

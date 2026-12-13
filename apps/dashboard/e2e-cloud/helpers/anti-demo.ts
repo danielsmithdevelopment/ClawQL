@@ -12,7 +12,11 @@ import {
   findBannedFixtureLeaks,
   formatBannedFixtureLeaks,
 } from '../../src/lib/managed/anti-demo-fixture-strings'
-import { MANAGED_LAUNCH_INCLUDED_SURFACES } from '../../src/lib/managed/nav'
+import {
+  MANAGED_LAUNCH_INCLUDED_SURFACES,
+  MANAGED_NAV_HIDDEN_UNTIL_READY,
+  type ManagedNavHref,
+} from '../../src/lib/managed/nav'
 import {
   clickAllTabs,
   expectNoPageError,
@@ -55,17 +59,23 @@ export {
 
 export const ANTI_DEMO_ACCESS_TOKEN = 'anti-demo-empty-org-token'
 
+/** Build crawl metadata for a nav-hidden href (testId + crumb from path). */
+function antiDemoDeepLinkRoute(href: ManagedNavHref): {
+  href: ManagedNavHref
+  testId: string
+  crumb: string
+} {
+  const slug = href.replace(/^\//, '')
+  const crumb = slug.length === 0 ? 'Home' : slug.charAt(0).toUpperCase() + slug.slice(1)
+  return { href, testId: `managed-nav-${slug || 'home'}`, crumb }
+}
+
 /**
- * Nav-hidden surfaces still reachable by URL (aligned with
- * `MANAGED_NAV_HIDDEN_UNTIL_READY`). Not in launch `SIDEBAR_ROUTES`.
+ * Nav-hidden surfaces still reachable by URL — derived from
+ * `MANAGED_NAV_HIDDEN_UNTIL_READY` so hiding a page later auto-adds crawl coverage.
+ * Not in launch `SIDEBAR_ROUTES`. Memory is launch-nav (read-only) — not on the hidden list.
  */
-export const ANTI_DEMO_DEEP_LINK_ROUTES = [
-  { href: '/sessions', testId: 'managed-nav-sessions', crumb: 'Sessions' },
-  { href: '/skills', testId: 'managed-nav-skills', crumb: 'Skills' },
-  { href: '/memory', testId: 'managed-nav-memory', crumb: 'Memory' },
-  { href: '/gateway', testId: 'managed-nav-gateway', crumb: 'Gateway' },
-  { href: '/automations', testId: 'managed-nav-automations', crumb: 'Automations' },
-] as const
+export const ANTI_DEMO_DEEP_LINK_ROUTES = MANAGED_NAV_HIDDEN_UNTIL_READY.map(antiDemoDeepLinkRoute)
 
 /** Paths crawled for fixture leaks (launch sidebar + deep links + profile). */
 export const ANTI_DEMO_ROUTES = [

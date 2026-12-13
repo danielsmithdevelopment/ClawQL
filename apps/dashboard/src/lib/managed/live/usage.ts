@@ -184,8 +184,8 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
     monthlyBudget: 3000,
     forecast: 7800,
     forecastNote:
-      "October is forecast at about $7,800. With alerts only, spending keeps going past the $3,000 budget. Turn on a hard stop if that shouldn't happen.",
-    alerts: "At 80% and 100%",
+      "October is forecast at about $7,800 against a $3,000 monthly budget. Spend continues past the budget; hard stop is not available yet.",
+    alerts: "Shown against forecast (no notifications yet)",
     at100: "alert",
     teamBudgets: [
       { team: "documents", amount: 1200 },
@@ -347,20 +347,14 @@ export const loadManagedUsageEffect = (
         },
       } satisfies ManagedUsageSnapshot;
 
-      const saved = yield* loadManagedUsageLimitsEffect({ orgId, env }).pipe(
-        Effect.catch(() => Effect.succeed(null))
-      );
+      // Fail closed on corrupt usage-limits.json (do not catch → empty overlay).
+      const saved = yield* loadManagedUsageLimitsEffect({ orgId, env });
       if (!saved) return snapshot;
 
       const monthBudget =
         typeof saved.monthBudget === "number" && Number.isFinite(saved.monthBudget)
           ? saved.monthBudget
           : snapshot.monthBudget;
-      const teamBudgets =
-        Array.isArray(saved.teamBudgets) && saved.teamBudgets.length > 0
-          ? saved.teamBudgets.map((row) => ({ team: row.team, amount: row.amount }))
-          : snapshot.payment.teamBudgets;
-      const hardStop = Boolean(saved.hardStop);
 
       return {
         ...snapshot,
@@ -368,13 +362,12 @@ export const loadManagedUsageEffect = (
         payment: {
           ...snapshot.payment,
           monthlyBudget: monthBudget,
-          at100: hardStop ? ("hard-stop" as const) : ("alert" as const),
-          alerts: hardStop
-            ? "Hard stop at 100% of monthly budget"
-            : snapshot.payment.alerts === "Not configured"
-              ? "Alerts only (no hard stop)"
+          // Hard stop is not enforced — budget is display/forecast comparison only.
+          at100: "alert" as const,
+          alerts:
+            snapshot.payment.alerts === "Not configured"
+              ? "Shown against forecast (no notifications yet)"
               : snapshot.payment.alerts,
-          teamBudgets,
         },
       } satisfies ManagedUsageSnapshot;
     }),

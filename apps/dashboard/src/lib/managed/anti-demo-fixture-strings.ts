@@ -137,6 +137,8 @@ function deriveBannedFixtureStrings(): readonly {
  * Launch-honesty bans (not derived from Acme fixtures): empty-org Usage plan
  * must not claim nav-hidden shells as included entitlements.
  * See docs/release/console-live-empty-org-honesty.md + MANAGED_NAV_HIDDEN_UNTIL_READY.
+ * Memory is launch-ready (read-only vault); the ban targets the old dishonest
+ * Gateway+Skills+Automations bundle string.
  */
 const LAUNCH_HONESTY_BANS: readonly {
   readonly id: string;
@@ -146,7 +148,7 @@ const LAUNCH_HONESTY_BANS: readonly {
   {
     id: "plan-included-nav-hidden-shells",
     pattern: /Gateway,\s*Review,\s*Audit,\s*Memory,\s*Skills,\s*Automations/i,
-    note: "Usage plan Included must not claim Gateway/Memory/Skills/Automations (nav-hidden until ready)",
+    note: "Usage plan Included must not claim Gateway/Skills/Automations shell bundle",
   },
 ];
 

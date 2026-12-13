@@ -62,7 +62,7 @@ export const legalIndustry: Industry = {
     },
     {
       title: 'Contract lifecycle monitoring',
-      body: 'Agents recall renewal dates, notice periods, and amendment history from vault notes — in-house counsel gets proactive signals without maintaining parallel spreadsheets.',
+      body: 'Agents recall renewal dates, notice periods, and amendment history from vault notes — in-house legal teams gets proactive signals without maintaining parallel spreadsheets.',
     },
   ],
   examples: [
@@ -130,5 +130,5 @@ export const legalIndustry: Industry = {
   ],
   docsHref: 'https://docs.clawql.com/vision/modularization',
   disclaimer:
-    'Legal workflows are planned — not legal advice. Privilege, ethical-wall, and e-discovery rules require qualified counsel and tenant configuration.',
+    'Legal workflows are planned — not legal advice. Privilege, ethical-wall, and e-discovery rules require qualified lawyers and tenant configuration.',
 }

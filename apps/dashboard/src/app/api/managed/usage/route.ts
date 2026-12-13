@@ -15,9 +15,7 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const result = await Effect.runPromise(
-    loadManagedUsageEffect({ orgId: auth.session.orgId }),
-  );
+  const result = await Effect.runPromise(loadManagedUsageEffect({ orgId: auth.session.orgId }));
   return NextResponse.json(result);
 }
 
@@ -31,8 +29,6 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
     monthBudget?: number;
-    hardStop?: boolean;
-    teamBudgets?: { team: string; amount: number }[];
   };
 
   if (body.action !== "save_limits") {
@@ -45,10 +41,8 @@ export async function POST(req: Request) {
         session: auth.session,
         patch: {
           monthBudget: body.monthBudget,
-          hardStop: body.hardStop,
-          teamBudgets: body.teamBudgets,
         },
-      }),
+      })
     );
     return NextResponse.json(result);
   } catch (cause) {
@@ -57,7 +51,7 @@ export async function POST(req: Request) {
         error: "limits_save_failed",
         detail: cause instanceof Error ? cause.message : String(cause),
       },
-      { status: 400 },
+      { status: 400 }
     );
   }
 }

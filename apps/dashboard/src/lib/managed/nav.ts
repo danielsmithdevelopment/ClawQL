@@ -22,15 +22,16 @@ export type ManagedNavItem = {
 };
 
 /**
- * Launch sidebar — Gateway, Automations, Sessions, Skills, and Memory stay off
- * nav until inventory backends exist (routes remain reachable by URL). Settings
- * stays in secondary nav.
- * Launch lock: do not re-show Sessions/Skills/Memory empty pages in nav or as
- * primary Home/Review CTAs — docs/release/console-live-empty-org-honesty.md.
+ * Launch sidebar — Gateway, Automations, Sessions, and Skills stay off nav until
+ * inventory backends exist (routes remain reachable by URL). Memory is in primary
+ * nav (read-only org vault list/search). Settings stays in secondary nav.
+ * Launch lock: do not re-show Sessions/Skills empty pages in nav or as primary
+ * Home/Review CTAs — docs/release/console-live-empty-org-honesty.md.
  */
 export const MANAGED_PRIMARY_NAV: readonly ManagedNavItem[] = [
   { href: "/", label: "Home", implemented: true },
   { href: "/review", label: "Review", implemented: true },
+  { href: "/memory", label: "Memory", implemented: true },
 ];
 
 /** Surfaces hidden from launch nav; not empty stub pages in the sidebar. */
@@ -39,7 +40,6 @@ export const MANAGED_NAV_HIDDEN_UNTIL_READY: readonly ManagedNavHref[] = [
   "/automations",
   "/sessions",
   "/skills",
-  "/memory",
 ];
 
 export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
@@ -53,10 +53,10 @@ export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
 /**
  * Usage Plan “Included” copy for launch honesty.
  * Only claim managed launch-nav surfaces (not {@link MANAGED_NAV_HIDDEN_UNTIL_READY}).
- * Short labels — do not invent Gateway / Memory / Skills / Automations / Sessions.
+ * Short labels — do not invent Gateway / Skills / Automations / Sessions.
  */
 export const MANAGED_LAUNCH_INCLUDED_SURFACES =
-  "Review, Audit, Connections, Team, Settings, Usage" as const;
+  "Review, Memory, Audit, Connections, Team, Settings, Usage" as const;
 
 export function withReviewBadge(
   items: readonly ManagedNavItem[],

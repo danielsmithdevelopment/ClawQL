@@ -162,6 +162,9 @@ jobs:
       - name: Agent claims (banned product phrases)
         run: npm run check:agent-claims
 
+      - name: Customer-facing wording (banned engineering tokens)
+        run: npm run check:customer-facing-wording
+
       - name: Skills mirror (skills/product ↔ docs-astro)
         run: npm run check:skills-mirror
 
@@ -671,6 +674,31 @@ jobs:
 
       - name: npm pack → clean install smoke
         run: bash scripts/dev/test-npm-pack-install.sh
+
+  # Critical human subset (providers → api → mcp). Faster than full publish-order
+  # pack install: api-wave is ~7 packages; mcp clawql-* closure ≈ entire order.
+  # See docs/release/npm-publish-providers-api-mcp.md.
+  distribution-npm-pack-providers-api-mcp:
+    name: npm pack providers→api→mcp smoke
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.npm_pack == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Pack providers→api (+ peers) + mcp tarball smoke
+        run: bash scripts/dev/test-npm-pack-providers-api-mcp.sh
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
 
   mcp-docker-workspace-smoke:
     name: MCP Docker workspace deps smoke

@@ -64,7 +64,7 @@ export function GatewayPage() {
       actions={
         tab === "sites" ? (
           <DisabledAction
-            reason="Decision site authoring is deferred — configure sites on the gateway"
+            reason="Coming soon"
             data-testid="gateway-new-site"
           >
             New decision site

@@ -69,8 +69,9 @@ export default function Page() {
               </td>
               <td>Name, email, company, billing details (cards are handled by Stripe, never stored by us)</td>
               <td>
-                Managed region not configured pre-GA (planned AWS; region not published). EU residency for Enterprise is
-                planned, not configured today.
+                GA region(s) not published. Marketing/docs on Cloudflare. Managed Dev/Teams design uses Cloudflare edge
+                (Workers/R2/KV/D1). AWS EKS is IDP-tier scaffolding/planned — not confirmed as customer production
+                residency today. EU residency for Enterprise is planned, not configured in open evidence.
               </td>
               <td>Life of the account, plus what law requires</td>
             </tr>
@@ -108,7 +109,7 @@ export default function Page() {
                 regulated profile when configured
               </td>
               <td>
-                Retention window not configured pre-GA (counsel confirmation pending; not a published SLA). Key
+                Retention window is not published as an SLA. Key
                 destruction makes retained entries unreadable. See Deletion.
               </td>
             </tr>
@@ -164,17 +165,23 @@ export default function Page() {
         Audit trails are designed to be write-once where remote Object Lock (or equivalent) is configured, which can
         mean entries are retained for a set period even after you ask for deletion. Destroying your key makes those
         retained entries unreadable, so they can no longer be used, while the integrity of the audit chain is preserved.
-        Counsel must confirm this approach against applicable deletion rights before GA.
+        This approach will be reviewed against applicable deletion rights before it becomes a contractual commitment.
       </p>
 
       <h2>Where your data lives</h2>
       <p>
-        Managed hosting region(s) are not configured / not published pre-GA (planned on AWS). EU residency for
-        Enterprise is planned, not configured today. Self-hosting and bring-your-own-cloud keep data entirely in
-        infrastructure you control. ClawQL holds no FedRAMP authorization today.
+        Managed GA region(s) are <strong>not published</strong>. Repo-documented design: Cloudflare for the public sites
+        and Dev/Teams edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
+        not a confirmed customer residency claim today. EU residency for Enterprise is planned, not configured in open
+        evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no FedRAMP
+        authorization today.
       </p>
 
       <h2>Service providers</h2>
+      <p className="text-sm text-mist-600 dark:text-mist-400">
+        Derived from shipped deps / documented managed surfaces only. We do not invent vendors. Enterprise DPA
+        available on request.
+      </p>
       <div className="overflow-x-auto">
         <table>
           <thead>
@@ -189,23 +196,37 @@ export default function Page() {
               <td>Payments for managed plans</td>
             </tr>
             <tr>
-              <td>AWS (planned)</td>
-              <td>Managed Cloud infrastructure — region not configured / not published pre-GA</td>
+              <td>Supabase</td>
+              <td>Human Auth for managed signup/login when configured (`clawql-supabase`)</td>
+            </tr>
+            <tr>
+              <td>Cloudflare</td>
+              <td>Site hosting/CDN; edge Workers + R2/KV/D1 for Dev/Teams managed design</td>
+            </tr>
+            <tr>
+              <td>AWS</td>
+              <td>
+                IDP-tier / EKS scaffolding (Pulumi + GTM) — <strong>planned</strong>; GA region not published
+              </td>
             </tr>
             <tr>
               <td>FormSubmit</td>
               <td>Waitlist and newsletter form submissions to hello@clawql.com</td>
             </tr>
             <tr>
-              <td>ClawQL first-party analytics</td>
+              <td>PostHog (optional)</td>
               <td>
-                Optional marketing/docs pageviews when analytics is enabled — session id in localStorage; not a
-                third-party ad cookie
+                Product/docs pageviews only when analytics is explicitly enabled — pseudonymous session id after consent;
+                not a third-party ad cookie; not “anonymous”
               </td>
             </tr>
             <tr>
               <td>Transactional email</td>
-              <td>Provider not configured pre-GA (account and security notices) — not a published delivery SLA</td>
+              <td>
+                Provider <strong>not configured</strong> for managed account/security notices. Resend exists only as an
+                optional self-host credits invite-email adapter (dry-run by default) — not a managed subprocessor
+                claim
+              </td>
             </tr>
           </tbody>
         </table>
@@ -215,6 +236,18 @@ export default function Page() {
       <p>
         Email <a href={site.urls.contactEmail}>hello@clawql.com</a> to access, correct, export, or delete your data.
         Security reports: same address with a clear security subject (see <Link href={SECURITY_MD}>SECURITY.md</Link>).
+      </p>
+
+      <h2>How export works</h2>
+      <p>
+        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
+        data after a fresh sign-in (same 5-minute window as org delete). The download is a zip of that org&apos;s home
+        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never
+        raw secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in
+        the export manifest rather than copied raw. Self-serve exports are capped at 5,000 files and 100 MiB
+        uncompressed; larger orgs use a support-assisted export. Path resolution uses the same org-id sanitization and
+        containment checks as deletion. Support-assisted export remains available by emailing{' '}
+        <a href={site.urls.contactEmail}>hello@clawql.com</a>.
       </p>
 
       <h2>How deletion works</h2>
@@ -230,7 +263,7 @@ export default function Page() {
       <p>
         <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject
         “Account deletion request.” We acknowledge verified requests and share next steps. A{' '}
-        <strong>5 business days</strong> acknowledgment target from prior go-live copy remains{' '}
+        <strong>5 business days</strong> acknowledgment target remains{' '}
         <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
         Self-hosted deployments delete data on your infrastructure — ClawQL does not hold a copy by default.
       </p>

@@ -1,0 +1,256 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+import { unzipSync, strFromU8 } from "fflate";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
+
+import {
+  buildOrgDataExportZipEffect,
+  exportKeyMetadataFields,
+  isPathContainedInOrgHome,
+  looksLikeRawApiKeySecret,
+  OrgExportError,
+  redactSecretFields,
+  resolveOrgExportRootEffect,
+  shouldSkipExportPath,
+} from "./org-export";
+
+function fakeAccessToken(authTimeSec: number): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ auth_time: authTimeSec })).toString("base64url");
+  return `${header}.${payload}.sig`;
+}
+
+describe("org-export helpers", () => {
+  it("redacts secret fields, omits hashes/salt, keeps prefixes", () => {
+    const stats = { redacted: 0 };
+    const out = redactSecretFields(
+      {
+        id: "cqk_abc",
+        secret: "cqk_abc_plainsecretvalue",
+        secretHash: "deadbeef",
+        salt: "s1",
+        keyPrefix: "cqk_abc",
+        OPENAI_API_KEY: "sk-live-xxx",
+        label: "ops",
+      },
+      stats,
+    ) as Record<string, unknown>;
+    expect(out.secret).toBe("[REDACTED]");
+    expect(out.OPENAI_API_KEY).toBe("[REDACTED]");
+    expect(out.secretHash).toBeUndefined();
+    expect(out.salt).toBeUndefined();
+    expect(out.keyPrefix).toBe("cqk_abc");
+    expect(out.label).toBe("ops");
+    expect(stats.redacted).toBeGreaterThanOrEqual(3);
+  });
+
+  it("omits secretHash and salt from key metadata projection", () => {
+    const meta = exportKeyMetadataFields({
+      id: "cqk_exporttest01",
+      secretHash: "abc123hash",
+      salt: "salty",
+      subjectId: "user-1",
+      role: "member",
+      scope: ["execute"],
+      label: "CI",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      lastUsedAt: "2026-02-01T00:00:00.000Z",
+      keyPrefix: "cqk_export",
+      secret: "cqk_exporttest01_SHOULD_NOT_APPEAR",
+    });
+    expect(meta.id).toBe("cqk_exporttest01");
+    expect(meta.keyPrefix).toBe("cqk_export");
+    expect(meta.label).toBe("CI");
+    expect(meta.createdAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(meta.lastUsedAt).toBe("2026-02-01T00:00:00.000Z");
+    expect(meta.secretHash).toBeUndefined();
+    expect(meta.salt).toBeUndefined();
+    expect(meta.secret).toBeUndefined();
+    expect(JSON.stringify(meta)).not.toContain("SHOULD_NOT_APPEAR");
+    expect(JSON.stringify(meta)).not.toContain("abc123hash");
+  });
+
+  it("detects raw cqk secrets and skip paths", () => {
+    expect(looksLikeRawApiKeySecret("cqk_abcd1234_supersecretpart")).toBe(true);
+    expect(looksLikeRawApiKeySecret("cqk_abcd1234")).toBe(false);
+    expect(shouldSkipExportPath("Auth/.env")).toBe(true);
+    expect(shouldSkipExportPath("certs/tls.pem")).toBe(true);
+    expect(shouldSkipExportPath("Auth/api-keys.json")).toBe(false);
+  });
+
+  it("enforces path containment", () => {
+    const root = "/tmp/clawql/orgs/org_acme";
+    expect(isPathContainedInOrgHome(root, "/tmp/clawql/orgs/org_acme/Auth/x.json")).toBe(true);
+    expect(isPathContainedInOrgHome(root, "/tmp/clawql/orgs/org_other/x.json")).toBe(false);
+    expect(isPathContainedInOrgHome(root, "/tmp/clawql/orgs/org_acme/../org_other")).toBe(false);
+  });
+});
+
+describe("buildOrgDataExportZipEffect", () => {
+  const prevHome = process.env.CLAWQL_HOME;
+  const prevSource = process.env.CLAWQL_MANAGED_DATA_SOURCE;
+  let home: string;
+
+  afterEach(() => {
+    if (prevHome === undefined) delete process.env.CLAWQL_HOME;
+    else process.env.CLAWQL_HOME = prevHome;
+    if (prevSource === undefined) delete process.env.CLAWQL_MANAGED_DATA_SOURCE;
+    else process.env.CLAWQL_MANAGED_DATA_SOURCE = prevSource;
+  });
+
+  it("rejects path-escape org ids via sanitize/containment", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-"));
+    process.env.CLAWQL_HOME = home;
+    const err = await Effect.runPromise(
+      resolveOrgExportRootEffect({ orgId: "../etc", env: process.env }).pipe(Effect.flip),
+    );
+    expect(err).toBeInstanceOf(OrgExportError);
+    expect(err.code).toMatch(/org_invalid|path_escape/);
+  });
+
+  it("refuses export when sign-in is not fresh", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-stale-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+    const orgId = "org_export_stale";
+    await mkdir(join(home, "orgs", orgId), { recursive: true });
+
+    const staleAuth = Math.floor(Date.now() / 1000) - 600;
+    const session = {
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase" as const,
+      orgId,
+      orgName: "Stale Org",
+      role: "Billing admin",
+      accessToken: fakeAccessToken(staleAuth),
+    };
+
+    const err = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session, env: process.env }).pipe(Effect.flip),
+    );
+    expect(err).toBeInstanceOf(OrgExportError);
+    expect(err.code).toBe("reauthentication_required");
+    expect(err.status).toBe(401);
+  });
+
+  it("skips corrupt JSON instead of copying raw buffers, omits hashes from metadata", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_acme";
+    const orgRoot = join(home, "orgs", orgId);
+    await mkdir(join(orgRoot, "Auth"), { recursive: true });
+    await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(orgRoot, "Auth", "api-keys.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          keys: [
+            {
+              id: "cqk_exporttest01",
+              secretHash: "abc123hash",
+              salt: "salty",
+              subjectId: "user-1",
+              role: "member",
+              scope: ["execute"],
+              orgId,
+              label: "CI",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              secret: "cqk_exporttest01_SHOULD_NOT_APPEAR",
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "settings.json"),
+      JSON.stringify({ name: "Export Org", token: "session-token-xyz" }, null, 2),
+      "utf8",
+    );
+    await writeFile(
+      join(orgRoot, "Auth", "broken.json"),
+      '{ "secret": "cqk_broken01_LEAKME_PLEASE", not-json',
+      "utf8",
+    );
+    await writeFile(join(orgRoot, "Auth", ".env"), "RAW=supersecret\n", "utf8");
+    await writeFile(join(orgRoot, "note.md"), "# hello\n", "utf8");
+
+    const session = {
+      ...MOCK_MANAGED_SESSION,
+      orgId,
+      orgName: "Export Org",
+      role: "Billing admin",
+    };
+
+    const result = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session, env: process.env }),
+    );
+
+    expect(result.contentType).toBe("application/zip");
+    expect(result.filename).toContain(orgId);
+    expect(result.fileCount).toBeGreaterThanOrEqual(4);
+    expect(result.skipped.some((s) => s.path === "org-home/Auth/broken.json")).toBe(true);
+    expect(result.skipped.find((s) => s.path === "org-home/Auth/broken.json")?.reason).toBe(
+      "unparseable_json",
+    );
+
+    const unzipped = unzipSync(result.bytes);
+    const names = Object.keys(unzipped).sort();
+    expect(names).toContain("metadata/export-manifest.json");
+    expect(names).toContain("metadata/api-keys.json");
+    expect(names).toContain("metadata/audit-view.json");
+    expect(names).toContain("org-home/Auth/api-keys.json");
+    expect(names).toContain("org-home/Dashboard/settings.json");
+    expect(names).toContain("org-home/note.md");
+    expect(names).not.toContain("org-home/Auth/broken.json");
+    expect(names.some((n) => n.includes(".env"))).toBe(false);
+
+    const manifest = JSON.parse(strFromU8(unzipped["metadata/export-manifest.json"]!)) as {
+      skipped: Array<{ path: string; reason: string }>;
+      limits: { maxFiles: number; maxUncompressedBytes: number };
+    };
+    expect(manifest.skipped.some((s) => s.path === "org-home/Auth/broken.json")).toBe(true);
+    expect(manifest.limits.maxFiles).toBeGreaterThan(0);
+    expect(manifest.limits.maxUncompressedBytes).toBeGreaterThan(0);
+
+    const keysMeta = JSON.parse(strFromU8(unzipped["metadata/api-keys.json"]!)) as {
+      keys: Array<Record<string, unknown>>;
+    };
+    expect(keysMeta.keys[0]?.id).toBe("cqk_exporttest01");
+    expect(keysMeta.keys[0]?.secretHash).toBeUndefined();
+    expect(keysMeta.keys[0]?.salt).toBeUndefined();
+    expect(keysMeta.keys[0]?.secret).toBeUndefined();
+    expect(JSON.stringify(keysMeta)).not.toContain("SHOULD_NOT_APPEAR");
+    expect(JSON.stringify(keysMeta)).not.toContain("abc123hash");
+
+    const homeKeys = JSON.parse(strFromU8(unzipped["org-home/Auth/api-keys.json"]!)) as {
+      keys: Array<Record<string, unknown>>;
+    };
+    expect(homeKeys.keys[0]?.secret).toBe("[REDACTED]");
+    expect(homeKeys.keys[0]?.secretHash).toBeUndefined();
+    expect(homeKeys.keys[0]?.salt).toBeUndefined();
+
+    const settings = JSON.parse(strFromU8(unzipped["org-home/Dashboard/settings.json"]!)) as {
+      token: string;
+    };
+    expect(settings.token).toBe("[REDACTED]");
+
+    const allText = Object.values(unzipped)
+      .map((u8) => strFromU8(u8))
+      .join("\n");
+    expect(allText).not.toContain("SHOULD_NOT_APPEAR");
+    expect(allText).not.toContain("session-token-xyz");
+    expect(allText).not.toContain("supersecret");
+    expect(allText).not.toContain("LEAKME_PLEASE");
+  });
+});

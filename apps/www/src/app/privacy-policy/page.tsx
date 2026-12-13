@@ -78,26 +78,33 @@ export default function Page() {
         <AnalyticsConsentControl />
 
         <h2>Subprocessors</h2>
+        <p className="text-sm text-mist-600 dark:text-mist-400">
+          List is repo-derived — we only list vendors we ship or document. Enterprise DPA available on request.
+        </p>
         <ul>
           <li>
-            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com
+            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com; Dev/Teams edge design
+            (Workers, R2, KV, D1)
           </li>
           <li>
             <strong>Stripe</strong> — managed-plan payments
           </li>
           <li>
-            <strong>FormSubmit</strong> (or equivalent form relay) — contact form delivery when configured
+            <strong>Supabase</strong> — human Auth for managed signup/login when configured
           </li>
           <li>
-            <strong>AWS (planned)</strong> — managed Cloud infrastructure; region not configured / not published pre-GA
-          </li>
-          <li>
-            <strong>Transactional email</strong> — provider not configured pre-GA (account and security notices); no
-            published delivery SLA
+            <strong>FormSubmit</strong> — waitlist / contact form delivery when configured
           </li>
           <li>
             <strong>PostHog</strong> — optional product analytics only when explicitly enabled for a managed surface;
-            not used for self-hosted gateways
+            not used for self-hosted gateways; session ids are pseudonymous (never “anonymous”)
+          </li>
+          <li>
+            <strong>AWS</strong> — IDP-tier / EKS scaffolding (planned); managed GA region not published
+          </li>
+          <li>
+            <strong>Transactional email</strong> — provider not configured for managed account/security notices; no
+            published delivery SLA. Resend is an optional self-host invite-email adapter only
           </li>
         </ul>
 
@@ -118,8 +125,11 @@ export default function Page() {
         <h2>Your rights (EEA/UK and similar)</h2>
         <p>
           Depending on your location, you may have rights to access, correct, delete, restrict, or port personal
-          information, and to withdraw consent. Contact <a href={site.urls.contactEmail}>hello@clawql.com</a> to
-          exercise those rights.
+          information, and to withdraw consent. Managed Cloud billing admins can download an organization data export
+          from the console (Settings → Data &amp; privacy → Export org data) after a fresh sign-in: a zip of the org
+          home with secrets removed, plus API key metadata (id/prefix/scopes/timestamps only — never hashes or salt)
+          and the console audit log view, capped at 5,000 files / 100 MiB uncompressed. You can also contact{' '}
+          <a href={site.urls.contactEmail}>hello@clawql.com</a> to exercise those rights.
         </p>
 
         <h2>Deletion requests</h2>
@@ -136,7 +146,7 @@ export default function Page() {
           You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}
           <strong>Account deletion request</strong> for support-assisted deletion. We acknowledge verified deletion
           requests and share next steps (full erasure timing depends on verification and system steps). A{' '}
-          <strong>5 business days</strong> acknowledgment target from prior go-live copy remains{' '}
+          <strong>5 business days</strong> acknowledgment target remains{' '}
           <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
         </p>
 

@@ -12,11 +12,42 @@ import {
   MEMORY_RESULTS,
   MEMORY_UPLOADS,
 } from "@/lib/managed/fixtures-ops";
+import {
+  filterVaultNotes,
+  getOrgVaultNoteEffect,
+  listOrgVaultNotesEffect,
+  MEMORY_VIEWER_CAP_MESSAGE,
+  MEMORY_VIEWER_MAX_NOTES,
+  type VaultMemoryNote,
+} from "@/lib/managed/live/memory-vault";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
-export type ManagedMemoryResult = (typeof MEMORY_RESULTS)[number];
+export type ManagedMemoryResult = {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly badge: string;
+  readonly badgeTone: "neutral" | "ok" | "warn";
+  /** Visible IFC / taint labels (org members keep read access; labels must not be stripped). */
+  readonly labels: readonly string[];
+};
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
 export type ManagedMemoryUpload = (typeof MEMORY_UPLOADS)[number];
+
+export { MEMORY_VIEWER_CAP_MESSAGE, MEMORY_VIEWER_MAX_NOTES };
+
+function vaultToResult(note: VaultMemoryNote): ManagedMemoryResult {
+  return {
+    id: note.id,
+    kind: note.kind,
+    title: note.title,
+    summary: note.summary,
+    badge: note.badge,
+    badgeTone: note.badgeTone,
+    labels: note.labels,
+  };
+}
 
 export type ManagedErasurePreview = {
   readonly subject: string;
@@ -94,22 +125,53 @@ const writeErasedSubjectsEffect = (
     });
   });
 
+function withEmptyLabels(
+  rows: readonly (Omit<ManagedMemoryResult, "labels"> & { readonly labels?: readonly string[] })[],
+): ManagedMemoryResult[] {
+  return rows.map((row) => ({
+    ...row,
+    labels: row.labels ?? [],
+  }));
+}
+
 function filterFixtureResults(input?: {
   readonly query?: string;
   readonly kind?: string;
 }): ManagedMemoryResult[] {
   const q = (input?.query ?? "").trim().toLowerCase();
   const kind = (input?.kind ?? "all").trim().toUpperCase();
-  return MEMORY_RESULTS.filter((row) => {
-    if (kind && kind !== "ALL" && row.kind !== kind) return false;
-    if (!q) return true;
-    return (
-      row.title.toLowerCase().includes(q) ||
-      row.summary.toLowerCase().includes(q) ||
-      row.id.toLowerCase().includes(q)
-    );
-  });
+  return withEmptyLabels(
+    MEMORY_RESULTS.filter((row) => {
+      if (kind && kind !== "ALL" && row.kind !== kind) return false;
+      if (!q) return true;
+      return (
+        row.title.toLowerCase().includes(q) ||
+        row.summary.toLowerCase().includes(q) ||
+        row.id.toLowerCase().includes(q)
+      );
+    }),
+  );
 }
+
+type LiveMemoryBundle = {
+  readonly results: ManagedMemoryResult[];
+  readonly capped: boolean;
+};
+
+const listLiveVaultResultsEffect = (input: {
+  readonly query?: string;
+  readonly kind?: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<LiveMemoryBundle> =>
+  listOrgVaultNotesEffect({ orgId: input.orgId, env: input.env }).pipe(
+    Effect.map((listed) => ({
+      results: filterVaultNotes(listed.notes, input).map(vaultToResult),
+      capped: listed.capped,
+    })),
+    // Missing / unreadable Memory/ → honest empty live list (not fixture bleed).
+    Effect.catch(() => Effect.succeed({ results: [] as ManagedMemoryResult[], capped: false })),
+  );
 
 export const listManagedMemoryEffect = (
   input: {
@@ -121,18 +183,26 @@ export const listManagedMemoryEffect = (
 ): Effect.Effect<{
   readonly results: readonly ManagedMemoryResult[];
   readonly source: "live" | "fixture";
+  readonly capped: boolean;
+  readonly capMessage: string | null;
 }> => {
   const env = input.env ?? process.env;
   const fixtureResults = filterFixtureResults(input);
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
-    fixture: fixtureResults,
-    empty: [],
+    fixture: { results: fixtureResults, capped: false } satisfies LiveMemoryBundle,
+    empty: { results: [], capped: false } satisfies LiveMemoryBundle,
     env,
-    isLiveUseful: (rows) => rows.length > 0,
-    // Fixtures removed — empty state until a memory index backend exists for managed console.
-    live: Effect.succeed([] as ManagedMemoryResult[]),
-  }).pipe(Effect.map(({ data, source }) => ({ results: data, source })));
+    isLiveUseful: (bundle) => bundle.results.length > 0,
+    live: listLiveVaultResultsEffect(input),
+  }).pipe(
+    Effect.map(({ data, source }) => ({
+      results: data.results,
+      source,
+      capped: data.capped,
+      capMessage: data.capped ? MEMORY_VIEWER_CAP_MESSAGE : null,
+    })),
+  );
 };
 
 export const getManagedMemoryEffect = (
@@ -151,18 +221,32 @@ export const getManagedMemoryEffect = (
     readonly result: ManagedMemoryResult | null;
     readonly fields: readonly ManagedMemoryField[];
   };
-  const fixtureResult = MEMORY_RESULTS.find((r) => r.id === id) ?? null;
+  const fixtureHit = MEMORY_RESULTS.find((r) => r.id === id) ?? null;
+  const fixtureResult = fixtureHit
+    ? withEmptyLabels([fixtureHit])[0] ?? null
+    : null;
   const fixtureDetail: Detail = {
     result: fixtureResult,
     fields: fixtureResult ? MEMORY_FIELDS : [],
   };
+  const liveDetail: Effect.Effect<Detail> = getOrgVaultNoteEffect(id, {
+    orgId: input.orgId,
+    env,
+  }).pipe(
+    Effect.map((note): Detail =>
+      note
+        ? { result: vaultToResult(note), fields: [] }
+        : { result: null, fields: [] },
+    ),
+    Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail)),
+  );
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
     fixture: fixtureDetail,
     empty: { result: null, fields: [] },
     env,
     isLiveUseful: (d) => d.result != null,
-    live: Effect.succeed({ result: null, fields: [] } satisfies Detail),
+    live: liveDetail,
   }).pipe(Effect.map(({ data, source }) => ({ ...data, source })));
 };
 
