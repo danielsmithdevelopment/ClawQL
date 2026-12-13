@@ -54,7 +54,7 @@ Example Cursor / MCP host config (replace host and key):
 
 Some clients accept `X-API-Key` instead of `Authorization: Bearer`. Gateway auth modes and HTTP detail: [MCP clients](https://docs.clawql.com/mcp-clients).
 
-Fixture demos in the dashboard may show `https://acme.cloud.clawql.com/mcp` — use the hostname on **Gateway** in your live console, not the Acme fixture string.
+Do **not** use Acme fixture hosts (`acme.cloud.clawql.com`). Point clients at `https://cloud.clawql.com/mcp` (or the tenant / gateway base shown on **Home → Your gateway** after provision). The console **Gateway** page is nav-hidden for launch and an empty inventory shell — it is not a fixture hostname picker.
 
 ## 4. First MCP call
 
@@ -74,7 +74,7 @@ curl -sS -X POST "https://cloud.clawql.com/mcp" \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
 
-Exact Streamable HTTP framing can vary by client; if bare `curl` fails, use your MCP client's connection test — the console **Gateway** page is the operator-facing witness.
+Exact Streamable HTTP framing can vary by client; if bare `curl` fails, use your MCP client's connection test — **Home → Your gateway** (and Connections & keys) are the operator-facing witnesses for host and key setup.
 
 ## Production harness must stay off
 
