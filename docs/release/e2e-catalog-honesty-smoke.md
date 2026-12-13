@@ -4,11 +4,11 @@
 
 ## Landed (this pass)
 
-| ID | Before | After |
-|---|---|---|
-| `REV-02` | `approveReview({ keyKind, pinVerified })` façade | CDP WebAuthn approve + CRM + `/audit` |
-| `SI-01` | Stale “Okta connected” UI copy (no product auth route) | Settings identity-provider SSO + `GET /api/auth/sso` honesty |
-| `SU-08` | store_iap entitlements only | Same + product `POST /api/managed/billing/portal` refuses inventing Stripe URL under fixture + Usage CTA |
+| ID       | Before                                                 | After                                                                                                    |
+| -------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `REV-02` | `approveReview({ keyKind, pinVerified })` façade       | CDP WebAuthn approve + CRM + `/audit`                                                                    |
+| `SI-01`  | Stale “Okta connected” UI copy (no product auth route) | Settings identity-provider SSO + `GET /api/auth/sso` honesty                                             |
+| `SU-08`  | store_iap entitlements only                            | Same + product `POST /api/managed/billing/portal` refuses inventing Stripe URL under fixture + Usage CTA |
 
 `/api/e2e/scenario` is documented arrange-only; quarantine stubs stay ignored by Playwright.
 
