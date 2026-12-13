@@ -414,7 +414,7 @@ export default function Page() {
         subheadline={
           <p>
             {pricing.enterprise.subheadline} Contact sales for annual terms, EU residency, and Order Form SLAs (no
-            invented public uptime %). See /legal/sla (DRAFT).
+            invented public uptime %). Enterprise SLA available on request.
           </p>
         }
       >

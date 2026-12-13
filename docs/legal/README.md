@@ -2,7 +2,7 @@
 
 **Status:** DRAFT — pending counsel. **Not legal advice.** Not published as binding Terms, DPA, or SLA.
 
-These Markdown files are for Human / lawyer review before any production publication. Marketing mirrors under `apps/www/src/app/legal/` carry the same DRAFT banner and `noindex`.
+These Markdown files are for Human / lawyer review before any production publication. They are **not** published as public www routes (`/legal/*` stays unpublished until final text is approved).
 
 | Draft                           | Path                                                       | Purpose                                                |
 | ------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------ |

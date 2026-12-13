@@ -79,8 +79,7 @@ export default function Page() {
 
         <h2>Subprocessors</h2>
         <p className="text-sm text-mist-600 dark:text-mist-400">
-          Counsel-review draft (not binding): <Link href={site.urls.legalDpa}>/legal/dpa</Link>. List is
-          repo-derived — we do not invent vendors.
+          List is repo-derived — we do not invent vendors. Enterprise DPA available on request.
         </p>
         <ul>
           <li>

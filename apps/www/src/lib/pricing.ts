@@ -185,7 +185,7 @@ export const pricing = {
     pluginBundle: 'idp' as const,
     valueAnchor: 'Equivalent incumbent stack: $3,000–6,000/mo across IDP + VDR + search.',
     subheadline:
-      'Full IDP bundle + priority processing, enhanced Onyx, 25,000 documents/month. No published uptime % — see /legal/sla (DRAFT).',
+      'Full IDP bundle + priority processing, enhanced Onyx, 25,000 documents/month. No published uptime %. Enterprise SLA available on request.',
     features: [
       'Unlimited MCP executions',
       '25,000 documents/month',
@@ -205,7 +205,7 @@ export const pricing = {
     pluginBundle: 'idp' as const,
     valueAnchor: 'Vertical deployments — lending, legal, real estate. One fine-tune adapter included.',
     subheadline:
-      'Full IDP bundle + dedicated namespace, SSO/SAML, one vertical fine-tune adapter. No published uptime % — see /legal/sla (DRAFT).',
+      'Full IDP bundle + dedicated namespace, SSO/SAML, one vertical fine-tune adapter. No published uptime %. Enterprise SLA available on request.',
     features: [
       'Unlimited MCP executions',
       '75,000 documents/month',
