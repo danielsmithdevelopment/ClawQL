@@ -8,25 +8,25 @@ This runbook is the **local-home** drill: archive `$CLAWQL_HOME`, restore into a
 
 ## Safety (defaults)
 
-| Rule | Behavior |
-| ---- | -------- |
-| Dry-run by default | Script prints the plan and exits **0** unless you pass `--run` |
-| Never overwrite production home | Restore target is always a scratch directory outside `$CLAWQL_HOME` |
+| Rule                                   | Behavior                                                                                                                        |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Dry-run by default                     | Script prints the plan and exits **0** unless you pass `--run`                                                                  |
+| Never overwrite production home        | Restore target is always a scratch directory outside `$CLAWQL_HOME`                                                             |
 | Never restore into production Postgres | `pg_dump` from `DATABASE_URL` is read-only; restore requires a **different** `CLAWQL_DRILL_PG_URL` **and** `--confirm-postgres` |
-| No `--clean` / DROP defaults | Dump uses `--no-owner --no-acl`; restore never targets live URLs |
+| No `--clean` / DROP defaults           | Dump uses `--no-owner --no-acl`; restore never targets live URLs                                                                |
 
 Script: [`scripts/ops/backup-restore-drill.sh`](../../scripts/ops/backup-restore-drill.sh)
 
 ## What is in scope
 
-| Artifact | Typical path / source | Drill action |
-| -------- | --------------------- | ------------ |
-| Vault / memory home | `$CLAWQL_HOME` (default `~/.ClawQL`) | `tar` archive → extract under scratch |
-| Memory notes | `$CLAWQL_HOME/Memory/` | Included; sha256 manifest compared |
-| Local WORM | `$CLAWQL_HOME/worm/` | Included when present; SQLite `PRAGMA integrity_check` on restored `*.db` / `*.sqlite` |
-| Provider vault file | `$CLAWQL_HOME/vault/` | Included (treat as secret — keep scratch private) |
-| Auth / sources / Dashboard | under `$CLAWQL_HOME` | Included when present |
-| Postgres (optional) | `DATABASE_URL` (or an existing dump file) | Dump-only by default; restore **only** into `CLAWQL_DRILL_PG_URL` |
+| Artifact                   | Typical path / source                     | Drill action                                                                           |
+| -------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| Vault / memory home        | `$CLAWQL_HOME` (default `~/.ClawQL`)      | `tar` archive → extract under scratch                                                  |
+| Memory notes               | `$CLAWQL_HOME/Memory/`                    | Included; sha256 manifest compared                                                     |
+| Local WORM                 | `$CLAWQL_HOME/worm/`                      | Included when present; SQLite `PRAGMA integrity_check` on restored `*.db` / `*.sqlite` |
+| Provider vault file        | `$CLAWQL_HOME/vault/`                     | Included (treat as secret — keep scratch private)                                      |
+| Auth / sources / Dashboard | under `$CLAWQL_HOME`                      | Included when present                                                                  |
+| Postgres (optional)        | `DATABASE_URL` (or an existing dump file) | Dump-only by default; restore **only** into `CLAWQL_DRILL_PG_URL`                      |
 
 Ephemeral indexes such as `memory.db` / `catalog.sqlite` are **excluded from the sha256 equality check** (they are rebuildable from `Memory/`). They are still archived and, when present after restore, get a SQLite integrity check.
 
@@ -97,20 +97,20 @@ On `--run` (unless `--skip-verify`):
 
 ## Record (copy per drill)
 
-| Field | Value |
-| ----- | ----- |
-| Date (UTC) | |
-| Operator | |
-| `CLAWQL_HOME` source | |
-| Archive path / id | |
-| Scratch path | |
-| Measured RTO (home) | |
-| Postgres dump id (if any) | |
-| Scratch DB name / URL host (no secrets) | |
-| Measured RTO (Postgres) | |
-| Integrity result | pass / fail |
-| Ticket / PR | |
-| Notes | |
+| Field                                   | Value       |
+| --------------------------------------- | ----------- |
+| Date (UTC)                              |             |
+| Operator                                |             |
+| `CLAWQL_HOME` source                    |             |
+| Archive path / id                       |             |
+| Scratch path                            |             |
+| Measured RTO (home)                     |             |
+| Postgres dump id (if any)               |             |
+| Scratch DB name / URL host (no secrets) |             |
+| Measured RTO (Postgres)                 |             |
+| Integrity result                        | pass / fail |
+| Ticket / PR                             |             |
+| Notes                                   |             |
 
 ## Pass criteria
 
@@ -121,13 +121,13 @@ On `--run` (unless `--skip-verify`):
 
 ## Failure triage
 
-| Symptom | Likely cause | Next step |
-| ------- | ------------ | --------- |
-| `scratch must not … CLAWQL_HOME` | Bad `CLAWQL_DRILL_SCRATCH` | Point scratch at `/tmp/…` outside home |
-| Manifest mismatch | Live writes during archive, or exclude-list drift | Quiesce writers; re-run; inspect `manifests/diff.txt` |
-| SQLite integrity_check failed | Corrupt DB in backup | Restore from older archive; do not promote |
-| Refused Postgres URL equality | Drill URL equals prod | Create an empty scratch database |
-| `pg_dump` / `psql` missing | Tools not installed | Install client tools or use `CLAWQL_DRILL_PG_DUMP_PATH` only |
+| Symptom                          | Likely cause                                      | Next step                                                    |
+| -------------------------------- | ------------------------------------------------- | ------------------------------------------------------------ |
+| `scratch must not … CLAWQL_HOME` | Bad `CLAWQL_DRILL_SCRATCH`                        | Point scratch at `/tmp/…` outside home                       |
+| Manifest mismatch                | Live writes during archive, or exclude-list drift | Quiesce writers; re-run; inspect `manifests/diff.txt`        |
+| SQLite integrity_check failed    | Corrupt DB in backup                              | Restore from older archive; do not promote                   |
+| Refused Postgres URL equality    | Drill URL equals prod                             | Create an empty scratch database                             |
+| `pg_dump` / `psql` missing       | Tools not installed                               | Install client tools or use `CLAWQL_DRILL_PG_DUMP_PATH` only |
 
 ## Related
 
