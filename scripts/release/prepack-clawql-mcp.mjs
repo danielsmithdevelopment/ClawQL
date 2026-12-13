@@ -17,8 +17,10 @@ const bundleWorkspace = process.env.CLAWQL_NPM_BUNDLE_WORKSPACE === "1";
 const orderPath = join(root, "scripts/release/npm-publish-order.json");
 const { packages: publishOrder } = JSON.parse(readFileSync(orderPath, "utf8"));
 
-const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-writeFileSync(backupPath, JSON.stringify(pkg, null, 4) + "\n");
+const originalPkgJson = readFileSync(pkgPath, "utf8");
+// Preserve exact on-disk formatting for postpack restore (do not re-stringify).
+writeFileSync(backupPath, originalPkgJson);
+const pkg = JSON.parse(originalPkgJson);
 
 const deps = { ...pkg.dependencies };
 let pinned = 0;

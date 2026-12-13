@@ -178,6 +178,7 @@
     "release:manifest": "node scripts/release/build-release-manifest.mjs",
     "release:audit-wedge:dry-run": "node scripts/release/npm-publish-audit-wedge.mjs --dry-run",
     "test:npm-pack-audit-wedge": "bash scripts/dev/test-npm-pack-audit-wedge.sh",
+    "test:npm-pack-providers-api-mcp": "bash scripts/dev/test-npm-pack-providers-api-mcp.sh",
     "test:gdp-mistakes": "npm run build -w clawql-gdp && vitest run packages/clawql-gdp/src/gdp-mistakes-all.test.ts",
     "check:gdp": "npm run test:gdp-mistakes",
     "test:regulated-refusals": "vitest run --config vitest.e2e.config.ts scripts/security/regulated-refusals.e2e.test.ts",
