@@ -231,13 +231,21 @@ export function SettingsPage() {
           </div>
         ) : null}
 
-        {section === 'advanced' ? <AdvancedSection readOnly={memberReadOnly} /> : null}
+        {section === 'advanced' ? (
+          <AdvancedSection readOnly={memberReadOnly} orgName={orgName} />
+        ) : null}
       </div>
     </PageChrome>
   )
 }
 
-function AdvancedSection({ readOnly = false }: { readOnly?: boolean }) {
+function AdvancedSection({
+  readOnly = false,
+  orgName,
+}: {
+  readOnly?: boolean
+  orgName: string
+}) {
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const enforcementOn =
@@ -281,9 +289,10 @@ function AdvancedSection({ readOnly = false }: { readOnly?: boolean }) {
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-sm font-semibold text-slate-900">Delete the organization</h2>
         <p className="mt-1 text-sm text-slate-500">
-          Requests deletion of memory, documents, skills, settings, and audit. Requires a verified
-          security-key assertion and a sign-in within the last 5 minutes. Until erasure completes,
-          the console records a deletion request only — not a completion certificate.
+          Starts the managed erasure job for {orgName} (API keys → org record → Stripe customer →
+          vault notes → identity). Requires a passkey assertion and a sign-in within the last 5
+          minutes — before the key prompt. A completion certificate is issued only after every step
+          finishes.
         </p>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button
@@ -296,20 +305,50 @@ function AdvancedSection({ readOnly = false }: { readOnly?: boolean }) {
               setMessage(null)
               void (async () => {
                 try {
+                  const challengeRes = await fetch('/org/delete', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ action: 'delete_challenge' }),
+                  })
+                  const challenged = (await challengeRes.json().catch(() => ({}))) as {
+                    options?: Record<string, unknown>
+                    error?: string
+                  }
+                  if (!challengeRes.ok || !challenged.options) {
+                    setMessage(challenged.error ?? `Delete refused (${challengeRes.status})`)
+                    return
+                  }
+                  if (typeof window === 'undefined' || !window.PublicKeyCredential) {
+                    setMessage('WebAuthn is not available in this browser')
+                    return
+                  }
+                  const { startAuthentication } = await import('@simplewebauthn/browser')
+                  const response = await startAuthentication({
+                    optionsJSON: challenged.options as unknown as Parameters<
+                      typeof startAuthentication
+                    >[0]['optionsJSON'],
+                  })
                   const res = await fetch('/org/delete', {
                     method: 'POST',
                     headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({}),
+                    body: JSON.stringify({
+                      approvalProof: { method: 'webauthn', response },
+                    }),
                   })
                   const body = (await res.json().catch(() => ({}))) as {
                     error?: string
                     message?: string
+                    deletionCertificate?: string
                   }
                   if (!res.ok) {
                     setMessage(body.error ?? `Delete refused (${res.status})`)
                     return
                   }
-                  setMessage(body.message ?? 'Deletion requested')
+                  setMessage(
+                    body.deletionCertificate
+                      ? body.message ?? 'Deletion complete'
+                      : body.message ?? 'Deletion requested',
+                  )
                 } catch (err) {
                   setMessage(err instanceof Error ? err.message : 'Delete failed')
                 } finally {

@@ -1,61 +1,173 @@
 import { Effect } from "effect";
-import { NextResponse } from "next/server";
 
-import { requireManagedAdminSession, sessionIsAdmin } from "@/lib/api-auth";
-import { postOrgDelete } from "@/lib/managed/e2e/handlers";
-import { deleteManagedOrgEffect } from "@/lib/managed/live/org-delete";
-import { runHarnessOrLive } from "@/lib/managed/prod-shaped-route";
+import {
+  extractAccessToken,
+  isE2eApprovalProof,
+  isWebAuthnApprovalProof,
+  requireManagedAdminSession,
+  type ApprovalProofInput,
+} from "@/lib/api-auth";
+import {
+  originFromRequest,
+  rpIdFromRequest,
+} from "@/lib/managed/approve-webauthn";
+import { e2eEnabled } from "@/lib/managed/e2e/world";
+import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import {
+  issueOrgDeleteChallengeEffect,
+  OrgDeleteError,
+  runOrgAccountDeletionEffect,
+  verifyOrgDeleteAssertionEffect,
+} from "@/lib/managed/live/org-delete";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+function json(body: unknown, init?: ResponseInit): Response {
+  return Response.json(body, init);
+}
+
 /**
- * Production-shaped org delete (fresh sign-in gate + key step-up).
- * Harness: e2e world. Production: deletion *request* marker + managed audit
- * (no CLAWQL_E2E_HARNESS). Does not claim erasure complete or issue a certificate.
- *
- * Client `pinVerified` is never trusted. Until a real WebAuthn assertion path
- * exists for org delete, production refuses (fail closed).
+ * Org / account erasure.
+ * - E2E harness: production-shaped world (KEY-09) via runWitnessHandler.
+ * - Managed console: WebAuthn gate → clawql-payments account-deletion job.
+ * Client `pinVerified` is ignored; assertion is verified server-side.
  */
-async function liveOrgDelete(req: Request): Promise<NextResponse> {
+export async function POST(req: Request) {
+  if (e2eEnabled()) {
+    const { postOrgDelete, runWitnessHandler } = await import("@/lib/managed/e2e/handlers");
+    return runWitnessHandler(postOrgDelete, req);
+  }
+
   const auth = await requireManagedAdminSession(req);
-  if (!auth.ok) {
-    // Keep Settings UI usable under mock when admin helper refuses (non-prod).
-    if (auth.response.status === 401 || auth.response.status === 403) {
-      return NextResponse.json(
-        { error: "Authentication required to delete the organization" },
-        { status: auth.response.status }
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
+  const body = (await req.json().catch(() => ({}))) as {
+    action?: string;
+    pinVerified?: boolean;
+    approvalProof?: ApprovalProofInput;
+    correlationId?: string;
+  };
+
+  const rpId = rpIdFromRequest(req);
+  const origin = originFromRequest(req);
+
+  if (body.action === "delete_challenge") {
+    const exit = await Effect.runPromiseExit(
+      issueOrgDeleteChallengeEffect({ session, rpId }),
+    );
+    if (exit._tag === "Failure") {
+      const failure = extractOrgDeleteError(exit);
+      return json(
+        { error: failure.message, code: failure.code },
+        { status: failure.status },
       );
     }
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  if (!sessionIsAdmin(auth.session)) {
-    return NextResponse.json({ error: "Org admin role required" }, { status: 403 });
+    return json({
+      options: exit.value.options,
+      challenge: exit.value.challenge,
+    });
   }
 
-  // Discard body.pinVerified — client booleans are not WebAuthn proof.
-  await req.json().catch(() => ({}));
+  // Ignore client pinVerified entirely.
+  void body.pinVerified;
 
-  const result = await Effect.runPromise(
-    deleteManagedOrgEffect({
-      session: auth.session,
-      // WebAuthn assertion verification for org delete is not wired yet.
-      // Refuse until a server-verified assertion sets this true.
-      webauthnAssertionVerified: false,
-    })
+  if (isE2eApprovalProof(body.approvalProof)) {
+    // Never honor e2e_passkey outside the harness branch above.
+    return json(
+      { error: "Passkey required — request delete_challenge and submit a WebAuthn assertion" },
+      { status: 403 },
+    );
+  }
+
+  if (!isWebAuthnApprovalProof(body.approvalProof)) {
+    return json(
+      {
+        error:
+          "Passkey required — request delete_challenge and submit a WebAuthn assertion",
+      },
+      { status: 403 },
+    );
+  }
+
+  const verifyExit = await Effect.runPromiseExit(
+    verifyOrgDeleteAssertionEffect({
+      session,
+      response: body.approvalProof.response,
+      rpId,
+      origin,
+    }),
   );
-
-  if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: result.status });
+  if (verifyExit._tag === "Failure") {
+    const failure = extractOrgDeleteError(verifyExit);
+    return json(
+      { error: failure.message, code: failure.code },
+      { status: failure.status },
+    );
   }
-  return NextResponse.json({
-    ok: true,
-    status: result.status,
-    message: result.message,
-    source: result.source,
+
+  const accessToken = extractAccessToken(req) ?? session.accessToken;
+  if (!accessToken?.trim()) {
+    return json(
+      { error: "sign in again before deleting the org", code: "reauthentication_required" },
+      { status: 401 },
+    );
+  }
+
+  const deleteExit = await Effect.runPromiseExit(
+    runOrgAccountDeletionEffect({
+      session,
+      accessToken,
+      correlationId: body.correlationId,
+    }),
+  );
+  if (deleteExit._tag === "Failure") {
+    const failure = extractOrgDeleteError(deleteExit);
+    return json(
+      { error: failure.message, code: failure.code },
+      { status: failure.status },
+    );
+  }
+
+  const value = deleteExit.value;
+  return json({
+    ok: value.ok,
+    jobId: value.jobId,
+    status: value.status,
+    deletionRef: value.deletionRef,
+    deletionCertificate: value.deletionCertificate,
+    steps: value.steps,
+    resumable: value.resumable,
+    message: value.message,
   });
 }
 
-export async function POST(req: Request) {
-  return runHarnessOrLive(req, postOrgDelete, liveOrgDelete);
+function extractOrgDeleteError(exit: {
+  readonly _tag: "Failure";
+  readonly cause: unknown;
+}): { message: string; status: number; code: string } {
+  const walk = (c: unknown): OrgDeleteError | null => {
+    if (c instanceof OrgDeleteError) return c;
+    if (c && typeof c === "object") {
+      if ("error" in c) return walk((c as { error: unknown }).error);
+      if ("_tag" in c && (c as { _tag: string })._tag === "Fail" && "error" in c) {
+        return walk((c as { error: unknown }).error);
+      }
+      if ("failures" in c && Array.isArray((c as { failures: unknown[] }).failures)) {
+        for (const f of (c as { failures: unknown[] }).failures) {
+          const hit = walk(f);
+          if (hit) return hit;
+        }
+      }
+    }
+    return null;
+  };
+  const err = walk(exit.cause);
+  if (err) return { message: err.message, status: err.status, code: err.code };
+  const fallback = effectExitFailureMessage(exit, "Delete failed");
+  if (/sign in again/i.test(fallback)) {
+    return { message: fallback, status: 401, code: "reauthentication_required" };
+  }
+  return { message: fallback || "Delete failed", status: 500, code: "delete_failed" };
 }

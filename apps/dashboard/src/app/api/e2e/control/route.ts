@@ -638,8 +638,11 @@ export async function POST(req: Request) {
         }
         // Fail closed: undefined is not a successful WebAuthn assertion.
         if (body.deleteOrg.pinVerified !== true) {
+          appendAudit("Dana Reyes", "org.delete", "Security key required");
           return NextResponse.json({ error: "security key required" }, { status: 403 });
         }
+        // Arrange surface for ADM-19 — Pass-when prefers POST /org/delete.
+        appendAudit("Dana Reyes", "org.delete", "Deletion requested");
         world.orgArchive = {
           memory: world.memoryNotes,
           documents: world.documents,

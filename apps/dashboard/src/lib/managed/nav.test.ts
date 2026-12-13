@@ -15,11 +15,21 @@ describe("managed nav", () => {
     expect(all.find((i) => i.href === "/review")?.badge).toBeUndefined();
   });
 
-  it("hides Gateway and Automations from launch primary nav", () => {
+  it("hides Gateway, Automations, Sessions, Skills, and Memory from launch nav", () => {
     const hrefs = MANAGED_PRIMARY_NAV.map((i) => i.href);
     expect(hrefs).not.toContain("/gateway");
     expect(hrefs).not.toContain("/automations");
-    expect(MANAGED_NAV_HIDDEN_UNTIL_READY).toEqual(["/gateway", "/automations"]);
+    expect(hrefs).not.toContain("/sessions");
+    expect(hrefs).not.toContain("/skills");
+    expect(hrefs).not.toContain("/memory");
+    expect(MANAGED_SECONDARY_NAV.map((i) => i.href)).toContain("/settings");
+    expect(MANAGED_NAV_HIDDEN_UNTIL_READY).toEqual([
+      "/gateway",
+      "/automations",
+      "/sessions",
+      "/skills",
+      "/memory",
+    ]);
   });
 
   it("applies a live review pending badge only when count > 0", () => {

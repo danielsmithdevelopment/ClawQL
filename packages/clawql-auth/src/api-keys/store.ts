@@ -342,6 +342,27 @@ export class IssuedApiKeyStore {
     );
   }
 
+  /**
+   * Hard-remove every key record for an org (after revoke on destroy).
+   * Leaves no orgId residue in the shared Auth/api-keys.json store.
+   */
+  purgeByOrgId(orgId: string): Effect.Effect<number, ApiKeyStoreError> {
+    return this.withLock(
+      Effect.gen({ self: this }, function* () {
+        const needle = orgId.trim();
+        if (!needle) return 0;
+        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
+        const before = store.keys.length;
+        store.keys = store.keys.filter((k) => (k.orgId ?? "").trim() !== needle);
+        const removed = before - store.keys.length;
+        if (removed > 0) {
+          yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
+        }
+        return removed;
+      })
+    );
+  }
+
   /** Map a valid record to gateway ATR claims. */
   toAtrClaims(record: IssuedApiKeyRecord): AtrClaims {
     return {
@@ -393,6 +414,7 @@ export class IssuedApiKeyStoreService extends Context.Service<
     readonly issue: (input: IssueApiKeyInput) => Effect.Effect<IssueApiKeyResult, ApiKeyStoreError>;
     readonly validate: (presented: string) => Effect.Effect<ValidateApiKeyResult>;
     readonly revoke: (keyId: string) => Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError>;
+    readonly purgeByOrgId: (orgId: string) => Effect.Effect<number, ApiKeyStoreError>;
     readonly toAtrClaims: (record: IssuedApiKeyRecord) => AtrClaims;
     readonly asClaimsResolver: () => ApiKeyClaimsResolver;
   }
@@ -409,6 +431,7 @@ export function issuedApiKeyStoreServiceFromStore(
     issue: (input) => store.issue(input),
     validate: (presented) => store.validate(presented),
     revoke: (keyId) => store.revoke(keyId),
+    purgeByOrgId: (orgId) => store.purgeByOrgId(orgId),
     toAtrClaims: (record) => store.toAtrClaims(record),
     asClaimsResolver: () => store.asClaimsResolver(),
   });

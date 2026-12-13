@@ -1,0 +1,19 @@
+# Console org delete → real erasure (go-live)
+
+**Scope:** Wire Settings → `POST /org/delete` to `clawql-payments` account-deletion job with server-side WebAuthn (`cursor/org-delete-real-erasure-f7e8`).
+
+## Behavior
+
+1. **Fresh sign-in** (default 5 minutes / `CLAWQL_ACCOUNT_DELETE_MAX_AUTH_AGE_SECONDS`) before the passkey challenge.
+2. **`delete_challenge`** then WebAuthn assertion verified with `@simplewebauthn/server` via `approve-webauthn` store. Client `pinVerified` is ignored.
+3. **Job:** `AccountDeletionService.deleteAccount` — keys → org → Stripe → vault → Supabase.
+4. **Audit:** `Deletion requested` when the job starts; `Deletion complete` + `deletionCertificate` only when `status === completed` and WORM is written. Incomplete jobs stay resumable without a certificate.
+
+## Privacy copy
+
+`/privacy-policy` and `/data-handling` describe self-serve console erasure and support-assisted deletion via `hello@clawql.com` with a **5 business days** acknowledgment turnaround.
+
+## Human follow-up
+
+- Confirm whether **5 business days** is the correct public SLA for deletion-request acknowledgment (no measured deletion turnaround was found in-repo; the phrase appears elsewhere for SoD review windows).
+- Confirm ops runbook for incomplete/resumable jobs (`POST /payments/account/delete/resume`).

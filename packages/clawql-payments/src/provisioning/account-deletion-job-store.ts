@@ -27,13 +27,24 @@ export type AccountDeletionStepState = {
 
 export type AccountDeletionJobStatus = "pending" | "in_progress" | "failed" | "completed";
 
+/** `org` = erase one org only; `account` = identity + sole-owner orgs. */
+export type AccountDeletionScope = "org" | "account";
+
 export type AccountDeletionJob = {
   readonly jobId: string;
   readonly clawqlUserId: string;
   readonly status: AccountDeletionJobStatus;
+  /** Orgs whose records / Stripe / vault homes are destroyed. */
   readonly orgIds: readonly string[];
+  /**
+   * Orgs the user leaves without deleting (account scope only).
+   * Membership + the user's keys are removed; other members' data stays.
+   */
+  readonly leaveOrgIds?: readonly string[];
   readonly stripeCustomerIds: readonly string[];
   readonly supabaseSubjects: readonly string[];
+  /** Defaults to `account` for jobs created before scoped delete. */
+  readonly scope?: AccountDeletionScope;
   readonly steps: Record<AccountDeletionStepId, AccountDeletionStepState>;
   readonly identityDeleted: boolean;
   readonly wormWritten: boolean;
@@ -140,7 +151,11 @@ export class AccountDeletionJobStoreService extends Context.Service<
       jobId: string
     ) => Effect.Effect<AccountDeletionJob | undefined, AccountDeletionJobStoreError>;
     readonly findOpenByUserId: (
-      clawqlUserId: string
+      clawqlUserId: string,
+      filter?: {
+        readonly scope?: AccountDeletionScope;
+        readonly orgId?: string;
+      }
     ) => Effect.Effect<AccountDeletionJob | undefined, AccountDeletionJobStoreError>;
     readonly create: (
       job: AccountDeletionJob
@@ -198,10 +213,19 @@ export function createAccountDeletionJobStoreLayer(
       path: options.path,
       get: (jobId) =>
         load().pipe(Effect.map((file) => file.jobs.find((j) => j.jobId === jobId.trim()))),
-      findOpenByUserId: (clawqlUserId) =>
+      findOpenByUserId: (clawqlUserId, filter) =>
         load().pipe(
           Effect.map((file) =>
-            file.jobs.find((j) => j.clawqlUserId === clawqlUserId.trim() && isOpenStatus(j.status))
+            file.jobs.find((j) => {
+              if (j.clawqlUserId !== clawqlUserId.trim() || !isOpenStatus(j.status)) return false;
+              const scope = j.scope ?? "account";
+              if (filter?.scope && scope !== filter.scope) return false;
+              if (filter?.orgId) {
+                const orgId = filter.orgId.trim().toLowerCase();
+                if (!j.orgIds.map((id) => id.toLowerCase()).includes(orgId)) return false;
+              }
+              return true;
+            })
           )
         ),
       create: (job) =>

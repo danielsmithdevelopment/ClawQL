@@ -5,15 +5,19 @@
  */
 
 import { createHash } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
+import {
+  OrgIdPathError,
+  resolveContainedOrgHomeEffect,
+  resolveContainedOrgSubpathEffect,
+  sanitizeOrgIdEffect,
+} from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
-import { name, PrincipalId, VaultPath } from "clawql-gdp";
-import { eraseAuthorizedEffect, memoryEraseProgram } from "clawql-memory/erase/erase";
-import { getObsidianVaultPath } from "clawql-memory/vault/config";
-import { listVaultMarkdownRelPathsEffect } from "clawql-memory/vault/slug-index";
 import { SupabaseAuthService } from "clawql-supabase";
 import { buildAccountDeletedEntry } from "../audit/events.js";
-import { OrgCreditsService } from "../credits/org.js";
+import { resolveClawqlHome } from "../config/paths.js";
+import { OrgCreditsService, type OrgRecord } from "../credits/org.js";
 import { PaymentError } from "../errors/payment-errors.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { StripeBillingService } from "../stripe/stripe-billing-service.js";
@@ -27,6 +31,7 @@ import {
   generateAccountDeletionJobIdEffect,
   isAccountDeletionJobIdEffect,
   type AccountDeletionJob,
+  type AccountDeletionScope,
   type AccountDeletionStepId,
   type AccountDeletionStepState,
 } from "./account-deletion-job-store.js";
@@ -55,7 +60,88 @@ export type DeleteAccountInput = {
   readonly jobId?: string;
   readonly correlationId?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * `org` — erase only `orgId` (billing admin required). Does not delete identity/Supabase.
+   * `account` — delete identity; destroy only orgs where the user is the sole active member
+   * (and sole billing admin). Sole admin with teammates must transfer admin or delete the org first.
+   * Default: `org` when `orgId` is set, otherwise `account`.
+   */
+  readonly scope?: AccountDeletionScope;
+  /** Required for `scope: "org"`. Ignored for account scope. */
+  readonly orgId?: string;
 };
+
+const mapOrgIdPathError = (err: OrgIdPathError): AccountDeletionError =>
+  new AccountDeletionError({
+    reason: err.detail ?? `invalid org id for erasure (${err.reason})`,
+    cause: err,
+  });
+
+/**
+ * Org durable-data root for erasure: `$CLAWQL_HOME/orgs/<orgId>` after sanitize +
+ * containment (never bare home; never path escape).
+ */
+export const resolveOrgDataRootEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, AccountDeletionError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const home = resolveClawqlHome(env);
+    return yield* resolveContainedOrgHomeEffect({ home, orgId: input.orgId }).pipe(
+      Effect.mapError(mapOrgIdPathError)
+    );
+  });
+
+const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionError> =>
+  Effect.tryPromise({
+    try: async () => {
+      try {
+        await rm(absPath, { recursive: true, force: false });
+      } catch (cause: unknown) {
+        const code = (cause as NodeJS.ErrnoException)?.code;
+        if (code === "ENOENT") return;
+        throw cause;
+      }
+    },
+    catch: (cause) =>
+      new AccountDeletionError({
+        reason: `failed to erase org data at ${absPath}`,
+        cause,
+      }),
+  });
+
+const isBillingAdmin = (org: OrgRecord, userId: string): boolean => {
+  const id = userId.trim();
+  if (org.billingAdminTenantIds.includes(id)) return true;
+  return org.members.some(
+    (m) => m.memberTenantId === id && m.status === "active" && m.orgRole === "billing_admin"
+  );
+};
+
+const isSoleBillingAdmin = (org: OrgRecord, userId: string): boolean => {
+  const id = userId.trim();
+  if (!isBillingAdmin(org, id)) return false;
+  const adminIds = new Set<string>([
+    ...org.billingAdminTenantIds,
+    ...org.members
+      .filter((m) => m.status === "active" && m.orgRole === "billing_admin")
+      .map((m) => m.memberTenantId),
+  ]);
+  return adminIds.size === 1 && adminIds.has(id);
+};
+
+const isSoleActiveMember = (org: OrgRecord, userId: string): boolean => {
+  const id = userId.trim();
+  const active = org.members.filter((m) => m.status === "active");
+  return active.length === 1 && active[0]?.memberTenantId === id;
+};
+
+/** Destroy only when sole billing admin AND sole active member. */
+const mayAutoDestroyOrg = (org: OrgRecord, userId: string): boolean =>
+  isSoleBillingAdmin(org, userId) && isSoleActiveMember(org, userId);
+
+const jobScope = (job: AccountDeletionJob): AccountDeletionScope => job.scope ?? "account";
 
 export type DeleteAccountResult = {
   readonly jobId: string;
@@ -160,8 +246,19 @@ const patchStep = (
 export class AccountDeletionService extends Context.Service<
   AccountDeletionService,
   {
+    /** Account erasure: identity + sole-owner orgs only. */
     readonly deleteAccount: (
       input: DeleteAccountInput
+    ) => Effect.Effect<
+      DeleteAccountResult,
+      | AccountDeletionError
+      | AccountDeletionIncompleteError
+      | PaymentError
+      | AccountDeletionJobStoreError
+    >;
+    /** Org erasure: `orgId` only; caller must be billing admin. */
+    readonly deleteOrg: (
+      input: DeleteAccountInput & { readonly orgId: string }
     ) => Effect.Effect<
       DeleteAccountResult,
       | AccountDeletionError
@@ -227,31 +324,58 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           return yield* Effect.fail(new AccountDeletionIncompleteError({ reason, job: saved }));
         });
 
+      const revokeKeysForOrg = (
+        orgId: string,
+        predicate: (subjectId: string) => boolean
+      ): Effect.Effect<number, AccountDeletionError> =>
+        Effect.gen(function* () {
+          const active = yield* apiKeys
+            .listActive({ orgId })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({ reason: `failed to list keys for ${orgId}`, cause })
+              )
+            );
+          let keysRevoked = 0;
+          for (const key of active.filter((k) => predicate(k.subjectId))) {
+            const revoked = yield* apiKeys.revoke(key.id).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to revoke key ${key.id}`,
+                    cause,
+                  })
+              )
+            );
+            if (revoked) keysRevoked += 1;
+          }
+          return keysRevoked;
+        });
+
       const runKeys = (job: AccountDeletionJob) =>
         Effect.gen(function* () {
           if (stepDone(job.steps.keys)) return job;
           let keysRevoked = 0;
+          // Destroyed orgs: revoke every member's keys (not only the requester).
           for (const orgId of job.orgIds) {
-            const active = yield* apiKeys
-              .listActive({ orgId })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new AccountDeletionError({ reason: `failed to list keys for ${orgId}`, cause })
-                )
-              );
-            for (const key of active.filter((k) => k.subjectId === job.clawqlUserId)) {
-              const revoked = yield* apiKeys.revoke(key.id).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new AccountDeletionError({
-                      reason: `failed to revoke key ${key.id}`,
-                      cause,
-                    })
-                )
-              );
-              if (revoked) keysRevoked += 1;
-            }
+            keysRevoked += yield* revokeKeysForOrg(orgId, () => true);
+            yield* apiKeys.purgeByOrgId(orgId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to purge key records for ${orgId}`,
+                    cause,
+                  })
+              )
+            );
+          }
+          // Left orgs (account scope): revoke only this user's keys.
+          for (const orgId of job.leaveOrgIds ?? []) {
+            keysRevoked += yield* revokeKeysForOrg(
+              orgId,
+              (subjectId) => subjectId === job.clawqlUserId
+            );
           }
           const completedAt = yield* nowIsoEffect();
           return yield* persist(
@@ -288,7 +412,42 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                     new AccountDeletionError({ reason: `failed to delete org ${orgId}`, cause })
                 )
               );
+            yield* identities.removeOrgId({ userId: job.clawqlUserId, orgId }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to detach org ${orgId} from identity`,
+                    cause,
+                  })
+              )
+            );
             orgsDeleted += 1;
+          }
+          for (const orgId of job.leaveOrgIds ?? []) {
+            yield* orgs
+              .removeMember({
+                orgId,
+                memberTenantId: job.clawqlUserId,
+                actorTenantId: job.clawqlUserId,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AccountDeletionError({
+                      reason: `failed to leave org ${orgId}`,
+                      cause,
+                    })
+                )
+              );
+            yield* identities.removeOrgId({ userId: job.clawqlUserId, orgId }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to detach left org ${orgId} from identity`,
+                    cause,
+                  })
+              )
+            );
           }
           const completedAt = yield* nowIsoEffect();
           return yield* persist(
@@ -348,12 +507,10 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           );
         });
 
-      const runVault = (job: AccountDeletionJob) =>
+      const runVault = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
         Effect.gen(function* () {
           if (stepDone(job.steps.vault)) return job;
-          let vaultNotesErased = 0;
-          const vault = getObsidianVaultPath();
-          if (!vault) {
+          if (job.orgIds.length === 0) {
             const completedAt = yield* nowIsoEffect();
             return yield* persist(
               yield* patchStep(job, "vault", {
@@ -363,33 +520,28 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               })
             );
           }
-          const needles = [job.clawqlUserId, ...job.orgIds].filter(Boolean);
-          const paths = yield* listVaultMarkdownRelPathsEffect(vault, "Memory", 5000).pipe(
-            Effect.catch(() => Effect.succeed([] as string[]))
-          );
-          for (const rel of paths) {
-            const hit = needles.some((n) => rel.includes(n));
-            if (!hit) continue;
-            const principalId = `operator:account-deletion:${job.clawqlUserId}`;
-            const erased = yield* name(
-              PrincipalId(principalId),
-              VaultPath(rel),
-              (principal, path) =>
-                Effect.gen(function* () {
-                  const proof = yield* eraseAuthorizedEffect(principal, path, {
-                    principalId,
-                    vaultPath: rel,
-                  });
-                  if (!proof) {
-                    return { ok: false as const };
-                  }
-                  return yield* memoryEraseProgram(principal, path, proof, {
-                    path: rel,
-                    correlationId: job.correlationId,
-                  });
-                })
-            );
-            if (erased.ok) vaultNotesErased += 1;
+          const home = resolveClawqlHome(env ?? process.env);
+          let vaultNotesErased = 0;
+          for (const orgId of job.orgIds) {
+            const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env });
+            // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
+            yield* wipePathEffect(orgRoot);
+
+            const agentsRoot = yield* resolveContainedOrgSubpathEffect({
+              home,
+              orgId,
+              segmentsBeforeOrgs: ["agents", "registry"],
+            }).pipe(Effect.mapError(mapOrgIdPathError));
+            yield* wipePathEffect(agentsRoot);
+
+            const networkRoot = yield* resolveContainedOrgSubpathEffect({
+              home,
+              orgId,
+              segmentsBeforeOrgs: ["network", "registry"],
+            }).pipe(Effect.mapError(mapOrgIdPathError));
+            yield* wipePathEffect(networkRoot);
+
+            vaultNotesErased += 1;
           }
           const completedAt = yield* nowIsoEffect();
           return yield* persist(
@@ -404,7 +556,8 @@ export function accountDeletionLiveLayer(): Layer.Layer<
       const runSupabase = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
         Effect.gen(function* () {
           if (stepDone(job.steps.supabase)) return job;
-          if (job.supabaseSubjects.length === 0) {
+          // Org-scoped delete must not erase the caller's auth identity.
+          if (jobScope(job) === "org" || job.supabaseSubjects.length === 0) {
             const completedAt = yield* nowIsoEffect();
             return yield* persist(
               yield* patchStep(job, "supabase", {
@@ -450,7 +603,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           }
 
           let next = job;
-          if (!next.identityDeleted) {
+          if (jobScope(next) === "account" && !next.identityDeleted) {
             yield* identities
               .deleteUser(next.clawqlUserId)
               .pipe(
@@ -459,6 +612,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                     new AccountDeletionError({ reason: "failed to delete identity", cause })
                 )
               );
+            const updatedAt = yield* nowIsoEffect();
+            next = yield* persist({ ...next, identityDeleted: true, updatedAt });
+          } else if (jobScope(next) === "org" && !next.identityDeleted) {
             const updatedAt = yield* nowIsoEffect();
             next = yield* persist({ ...next, identityDeleted: true, updatedAt });
           }
@@ -517,13 +673,13 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             if (step === "keys") current = yield* runKeys(current);
             else if (step === "org") current = yield* runOrg(current);
             else if (step === "stripe") current = yield* runStripe(current);
-            else if (step === "vault") current = yield* runVault(current);
+            else if (step === "vault") current = yield* runVault(current, env);
             else current = yield* runSupabase(current, env);
           }
           return yield* finalize(current);
         });
 
-      const snapshotTargets = (userId: string) =>
+      const loadUser = (userId: string) =>
         Effect.gen(function* () {
           const user = yield* identities
             .getByUserId(userId)
@@ -535,7 +691,49 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           if (!user) {
             return yield* Effect.fail(new AccountDeletionError({ reason: "unknown ClawQL user" }));
           }
-          const orgIds = [...user.orgIds];
+          return user;
+        });
+
+      const snapshotOrgTargets = (userId: string, orgIdRaw: string) =>
+        Effect.gen(function* () {
+          const user = yield* loadUser(userId);
+          const orgId = yield* sanitizeOrgIdEffect(orgIdRaw).pipe(
+            Effect.map((id) => id.toLowerCase()),
+            Effect.mapError(mapOrgIdPathError)
+          );
+          const org = yield* orgs
+            .get(orgId)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({ reason: `failed to load org ${orgId}`, cause })
+              )
+            );
+          if (!org) {
+            return yield* Effect.fail(new AccountDeletionError({ reason: `unknown org ${orgId}` }));
+          }
+          if (!isBillingAdmin(org, userId)) {
+            return yield* Effect.fail(
+              new AccountDeletionError({
+                reason: "only a billing admin can delete this organization",
+              })
+            );
+          }
+          const stripeIds = org.stripeCustomerId?.trim() ? [org.stripeCustomerId.trim()] : [];
+          return {
+            user,
+            scope: "org" as const,
+            orgIds: [org.orgId],
+            leaveOrgIds: [] as string[],
+            stripeIds,
+            supabaseSubjects: [] as string[],
+          };
+        });
+
+      const snapshotAccountTargets = (userId: string) =>
+        Effect.gen(function* () {
+          const user = yield* loadUser(userId);
+          const candidateIds = new Set<string>([...user.orgIds]);
           const tenantOrgs = yield* orgs
             .findForTenant(userId)
             .pipe(
@@ -543,12 +741,12 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 (cause) => new AccountDeletionError({ reason: "failed to list orgs", cause })
               )
             );
-          for (const org of tenantOrgs) {
-            if (!orgIds.includes(org.orgId)) orgIds.push(org.orgId);
-          }
+          for (const org of tenantOrgs) candidateIds.add(org.orgId);
+
+          const orgIds: string[] = [];
+          const leaveOrgIds: string[] = [];
           const stripeIds = new Set<string>();
-          if (user.stripeCustomerId?.trim()) stripeIds.add(user.stripeCustomerId.trim());
-          for (const orgId of orgIds) {
+          for (const orgId of candidateIds) {
             const org = yield* orgs
               .get(orgId)
               .pipe(
@@ -557,17 +755,58 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                     new AccountDeletionError({ reason: `failed to load org ${orgId}`, cause })
                 )
               );
-            if (org?.stripeCustomerId?.trim()) stripeIds.add(org.stripeCustomerId.trim());
+            if (!org) continue;
+            const isMember =
+              org.members.some(
+                (m) =>
+                  m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
+              ) || user.orgIds.includes(org.orgId);
+            if (!isMember && !isBillingAdmin(org, userId)) continue;
+
+            if (mayAutoDestroyOrg(org, userId)) {
+              orgIds.push(org.orgId);
+              if (org.stripeCustomerId?.trim()) stripeIds.add(org.stripeCustomerId.trim());
+              continue;
+            }
+
+            if (isSoleBillingAdmin(org, userId) && !isSoleActiveMember(org, userId)) {
+              return yield* Effect.fail(
+                new AccountDeletionError({
+                  reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; transfer billing admin or delete the organization first`,
+                })
+              );
+            }
+
+            if (isMember) {
+              leaveOrgIds.push(org.orgId);
+            }
           }
           const supabaseSubjects = user.identities
             .filter((i) => i.provider === "supabase")
             .map((i) => i.subject);
-          return { user, orgIds, stripeIds: [...stripeIds], supabaseSubjects };
+          return {
+            user,
+            scope: "account" as const,
+            orgIds,
+            leaveOrgIds,
+            stripeIds: [...stripeIds],
+            supabaseSubjects,
+          };
         });
 
-      const createJob = (input: DeleteAccountInput & { clawqlUserId: string }) =>
+      const createJob = (
+        input: DeleteAccountInput & { clawqlUserId: string; scope: AccountDeletionScope }
+      ) =>
         Effect.gen(function* () {
-          const snap = yield* snapshotTargets(input.clawqlUserId);
+          if (input.scope === "org" && !input.orgId?.trim()) {
+            return yield* Effect.fail(
+              new AccountDeletionError({ reason: "orgId is required for org deletion" })
+            );
+          }
+          const snap =
+            input.scope === "org"
+              ? yield* snapshotOrgTargets(input.clawqlUserId, input.orgId!)
+              : yield* snapshotAccountTargets(input.clawqlUserId);
           const jobId = yield* generateAccountDeletionJobIdEffect();
           const now = yield* nowIsoEffect();
           const steps = yield* emptyAccountDeletionStepsEffect();
@@ -575,7 +814,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             jobId,
             clawqlUserId: input.clawqlUserId.trim(),
             status: "pending",
+            scope: snap.scope,
             orgIds: snap.orgIds,
+            leaveOrgIds: snap.leaveOrgIds,
             stripeCustomerIds: snap.stripeIds,
             supabaseSubjects: snap.supabaseSubjects,
             steps,
@@ -588,7 +829,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           return yield* jobs.create(job);
         });
 
-      const deleteAccount = (input: DeleteAccountInput) =>
+      const startOrResume = (input: DeleteAccountInput & { scope: AccountDeletionScope }) =>
         Effect.gen(function* () {
           const jobId = input.jobId?.trim();
           if (jobId) {
@@ -613,14 +854,32 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               new AccountDeletionError({ reason: "clawqlUserId is required" })
             );
           }
-          const open = yield* jobs.findOpenByUserId(userId);
-          const job = open ?? (yield* createJob({ ...input, clawqlUserId: userId }));
+          const open = yield* jobs.findOpenByUserId(userId, {
+            scope: input.scope,
+            orgId: input.scope === "org" ? input.orgId : undefined,
+          });
+          const job =
+            open ??
+            (yield* createJob({
+              ...input,
+              clawqlUserId: userId,
+              scope: input.scope,
+            }));
           return yield* runJob(job, input.env);
         });
 
+      const deleteAccount = (input: DeleteAccountInput) => {
+        const inferred: AccountDeletionScope =
+          input.scope ?? (input.orgId?.trim() ? "org" : "account");
+        return startOrResume({ ...input, scope: inferred });
+      };
+
+      const deleteOrg = (input: DeleteAccountInput & { readonly orgId: string }) =>
+        startOrResume({ ...input, scope: "org", orgId: input.orgId });
+
       const resumeDeletion = (jobId: string) => deleteAccount({ jobId });
 
-      return AccountDeletionService.of({ deleteAccount, resumeDeletion });
+      return AccountDeletionService.of({ deleteAccount, deleteOrg, resumeDeletion });
     })
   );
 }

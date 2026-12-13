@@ -13,7 +13,10 @@ import {
   listManagedMemoryUploadsEffect,
   resetManagedMemoryEraseEffect,
 } from "./memory";
+import type { ManagedSession } from "@/lib/managed/session";
+
 import { getManagedSettingsEffect } from "./settings";
+import { saveManagedSettingsEffect } from "./settings-save";
 
 describe("managed ops surfaces", () => {
   it("lists gateway endpoints and routes in fixture mode", async () => {
@@ -87,6 +90,50 @@ describe("managed ops surfaces", () => {
     expect(liveSettings.org.name).toBe("New Org");
     expect(liveSettings.webhookHosts).toEqual([]);
     expect(liveSettings.org.securityContact).not.toMatch(/acme\.example/i);
+  });
+
+  it("reads saved Dashboard/settings.json on live GET after save", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-settings-"));
+    const env = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+    };
+    const session: ManagedSession = {
+      mode: "mock",
+      userId: "tester",
+      email: "tester@example.com",
+      displayName: "Tester",
+      role: "Org admin",
+      initials: "TE",
+      orgId: "org_settings_roundtrip",
+      orgName: "Roundtrip Org",
+      planLabel: "Developer",
+    };
+    await Effect.runPromise(
+      saveManagedSettingsEffect({
+        session,
+        patch: {
+          name: "Saved Org Name",
+          timeZone: "America/Los_Angeles",
+          securityContact: "sec@example.com",
+        },
+        env,
+      }),
+    );
+    const loaded = await Effect.runPromise(
+      getManagedSettingsEffect({
+        orgId: session.orgId,
+        orgName: "Session Name Should Not Win",
+        env,
+      }),
+    );
+    expect(loaded.source).toBe("live");
+    expect(loaded.org.name).toBe("Saved Org Name");
+    expect(loaded.org.timeZone).toBe("America/Los_Angeles");
+    expect(loaded.org.securityContact).toBe("sec@example.com");
+    expect(loaded.webhookHosts).toEqual([]);
   });
 
   it("durably erases a memory subject under CLAWQL_HOME", async () => {
