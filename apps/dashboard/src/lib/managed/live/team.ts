@@ -135,7 +135,7 @@ export const listManagedTeamEffect = (
           includeWormSpend: false,
         });
         const pending = yield* listTeamInvitesEffect({ orgId, status: "pending" }, env).pipe(
-          Effect.catchAll(() => Effect.succeed([]))
+          Effect.catch(() => Effect.succeed([]))
         );
         const people: ManagedTeamPerson[] = summary.members.map((m) => {
           const email = m.email?.trim() || `${m.memberTenantId}@org.local`;
@@ -178,12 +178,12 @@ export const listManagedTeamEffect = (
       const org = yield* Effect.tryPromise({
         try: () => getOrg(orgKey, env),
         catch: () => undefined,
-      }).pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
       if (org) {
         const pendingInvites = (yield* listTeamInvitesEffect(
           { orgId: orgKey, status: "pending" },
           env
-        ).pipe(Effect.catchAll(() => Effect.succeed([])))).length;
+        ).pipe(Effect.catch(() => Effect.succeed([])))).length;
         const limit = resolveOrgSeatLimit(org);
         seats = {
           used: countActiveSeats(org),
@@ -320,7 +320,7 @@ export const inviteManagedTeamPersonEffect = (
       const org = yield* Effect.tryPromise({
         try: () => getOrg(orgKey, env),
         catch: () => undefined,
-      }).pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
       const sent = yield* sendTeamInviteEmailEffect(
         {
           toEmail: email,
@@ -442,7 +442,7 @@ export const acceptManagedTeamInviteEffect = (input: {
       role: accepted.invite.orgRole,
       planLabel: accepted.org.planId ? `${accepted.org.planId} plan` : "Team plan",
       env,
-    }).pipe(Effect.catchAll(() => Effect.void));
+    }).pipe(Effect.catch(() => Effect.void));
 
     yield* appendManagedAuditRuntimeEffect({
       orgId: accepted.invite.orgId,
