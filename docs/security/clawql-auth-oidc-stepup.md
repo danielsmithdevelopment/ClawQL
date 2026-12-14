@@ -124,6 +124,7 @@ Yubico Authenticator is TOTP with secrets stored on the key. Any standard TOTP p
 
 - Require **at least two** registered authenticators **plus recovery codes** so losing a single key does not lock the operator out.
 - Supabase passkeys / WebAuthn MFA: treat as beta/experimental until stable; pin client and server versions.
+- Managed console: if every **approval** passkey is gone and leftover credential rows block self-serve re-enroll, use the internal support runbook [`../support/passkey-recovery.md`](../support/passkey-recovery.md) (not published on docs.clawql.com).
 
 ### Challenge-bound step-up (binding build)
 
