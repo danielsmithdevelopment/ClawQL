@@ -450,7 +450,7 @@ export const CLOUD_E2E_SCENARIOS: readonly Scenario[] = [
     area: "review",
     title: "legal-ops asks to change the Northwind contract value",
     passWhen:
-      "Review shows the request with a before-and-after table matching the agent's arguments. Home's Needs action and both badges count it.",
+      "Review shows the request with a before-and-after table matching the agent's arguments. Home's Needs you queue and both badges count it.",
   },
   {
     id: "REV-02",
