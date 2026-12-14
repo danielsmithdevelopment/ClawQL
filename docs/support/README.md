@@ -4,4 +4,4 @@ Operator / support runbooks that must **not** ship on customer-facing sites (`ww
 
 | Runbook                                      | Purpose                                                                                                                  |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| [`passkey-recovery.md`](passkey-recovery.md) | Customer lost every approval passkey — identity checks, `$CLAWQL_HOME` WebAuthn reset, two-key rule, audit, prohibitions |
+| [`passkey-recovery.md`](passkey-recovery.md) | Customer lost every approval passkey — identity (≥ email), admin notify + wait, single-admin Stripe check, `$CLAWQL_HOME` WebAuthn reset, two-key rule, audit, prohibitions |
