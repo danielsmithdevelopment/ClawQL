@@ -223,9 +223,10 @@ export default function Page() {
             <tr>
               <td>Transactional email</td>
               <td>
-                Provider <strong>not configured</strong> for managed account/security notices. Resend exists only as an
-                optional self-host credits invite-email adapter (dry-run by default) — not a managed subprocessor
-                claim
+                <strong>Resend</strong> sends managed <strong>team invite</strong> email when live delivery is enabled
+                (dry-run by default; invitee email + accept link). Account/security notices beyond team invites remain{" "}
+                <strong>not configured</strong> (no published delivery SLA). Credits money-request invite email stays an
+                optional self-host adapter.
               </td>
             </tr>
           </tbody>

@@ -75,11 +75,19 @@ function withAuthPublicHeader(request: NextRequest, response: NextResponse): Nex
   return response;
 }
 
+function withInviteReferrerPolicy(pathname: string, response: NextResponse): NextResponse {
+  // Invite accept URLs carry a single-use token in the query — never leak via Referer.
+  if (pathname === "/invite" || pathname.startsWith("/invite/")) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+  }
+  return response;
+}
+
 function nextWithAuthHeader(request: NextRequest): NextResponse {
   const res = NextResponse.next({
     request: { headers: sanitizedRequestHeaders(request) },
   });
-  return withAuthPublicHeader(request, res);
+  return withInviteReferrerPolicy(request.nextUrl.pathname, withAuthPublicHeader(request, res));
 }
 
 async function tryRefreshSessionCookies(

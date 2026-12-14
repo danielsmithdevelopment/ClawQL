@@ -74,3 +74,8 @@ export function resolveDeductionOutboxPath(env: NodeJS.ProcessEnv = process.env)
 export function resolveMoneyRequestsPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(resolvePaymentsDir(env), "money-requests.json");
 }
+
+/** Org team invites (hashed tokens; cleartext never persisted). */
+export function resolveOrgTeamInvitesPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(resolvePaymentsDir(env), "org-team-invites.json");
+}

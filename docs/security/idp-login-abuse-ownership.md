@@ -23,7 +23,8 @@ ClawQL is **not** a human password identity provider for the managed console. Lo
 4. Set MCP OAuth rate limit appropriate to traffic; monitor 429s.
 5. Confirm managed console sensitive-route budgets (`CLAWQL_CONSOLE_RATE_LIMIT_*` / multiplier) match expected admin traffic; monitor 429 `rate_limited`.
 6. Set `CLAWQL_CLIENT_IP_SOURCE` explicitly — default `none` does not trust any forwarded-IP header. **Production (Cloudflare in front of the managed console): `CLAWQL_CLIENT_IP_SOURCE=cloudflare`.** Alternatives: `vercel`, `real-ip`, or `xff:<N>` (N trusted proxies; hop index `len - N`, unknown when fewer hops). Keep `CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS` at a sane cap (default 10_000).
-7. Never set `CLAWQL_ALLOW_NO_ENFORCEMENT=1` to “fix” login issues — unrelated.
+7. Set **`CLAWQL_CONSOLE_ORIGIN`** to the public console origin (e.g. `https://cloud.clawql.com`). Team invite accept links are built **only** from this value outside development — request `Host` / URL origin are ignored in production (anti-phishing). Missing `CLAWQL_CONSOLE_ORIGIN` fails closed outside development.
+8. Never set `CLAWQL_ALLOW_NO_ENFORCEMENT=1` to “fix” login issues — unrelated.
 
 ## Managed console error monitoring (OTel)
 

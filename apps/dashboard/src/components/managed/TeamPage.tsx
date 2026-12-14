@@ -1,14 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { SupportViewAsButton } from "@/components/managed/SupportViewAsButton";
 import { TabBar } from "@/components/managed/TabBar";
-import { fetchManagedTeam } from "@/lib/managed/client";
+import { Button } from "@/components/ui/button";
+import {
+  fetchManagedTeam,
+  inviteManagedTeamPerson,
+  revokeManagedTeamInvite,
+} from "@/lib/managed/client";
 import type { ManagedTeamPerson } from "@/lib/managed/live/team";
 import { cn } from "@/lib/utils";
 
@@ -28,6 +33,14 @@ type TeamRole = {
 };
 type TeamApprover = { id: string; title: string; summary: string; people: string; rule: string };
 
+type SeatInfo = {
+  used: number;
+  pendingInvites: number;
+  limit: number | null;
+  planId: string;
+  unlimited: boolean;
+};
+
 function actorCanViewAs(role: string): boolean {
   const r = role.trim().toLowerCase();
   return (
@@ -40,39 +53,55 @@ function actorCanViewAs(role: string): boolean {
   );
 }
 
+function actorIsBillingAdmin(role: string): boolean {
+  const r = role.trim().toLowerCase();
+  return (
+    r.includes("billing") || r === "owner" || r === "org admin" || r === "orgadmin" || r === "admin"
+  );
+}
+
 export function TeamPage() {
   const session = useManagedSession();
   const showViewAs = actorCanViewAs(session.role);
+  const canInvite = actorIsBillingAdmin(session.role);
   const [tab, setTab] = useState<Tab>("people");
   const [people, setPeople] = useState<ManagedTeamPerson[]>([]);
   const [groups, setGroups] = useState<TeamGroup[]>([]);
   const [roles, setRoles] = useState<TeamRole[]>([]);
   const [approvers, setApprovers] = useState<TeamApprover[]>([]);
+  const [seats, setSeats] = useState<SeatInfo | null>(null);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteName, setInviteName] = useState("");
+  const [inviteRole, setInviteRole] = useState("member");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [inviteNotice, setInviteNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
+  const reload = useCallback(() => {
     void fetchManagedTeam()
       .then((res) => {
-        if (cancelled) return;
         setPeople([...res.people]);
         setGroups([...(res.groups as TeamGroup[])]);
         setRoles([...(res.roles as TeamRole[])]);
         setApprovers([...(res.approvers as TeamApprover[])]);
+        setSeats(res.seats ?? null);
         setSource(res.source);
       })
       .catch(() => {
-        if (cancelled) return;
         setPeople([]);
         setGroups([]);
         setRoles([]);
         setApprovers([]);
+        setSeats(null);
         setSource("live");
       });
-    return () => {
-      cancelled = true;
-    };
   }, []);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
 
   const orgName = session.orgName || "your organization";
   const description =
@@ -82,6 +111,50 @@ export function TeamPage() {
         ? "Roles decide what people can do in the console. Approval areas sit on top, set per rule in Review."
         : `Who's in ${orgName}, what they can do, and who can approve what agents ask for.`;
 
+  const seatCopy = seats
+    ? seats.unlimited
+      ? `Enterprise plan — no seat cap on members (active ${seats.used}, pending invites ${seats.pendingInvites}).`
+      : `Plan ${seats.planId}: ${seats.used + seats.pendingInvites} of ${seats.limit} seats in use (active ${seats.used}, pending invites ${seats.pendingInvites}). Free and Pro are 1 seat; Team is 20.`
+    : null;
+
+  async function onInviteSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setInviteBusy(true);
+    setInviteError(null);
+    setInviteNotice(null);
+    try {
+      const res = await inviteManagedTeamPerson({
+        email: inviteEmail,
+        name: inviteName || undefined,
+        role: inviteRole,
+        sendEmail: true,
+      });
+      setInviteNotice(
+        res.acceptUrl
+          ? `Invite sent to ${inviteEmail}. They must sign in as that email within 7 days.`
+          : `Invite recorded for ${inviteEmail}.`
+      );
+      setInviteEmail("");
+      setInviteName("");
+      setInviteOpen(false);
+      reload();
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInviteBusy(false);
+    }
+  }
+
+  async function onRevoke(inviteId: string) {
+    setInviteError(null);
+    try {
+      await revokeManagedTeamInvite(inviteId);
+      reload();
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   return (
     <PageChrome
       crumbs={tab === "people" ? ["Team"] : ["Team", tab === "groups" ? "Groups" : "Roles"]}
@@ -89,12 +162,26 @@ export function TeamPage() {
       description={description}
       actions={
         tab === "people" ? (
-          <DisabledAction
-            reason="Coming soon"
-            data-testid="team-invite-people"
-          >
-            Invite people
-          </DisabledAction>
+          canInvite ? (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="team-invite-people"
+              onClick={() => {
+                setInviteOpen((v) => !v);
+                setInviteError(null);
+              }}
+            >
+              Invite people
+            </Button>
+          ) : (
+            <DisabledAction
+              reason="Only billing admins can send invites"
+              data-testid="team-invite-people"
+            >
+              Invite people
+            </DisabledAction>
+          )
         ) : undefined
       }
     >
@@ -105,13 +192,85 @@ export function TeamPage() {
       {tab === "people" ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-700">
           <p>
-            Teammates: coming soon. Today each org has one person unless set up with sales.
-            Approvals still require registered security keys.
+            {seatCopy ??
+              "Billing admins can invite teammates by email. Invites are single-use, expire within 7 days, and must be accepted while signed in as the invited address."}
           </p>
           <Link href="/settings" className="font-medium text-sky-700 hover:underline">
             Sign-in settings
           </Link>
         </div>
+      ) : null}
+
+      {inviteOpen && canInvite ? (
+        <form
+          onSubmit={(e) => void onInviteSubmit(e)}
+          className="mb-4 space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+          data-testid="team-invite-form"
+        >
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="block text-sm">
+              <span className="text-slate-600">Email</span>
+              <input
+                required
+                type="email"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                data-testid="team-invite-email"
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="text-slate-600">Name (optional)</span>
+              <input
+                type="text"
+                value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="text-slate-600">Role</span>
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value)}
+                className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                data-testid="team-invite-role"
+              >
+                <option value="member">Member</option>
+                <option value="manager">Manager</option>
+                <option value="billing_admin">Billing admin</option>
+              </select>
+            </label>
+          </div>
+          <p className="text-xs text-slate-500">
+            Role cannot be higher than yours. Accepting requires the same email. Pending invites
+            count toward the plan seat limit.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={inviteBusy} data-testid="team-invite-submit">
+              {inviteBusy ? "Sending…" : "Send invite"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={inviteBusy}
+              onClick={() => setInviteOpen(false)}
+            >
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : null}
+
+      {inviteError ? (
+        <p className="mb-3 text-sm text-rose-700" data-testid="team-invite-error">
+          {inviteError}
+        </p>
+      ) : null}
+      {inviteNotice ? (
+        <p className="mb-3 text-sm text-emerald-800" data-testid="team-invite-notice">
+          {inviteNotice}
+        </p>
       ) : null}
 
       <TabBar
@@ -135,8 +294,8 @@ export function TeamPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="team-empty"
             >
-              No teammates listed yet. Invites are coming soon — today each org has one person
-              unless set up with sales.
+              No teammates listed yet. Billing admins can send an email invite — the invitee must
+              sign in as that address to join.
             </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -181,9 +340,20 @@ export function TeamPage() {
                       <td className="px-4 py-3 text-slate-600">{person.lastActive}</td>
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap items-center justify-end gap-3">
+                          {person.invitePending && person.inviteId && canInvite ? (
+                            <button
+                              type="button"
+                              className="text-sm font-medium text-rose-700 hover:underline"
+                              data-testid={`team-revoke-${person.id}`}
+                              onClick={() => void onRevoke(person.inviteId!)}
+                            >
+                              Revoke invite
+                            </button>
+                          ) : null}
                           {showViewAs &&
                           person.role !== "Org admin" &&
                           person.role !== "Owner" &&
+                          person.role !== "Billing admin" &&
                           person.id !== session.userId ? (
                             <SupportViewAsButton
                               targetUserId={person.id}

@@ -59,7 +59,9 @@ describe("P10 managed route org guard (ac6ad7178)", () => {
         /auth\.session\.orgId|session\.orgId/.test(src) ||
         src.includes("resolveTrustedOrgIdEffect") ||
         // Support impersonation forwards the whole ManagedSession (includes orgId).
-        /actor:\s*session\b/.test(src);
+        /actor:\s*session\b/.test(src) ||
+        // Team invite accept: org comes from the invite token; session is forwarded whole.
+        /session:\s*auth\.session\b/.test(src);
 
       expect(
         passesSessionOrg,

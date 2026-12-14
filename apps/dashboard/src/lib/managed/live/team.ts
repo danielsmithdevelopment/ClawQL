@@ -1,3 +1,17 @@
+import {
+  countActiveSeats,
+  createTeamInviteEffect,
+  getOrg,
+  isOrgBillingAdmin,
+  listTeamInvitesEffect,
+  parseOrgMemberRole,
+  resolveOrgSeatLimit,
+  revokeTeamInviteEffect,
+  sendTeamInviteEmailEffect,
+  shouldSendTeamInviteEmail,
+  acceptTeamInviteEffect,
+  type OrgMemberRole,
+} from "clawql-payments";
 import { getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
 import { Effect, Ref } from "effect";
 
@@ -7,12 +21,9 @@ import {
   readManagedDataSource,
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
-import {
-  TEAM_APPROVERS,
-  TEAM_GROUPS,
-  TEAM_PEOPLE,
-  TEAM_ROLES,
-} from "@/lib/managed/fixtures-ops";
+import { TEAM_APPROVERS, TEAM_GROUPS, TEAM_PEOPLE, TEAM_ROLES } from "@/lib/managed/fixtures-ops";
+import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import type { ManagedSession } from "@/lib/managed/session";
 
 export type ManagedTeamPerson = {
   readonly id: string;
@@ -24,6 +35,7 @@ export type ManagedTeamPerson = {
   readonly keysReady: boolean;
   readonly lastActive: string;
   readonly invitePending?: boolean;
+  readonly inviteId?: string;
   readonly canApproveSummary?: string;
   readonly keysLabel?: string;
 };
@@ -41,7 +53,10 @@ export type ManagedTeamInviteInput = {
 const invitesByOrgRef = Ref.makeUnsafe<Map<string, ManagedTeamPerson[]>>(new Map());
 
 function mapFixturePerson(person: (typeof TEAM_PEOPLE)[number]): ManagedTeamPerson {
-  const groups = person.groups.split(",").map((g) => g.trim()).filter(Boolean);
+  const groups = person.groups
+    .split(",")
+    .map((g) => g.trim())
+    .filter(Boolean);
   return {
     id: person.id,
     name: person.name,
@@ -57,9 +72,7 @@ function mapFixturePerson(person: (typeof TEAM_PEOPLE)[number]): ManagedTeamPers
   };
 }
 
-function fixturePeopleWithInvites(
-  invites: readonly ManagedTeamPerson[],
-): ManagedTeamPerson[] {
+function fixturePeopleWithInvites(invites: readonly ManagedTeamPerson[]): ManagedTeamPerson[] {
   const base = TEAM_PEOPLE.map(mapFixturePerson);
   const seen = new Set(base.map((p) => p.email.toLowerCase()));
   const extra = invites.filter((p) => !seen.has(p.email.toLowerCase()));
@@ -70,16 +83,31 @@ export type ManagedTeamGroup = (typeof TEAM_GROUPS)[number];
 export type ManagedTeamRole = (typeof TEAM_ROLES)[number];
 export type ManagedTeamApprover = (typeof TEAM_APPROVERS)[number];
 
+export type ManagedTeamSeatInfo = {
+  readonly used: number;
+  readonly pendingInvites: number;
+  readonly limit: number | null;
+  readonly planId: string;
+  readonly unlimited: boolean;
+};
+
+function consoleRoleLabel(role: OrgMemberRole | string): string {
+  if (role === "billing_admin") return "Billing admin";
+  if (role === "manager") return "Manager";
+  return "Member";
+}
+
 export const listManagedTeamEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<{
   readonly people: readonly ManagedTeamPerson[];
   readonly groups: readonly ManagedTeamGroup[];
   readonly roles: readonly ManagedTeamRole[];
   readonly approvers: readonly ManagedTeamApprover[];
+  readonly seats?: ManagedTeamSeatInfo;
   readonly source: "live" | "fixture";
 }> =>
   Effect.gen(function* () {
@@ -106,9 +134,9 @@ export const listManagedTeamEffect = (
           actorTenantId: managedTenantId(env),
           includeWormSpend: false,
         });
-        if (summary.members.length === 0) {
-          return [] as ManagedTeamPerson[];
-        }
+        const pending = yield* listTeamInvitesEffect({ orgId, status: "pending" }, env).pipe(
+          Effect.catch(() => Effect.succeed([]))
+        );
         const people: ManagedTeamPerson[] = summary.members.map((m) => {
           const email = m.email?.trim() || `${m.memberTenantId}@org.local`;
           const name = m.displayName?.trim() || email;
@@ -116,17 +144,56 @@ export const listManagedTeamEffect = (
             id: `member_${m.memberTenantId}`,
             name,
             email,
-            role: "Member",
+            role: consoleRoleLabel(m.orgRole),
             groups: ["Org"],
-            canApprove: false,
+            canApprove: m.orgRole === "billing_admin" || m.orgRole === "manager",
             keysReady: false,
             lastActive: "Live org member",
             canApproveSummary: "From org spend roster",
           };
         });
+        for (const inv of pending) {
+          if (people.some((p) => p.email.toLowerCase() === inv.email.toLowerCase())) continue;
+          people.push({
+            id: `invite_${inv.inviteId}`,
+            name: inv.displayName?.trim() || inv.email.split("@")[0] || inv.email,
+            email: inv.email,
+            role: consoleRoleLabel(inv.orgRole),
+            groups: ["Invited"],
+            canApprove: false,
+            keysReady: false,
+            lastActive: "Invite sent",
+            invitePending: true,
+            inviteId: inv.inviteId,
+            canApproveSummary: "Nothing yet",
+            keysLabel: `Invite sent, expires ${inv.expiresAt.slice(0, 10)}`,
+          });
+        }
         return people;
       }),
     });
+
+    let seats: ManagedTeamSeatInfo | undefined;
+    if (orgKey && resolved.source === "live") {
+      const org = yield* Effect.tryPromise({
+        try: () => getOrg(orgKey, env),
+        catch: () => undefined,
+      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+      if (org) {
+        const pendingInvites = (yield* listTeamInvitesEffect(
+          { orgId: orgKey, status: "pending" },
+          env
+        ).pipe(Effect.catch(() => Effect.succeed([])))).length;
+        const limit = resolveOrgSeatLimit(org);
+        seats = {
+          used: countActiveSeats(org),
+          pendingInvites,
+          limit: Number.isFinite(limit) ? limit : null,
+          planId: org.planId ?? "team",
+          unlimited: !Number.isFinite(limit),
+        };
+      }
+    }
 
     const liveEmptyExtras = resolved.source === "live";
     return {
@@ -134,30 +201,46 @@ export const listManagedTeamEffect = (
       groups: liveEmptyExtras ? ([] as ManagedTeamGroup[]) : [...TEAM_GROUPS],
       roles: liveEmptyExtras ? ([] as ManagedTeamRole[]) : [...TEAM_ROLES],
       approvers: liveEmptyExtras ? ([] as ManagedTeamApprover[]) : [...TEAM_APPROVERS],
+      seats,
       source: resolved.source,
     };
   });
 
 /**
- * Console team invites are fixture / e2e-harness only for launch.
- * Live managed production must fail closed (no roster-add without email accept).
+ * Fixture / e2e harness may still use the in-memory invite scratch pad.
+ * Live managed invites use hashed org-team-invites storage (no 501).
  */
 export function allowManagedTeamInvite(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.CLAWQL_E2E_HARNESS === "1") return true;
-  return readManagedDataSource(env) === "fixture";
+  // Always allowed — live path is real invites; fixture keeps demo scratch.
+  void env;
+  return true;
+}
+
+function mapInviteError(msg: string): Error {
+  return new Error(msg);
 }
 
 export const inviteManagedTeamPersonEffect = (
   input: ManagedTeamInviteInput & {
     readonly orgId?: string | null;
+    readonly session?: ManagedSession;
+    readonly actorTenantId?: string;
+    readonly actorEmail?: string;
+    readonly acceptBaseUrl?: string;
+    readonly sendEmail?: boolean;
     readonly env?: NodeJS.ProcessEnv;
+  }
+): Effect.Effect<
+  {
+    readonly person: ManagedTeamPerson;
+    readonly source: "live" | "fixture";
+    readonly acceptUrl?: string;
+    readonly emailDryRun?: boolean;
   },
-): Effect.Effect<{ readonly person: ManagedTeamPerson; readonly source: "fixture" }, Error> =>
+  Error
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    if (!allowManagedTeamInvite(env)) {
-      return yield* Effect.fail(new Error("coming_soon"));
-    }
     const orgKey = (input.orgId ?? managedOrgId(env) ?? "").trim();
     if (!orgKey) {
       return yield* Effect.fail(new Error("orgId required"));
@@ -168,39 +251,289 @@ export const inviteManagedTeamPersonEffect = (
     }
     if (!input.acceptCanApprove || !input.acceptSecurityKeys || !input.acceptAuditRecorded) {
       return yield* Effect.fail(
-        new Error("acceptCanApprove, acceptSecurityKeys, and acceptAuditRecorded are required"),
+        new Error("acceptCanApprove, acceptSecurityKeys, and acceptAuditRecorded are required")
       );
     }
-    const existing = yield* listManagedTeamEffect({
+
+    const useFixture = readManagedDataSource(env) === "fixture" || env.CLAWQL_E2E_HARNESS === "1";
+
+    if (useFixture && readManagedDataSource(env) === "fixture") {
+      const existing = yield* listManagedTeamEffect({
+        orgId: orgKey,
+        env: { ...env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      });
+      if (existing.people.some((p) => p.email.toLowerCase() === email)) {
+        return yield* Effect.fail(new Error("already_invited"));
+      }
+      const local = email.split("@")[0] || "invitee";
+      const person: ManagedTeamPerson = {
+        id: `invite_${Date.now().toString(36)}`,
+        name: (input.name ?? local).trim() || local,
+        email,
+        role: (input.role ?? "Member").trim() || "Member",
+        groups: ["Invited"],
+        canApprove: false,
+        keysReady: false,
+        lastActive: "Invite sent",
+        invitePending: true,
+        canApproveSummary: "Nothing yet",
+        keysLabel: "Invite sent, expires in 7 days",
+      };
+      yield* Ref.update(invitesByOrgRef, (map) => {
+        const next = new Map(map);
+        const rows = next.get(orgKey) ?? [];
+        next.set(orgKey, [...rows, person]);
+        return next;
+      });
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: orgKey,
+        actor: input.session?.displayName || input.actorEmail || "admin",
+        action: "team.invite",
+        outcome: `Invited ${email} (fixture)`,
+        tone: "ok",
+      });
+      return { person, source: "fixture" as const };
+    }
+
+    const actorTenantId =
+      input.actorTenantId?.trim() || input.session?.userId?.trim() || managedTenantId(env) || "";
+    if (!actorTenantId) {
+      return yield* Effect.fail(new Error("actorTenantId required"));
+    }
+    const actorEmail = input.actorEmail ?? input.session?.email;
+
+    const created = yield* createTeamInviteEffect(
+      {
+        orgId: orgKey,
+        email,
+        actorTenantId,
+        actorEmail,
+        orgRole: parseOrgMemberRole(input.role),
+        displayName: input.name,
+        acceptBaseUrl: input.acceptBaseUrl,
+      },
+      env
+    ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+
+    let emailDryRun: boolean | undefined;
+    if (shouldSendTeamInviteEmail({ sendEmail: input.sendEmail }, env)) {
+      const org = yield* Effect.tryPromise({
+        try: () => getOrg(orgKey, env),
+        catch: () => undefined,
+      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+      const sent = yield* sendTeamInviteEmailEffect(
+        {
+          toEmail: email,
+          acceptUrl: created.acceptUrl,
+          orgId: orgKey,
+          orgName: org?.displayName || input.session?.orgName || orgKey,
+          invitedByLabel: input.session?.displayName || actorEmail || "A teammate",
+          orgRole: created.invite.orgRole,
+          expiresAt: created.invite.expiresAt,
+          inviteToken: created.token,
+        },
+        env
+      ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+      emailDryRun = sent.dryRun;
+      if (!sent.ok) {
+        return yield* Effect.fail(new Error(sent.error || "invite_email_failed"));
+      }
+    } else {
+      // Still attempt dry-run preview delivery so operators see the link in logs/CLI.
+      const sent = yield* sendTeamInviteEmailEffect(
+        {
+          toEmail: email,
+          acceptUrl: created.acceptUrl,
+          orgId: orgKey,
+          orgName: input.session?.orgName || orgKey,
+          invitedByLabel: input.session?.displayName || actorEmail || "A teammate",
+          orgRole: created.invite.orgRole,
+          expiresAt: created.invite.expiresAt,
+          inviteToken: created.token,
+        },
+        env,
+        { dryRun: true }
+      ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+      emailDryRun = sent.dryRun;
+    }
+
+    yield* appendManagedAuditRuntimeEffect({
       orgId: orgKey,
-      env: { ...env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+      actor: input.session?.displayName || actorEmail || actorTenantId,
+      action: "team.invite",
+      outcome: `Invited ${email} as ${created.invite.orgRole}`,
+      tone: "ok",
     });
 
-    if (existing.people.some((p) => p.email.toLowerCase() === email)) {
-      return yield* Effect.fail(new Error("already_invited"));
-    }
-    const local = email.split("@")[0] || "invitee";
     const person: ManagedTeamPerson = {
-      id: `invite_${Date.now().toString(36)}`,
-      name: (input.name ?? local).trim() || local,
+      id: `invite_${created.invite.inviteId}`,
+      name: created.invite.displayName?.trim() || email.split("@")[0] || email,
       email,
-      role: (input.role ?? "Member").trim() || "Member",
+      role: consoleRoleLabel(created.invite.orgRole),
       groups: ["Invited"],
       canApprove: false,
       keysReady: false,
       lastActive: "Invite sent",
       invitePending: true,
+      inviteId: created.invite.inviteId,
       canApproveSummary: "Nothing yet",
-      keysLabel: "Invite sent, expires in 7 days",
+      keysLabel: `Invite sent, expires ${created.invite.expiresAt.slice(0, 10)}`,
     };
-    yield* Ref.update(invitesByOrgRef, (map) => {
-      const next = new Map(map);
-      const rows = next.get(orgKey) ?? [];
-      next.set(orgKey, [...rows, person]);
-      return next;
-    });
-    return { person, source: "fixture" as const };
+    return {
+      person,
+      source: "live" as const,
+      acceptUrl: created.acceptUrl,
+      emailDryRun,
+    };
   });
+
+export const revokeManagedTeamInviteEffect = (input: {
+  readonly orgId: string;
+  readonly inviteId: string;
+  readonly session: ManagedSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly inviteId: string; readonly status: string }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const revoked = yield* revokeTeamInviteEffect(
+      {
+        orgId: input.orgId,
+        inviteId: input.inviteId,
+        actorTenantId: input.session.userId,
+        actorEmail: input.session.email,
+      },
+      env
+    ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.orgId,
+      actor: input.session.displayName || input.session.email,
+      action: "team.invite.revoke",
+      outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
+      tone: "warn",
+    });
+    return { inviteId: revoked.inviteId, status: revoked.status };
+  });
+
+export const acceptManagedTeamInviteEffect = (input: {
+  readonly token: string;
+  readonly inviteId?: string;
+  readonly session: ManagedSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly orgId: string; readonly role: string; readonly email: string },
+  Error
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const accepted = yield* acceptTeamInviteEffect(
+      {
+        token: input.token,
+        inviteId: input.inviteId,
+        acceptorTenantId: input.session.userId,
+        acceptorEmail: input.session.email,
+      },
+      env
+    ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+
+    yield* bindSupabaseOrgMembershipEffect({
+      userId: input.session.userId,
+      orgId: accepted.invite.orgId,
+      orgName: accepted.org.displayName || accepted.invite.orgId,
+      role: accepted.invite.orgRole,
+      planLabel: accepted.org.planId ? `${accepted.org.planId} plan` : "Team plan",
+      env,
+    }).pipe(Effect.catch(() => Effect.void));
+
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: accepted.invite.orgId,
+      actor: input.session.displayName || input.session.email,
+      action: "team.invite.accept",
+      outcome: `Accepted invite as ${accepted.invite.orgRole}`,
+      tone: "ok",
+    });
+
+    return {
+      orgId: accepted.invite.orgId,
+      role: accepted.invite.orgRole,
+      email: accepted.invite.email,
+    };
+  });
+
+/** Best-effort Supabase app_metadata bind so the console session sees the org. */
+const bindSupabaseOrgMembershipEffect = (input: {
+  readonly userId: string;
+  readonly orgId: string;
+  readonly orgName: string;
+  readonly role: OrgMemberRole;
+  readonly planLabel: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const url =
+        input.env.CLAWQL_SUPABASE_URL?.trim() || input.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+      const serviceKey = input.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim();
+      if (!url || !serviceKey) return;
+      const roleLabel =
+        input.role === "billing_admin"
+          ? "Billing admin"
+          : input.role === "manager"
+            ? "Manager"
+            : "Member";
+      const res = await fetch(
+        `${url.replace(/\/$/, "")}/auth/v1/admin/users/${encodeURIComponent(input.userId)}`,
+        {
+          method: "PUT",
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            app_metadata: {
+              org_id: input.orgId,
+              org_name: input.orgName,
+              role: roleLabel,
+              plan: input.planLabel,
+              plan_label: input.planLabel,
+            },
+          }),
+        }
+      );
+      if (!res.ok && res.status !== 404) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`supabase bind HTTP ${res.status}${text ? `: ${text.slice(0, 160)}` : ""}`);
+      }
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+export function assertSessionBillingAdminEffect(input: {
+  readonly orgId: string;
+  readonly session: ManagedSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> {
+  return Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const org = yield* Effect.tryPromise({
+      try: () => getOrg(input.orgId, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (!org) {
+      // Fixture / missing org-credits: fall back to console admin role string.
+      if (/billing|owner|admin/i.test(input.session.role)) return;
+      return yield* Effect.fail(new Error("not_billing_admin"));
+    }
+    if (
+      !isOrgBillingAdmin(org, {
+        userId: input.session.userId,
+        email: input.session.email,
+      })
+    ) {
+      return yield* Effect.fail(new Error("not_billing_admin"));
+    }
+  });
+}
 
 export const resetManagedTeamInvitesEffect = (): Effect.Effect<void> =>
   Ref.set(invitesByOrgRef, new Map());

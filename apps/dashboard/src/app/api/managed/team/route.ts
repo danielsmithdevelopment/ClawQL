@@ -4,9 +4,10 @@ import { NextResponse } from "next/server";
 import { isManagedConsole } from "@/lib/console-surface";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
-  allowManagedTeamInvite,
+  assertSessionBillingAdminEffect,
   inviteManagedTeamPersonEffect,
   listManagedTeamEffect,
+  revokeManagedTeamInviteEffect,
 } from "@/lib/managed/live/team";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
@@ -26,9 +27,7 @@ export async function GET(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const result = await Effect.runPromise(
-    listManagedTeamEffect({ orgId: auth.session.orgId }),
-  );
+  const result = await Effect.runPromise(listManagedTeamEffect({ orgId: auth.session.orgId }));
   return NextResponse.json(result);
 }
 
@@ -45,26 +44,66 @@ export async function POST(req: Request) {
   });
   if (limited) return limited;
 
-  // Fail closed for live/production managed: no roster-add without email accept.
-  // Fixture + CLAWQL_E2E_HARNESS remain available for demos and Playwright.
-  if (!allowManagedTeamInvite()) {
-    return NextResponse.json(
-      {
-        error: "coming_soon",
-        detail: "Console team invites are coming soon",
-      },
-      { status: 501 },
-    );
-  }
-
   const body = (await req.json().catch(() => ({}))) as {
+    action?: string;
+    inviteId?: string;
     email?: string;
     name?: string;
     role?: string;
     acceptCanApprove?: boolean;
     acceptSecurityKeys?: boolean;
     acceptAuditRecorded?: boolean;
+    sendEmail?: boolean;
   };
+
+  if (body.action === "revoke") {
+    const inviteId = body.inviteId?.trim();
+    if (!inviteId) {
+      return NextResponse.json({ error: "invite_id_required" }, { status: 400 });
+    }
+    try {
+      await Effect.runPromise(
+        assertSessionBillingAdminEffect({
+          orgId: auth.session.orgId,
+          session: auth.session,
+        })
+      );
+      const revoked = await Effect.runPromise(
+        revokeManagedTeamInviteEffect({
+          orgId: auth.session.orgId,
+          inviteId,
+          session: auth.session,
+        })
+      );
+      return NextResponse.json({ ok: true, ...revoked });
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      const status = msg.includes("not_billing_admin") ? 403 : 400;
+      return NextResponse.json(
+        {
+          error: msg.includes("not_billing_admin") ? "not_billing_admin" : "revoke_failed",
+          detail: msg,
+        },
+        { status }
+      );
+    }
+  }
+
+  try {
+    await Effect.runPromise(
+      assertSessionBillingAdminEffect({
+        orgId: auth.session.orgId,
+        session: auth.session,
+      })
+    );
+  } catch (cause: unknown) {
+    const msg = cause instanceof Error ? cause.message : String(cause);
+    return NextResponse.json({ error: "not_billing_admin", detail: msg }, { status: 403 });
+  }
+
+  // Accept links come from CLAWQL_CONSOLE_ORIGIN only outside development.
+  // Never trust request Host / URL origin in production (phishing).
+  const acceptBaseUrl = process.env.NODE_ENV !== "production" ? new URL(req.url).origin : undefined;
 
   try {
     const result = await Effect.runPromise(
@@ -75,25 +114,30 @@ export async function POST(req: Request) {
         acceptCanApprove: body.acceptCanApprove,
         acceptSecurityKeys: body.acceptSecurityKeys,
         acceptAuditRecorded: body.acceptAuditRecorded,
+        sendEmail: body.sendEmail,
         orgId: auth.session.orgId,
-      }),
+        session: auth.session,
+        acceptBaseUrl,
+      })
     );
     return NextResponse.json(result);
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
-    if (msg.includes("coming_soon")) {
-      return NextResponse.json(
-        { error: "coming_soon", detail: "Console team invites are coming soon" },
-        { status: 501 },
-      );
-    }
     const reason = msg.includes("already_invited")
       ? "already_invited"
-      : msg.includes("orgId required")
-        ? "org_required"
-        : msg.includes("required")
-          ? "acceptance_required"
-          : "invite_failed";
+      : msg.includes("already_member")
+        ? "already_member"
+        : msg.includes("seat limit")
+          ? "seat_limit"
+          : msg.includes("not_billing_admin")
+            ? "not_billing_admin"
+            : msg.includes("higher than inviter")
+              ? "role_ceiling"
+              : msg.includes("orgId required")
+                ? "org_required"
+                : msg.includes("required")
+                  ? "acceptance_required"
+                  : "invite_failed";
     if (reason === "invite_failed") {
       captureManagedServerError(cause, {
         route: "/api/managed/team",
@@ -101,6 +145,7 @@ export async function POST(req: Request) {
         orgId: auth.session.orgId,
       });
     }
-    return NextResponse.json({ error: reason, detail: msg }, { status: 400 });
+    const status = reason === "not_billing_admin" ? 403 : 400;
+    return NextResponse.json({ error: reason, detail: msg }, { status });
   }
 }
