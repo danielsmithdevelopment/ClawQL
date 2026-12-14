@@ -168,9 +168,19 @@ export type ManagedAuditApiIncident = {
   paymentNote: string;
 };
 
+export type ManagedAuditApiChain = {
+  status: "verified" | "failed" | "unverified";
+  verifiedAt: string | null;
+  entries: number;
+  latestRoot: string | null;
+  detail?: string;
+  failedAtSeq?: number;
+};
+
 export async function fetchManagedAudit(): Promise<{
   entries: ManagedAuditApiEntry[];
   incident: ManagedAuditApiIncident | null;
+  chain: ManagedAuditApiChain;
   source: "live" | "fixture";
 }> {
   return getJson("/api/managed/audit");

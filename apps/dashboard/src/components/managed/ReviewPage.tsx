@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
@@ -20,12 +21,14 @@ type Section = 'queue' | 'policies'
 type Filter = 'all' | ReviewKind
 
 export function ReviewPage() {
+  const searchParams = useSearchParams()
+  const deepLinkItem = searchParams.get('item')?.trim() || null
   const [section, setSection] = useState<Section>('queue')
   const [filter, setFilter] = useState<Filter>('all')
   const [items, setItems] = useState<ReviewItem[]>([])
   const [policies, setPolicies] = useState<ApprovalPolicyRow[]>([])
   const [source, setSource] = useState<'live' | 'fixture' | 'loading'>('loading')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(deepLinkItem)
   const [policyId, setPolicyId] = useState<string | null>(null)
   const [onlyMine, setOnlyMine] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -40,7 +43,10 @@ export function ReviewPage() {
         setItems(res.items)
         setPolicies(res.policies ?? [])
         setSource(res.source)
-        if (res.items[0]) setSelectedId(res.items[0].id)
+        const fromLink =
+          deepLinkItem && res.items.some((i) => i.id === deepLinkItem) ? deepLinkItem : null
+        if (fromLink) setSelectedId(fromLink)
+        else if (res.items[0]) setSelectedId(res.items[0].id)
         if (res.policies?.[0]) setPolicyId(res.policies[0].id)
       })
       .catch(() => {
@@ -52,7 +58,7 @@ export function ReviewPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [deepLinkItem])
 
   const counts = useMemo(() => {
     const byKind = { change: 0, source: 0, decision: 0, skill: 0 }

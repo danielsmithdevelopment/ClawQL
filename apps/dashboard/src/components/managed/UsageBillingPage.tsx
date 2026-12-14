@@ -11,6 +11,7 @@ import {
   openManagedBillingPortal,
   saveManagedUsageLimits,
 } from "@/lib/managed/client";
+import { spendVsForecastFromUsage } from "@/lib/managed/home-model";
 import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 import { cn } from "@/lib/utils";
@@ -128,7 +129,8 @@ export function UsageBillingPage() {
   };
 
   const maxBar = useMemo(() => Math.max(...usage.daily.map((d) => d.amount), 1), [usage.daily]);
-  const pct = Math.round((usage.monthSpent / Math.max(usage.monthBudget, 1)) * 100);
+  const spendVsForecast = useMemo(() => spendVsForecastFromUsage(usage), [usage]);
+  const pct = spendVsForecast.budgetPct;
   const description =
     tab === "plan"
       ? "Your plan, prepaid credits, and every invoice."
@@ -239,8 +241,8 @@ export function UsageBillingPage() {
           <section className="grid gap-3 md:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5">
               <p className="text-xs font-medium text-slate-500">Spent this period</p>
-              <p className="mt-2 text-2xl font-semibold text-slate-900">
-                ${usage.monthSpent.toLocaleString()}
+              <p className="mt-2 text-2xl font-semibold text-slate-900" data-testid="usage-month-spent">
+                {spendVsForecast.spentLabel}
               </p>
               <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
                 <div
@@ -249,15 +251,15 @@ export function UsageBillingPage() {
                 />
               </div>
               <p className="mt-2 text-xs text-slate-500">
-                {pct}% of the ${usage.monthBudget.toLocaleString()} budget
+                {pct}% of the {spendVsForecast.budgetLabel} budget
               </p>
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm shadow-slate-900/5">
               <p className="text-xs font-medium text-amber-800">Forecast</p>
-              <p className="mt-2 text-2xl font-semibold text-slate-900">
-                About ${usage.forecast.toLocaleString()}
+              <p className="mt-2 text-2xl font-semibold text-slate-900" data-testid="usage-forecast">
+                {spendVsForecast.forecastLabel}
               </p>
-              <p className="mt-2 text-xs text-amber-900">{usage.forecastNote}</p>
+              <p className="mt-2 text-xs text-amber-900">{spendVsForecast.forecastNote}</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5">
               <p className="text-xs font-medium text-slate-500">Spent today, so far</p>

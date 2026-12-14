@@ -87,18 +87,38 @@ export const appendManagedAuditRuntimeEffect = (
   entry: Omit<ManagedAuditRuntimeEntry, "id" | "time"> & {
     readonly id?: string;
     readonly time?: string;
-  }
+  },
+  env: NodeJS.ProcessEnv = process.env,
 ): Effect.Effect<void> => {
   const orgId = entry.orgId.trim();
   if (!orgId) return Effect.void;
-  return pushAuditEffect({
-    id: entry.id ?? newId("aud"),
+  const id = entry.id ?? newId("aud");
+  const time = entry.time ?? clockTime();
+  const sealed = {
+    id,
     orgId,
-    time: entry.time ?? clockTime(),
+    time,
     actor: entry.actor,
     action: entry.action,
     outcome: entry.outcome,
     tone: entry.tone,
+  };
+  return Effect.gen(function* () {
+    yield* pushAuditEffect(sealed);
+    // Durable hash chain for Home/Audit "chain verified" — fail soft so a disk
+    // blip does not drop the in-memory feed; verification will report honestly.
+    const { appendManagedAuditChainEntryEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/audit-chain"),
+    );
+    yield* appendManagedAuditChainEntryEffect({ entry: sealed, env }).pipe(
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          console.error(
+            `[managed-audit] durable chain append failed: ${err.message || String(err)}`,
+          );
+        }),
+      ),
+    );
   });
 };
 

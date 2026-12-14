@@ -11,19 +11,38 @@ import {
   fetchManagedGateway,
   fetchManagedReview,
   fetchManagedUsage,
+  type ManagedAuditApiChain,
 } from '@/lib/managed/client'
-import type { HomeActionItem, HomeActivityItem, HomeStatusCard } from '@/lib/managed/fixtures'
+import {
+  auditChainStatusCopy,
+  buildNeedsYouItems,
+  NEEDS_YOU_EMPTY,
+  spendVsForecastFromUsage,
+  type NeedsYouItem,
+  type SpendVsForecast,
+} from '@/lib/managed/home-model'
+import type { HomeActivityItem, HomeStatusCard } from '@/lib/managed/fixtures'
 import { cn } from '@/lib/utils'
 
 function copyText(value: string) {
   void navigator.clipboard?.writeText(value)
 }
 
+const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
+  status: 'unverified',
+  verifiedAt: null,
+  entries: 0,
+  latestRoot: null,
+  detail: 'Chain verification has not run yet.',
+}
+
 export function HomePage() {
   const session = useManagedSession()
   const [status, setStatus] = useState<HomeStatusCard[]>([])
-  const [actions, setActions] = useState<HomeActionItem[]>([])
+  const [needsYou, setNeedsYou] = useState<NeedsYouItem[]>([])
+  const [spend, setSpend] = useState<SpendVsForecast | null>(null)
   const [activity, setActivity] = useState<HomeActivityItem[]>([])
+  const [chain, setChain] = useState<ManagedAuditApiChain>(UNVERIFIED_CHAIN)
   const [gatewayBase, setGatewayBase] = useState('https://cloud.clawql.com')
   const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>([])
   const [loading, setLoading] = useState(true)
@@ -33,37 +52,49 @@ export function HomePage() {
     void Promise.all([
       fetchManagedReview().catch(() => ({ items: [], policies: [], source: 'live' as const })),
       fetchManagedUsage().catch(() => null),
-      fetchManagedAudit().catch(() => ({ entries: [], incident: null, source: 'live' as const })),
+      fetchManagedAudit().catch(() => ({
+        entries: [],
+        incident: null,
+        chain: UNVERIFIED_CHAIN,
+        source: 'live' as const,
+      })),
       fetchManagedGateway().catch(() => null),
     ]).then(([review, usageRes, audit, gateway]) => {
       if (cancelled) return
       const usage = usageRes?.usage
       const reviewItems = Array.isArray(review?.items) ? review.items : []
       const auditEntries = Array.isArray(audit?.entries) ? audit.entries : []
+      const nextNeedsYou = [...buildNeedsYouItems(reviewItems)]
+      const nextSpend = usage ? spendVsForecastFromUsage(usage) : null
+      const nextChain = audit?.chain ?? UNVERIFIED_CHAIN
+      const chainCopy = auditChainStatusCopy(nextChain)
+
       const cards: HomeStatusCard[] = [
         { id: 'inference', label: 'Inference', value: 'Healthy', tone: 'ok' },
         {
           id: 'review',
-          label: 'Needs review',
+          label: 'Needs you',
           value:
-            reviewItems.length === 0
+            nextNeedsYou.length === 0
               ? 'Nothing waiting'
-              : `${reviewItems.length} pending`,
-          tone: reviewItems.length === 0 ? 'ok' : 'warn',
+              : `${nextNeedsYou.length} pending`,
+          tone: nextNeedsYou.length === 0 ? 'ok' : 'warn',
           href: '/review',
-          linkLabel: reviewItems.length > 0 ? 'Open Review' : undefined,
+          linkLabel: nextNeedsYou.length > 0 ? 'Open Review' : undefined,
         },
         {
           id: 'budget',
-          label: 'Budget',
-          value:
-            usage && usage.monthBudget > 0
-              ? `$${Math.round(usage.monthSpent).toLocaleString()} of $${Math.round(usage.monthBudget).toLocaleString()}`
-              : 'No spend yet',
-          tone: usage && usage.monthBudget > 0 && usage.monthSpent / usage.monthBudget > 0.8 ? 'warn' : 'ok',
+          label: 'Spend vs forecast',
+          value: nextSpend?.summaryLabel ?? 'No spend yet',
+          tone:
+            nextSpend &&
+            nextSpend.monthBudget > 0 &&
+            nextSpend.monthSpent / nextSpend.monthBudget > 0.8
+              ? 'warn'
+              : 'ok',
           progress:
-            usage && usage.monthBudget > 0
-              ? { value: usage.monthSpent, max: usage.monthBudget }
+            nextSpend && nextSpend.monthBudget > 0
+              ? { value: nextSpend.monthSpent, max: nextSpend.monthBudget }
               : undefined,
           href: '/usage',
           linkLabel: 'Usage & billing',
@@ -71,8 +102,12 @@ export function HomePage() {
         {
           id: 'audit',
           label: 'Audit chain',
-          value: audit?.incident ? 'Needs attention' : auditEntries.length > 0 ? 'Recording' : 'Ready',
-          tone: audit?.incident ? 'danger' : 'ok',
+          value: chainCopy.showVerified
+            ? 'Verified'
+            : nextChain.status === 'failed'
+              ? 'Verification failed'
+              : 'Not verified',
+          tone: chainCopy.tone === 'neutral' ? 'ok' : chainCopy.tone,
           href: '/audit',
           linkLabel: 'Open audit log',
         },
@@ -86,17 +121,9 @@ export function HomePage() {
         },
       ]
       setStatus(cards)
-      setActions(
-        reviewItems.slice(0, 5).map((item) => ({
-          id: item.id,
-          title: item.title,
-          badge: item.badge,
-          badgeTone: item.badgeTone === 'warn' ? ('warn' as const) : ('neutral' as const),
-          body: item.listMeta,
-          meta: item.statusLine,
-          evidenceHref: '/review',
-        })),
-      )
+      setNeedsYou(nextNeedsYou)
+      setSpend(nextSpend)
+      setChain(nextChain)
       setActivity(
         auditEntries.slice(0, 8).map((e) => ({
           id: e.id,
@@ -116,13 +143,15 @@ export function HomePage() {
     }
   }, [session.orgName])
 
+  const chainCopy = auditChainStatusCopy(chain)
+
   return (
     <PageChrome
       crumbs={['Home']}
       title={`Welcome back, ${session.displayName.split(' ')[0]}`}
       description={
-        actions.length > 0
-          ? `${actions.length} thing${actions.length === 1 ? '' : 's'} need you, and everything else is running.`
+        needsYou.length > 0
+          ? `${needsYou.length} thing${needsYou.length === 1 ? '' : 's'} need you, and everything else is running.`
           : 'Nothing waiting on you — everything else is ready when you are.'
       }
       actions={
@@ -161,7 +190,9 @@ export function HomePage() {
               <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
                 <div
                   className="h-full rounded-full bg-amber-500"
-                  style={{ width: `${Math.min(100, (card.progress.value / card.progress.max) * 100)}%` }}
+                  style={{
+                    width: `${Math.min(100, (card.progress.value / card.progress.max) * 100)}%`,
+                  }}
                 />
               </div>
             ) : null}
@@ -179,21 +210,49 @@ export function HomePage() {
         ) : null}
       </section>
 
+      {!loading && spend ? (
+        <section
+          className="mt-4 grid gap-3 sm:grid-cols-2"
+          aria-label="Spend vs forecast"
+          data-testid="home-spend-forecast"
+        >
+          <div className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-sm shadow-slate-900/5">
+            <p className="text-xs font-medium text-slate-500">Spent this period</p>
+            <p className="mt-1.5 text-lg font-semibold text-slate-900" data-testid="home-month-spent">
+              {spend.spentLabel}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {spend.budgetPct}% of the {spend.budgetLabel} budget
+            </p>
+          </div>
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-3 shadow-sm shadow-slate-900/5">
+            <p className="text-xs font-medium text-amber-800">Forecast</p>
+            <p className="mt-1.5 text-lg font-semibold text-slate-900" data-testid="home-forecast">
+              {spend.forecastLabel}
+            </p>
+            <p className="mt-1 text-xs text-amber-900">{spend.forecastNote}</p>
+          </div>
+        </section>
+      ) : null}
+
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm shadow-slate-900/5">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">Needs action</h2>
+            <h2 className="text-sm font-semibold text-slate-900">Needs you</h2>
             <Link href="/review" className="text-xs font-medium text-sky-700 hover:underline">
               Open Review
             </Link>
           </div>
-          {actions.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500" data-testid="home-empty-actions">
-              Nothing waiting on a person.
+          {needsYou.length === 0 ? (
+            <p
+              className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500"
+              data-testid="home-empty-needs-you"
+            >
+              {NEEDS_YOU_EMPTY}
             </p>
           ) : (
             <ul className="space-y-3">
-              {actions.map((item) => (
+              {needsYou.map((item) => (
                 <li key={item.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
@@ -212,8 +271,9 @@ export function HomePage() {
                   <p className="mt-1 font-mono text-[11px] text-slate-500">{item.meta}</p>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <Link
-                      href="/review"
+                      href={item.href}
                       className="inline-flex h-7 items-center rounded-lg bg-slate-900 px-2.5 text-[0.8rem] font-medium text-white hover:bg-slate-800"
+                      data-testid={`home-needs-you-${item.id}`}
                     >
                       Open in Review
                     </Link>
@@ -226,10 +286,21 @@ export function HomePage() {
 
         <section className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm shadow-slate-900/5">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
               Activity
-              <span className="inline-flex items-center gap-1 text-xs font-normal text-emerald-700">
-                <StatusDot tone="ok" /> Live
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 text-xs font-normal',
+                  chainCopy.tone === 'ok'
+                    ? 'text-emerald-700'
+                    : chainCopy.tone === 'danger'
+                      ? 'text-rose-700'
+                      : 'text-amber-800',
+                )}
+                data-testid="home-audit-chain-status"
+              >
+                <StatusDot tone={chainCopy.tone === 'neutral' ? 'ok' : chainCopy.tone} />
+                {chainCopy.label}
               </span>
             </h2>
             <Link href="/audit" className="text-xs font-medium text-sky-700 hover:underline">
@@ -237,7 +308,10 @@ export function HomePage() {
             </Link>
           </div>
           {activity.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500" data-testid="home-empty-activity">
+            <p
+              className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500"
+              data-testid="home-empty-activity"
+            >
               No audit activity yet for this org.
             </p>
           ) : (
