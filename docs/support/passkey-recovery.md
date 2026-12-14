@@ -14,11 +14,11 @@ Related (internal): [`../security/support-impersonation.md`](../security/support
 
 Do **not** proceed on chat alone. Record checks in the ticket (no secrets).
 
-| Check                       | What to collect / confirm                                                                                                                                                        | Pass bar                                                |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| **Email ownership**         | Account email matches the org person who will re-enroll; prove control via a fresh magic-link / password reset / SSO login the customer completes while on the call or in-thread | Customer signs in to the managed console as that user   |
-| **Billing admin / role**    | Requester is **Owner**, **Admin**, or the named billing contact for the org (Stripe customer email / console Team role)                                                          | Ticket names role + how verified                        |
-| **Org id**                  | Console org id (or deploy `CLAWQL_MANAGED_ORG_ID`) the customer states matches billing / provision records                                                                       | Single org id written on the ticket; no path separators |
+| Check                        | What to collect / confirm                                                                                                                                                          | Pass bar                                                |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| **Email ownership**          | Account email matches the org person who will re-enroll; prove control via a fresh magic-link / password reset / SSO login the customer completes while on the call or in-thread   | Customer signs in to the managed console as that user   |
+| **Billing admin / role**     | Requester is **Owner**, **Admin**, or the named billing contact for the org (Stripe customer email / console Team role)                                                            | Ticket names role + how verified                        |
+| **Org id**                   | Console org id (or deploy `CLAWQL_MANAGED_ORG_ID`) the customer states matches billing / provision records                                                                         | Single org id written on the ticket; no path separators |
 | **Single-admin org (extra)** | If the org has **only one** Owner/Admin (or only one person who can receive the §2 notify), do **not** rely on email sign-in alone — see [§1.1](#11-single-admin-org--extra-check) | Ticket records the extra check + pass/fail              |
 
 Refuse if the requester cannot prove email ownership for the affected subject, or if org id / billing admin do not line up. Prefer a second ClawQL operator countersign on production Cloud hosts.
@@ -129,12 +129,12 @@ Work on the **correct org partition only**. Prefer a second operator for Cloud p
 
 ## 6. Audit expectations
 
-| Record                  | Where                                                                                                                                             |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Record                  | Where                                                                                                                                                                                          |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Support ticket          | Identity checks (§1 / §1.1), notify recipients + send/hold/cancel times (§2), org id, subject id, operator names, backup path (host-local), UTC timestamps — **no** credential JSON or secrets |
-| Enrollment JSONL        | `…/Dashboard/passkey-enrollments.jsonl` (`passkey.enroll` / first vs additional)                                                                  |
-| Managed Audit UI        | Runtime entries from enroll notify path (`passkey.enroll`)                                                                                        |
-| Impersonation (if used) | Only for UI diagnosis — [`support-impersonation.md`](../security/support-impersonation.md); never use View-as to approve on the customer’s behalf |
+| Enrollment JSONL        | `…/Dashboard/passkey-enrollments.jsonl` (`passkey.enroll` / first vs additional)                                                                                                               |
+| Managed Audit UI        | Runtime entries from enroll notify path (`passkey.enroll`)                                                                                                                                     |
+| Impersonation (if used) | Only for UI diagnosis — [`support-impersonation.md`](../security/support-impersonation.md); never use View-as to approve on the customer’s behalf                                              |
 
 Leave WORM and managed audit **on**. Recovery is a credential-store edit + normal enroll, not an audit mute.
 
