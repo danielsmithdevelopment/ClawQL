@@ -105,7 +105,7 @@ export const appendManagedAuditRuntimeEffect = (
   };
   return Effect.gen(function* () {
     yield* pushAuditEffect(sealed);
-    // Durable hash chain for Home/Audit "chain verified" — fail soft so a disk
+    // Durable hash chain for Home/Audit integrity status — fail soft so a disk
     // blip does not drop the in-memory feed; verification will report honestly.
     const { appendManagedAuditChainEntryEffect } = yield* Effect.promise(
       () => import("@/lib/managed/live/audit-chain"),
@@ -144,7 +144,7 @@ export const resolveImpersonationAuditJsonlPathEffect = (input: {
     Effect.orDie
   );
 
-/** Append-only durable line (hash-chained within the file for tamper evidence). */
+/** Append-only durable line (hash-chained within the file). */
 const appendDurableAuditEffect = (input: {
   readonly orgId: string;
   readonly body: Record<string, unknown>;

@@ -3,11 +3,14 @@
  *
  * Entries live under `$CLAWQL_HOME/…/Dashboard/audit-chain.jsonl` and are sealed
  * with clawql-core `sealHashChainRecord` / verified with `verifyHashChain`.
- * Home and Audit UI may only show "chain verified" after a real verify run.
+ * Home and Audit UI may only show integrity verified after a real verify run.
+ *
+ * Honesty: a hash chain in a local file catches edits to individual entries; it
+ * does not make the trail tamper-proof against wholesale file rewrite.
  */
 import { HASH_CHAIN_GENESIS, sealHashChainRecord, verifyHashChain } from "clawql-core";
-import { Effect } from "effect";
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { Effect, Semaphore } from "effect";
+import { appendFile, mkdir, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -41,6 +44,23 @@ export type ManagedAuditChainStatus = {
 
 const CHAIN_SEGMENTS = ["Dashboard", "audit-chain.jsonl"] as const;
 
+/** In-process per-org append mutex (one replica). Keyed by orgId. */
+const appendGatesByOrg = new Map<string, Semaphore.Semaphore>();
+
+const orgAppendGate = (orgId: string): Semaphore.Semaphore => {
+  let gate = appendGatesByOrg.get(orgId);
+  if (!gate) {
+    gate = Semaphore.makeUnsafe(1);
+    appendGatesByOrg.set(orgId, gate);
+  }
+  return gate;
+};
+
+/** Test helper — drop cached gates between suites if needed. */
+export const resetManagedAuditChainAppendGatesForTests = (): void => {
+  appendGatesByOrg.clear();
+};
+
 export const resolveManagedAuditChainPathEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -55,6 +75,88 @@ const shortRoot = (hash: string): string => {
   if (hash.length < 12) return hash;
   return `${hash.slice(0, 4)}…${hash.slice(-4)}`;
 };
+
+const isSealedRecord = (value: unknown): value is ManagedAuditChainRecord => {
+  if (!value || typeof value !== "object") return false;
+  const parsed = value as Record<string, unknown>;
+  return (
+    typeof parsed.seq === "number" &&
+    typeof parsed.prev_hash === "string" &&
+    typeof parsed.hash === "string"
+  );
+};
+
+/**
+ * Read only the last non-empty JSONL line (scan backward from EOF).
+ * Returns null when the file is missing or empty.
+ */
+export const readLastJsonlLine = async (path: string): Promise<string | null> => {
+  let fh: Awaited<ReturnType<typeof open>>;
+  try {
+    fh = await open(path, "r");
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+  try {
+    const { size } = await fh.stat();
+    if (size === 0) return null;
+    const maxChunk = 64 * 1024;
+    let offset = size;
+    let acc = "";
+    while (offset > 0) {
+      const len = Math.min(maxChunk, offset);
+      offset -= len;
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(buf, 0, len, offset);
+      acc = buf.subarray(0, bytesRead).toString("utf8") + acc;
+      const withoutTrailingNl = acc.replace(/\n+$/, "");
+      const nl = withoutTrailingNl.lastIndexOf("\n");
+      if (nl !== -1) {
+        const last = withoutTrailingNl.slice(nl + 1).trim();
+        return last || null;
+      }
+      if (offset === 0) {
+        const only = withoutTrailingNl.trim();
+        return only || null;
+      }
+    }
+    return null;
+  } finally {
+    await fh.close();
+  }
+};
+
+type ChainTip = { readonly seq: number; readonly hash: string };
+
+/**
+ * Tip of the durable chain for append: last sealed record, or genesis.
+ * Reads only the last JSONL line — not the whole file.
+ */
+export const readManagedAuditChainTipEffect = (input: {
+  readonly path: string;
+}): Effect.Effect<ChainTip, Error> =>
+  Effect.tryPromise({
+    try: async (): Promise<ChainTip> => {
+      const line = await readLastJsonlLine(input.path);
+      if (!line) return { seq: 0, hash: HASH_CHAIN_GENESIS };
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch (cause) {
+        throw new Error(
+          `corrupt audit-chain tip (invalid JSON): ${input.path}: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`
+        );
+      }
+      if (!isSealedRecord(parsed)) {
+        throw new Error(`corrupt audit-chain tip (missing seal fields): ${input.path}`);
+      }
+      return { seq: parsed.seq, hash: parsed.hash };
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
 
 export const loadManagedAuditChainRecordsEffect = (input: {
   readonly orgId: string;
@@ -79,11 +181,7 @@ export const loadManagedAuditChainRecordsEffect = (input: {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const parsed = JSON.parse(trimmed) as ManagedAuditChainRecord;
-      if (
-        typeof parsed.seq !== "number" ||
-        typeof parsed.prev_hash !== "string" ||
-        typeof parsed.hash !== "string"
-      ) {
+      if (!isSealedRecord(parsed)) {
         return yield* Effect.fail(
           new Error(`corrupt audit-chain line (missing seal fields): ${path}`)
         );
@@ -94,56 +192,61 @@ export const loadManagedAuditChainRecordsEffect = (input: {
   });
 
 /**
- * Append one sealed record. Fails closed on disk errors so callers that care
- * about durability can surface them; runtime feed appends may catch.
+ * Append one sealed record. Serialized per org (in-process mutex) and re-reads
+ * the last tip inside the lock before sealing so concurrent appends stay linear.
+ * Fails closed on disk errors so callers that care about durability can surface
+ * them; runtime feed appends may catch.
  */
 export const appendManagedAuditChainEntryEffect = (input: {
   readonly entry: ManagedAuditChainEntryPayload;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<ManagedAuditChainRecord, Error> =>
-  Effect.gen(function* () {
-    const orgId = input.entry.orgId.trim();
-    if (!orgId) {
-      return yield* Effect.fail(new Error("orgId required to append audit chain"));
-    }
-    const path = yield* resolveManagedAuditChainPathEffect({
-      orgId,
-      env: input.env,
-    });
-    const existing = yield* loadManagedAuditChainRecordsEffect({
-      orgId,
-      env: input.env,
-    });
-    const prev =
-      existing.length > 0 ? existing[existing.length - 1]! : { seq: 0, hash: HASH_CHAIN_GENESIS };
-    const writtenAt = new Date().toISOString();
-    const sealed = sealHashChainRecord(
-      {
-        id: input.entry.id,
-        orgId,
-        time: input.entry.time,
-        actor: input.entry.actor,
-        action: input.entry.action,
-        outcome: input.entry.outcome,
-        tone: input.entry.tone,
-        writtenAt,
-      },
-      prev.seq + 1,
-      prev.hash
-    );
-    yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await appendFile(path, `${JSON.stringify(sealed)}\n`, {
-          encoding: "utf8",
-          flag: "a",
+}): Effect.Effect<ManagedAuditChainRecord, Error> => {
+  const orgId = input.entry.orgId.trim();
+  if (!orgId) {
+    return Effect.fail(new Error("orgId required to append audit chain"));
+  }
+  return Effect.suspend(() =>
+    orgAppendGate(orgId).withPermits(1)(
+      Effect.gen(function* () {
+        const path = yield* resolveManagedAuditChainPathEffect({
+          orgId,
+          env: input.env,
         });
-      },
-      catch: (cause) =>
-        cause instanceof Error ? cause : new Error(`audit-chain append failed: ${String(cause)}`),
-    });
-    return sealed as ManagedAuditChainRecord;
-  });
+        // Re-read tip inside the lock — never seal from a tip observed before waiting.
+        const prev = yield* readManagedAuditChainTipEffect({ path });
+        const writtenAt = new Date().toISOString();
+        const sealed = sealHashChainRecord(
+          {
+            id: input.entry.id,
+            orgId,
+            time: input.entry.time,
+            actor: input.entry.actor,
+            action: input.entry.action,
+            outcome: input.entry.outcome,
+            tone: input.entry.tone,
+            writtenAt,
+          },
+          prev.seq + 1,
+          prev.hash
+        );
+        yield* Effect.tryPromise({
+          try: async () => {
+            await mkdir(dirname(path), { recursive: true });
+            await appendFile(path, `${JSON.stringify(sealed)}\n`, {
+              encoding: "utf8",
+              flag: "a",
+            });
+          },
+          catch: (cause) =>
+            cause instanceof Error
+              ? cause
+              : new Error(`audit-chain append failed: ${String(cause)}`),
+        });
+        return sealed as ManagedAuditChainRecord;
+      })
+    )
+  );
+};
 
 /**
  * Run a real hash-chain verification now and stamp `verifiedAt`.

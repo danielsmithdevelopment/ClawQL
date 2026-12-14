@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 import {
   appendManagedAuditChainEntryEffect,
   loadManagedAuditChainRecordsEffect,
+  readLastJsonlLine,
+  readManagedAuditChainTipEffect,
   resolveManagedAuditChainPathEffect,
+  resetManagedAuditChainAppendGatesForTests,
   verifyManagedAuditChainEffect,
 } from "./audit-chain";
 
@@ -126,5 +129,104 @@ describe("managed audit hash chain", () => {
     expect(chain.status).toBe("verified");
     expect(chain.entries).toBe(0);
     expect(chain.verifiedAt).toBe("2026-05-03T00:00:00.000Z");
+  });
+
+  it("serializes parallel appends into a linear verified chain (no fork)", async () => {
+    resetManagedAuditChainAppendGatesForTests();
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-race-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_race";
+
+    const parallel = 12;
+    await Promise.all(
+      Array.from({ length: parallel }, (_, i) =>
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env,
+            entry: {
+              id: `aud_race_${i}`,
+              orgId,
+              time: `12:${String(i).padStart(2, "0")}:00`,
+              actor: "race@example.com",
+              action: "audit.append",
+              outcome: `parallel-${i}`,
+              tone: "ok",
+            },
+          })
+        )
+      )
+    );
+
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(records).toHaveLength(parallel);
+    const seqs = records.map((r) => r.seq);
+    expect(new Set(seqs).size).toBe(parallel);
+    expect([...seqs].sort((a, b) => a - b)).toEqual(
+      Array.from({ length: parallel }, (_, i) => i + 1)
+    );
+    for (let i = 1; i < records.length; i++) {
+      expect(records[i]!.prev_hash).toBe(records[i - 1]!.hash);
+      expect(records[i]!.seq).toBe(records[i - 1]!.seq + 1);
+    }
+
+    const chain = await Effect.runPromise(
+      verifyManagedAuditChainEffect({
+        orgId,
+        env,
+        now: () => new Date("2026-05-04T00:00:00.000Z"),
+      })
+    );
+    expect(chain.status).toBe("verified");
+    expect(chain.entries).toBe(parallel);
+  });
+
+  it("reads only the last JSONL line for the append tip", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-tip-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_tip";
+
+    await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        env,
+        entry: {
+          id: "aud_tip_1",
+          orgId,
+          time: "09:00:00",
+          actor: "a@example.com",
+          action: "a",
+          outcome: "one",
+          tone: "ok",
+        },
+      })
+    );
+    const second = await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        env,
+        entry: {
+          id: "aud_tip_2",
+          orgId,
+          time: "09:01:00",
+          actor: "a@example.com",
+          action: "b",
+          outcome: "two",
+          tone: "ok",
+        },
+      })
+    );
+
+    const path = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
+    const lastLine = await readLastJsonlLine(path);
+    expect(lastLine).toBeTruthy();
+    expect(JSON.parse(lastLine!).id).toBe("aud_tip_2");
+
+    const tip = await Effect.runPromise(readManagedAuditChainTipEffect({ path }));
+    expect(tip.seq).toBe(second.seq);
+    expect(tip.hash).toBe(second.hash);
   });
 });

@@ -70,7 +70,7 @@ describe("home-model spend vs forecast", () => {
 });
 
 describe("home-model audit chain copy", () => {
-  it("shows chain verified only with a real verification timestamp", () => {
+  it("shows integrity verified only with a real verification timestamp", () => {
     const copy = auditChainStatusCopy({
       status: "verified",
       verifiedAt: "2026-05-01T12:34:56.000Z",
@@ -79,7 +79,8 @@ describe("home-model audit chain copy", () => {
     });
     expect(copy.showVerified).toBe(true);
     expect(copy.tone).toBe("ok");
-    expect(copy.label).toContain("Chain verified");
+    expect(copy.label).toContain("Integrity verified");
+    expect(copy.label).not.toMatch(/tamper-proof/i);
     expect(copy.label).toContain("2026-05-01");
     expect(copy.label).toContain("3 entries");
   });
@@ -108,7 +109,8 @@ describe("home-model audit chain copy", () => {
     });
     expect(copy.showVerified).toBe(false);
     expect(copy.tone).toBe("warn");
-    expect(copy.label).not.toMatch(/^Chain verified$/i);
+    expect(copy.label).not.toMatch(/^Integrity verified$/i);
+    expect(copy.label).not.toMatch(/tamper-proof/i);
     expect(copy.label).toContain("not a verified hash chain");
   });
 });

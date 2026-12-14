@@ -101,7 +101,7 @@ export function auditChainStatusCopy(chain: ManagedAuditChainStatus): AuditChain
     const when = formatVerifiedAt(chain.verifiedAt);
     const entries = chain.entries === 1 ? "1 entry" : `${chain.entries.toLocaleString()} entries`;
     return {
-      label: `Chain verified · ${when} · ${entries}`,
+      label: `Integrity verified · ${when} · ${entries}`,
       tone: "ok",
       showVerified: true,
     };

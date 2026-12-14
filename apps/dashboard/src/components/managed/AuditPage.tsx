@@ -69,7 +69,7 @@ export function AuditPage() {
       <PageChrome
         crumbs={["Audit"]}
         title="Audit"
-        description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+        description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
         actions={
           <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
@@ -206,7 +206,7 @@ export function AuditPage() {
       <PageChrome
         crumbs={["Audit"]}
         title="Audit"
-        description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+        description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
         actions={
           <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
@@ -233,7 +233,7 @@ export function AuditPage() {
     <PageChrome
       crumbs={["Audit"]}
       title="Audit"
-      description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+      description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
       actions={
         <>
           {incident ? (
@@ -414,7 +414,7 @@ export function AuditPage() {
               <p className="mt-2 text-sm text-slate-600">
                 {source === "fixture"
                   ? "Demo fixture entries are not a verified hash chain."
-                  : "Live feed entry. Chain status above is from a real verification of the org audit hash chain."}
+                  : "Live feed entry. Status above is from a real hash-chain check of the org audit file (catches entry edits; not wholesale file rewrite)."}
               </p>
             </div>
           </div>
