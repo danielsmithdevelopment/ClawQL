@@ -5,6 +5,7 @@
  * | route            | per-user | per-IP  |
  * |------------------|-------------------|---------|
  * | org-export       | 3 / min  | 6 / min |
+ * | audit-export     | 3 / min  | 6 / min |
  * | org-delete       | 5 / min  | 10 / min |
  * | security-keys    | 20 / min | 40 / min |
  * | team-invite      | 10 / min | 20 / min |
@@ -24,6 +25,7 @@ import { Data, Effect } from "effect";
 
 export type ManagedRateLimitRoute =
   | "org-export"
+  | "audit-export"
   | "org-delete"
   | "security-keys"
   | "team-invite"
@@ -46,6 +48,7 @@ type BucketSpec = {
 
 const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "org-export": 3,
+  "audit-export": 3,
   "org-delete": 5,
   "security-keys": 20,
   "team-invite": 10,
