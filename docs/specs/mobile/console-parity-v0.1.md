@@ -46,7 +46,7 @@ Phone-native extras (Voice, NFC, App Lock, push inbox) stay additive.
 - [x] Richer Audit (incident) + Settings (network/privacy)
 - [x] Live adapters for `/api/managed/keys` + `/api/managed/connections` (fixture fallback)
 - [x] Fixture-backed `/api/managed/memory` + `/sessions` + `/skills` + mobile adapters
-- [x] Team roles / groups / roster on phone (`GET /api/managed/team`; invite CTA coming soon — live `POST` returns 501)
+- [x] Team roles / groups / roster on phone (`GET /api/managed/team`; invite via live `POST` with hashed email tokens)
 - [x] Deeper Usage from `/api/managed/usage` (month, forecast, team budgets)
 - [x] Managed `/api/managed/{gateway,automations,audit,settings}` + mobile adapters
 - [x] Memory pipelines list + subject erase (durable under `CLAWQL_HOME`)

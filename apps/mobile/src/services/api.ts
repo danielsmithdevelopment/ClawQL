@@ -842,7 +842,14 @@ export function inviteTeammateEffect(input: {
             }),
           });
           if (!r.ok) {
-            const reason = r.status === 501 ? "coming_soon" : `http_${r.status}`;
+            const body = (await r.json().catch(() => ({}))) as {
+              error?: string;
+              detail?: string;
+            };
+            const reason =
+              body.error?.trim() ||
+              body.detail?.trim() ||
+              (r.status === 501 ? "coming_soon" : `http_${r.status}`);
             throw Object.assign(new Error(reason), { status: r.status });
           }
           return r.json() as Promise<{ person: Teammate }>;

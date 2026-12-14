@@ -34,4 +34,6 @@ export {
   resolvePendingActionsDir,
   resolveDeductionOutboxPath,
   resolveMoneyRequestsPath,
+  resolveOrgTeamInvitesPath,
+  resolveOrgCreditsPath,
 } from "./config/paths.js";

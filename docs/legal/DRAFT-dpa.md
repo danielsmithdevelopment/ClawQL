@@ -1,7 +1,7 @@
 # DRAFT — Data Processing Agreement (managed ClawQL)
 
 > **DRAFT — pending counsel.** Not legal advice. Not published as a binding DPA.  
-> **Version:** draft-2026-12-13 · Pair with [`DRAFT-subprocessors.md`](./DRAFT-subprocessors.md) and the public privacy / data-handling pages.
+> **Version:** draft-2026-12-14 · Pair with [`DRAFT-subprocessors.md`](./DRAFT-subprocessors.md) and the public privacy / data-handling pages.
 
 ## 1. Roles
 
@@ -57,7 +57,7 @@ Absolute security is not warranted.
 
 Customer authorizes engagement of subprocessors listed in [`DRAFT-subprocessors.md`](./DRAFT-subprocessors.md) **when those features are enabled**. ClawQL remains responsible for subprocessor performance as processor (**counsel to confirm liability wording**).
 
-**AWS** and **managed transactional email** are **not** confirmed GA subprocessors in-repo today — see labels in the subprocessor draft.
+**AWS** remains **planned / scaffolding** (not a confirmed GA residency claim). **Resend** is the documented managed **team invite** transactional email subprocessor **when live send is enabled** (dry-run remains the default until operators turn it off); other account/security notice email is still **not configured** — see labels in the subprocessor draft.
 
 ## 8. International transfers
 

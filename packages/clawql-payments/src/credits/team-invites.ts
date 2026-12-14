@@ -1,0 +1,591 @@
+/**
+ * Org team invites — hashed single-use tokens, ≤7 day expiry, email-bound accept.
+ *
+ * Cleartext tokens are returned once for email / accept URLs and never persisted.
+ * Seat checks count active members + pending invites against plan / seatLimit.
+ */
+
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { Context, Data, Effect, Layer } from "effect";
+import { normalizeEmailIdentity } from "clawql-auth";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { resolveOrgTeamInvitesPath } from "../config/paths.js";
+import {
+  assertEmailMatchesOrgDomains,
+  assertOrgSeatAvailable,
+  countActiveSeats,
+  getOrgEffect,
+  inviteOrgMemberEffect,
+  resolveOrgSeatLimit,
+  type OrgMemberRole,
+  type OrgRecord,
+  type OrgRoleId,
+} from "./org.js";
+
+export const TEAM_INVITE_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type TeamInviteStatus = "pending" | "accepted" | "revoked" | "expired";
+
+export type OrgTeamInvite = {
+  readonly inviteId: string;
+  readonly orgId: string;
+  readonly email: string;
+  /** SHA-256 hex of the cleartext token — never store cleartext. */
+  readonly tokenHash: string;
+  readonly orgRole: OrgMemberRole;
+  readonly allocationRoleId: OrgRoleId;
+  readonly displayName?: string;
+  readonly invitedByTenantId: string;
+  readonly invitedByEmail?: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  status: TeamInviteStatus;
+  acceptedAt?: string;
+  acceptedByTenantId?: string;
+  revokedAt?: string;
+  revokedByTenantId?: string;
+};
+
+type TeamInvitesFile = {
+  version: 1;
+  invites: Record<string, OrgTeamInvite>;
+};
+
+function emptyFile(): TeamInvitesFile {
+  return { version: 1, invites: {} };
+}
+
+export function hashTeamInviteToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+export function teamInviteTokensEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ba.length !== bb.length) {
+    timingSafeEqual(ba, ba);
+    return false;
+  }
+  return timingSafeEqual(ba, bb);
+}
+
+export function normalizeTeamInviteEmail(
+  email: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  return normalizeEmailIdentity(email.trim(), { env });
+}
+
+const ROLE_RANK: Record<OrgMemberRole, number> = {
+  member: 0,
+  manager: 1,
+  billing_admin: 2,
+};
+
+export function orgMemberRoleRank(role: OrgMemberRole): number {
+  return ROLE_RANK[role] ?? 0;
+}
+
+export function parseOrgMemberRole(raw: string | undefined): OrgMemberRole {
+  const n = (raw ?? "member").trim().toLowerCase().replace(/\s+/g, "_");
+  if (
+    n === "billing_admin" ||
+    n === "billing-admin" ||
+    n === "owner" ||
+    n === "org_admin" ||
+    n === "orgadmin"
+  ) {
+    return "billing_admin";
+  }
+  if (n === "manager") return "manager";
+  if (n === "admin") return "manager";
+  if (n === "member" || n === "viewer" || n === "intern") return "member";
+  // Console labels
+  if (n.includes("billing") && n.includes("admin")) return "billing_admin";
+  if (n.includes("owner") || n === "org_admin" || n.includes("org_admin")) return "billing_admin";
+  if (n.includes("manager")) return "manager";
+  if (n.includes("admin") && !n.includes("billing")) return "manager";
+  return "member";
+}
+
+export function assertInviteRoleWithinCeiling(
+  inviterRole: OrgMemberRole,
+  invitedRole: OrgMemberRole
+): void {
+  if (orgMemberRoleRank(invitedRole) > orgMemberRoleRank(inviterRole)) {
+    throw new Error(
+      `Invited role (${invitedRole}) cannot be higher than inviter role (${inviterRole})`
+    );
+  }
+}
+
+export function teamInviteTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.CLAWQL_TEAM_INVITE_TTL_MS?.trim() || env.CLAWQL_TEAM_INVITE_TTL_SEC?.trim();
+  if (raw && Number.isFinite(Number(raw)) && Number(raw) > 0) {
+    const asMs = env.CLAWQL_TEAM_INVITE_TTL_MS?.trim() ? Number(raw) : Number(raw) * 1000;
+    return Math.min(TEAM_INVITE_MAX_TTL_MS, Math.max(60_000, Math.floor(asMs)));
+  }
+  return TEAM_INVITE_MAX_TTL_MS;
+}
+
+function newInviteId(): string {
+  return `inv_${randomBytes(12).toString("hex")}`;
+}
+
+function newCleartextToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+async function loadFile(env: NodeJS.ProcessEnv): Promise<TeamInvitesFile> {
+  const path = resolveOrgTeamInvitesPath(env);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return emptyFile();
+  if (!parsed.invites || typeof parsed.invites !== "object" || Array.isArray(parsed.invites)) {
+    throw new Error(`corrupt org-team-invites store (expected invites object): ${path}`);
+  }
+  return { version: 1, invites: parsed.invites as TeamInvitesFile["invites"] };
+}
+
+async function saveFile(file: TeamInvitesFile, env: NodeJS.ProcessEnv): Promise<void> {
+  const path = resolveOrgTeamInvitesPath(env);
+  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+}
+
+function touchExpired(invite: OrgTeamInvite, nowMs = Date.now()): OrgTeamInvite {
+  if (invite.status !== "pending") return invite;
+  if (Date.parse(invite.expiresAt) > nowMs) return invite;
+  invite.status = "expired";
+  return invite;
+}
+
+export function publicTeamInvite(
+  invite: OrgTeamInvite
+): Omit<OrgTeamInvite, "tokenHash"> & { readonly invitePending: boolean } {
+  const { tokenHash: _, ...rest } = invite;
+  return {
+    ...rest,
+    invitePending: invite.status === "pending" && Date.parse(invite.expiresAt) > Date.now(),
+  };
+}
+
+export function isOrgBillingAdmin(
+  org: OrgRecord,
+  actor: { readonly userId: string; readonly email?: string }
+): boolean {
+  const id = actor.userId.trim();
+  if (id && org.billingAdminTenantIds.includes(id)) return true;
+  const email = actor.email ? normalizeTeamInviteEmail(actor.email) : "";
+  if (!email) return false;
+  return org.members.some(
+    (m) =>
+      m.status === "active" &&
+      m.email === email &&
+      (m.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(m.memberTenantId))
+  );
+}
+
+export function resolveActorOrgRole(
+  org: OrgRecord,
+  actor: { readonly userId: string; readonly email?: string }
+): OrgMemberRole | undefined {
+  const id = actor.userId.trim();
+  const byId = org.members.find((m) => m.memberTenantId === id && m.status === "active");
+  if (byId) return byId.orgRole;
+  const email = actor.email ? normalizeTeamInviteEmail(actor.email) : "";
+  if (!email) return undefined;
+  return org.members.find((m) => m.email === email && m.status === "active")?.orgRole;
+}
+
+function countPendingInvites(file: TeamInvitesFile, orgId: string, nowMs: number): number {
+  const key = orgId.trim().toLowerCase();
+  let n = 0;
+  for (const inv of Object.values(file.invites)) {
+    if (inv.orgId !== key) continue;
+    touchExpired(inv, nowMs);
+    if (inv.status === "pending") n += 1;
+  }
+  return n;
+}
+
+export type CreateTeamInviteInput = {
+  readonly orgId: string;
+  readonly email: string;
+  readonly actorTenantId: string;
+  readonly actorEmail?: string;
+  readonly orgRole?: OrgMemberRole | string;
+  readonly allocationRoleId?: string;
+  readonly displayName?: string;
+  /** Override accept URL origin (console). */
+  readonly acceptBaseUrl?: string;
+};
+
+export type CreateTeamInviteResult = {
+  readonly invite: ReturnType<typeof publicTeamInvite>;
+  /** Cleartext — return once for email; never persist. */
+  readonly token: string;
+  readonly acceptUrl: string;
+};
+
+function buildAcceptUrl(
+  token: string,
+  inviteId: string,
+  env: NodeJS.ProcessEnv,
+  acceptBaseUrl?: string
+): string {
+  const base = (
+    acceptBaseUrl?.trim() ||
+    env.CLAWQL_TEAM_INVITE_ACCEPT_BASE?.trim() ||
+    env.CLAWQL_CONSOLE_ORIGIN?.trim() ||
+    env.NEXT_PUBLIC_CLAWQL_CONSOLE_ORIGIN?.trim() ||
+    "https://cloud.clawql.com"
+  ).replace(/\/$/, "");
+  const q = new URLSearchParams({ token, invite_id: inviteId });
+  return `${base}/invite?${q.toString()}`;
+}
+
+async function createTeamInviteImpl(
+  input: CreateTeamInviteInput,
+  env: NodeJS.ProcessEnv
+): Promise<CreateTeamInviteResult> {
+  const orgId = input.orgId.trim().toLowerCase();
+  const email = normalizeTeamInviteEmail(input.email, env);
+  if (!email.includes("@")) throw new Error("valid email required");
+
+  const org = await Effect.runPromise(getOrgEffect(orgId, env));
+  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+
+  const actor = { userId: input.actorTenantId.trim(), email: input.actorEmail };
+  if (!isOrgBillingAdmin(org, actor)) {
+    throw new Error("not_billing_admin");
+  }
+
+  const inviterRole = resolveActorOrgRole(org, actor) ?? "billing_admin";
+  const invitedRole = parseOrgMemberRole(
+    typeof input.orgRole === "string" ? input.orgRole : undefined
+  );
+  assertInviteRoleWithinCeiling(inviterRole, invitedRole);
+  assertEmailMatchesOrgDomains(org, email);
+
+  const nowMs = Date.now();
+  const file = await loadFile(env);
+
+  // Seat budget: active members + pending invites.
+  const pending = countPendingInvites(file, orgId, nowMs);
+  const used = countActiveSeats(org) + pending;
+  const limit = resolveOrgSeatLimit(org);
+  if (Number.isFinite(limit) && used + 1 > limit) {
+    throw new Error(
+      `Org ${org.orgId} seat limit reached (${used}/${limit}). Upgrade plan or raise seatLimit.`
+    );
+  }
+  // Also run the org helper for active-only (keeps error shape consistent when no pending).
+  if (pending === 0) assertOrgSeatAvailable(org);
+
+  // Dedupe pending invite for same email.
+  for (const inv of Object.values(file.invites)) {
+    if (inv.orgId !== orgId) continue;
+    touchExpired(inv, nowMs);
+    if (inv.status === "pending" && inv.email === email) {
+      throw new Error("already_invited");
+    }
+  }
+  if (org.members.some((m) => m.email === email && m.status === "active")) {
+    throw new Error("already_member");
+  }
+
+  const token = newCleartextToken();
+  const inviteId = newInviteId();
+  const ttl = teamInviteTtlMs(env);
+  const nowIso = new Date(nowMs).toISOString();
+  const invite: OrgTeamInvite = {
+    inviteId,
+    orgId,
+    email,
+    tokenHash: hashTeamInviteToken(token),
+    orgRole: invitedRole,
+    allocationRoleId: ((input.allocationRoleId ?? "employee").trim() || "employee") as OrgRoleId,
+    displayName: input.displayName?.trim() || undefined,
+    invitedByTenantId: actor.userId,
+    invitedByEmail: actor.email ? normalizeTeamInviteEmail(actor.email, env) : undefined,
+    createdAt: nowIso,
+    expiresAt: new Date(nowMs + ttl).toISOString(),
+    status: "pending",
+  };
+  file.invites[inviteId] = invite;
+  await saveFile(file, env);
+
+  return {
+    invite: publicTeamInvite(invite),
+    token,
+    acceptUrl: buildAcceptUrl(token, inviteId, env, input.acceptBaseUrl),
+  };
+}
+
+export type AcceptTeamInviteInput = {
+  readonly token: string;
+  readonly acceptorTenantId: string;
+  readonly acceptorEmail: string;
+  readonly inviteId?: string;
+};
+
+export type AcceptTeamInviteResult = {
+  readonly invite: ReturnType<typeof publicTeamInvite>;
+  readonly org: OrgRecord;
+};
+
+async function findPendingByToken(
+  file: TeamInvitesFile,
+  token: string,
+  inviteId: string | undefined,
+  nowMs: number
+): Promise<OrgTeamInvite | undefined> {
+  const hash = hashTeamInviteToken(token.trim());
+  if (inviteId?.trim()) {
+    const inv = file.invites[inviteId.trim()];
+    if (!inv) return undefined;
+    touchExpired(inv, nowMs);
+    if (!teamInviteTokensEqual(inv.tokenHash, hash)) return undefined;
+    return inv;
+  }
+  for (const inv of Object.values(file.invites)) {
+    touchExpired(inv, nowMs);
+    if (teamInviteTokensEqual(inv.tokenHash, hash)) return inv;
+  }
+  return undefined;
+}
+
+async function acceptTeamInviteImpl(
+  input: AcceptTeamInviteInput,
+  env: NodeJS.ProcessEnv
+): Promise<AcceptTeamInviteResult> {
+  const token = input.token.trim();
+  if (!token) throw new Error("token required");
+  const acceptorEmail = normalizeTeamInviteEmail(input.acceptorEmail, env);
+  if (!acceptorEmail.includes("@")) throw new Error("valid acceptor email required");
+
+  const nowMs = Date.now();
+  const file = await loadFile(env);
+  const invite = await findPendingByToken(file, token, input.inviteId, nowMs);
+  if (!invite) throw new Error("invite_not_found");
+  if (invite.status === "expired") throw new Error("invite_expired");
+  if (invite.status === "revoked") throw new Error("invite_revoked");
+  if (invite.status === "accepted") throw new Error("invite_already_used");
+  if (invite.status !== "pending") throw new Error("invite_not_pending");
+  if (Date.parse(invite.expiresAt) <= nowMs) {
+    invite.status = "expired";
+    await saveFile(file, env);
+    throw new Error("invite_expired");
+  }
+  if (invite.email !== acceptorEmail) {
+    throw new Error("email_mismatch");
+  }
+
+  const orgBefore = await Effect.runPromise(getOrgEffect(invite.orgId, env));
+  if (!orgBefore) throw new Error(`Unknown org: ${invite.orgId}`);
+  assertOrgSeatAvailable(orgBefore);
+
+  // Authorize as the original billing-admin inviter (token possession + email match).
+  const org = await Effect.runPromise(
+    inviteOrgMemberEffect(
+      {
+        orgId: invite.orgId,
+        actorTenantId: invite.invitedByTenantId,
+        email: invite.email,
+        memberTenantId: input.acceptorTenantId.trim(),
+        allocationRoleId: invite.allocationRoleId,
+        orgRole: invite.orgRole,
+        displayName: invite.displayName,
+      },
+      env
+    )
+  );
+
+  invite.status = "accepted";
+  invite.acceptedAt = new Date(nowMs).toISOString();
+  invite.acceptedByTenantId = input.acceptorTenantId.trim();
+  await saveFile(file, env);
+
+  return { invite: publicTeamInvite(invite), org };
+}
+
+export type RevokeTeamInviteInput = {
+  readonly orgId: string;
+  readonly inviteId: string;
+  readonly actorTenantId: string;
+  readonly actorEmail?: string;
+};
+
+async function revokeTeamInviteImpl(
+  input: RevokeTeamInviteInput,
+  env: NodeJS.ProcessEnv
+): Promise<ReturnType<typeof publicTeamInvite>> {
+  const orgId = input.orgId.trim().toLowerCase();
+  const org = await Effect.runPromise(getOrgEffect(orgId, env));
+  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+  if (!isOrgBillingAdmin(org, { userId: input.actorTenantId, email: input.actorEmail })) {
+    throw new Error("not_billing_admin");
+  }
+
+  const file = await loadFile(env);
+  const invite = file.invites[input.inviteId.trim()];
+  if (!invite || invite.orgId !== orgId) throw new Error("invite_not_found");
+  touchExpired(invite);
+  if (invite.status !== "pending") throw new Error("invite_not_pending");
+  invite.status = "revoked";
+  invite.revokedAt = new Date().toISOString();
+  invite.revokedByTenantId = input.actorTenantId.trim();
+  await saveFile(file, env);
+  return publicTeamInvite(invite);
+}
+
+export type ListTeamInvitesInput = {
+  readonly orgId: string;
+  readonly status?: TeamInviteStatus | "any";
+};
+
+async function listTeamInvitesImpl(
+  input: ListTeamInvitesInput,
+  env: NodeJS.ProcessEnv
+): Promise<ReturnType<typeof publicTeamInvite>[]> {
+  const orgId = input.orgId.trim().toLowerCase();
+  const nowMs = Date.now();
+  const file = await loadFile(env);
+  const status = input.status ?? "pending";
+  const out: ReturnType<typeof publicTeamInvite>[] = [];
+  for (const inv of Object.values(file.invites)) {
+    if (inv.orgId !== orgId) continue;
+    touchExpired(inv, nowMs);
+    if (status !== "any" && inv.status !== status) continue;
+    out.push(publicTeamInvite(inv));
+  }
+  out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  await saveFile(file, env);
+  return out;
+}
+
+export async function resetOrgTeamInvitesForTests(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await saveFile(emptyFile(), env);
+}
+
+export class TeamInviteError extends Data.TaggedError("TeamInviteError")<{
+  readonly reason: string;
+  readonly cause?: unknown;
+}> {}
+
+export function createTeamInviteEffect(
+  input: CreateTeamInviteInput,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<CreateTeamInviteResult, Error> {
+  return Effect.tryPromise({
+    try: () => createTeamInviteImpl(input, env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+export function acceptTeamInviteEffect(
+  input: AcceptTeamInviteInput,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<AcceptTeamInviteResult, Error> {
+  return Effect.tryPromise({
+    try: () => acceptTeamInviteImpl(input, env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+export function revokeTeamInviteEffect(
+  input: RevokeTeamInviteInput,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<ReturnType<typeof publicTeamInvite>, Error> {
+  return Effect.tryPromise({
+    try: () => revokeTeamInviteImpl(input, env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+export function listTeamInvitesEffect(
+  input: ListTeamInvitesInput,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<ReturnType<typeof publicTeamInvite>[], Error> {
+  return Effect.tryPromise({
+    try: () => listTeamInvitesImpl(input, env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** Promise façades — prefer Effect exports for callers. */
+export async function createTeamInvite(
+  input: CreateTeamInviteInput,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<CreateTeamInviteResult> {
+  return Effect.runPromise(createTeamInviteEffect(input, env));
+}
+
+export async function acceptTeamInvite(
+  input: AcceptTeamInviteInput,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<AcceptTeamInviteResult> {
+  return Effect.runPromise(acceptTeamInviteEffect(input, env));
+}
+
+export async function revokeTeamInvite(
+  input: RevokeTeamInviteInput,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ReturnType<typeof publicTeamInvite>> {
+  return Effect.runPromise(revokeTeamInviteEffect(input, env));
+}
+
+export async function listTeamInvites(
+  input: ListTeamInvitesInput,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ReturnType<typeof publicTeamInvite>[]> {
+  return Effect.runPromise(listTeamInvitesEffect(input, env));
+}
+
+export class OrgTeamInviteService extends Context.Service<
+  OrgTeamInviteService,
+  {
+    readonly create: (
+      input: CreateTeamInviteInput
+    ) => Effect.Effect<CreateTeamInviteResult, TeamInviteError>;
+    readonly accept: (
+      input: AcceptTeamInviteInput
+    ) => Effect.Effect<AcceptTeamInviteResult, TeamInviteError>;
+    readonly revoke: (
+      input: RevokeTeamInviteInput
+    ) => Effect.Effect<ReturnType<typeof publicTeamInvite>, TeamInviteError>;
+    readonly list: (
+      input: ListTeamInvitesInput
+    ) => Effect.Effect<ReturnType<typeof publicTeamInvite>[], TeamInviteError>;
+  }
+>()("clawql/OrgTeamInviteService") {}
+
+export function orgTeamInviteLiveLayer(
+  env: NodeJS.ProcessEnv = process.env
+): Layer.Layer<OrgTeamInviteService> {
+  const run = <A>(reason: string, task: () => Promise<A>) =>
+    Effect.tryPromise({
+      try: task,
+      catch: (cause) =>
+        cause instanceof TeamInviteError
+          ? cause
+          : new TeamInviteError({
+              reason: cause instanceof Error ? cause.message : reason,
+              cause,
+            }),
+    });
+
+  return Layer.succeed(
+    OrgTeamInviteService,
+    OrgTeamInviteService.of({
+      create: (input) =>
+        run("Failed to create team invite", () => createTeamInviteImpl(input, env)),
+      accept: (input) =>
+        run("Failed to accept team invite", () => acceptTeamInviteImpl(input, env)),
+      revoke: (input) =>
+        run("Failed to revoke team invite", () => revokeTeamInviteImpl(input, env)),
+      list: (input) => run("Failed to list team invites", () => listTeamInvitesImpl(input, env)),
+    })
+  );
+}

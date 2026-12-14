@@ -133,6 +133,13 @@ export async function fetchManagedTeam(): Promise<{
   groups: ManagedTeamGroup[];
   roles: ManagedTeamRole[];
   approvers: ManagedTeamApprover[];
+  seats?: {
+    used: number;
+    pendingInvites: number;
+    limit: number | null;
+    planId: string;
+    unlimited: boolean;
+  };
   source: "live" | "fixture";
 }> {
   return getJson("/api/managed/team");
@@ -225,7 +232,8 @@ export async function inviteManagedTeamPerson(input: {
   email: string;
   name?: string;
   role?: string;
-}): Promise<{ person: unknown; source: string }> {
+  sendEmail?: boolean;
+}): Promise<{ person: unknown; source: string; acceptUrl?: string }> {
   const res = await fetch("/api/managed/team", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -239,12 +247,56 @@ export async function inviteManagedTeamPerson(input: {
   const body = (await res.json().catch(() => ({}))) as {
     person?: unknown;
     source?: string;
+    acceptUrl?: string;
     error?: string;
+    detail?: string;
   };
   if (!res.ok || !body.person) {
-    throw new Error(body.error || `Invite failed (${res.status})`);
+    throw new Error(body.detail || body.error || `Invite failed (${res.status})`);
   }
-  return { person: body.person, source: body.source ?? "fixture" };
+  return {
+    person: body.person,
+    source: body.source ?? "fixture",
+    acceptUrl: body.acceptUrl,
+  };
+}
+
+export async function revokeManagedTeamInvite(inviteId: string): Promise<void> {
+  const res = await fetch("/api/managed/team", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "revoke", inviteId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+  if (!res.ok) {
+    throw new Error(body.detail || body.error || `Revoke failed (${res.status})`);
+  }
+}
+
+export async function acceptManagedTeamInvite(input: {
+  token: string;
+  inviteId?: string;
+}): Promise<{ orgId: string; role: string; email: string }> {
+  const res = await fetch("/api/managed/team/accept", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: input.token,
+      inviteId: input.inviteId,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    orgId?: string;
+    role?: string;
+    email?: string;
+    error?: string;
+    detail?: string;
+  };
+  if (!res.ok || !body.ok || !body.orgId || !body.role || !body.email) {
+    throw new Error(body.detail || body.error || `Accept failed (${res.status})`);
+  }
+  return { orgId: body.orgId, role: body.role, email: body.email };
 }
 
 export async function signOutManagedConsole(): Promise<void> {

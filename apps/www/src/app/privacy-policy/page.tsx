@@ -103,8 +103,9 @@ export default function Page() {
             <strong>AWS</strong> — IDP-tier / EKS scaffolding (planned); managed GA region not published
           </li>
           <li>
-            <strong>Transactional email</strong> — provider not configured for managed account/security notices; no
-            published delivery SLA. Resend is an optional self-host invite-email adapter only
+            <strong>Resend</strong> — managed team invite email when live send is enabled (invitee address + accept
+            link; dry-run by default). Other account/security notices are not configured; no published delivery SLA.
+            Credits money-request invite email remains an optional self-host adapter
           </li>
         </ul>
 
