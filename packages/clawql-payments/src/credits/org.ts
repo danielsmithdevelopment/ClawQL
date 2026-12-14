@@ -1222,6 +1222,8 @@ async function setMemberStatus(
   const memberId = input.memberTenantId.trim();
   const member = org.members.find((m) => m.memberTenantId === memberId);
   if (!member) throw new Error(`Unknown member: ${memberId}`);
+  const wasBillingAdmin =
+    member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId);
   if (member.orgRole === "billing_admin" && input.status !== "active") {
     const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
     if (otherAdmins.length === 0) {
@@ -1234,6 +1236,24 @@ async function setMemberStatus(
   org.updatedAt = new Date().toISOString();
   file.orgs[key] = org;
   await saveOrgCreditsFile(file, env);
+
+  // When an inviter leaves / is suspended (and thus loses billing-admin), revoke their pending invites.
+  if (input.status !== "active" && wasBillingAdmin) {
+    try {
+      const { revokePendingInvitesByInviter } = await import("./team-invites.js");
+      await revokePendingInvitesByInviter(
+        {
+          orgId: key,
+          invitedByTenantId: memberId,
+          revokedByTenantId: input.actorTenantId.trim(),
+        },
+        env
+      );
+    } catch {
+      // Best-effort: org membership change already persisted.
+    }
+  }
+
   return org;
 }
 

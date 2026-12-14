@@ -101,7 +101,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "not_billing_admin", detail: msg }, { status: 403 });
   }
 
-  const origin = new URL(req.url).origin;
+  // Accept links come from CLAWQL_CONSOLE_ORIGIN only outside development.
+  // Never trust request Host / URL origin in production (phishing).
+  const acceptBaseUrl = process.env.NODE_ENV !== "production" ? new URL(req.url).origin : undefined;
 
   try {
     const result = await Effect.runPromise(
@@ -115,7 +117,7 @@ export async function POST(req: Request) {
         sendEmail: body.sendEmail,
         orgId: auth.session.orgId,
         session: auth.session,
-        acceptBaseUrl: origin,
+        acceptBaseUrl,
       })
     );
     return NextResponse.json(result);

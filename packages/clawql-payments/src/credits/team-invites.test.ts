@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createOrg, resetOrgCreditsForTests } from "./org.js";
+import { createOrg, inviteOrgMember, removeOrgMember, resetOrgCreditsForTests } from "./org.js";
 import { resetCreditsLedgerForTests } from "./ledger.js";
 import {
   acceptTeamInvite,
@@ -12,6 +12,7 @@ import {
   listTeamInvites,
   parseOrgMemberRole,
   resetOrgTeamInvitesForTests,
+  resolveTeamInviteAcceptOrigin,
   revokeTeamInvite,
   teamInviteTokensEqual,
   TEAM_INVITE_MAX_TTL_MS,
@@ -19,12 +20,17 @@ import {
 
 describe("org team invites", () => {
   let home: string;
+  let prevConsoleOrigin: string | undefined;
+  let prevNodeEnv: string | undefined;
 
   beforeEach(async () => {
     home = await mkdtemp(join(tmpdir(), "clawql-team-inv-"));
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_CREDITS_ENABLED = "1";
     process.env.CLAWQL_MANAGED_HOSTING = "1";
+    prevConsoleOrigin = process.env.CLAWQL_CONSOLE_ORIGIN;
+    prevNodeEnv = process.env.NODE_ENV;
+    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.clawql.com";
     await resetCreditsLedgerForTests(process.env);
     await resetOrgCreditsForTests(process.env);
     await resetOrgTeamInvitesForTests(process.env);
@@ -45,6 +51,10 @@ describe("org team invites", () => {
     delete process.env.CLAWQL_CREDITS_ENABLED;
     delete process.env.CLAWQL_MANAGED_HOSTING;
     delete process.env.CLAWQL_TEAM_INVITE_TTL_MS;
+    if (prevConsoleOrigin === undefined) delete process.env.CLAWQL_CONSOLE_ORIGIN;
+    else process.env.CLAWQL_CONSOLE_ORIGIN = prevConsoleOrigin;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
     await rm(home, { recursive: true, force: true });
   });
 
@@ -205,6 +215,171 @@ describe("org team invites", () => {
           inviteId: created.invite.inviteId,
           acceptorTenantId: "u1",
           acceptorEmail: "revoke-me@acme.com",
+        },
+        process.env
+      )
+    ).rejects.toThrow(/invite_revoked|invite_not_pending/);
+  });
+
+  it("builds accept URLs from CLAWQL_CONSOLE_ORIGIN and ignores forged Host outside development", async () => {
+    process.env.NODE_ENV = "production";
+    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.clawql.com";
+    const forged = "https://evil.example";
+    expect(resolveTeamInviteAcceptOrigin(process.env, { acceptBaseUrl: forged })).toBe(
+      "https://cloud.clawql.com"
+    );
+
+    const created = await createTeamInvite(
+      {
+        orgId: "acme",
+        actorTenantId: "cfo",
+        email: "phish@acme.com",
+        acceptBaseUrl: forged,
+      },
+      process.env
+    );
+    expect(created.acceptUrl.startsWith("https://cloud.clawql.com/invite?")).toBe(true);
+    expect(created.acceptUrl).not.toContain("evil.example");
+
+    delete process.env.CLAWQL_CONSOLE_ORIGIN;
+    expect(() => resolveTeamInviteAcceptOrigin(process.env, { acceptBaseUrl: forged })).toThrow(
+      /CLAWQL_CONSOLE_ORIGIN required/
+    );
+    await expect(
+      createTeamInvite(
+        {
+          orgId: "acme",
+          actorTenantId: "cfo",
+          email: "missing-origin@acme.com",
+          acceptBaseUrl: forged,
+        },
+        process.env
+      )
+    ).rejects.toThrow(/CLAWQL_CONSOLE_ORIGIN required/);
+  });
+
+  it("allows acceptBaseUrl only in non-production when CLAWQL_CONSOLE_ORIGIN is unset", () => {
+    process.env.NODE_ENV = "development";
+    delete process.env.CLAWQL_CONSOLE_ORIGIN;
+    expect(
+      resolveTeamInviteAcceptOrigin(process.env, { acceptBaseUrl: "http://localhost:3000" })
+    ).toBe("http://localhost:3000");
+  });
+
+  it("serializes concurrent creates so no invite is dropped", async () => {
+    const results = await Promise.all([
+      createTeamInvite(
+        {
+          orgId: "acme",
+          actorTenantId: "cfo",
+          email: "a@acme.com",
+        },
+        process.env
+      ),
+      createTeamInvite(
+        {
+          orgId: "acme",
+          actorTenantId: "cfo",
+          email: "b@acme.com",
+        },
+        process.env
+      ),
+    ]);
+    expect(results).toHaveLength(2);
+    const listed = await listTeamInvites({ orgId: "acme", status: "pending" }, process.env);
+    expect(listed).toHaveLength(2);
+    const emails = listed.map((i) => i.email).sort();
+    expect(emails).toEqual(["a@acme.com", "b@acme.com"]);
+  });
+
+  it("serializes concurrent accepts of the same link so addMember runs once", async () => {
+    const created = await createTeamInvite(
+      {
+        orgId: "acme",
+        actorTenantId: "cfo",
+        email: "race@acme.com",
+      },
+      process.env
+    );
+
+    const outcomes = await Promise.allSettled([
+      acceptTeamInvite(
+        {
+          token: created.token,
+          inviteId: created.invite.inviteId,
+          acceptorTenantId: "racer-1",
+          acceptorEmail: "race@acme.com",
+        },
+        process.env
+      ),
+      acceptTeamInvite(
+        {
+          token: created.token,
+          inviteId: created.invite.inviteId,
+          acceptorTenantId: "racer-2",
+          acceptorEmail: "race@acme.com",
+        },
+        process.env
+      ),
+    ]);
+
+    const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+    const rejected = outcomes.filter((o) => o.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    if (rejected[0]?.status === "rejected") {
+      expect(String(rejected[0].reason)).toMatch(
+        /invite_already_used|invite_not_pending|invite_not_found/
+      );
+    }
+
+    const org = fulfilled[0]!.status === "fulfilled" ? fulfilled[0].value.org : null;
+    expect(org).not.toBeNull();
+    const raceMembers = org!.members.filter(
+      (m) => m.email === "race@acme.com" && m.status === "active"
+    );
+    expect(raceMembers).toHaveLength(1);
+  });
+
+  it("revokes pending invites when the inviter leaves the org", async () => {
+    await inviteOrgMember(
+      {
+        orgId: "acme",
+        actorTenantId: "cfo",
+        email: "coadmin@acme.com",
+        memberTenantId: "coadmin",
+        allocationRoleId: "employee",
+        orgRole: "billing_admin",
+      },
+      process.env
+    );
+
+    const created = await createTeamInvite(
+      {
+        orgId: "acme",
+        actorTenantId: "coadmin",
+        actorEmail: "coadmin@acme.com",
+        email: "pending@acme.com",
+      },
+      process.env
+    );
+    expect(created.invite.status).toBe("pending");
+
+    await removeOrgMember(
+      { orgId: "acme", actorTenantId: "cfo", memberTenantId: "coadmin" },
+      process.env
+    );
+
+    const listed = await listTeamInvites({ orgId: "acme", status: "any" }, process.env);
+    const row = listed.find((i) => i.inviteId === created.invite.inviteId);
+    expect(row?.status).toBe("revoked");
+    await expect(
+      acceptTeamInvite(
+        {
+          token: created.token,
+          inviteId: created.invite.inviteId,
+          acceptorTenantId: "pending-user",
+          acceptorEmail: "pending@acme.com",
         },
         process.env
       )

@@ -149,6 +149,7 @@ describe("managed team live layer", () => {
           CLAWQL_MANAGED_DATA_SOURCE: "live",
           CLAWQL_E2E_HARNESS: "",
           NODE_ENV: "production",
+          CLAWQL_CONSOLE_ORIGIN: "https://cloud.clawql.com",
         },
       })
     );
@@ -156,6 +157,8 @@ describe("managed team live layer", () => {
     expect(invited.person.invitePending).toBe(true);
     expect(invited.acceptUrl).toContain("/invite?");
     expect(invited.acceptUrl).toContain("token=");
+    expect(invited.acceptUrl?.startsWith("https://cloud.clawql.com/invite?")).toBe(true);
+    expect(invited.acceptUrl).not.toContain("evil.example");
 
     const token = new URL(invited.acceptUrl!).searchParams.get("token")!;
     const inviteId = invited.person.inviteId!;
