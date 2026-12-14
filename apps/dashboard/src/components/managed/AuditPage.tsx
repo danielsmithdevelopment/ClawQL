@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -11,8 +12,9 @@ import {
   type ManagedAuditApiEntry,
   type ManagedAuditApiIncident,
 } from "@/lib/managed/client";
-import { auditChainStatusCopy } from "@/lib/managed/home-model";
 import { AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
+import { auditChainStatusCopy } from "@/lib/managed/home-model";
+import { AUDIT_EXPORT_DISABLED_REASON } from "@/lib/managed/live/audit-export-copy";
 import { cn } from "@/lib/utils";
 
 type View = "log" | "incident";
@@ -90,9 +92,13 @@ export function AuditPage() {
                 <p className="mt-1 text-sm text-rose-900">{AUDIT_INCIDENT.summary}</p>
               </div>
             </div>
-            <Button type="button" className="bg-rose-900 hover:bg-rose-800" disabled title="Coming soon">
+            <DisabledAction
+              reason={AUDIT_EXPORT_DISABLED_REASON}
+              className="bg-rose-900 hover:bg-rose-800 text-white"
+              data-testid="audit-export-evidence-disabled"
+            >
               Download evidence bundle
-            </Button>
+            </DisabledAction>
           </div>
           <p className="mt-3 text-sm text-rose-950/90">{AUDIT_INCIDENT.explanation}</p>
         </div>
@@ -167,9 +173,14 @@ export function AuditPage() {
           <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
             <li>
               Keep the evidence. Ask about the bundle.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Coming soon">
+              <DisabledAction
+                asLink
+                reason={AUDIT_EXPORT_DISABLED_REASON}
+                className="font-medium text-sky-700/50"
+                data-testid="audit-export-incident-download-disabled"
+              >
                 Download
-              </button>
+              </DisabledAction>
             </li>
             <li>
               Find who had write access to log storage.{" "}
@@ -241,16 +252,16 @@ export function AuditPage() {
               Open incident
             </Button>
           ) : null}
-          {/* Placeholders until export / verify connect to the live API. */}
+          <DisabledAction
+            reason={AUDIT_EXPORT_DISABLED_REASON}
+            data-testid="audit-export-disabled"
+          >
+            Export
+          </DisabledAction>
           {source === "fixture" ? (
-            <>
-              <Button type="button" variant="outline" disabled title="Coming soon">
-                Export
-              </Button>
-              <Button type="button" disabled title="Coming soon">
-                Verify chain now
-              </Button>
-            </>
+            <DisabledAction reason="Coming soon" data-testid="audit-verify-chain-disabled">
+              Verify chain now
+            </DisabledAction>
           ) : null}
         </>
       }
