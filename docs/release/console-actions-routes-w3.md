@@ -46,4 +46,4 @@ Disposition uses product reality after [#1714](https://github.com/danielsmithdev
 
 - `CLAWQL_MANAGED_GATEWAY_URL` (or `CLAWQL_GATEWAY_URL`) — optional proxy target for API-shaped paths on the console host.
 - **Production error capture (required):** set `CLAWQL_ENABLE_OTEL_TRACING=1` and an OTLP endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) so managed console `onRequestError` / `error-capture` spans reach ops. Optional `OTEL_SERVICE_NAME` / `CLAWQL_OTEL_SERVICE_NAME` (default `clawql-dashboard`). See `docs/security/idp-login-abuse-ownership.md` § Managed console error monitoring.
-- Rate-limit IP / memory: `CLAWQL_TRUSTED_PROXY_COUNT` (default `0`), `CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS` (default `10000`) — see `apps/dashboard/src/lib/managed/rate-limit.ts`.
+- Rate-limit client IP: **`CLAWQL_CLIENT_IP_SOURCE=cloudflare`** in production (Cloudflare edge). Values: `none` (default; IP limit skipped) \| `cloudflare` \| `vercel` \| `xff:<N>` \| `real-ip`. Bucket memory: `CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS` (default `10000`) — see `apps/dashboard/src/lib/managed/rate-limit.ts`.

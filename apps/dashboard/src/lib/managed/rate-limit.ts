@@ -18,18 +18,35 @@
  * IP budget is 2× user unless `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_IP_PER_MIN` is set.
  * `CLAWQL_CONSOLE_RATE_LIMIT_MULTIPLIER` scales all defaults (e.g. `2` for lab traffic).
  *
- * Both user and IP buckets must allow the request. Fail closed on limit (HTTP 429).
+ * Both user and IP buckets must allow the request (when IP is known). Fail closed on
+ * limit (HTTP 429). When client IP is unknown, **skip the IP bucket** and rely on
+ * per-user limits (these routes are signed-in) — do not share one `unknown` IP bucket.
  *
- * ## Client IP selection (do not trust the first X-Forwarded-For hop)
+ * ## Client IP selection (`CLAWQL_CLIENT_IP_SOURCE`)
  *
- * Prefer host-controlled headers that edges set after stripping client spoofing:
- * 1. `cf-connecting-ip` (Cloudflare)
- * 2. `x-vercel-forwarded-for` (Vercel; use its first hop — platform-set)
- * 3. Else `X-Forwarded-For` using the hop after stripping
- *    `CLAWQL_TRUSTED_PROXY_COUNT` entries from the **right** (default **0**).
- *    With count `0`, XFF is **not** used for identity (spoofable). Set `1` (or more)
- *    when a single reverse proxy you control appends the peer address.
- * 4. Else `x-real-ip`, else `unknown`.
+ * Do **not** unconditionally trust `cf-connecting-ip`, `x-vercel-forwarded-for`, or
+ * `x-real-ip`. Operators must set **exactly one** source:
+ *
+ * | Value            | Header / logic |
+ * |------------------|----------------|
+ * | `none` (default) | Always unknown — IP limit skipped |
+ * | `cloudflare`     | `cf-connecting-ip` only |
+ * | `vercel`         | first hop of `x-vercel-forwarded-for` only |
+ * | `xff:<N>`        | `X-Forwarded-For` with N trusted proxies (see below) |
+ * | `real-ip`        | `x-real-ip` only |
+ *
+ * Invalid / empty values behave as `none`.
+ *
+ * ### XFF hop math (`xff:<N>`)
+ *
+ * A reverse proxy **appends the connecting peer IP**; it does **not** append its own.
+ * With one trusted proxy and a client-spoofed left hop:
+ * `"<client-spoofed>, <real client>"` → real client is `hops[len - N]` (N=1 → last hop).
+ * When there are fewer hops than N, return unknown (do **not** fall back to the
+ * left-most attacker-controlled hop).
+ *
+ * Production (Cloudflare in front of the managed console): set
+ * `CLAWQL_CLIENT_IP_SOURCE=cloudflare`.
  *
  * ## Bucket map bound
  *
@@ -50,6 +67,16 @@ export type ManagedRateLimitRoute =
   | "impersonation"
   | "billing-portal"
   | "session-control";
+
+/** Sentinel when no trusted client IP can be derived. */
+export const UNKNOWN_CLIENT_IP = "unknown";
+
+export type ClientIpSource =
+  | { readonly kind: "none" }
+  | { readonly kind: "cloudflare" }
+  | { readonly kind: "vercel" }
+  | { readonly kind: "xff"; readonly trustedProxies: number }
+  | { readonly kind: "real-ip" };
 
 type BucketState = {
   tokens: number;
@@ -100,23 +127,28 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
-  if (raw === undefined || raw.trim() === "") return fallback;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
+/**
+ * Parse `CLAWQL_CLIENT_IP_SOURCE`. Default / invalid → `{ kind: "none" }`.
+ *
+ * Accepted: `none` | `cloudflare` | `vercel` | `real-ip` | `xff:<N>` (N ≥ 1).
+ */
+export function parseClientIpSource(env: NodeJS.ProcessEnv = process.env): ClientIpSource {
+  const raw = env.CLAWQL_CLIENT_IP_SOURCE?.trim().toLowerCase();
+  if (!raw || raw === "none") return { kind: "none" };
+  if (raw === "cloudflare") return { kind: "cloudflare" };
+  if (raw === "vercel") return { kind: "vercel" };
+  if (raw === "real-ip") return { kind: "real-ip" };
+  const xffMatch = /^xff:(\d+)$/.exec(raw);
+  if (xffMatch) {
+    const n = Number.parseInt(xffMatch[1]!, 10);
+    if (Number.isFinite(n) && n >= 1) return { kind: "xff", trustedProxies: n };
+  }
+  return { kind: "none" };
 }
 
 /** Cap for in-process token-bucket keys. */
 export function managedRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env): number {
   return parsePositiveInt(env.CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS, DEFAULT_MAX_RATE_LIMIT_BUCKETS);
-}
-
-/**
- * How many right-most `X-Forwarded-For` hops were appended by proxies you trust.
- * Default `0` — do not derive client identity from XFF (prefer cf / vercel headers).
- */
-export function trustedProxyCount(env: NodeJS.ProcessEnv = process.env): number {
-  return parseNonNegativeInt(env.CLAWQL_TRUSTED_PROXY_COUNT, 0);
 }
 
 /** Resolve per-minute budgets for a route (user + IP). */
@@ -151,58 +183,62 @@ function clipIp(value: string): string {
 }
 
 /**
- * Pick client IP from XFF after removing `trustedCount` right-most hops
- * (appended by trusted proxies). Returns undefined when count is 0 or chain too short.
+ * Pick client IP from XFF for N trusted proxies.
+ *
+ * Proxies append the connecting peer; they do not append their own address.
+ * Real client is at `hops[hops.length - trustedCount]`. Returns undefined when
+ * `trustedCount` is &lt; 1 or there are fewer hops than trusted proxies.
  */
 export function clientIpFromForwardedFor(
   xff: string,
   trustedCount: number
 ): string | undefined {
-  if (trustedCount <= 0) return undefined;
+  if (trustedCount < 1) return undefined;
   const hops = xff
     .split(",")
     .map((h) => h.trim())
     .filter((h) => h.length > 0);
-  if (hops.length === 0) return undefined;
-  // Client is the right-most hop that remains after stripping trusted proxies.
-  const idx = hops.length - 1 - trustedCount;
-  if (idx < 0) {
-    // Fewer hops than trusted proxies — take left-most remaining as best effort.
-    return clipIp(hops[0]!);
+  if (hops.length < trustedCount) {
+    // Fewer hops than trusted proxies — do not use a left-most attacker hop.
+    return undefined;
   }
+  const idx = hops.length - trustedCount;
   return clipIp(hops[idx]!);
 }
 
 /**
- * Client IP for rate keys.
- *
- * Prefer host-set headers (`cf-connecting-ip`, then `x-vercel-forwarded-for`).
- * Do **not** trust the first `X-Forwarded-For` hop — that is client-spoofable.
- * See file header for the full precedence and `CLAWQL_TRUSTED_PROXY_COUNT`.
+ * Client IP for rate keys — reads **only** the header/logic selected by
+ * `CLAWQL_CLIENT_IP_SOURCE` (default `none` → {@link UNKNOWN_CLIENT_IP}).
  */
 export function clientIpFromRequest(
   req: Request,
   env: NodeJS.ProcessEnv = process.env
 ): string {
-  const cf = req.headers.get("cf-connecting-ip")?.trim();
-  if (cf) return clipIp(cf);
+  const source = parseClientIpSource(env);
 
-  const vercel = req.headers.get("x-vercel-forwarded-for")?.trim();
-  if (vercel) {
-    // Platform-set; take the first hop of the platform header (not untrusted XFF).
-    const first = vercel.split(",")[0]?.trim();
-    if (first) return clipIp(first);
+  switch (source.kind) {
+    case "none":
+      return UNKNOWN_CLIENT_IP;
+    case "cloudflare": {
+      const cf = req.headers.get("cf-connecting-ip")?.trim();
+      return cf ? clipIp(cf) : UNKNOWN_CLIENT_IP;
+    }
+    case "vercel": {
+      const vercel = req.headers.get("x-vercel-forwarded-for")?.trim();
+      if (!vercel) return UNKNOWN_CLIENT_IP;
+      const first = vercel.split(",")[0]?.trim();
+      return first ? clipIp(first) : UNKNOWN_CLIENT_IP;
+    }
+    case "xff": {
+      const xff = req.headers.get("x-forwarded-for");
+      if (!xff) return UNKNOWN_CLIENT_IP;
+      return clientIpFromForwardedFor(xff, source.trustedProxies) ?? UNKNOWN_CLIENT_IP;
+    }
+    case "real-ip": {
+      const realIp = req.headers.get("x-real-ip")?.trim();
+      return realIp ? clipIp(realIp) : UNKNOWN_CLIENT_IP;
+    }
   }
-
-  const xff = req.headers.get("x-forwarded-for");
-  if (xff) {
-    const fromXff = clientIpFromForwardedFor(xff, trustedProxyCount(env));
-    if (fromXff) return fromXff;
-  }
-
-  const realIp = req.headers.get("x-real-ip")?.trim();
-  if (realIp) return clipIp(realIp);
-  return "unknown";
 }
 
 function touchLru(key: string, state: BucketState): void {
@@ -292,6 +328,9 @@ export type EnforceManagedRateLimitInput = {
 /**
  * Consume IP (+ optional user) budgets. Returns a 429 Response when limited,
  * otherwise null.
+ *
+ * When {@link clientIpFromRequest} yields {@link UNKNOWN_CLIENT_IP}, the IP
+ * bucket is skipped so unknown clients do not share one bucket.
  */
 export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Response | null {
   const env = input.env ?? process.env;
@@ -299,14 +338,16 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   const now = input.nowMs ?? Date.now();
   const ip = clientIpFromRequest(input.req, env);
 
-  const ipResult = takeTokenBucket(
-    `${input.route}:ip:${ip}`,
-    perMinuteToSpec(budgets.ipPerMin),
-    now,
-    env
-  );
-  if (!ipResult.ok) {
-    return rateLimitedResponse(input.route, ipResult.retryAfterSec);
+  if (ip !== UNKNOWN_CLIENT_IP) {
+    const ipResult = takeTokenBucket(
+      `${input.route}:ip:${ip}`,
+      perMinuteToSpec(budgets.ipPerMin),
+      now,
+      env
+    );
+    if (!ipResult.ok) {
+      return rateLimitedResponse(input.route, ipResult.retryAfterSec);
+    }
   }
 
   if (input.userId?.trim()) {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 
 import {
+  UNKNOWN_CLIENT_IP,
   clientIpFromForwardedFor,
   clientIpFromRequest,
   enforceManagedRateLimit,
@@ -9,6 +10,7 @@ import {
   managedRateLimitBucketCountForTests,
   managedRateLimitBudgets,
   managedRateLimitMaxBuckets,
+  parseClientIpSource,
   resetManagedRateLimitBucketsForTests,
   takeTokenBucket,
 } from "./rate-limit";
@@ -39,53 +41,103 @@ describe("managed rate-limit token bucket", () => {
     expect(takeTokenBucket("refill", spec, t0 + 60_000).ok).toBe(true);
   });
 
-  it("prefers cf-connecting-ip over X-Forwarded-For", () => {
+  it("defaults CLAWQL_CLIENT_IP_SOURCE to none", () => {
+    expect(parseClientIpSource({})).toEqual({ kind: "none" });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "" })).toEqual({ kind: "none" });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "bogus" })).toEqual({ kind: "none" });
+  });
+
+  it("parses CLAWQL_CLIENT_IP_SOURCE values", () => {
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "cloudflare" })).toEqual({
+      kind: "cloudflare",
+    });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "vercel" })).toEqual({ kind: "vercel" });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "real-ip" })).toEqual({
+      kind: "real-ip",
+    });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "xff:1" })).toEqual({
+      kind: "xff",
+      trustedProxies: 1,
+    });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "xff:2" })).toEqual({
+      kind: "xff",
+      trustedProxies: 2,
+    });
+    expect(parseClientIpSource({ CLAWQL_CLIENT_IP_SOURCE: "xff:0" })).toEqual({ kind: "none" });
+  });
+
+  it("ignores cf-connecting-ip when source is none", () => {
     const req = new Request("http://127.0.0.1/org/delete", {
       headers: {
         "cf-connecting-ip": "198.51.100.20",
         "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+        "x-real-ip": "198.51.100.50",
       },
     });
-    expect(clientIpFromRequest(req)).toBe("198.51.100.20");
+    expect(clientIpFromRequest(req, {})).toBe(UNKNOWN_CLIENT_IP);
+    expect(clientIpFromRequest(req, { CLAWQL_CLIENT_IP_SOURCE: "none" })).toBe(UNKNOWN_CLIENT_IP);
   });
 
-  it("prefers x-vercel-forwarded-for over untrusted X-Forwarded-For", () => {
+  it("reads only cf-connecting-ip when source is cloudflare", () => {
     const req = new Request("http://127.0.0.1/org/delete", {
       headers: {
+        "cf-connecting-ip": "198.51.100.20",
+        "x-forwarded-for": "203.0.113.9, 10.0.0.1",
+        "x-vercel-forwarded-for": "198.51.100.30",
+      },
+    });
+    expect(clientIpFromRequest(req, { CLAWQL_CLIENT_IP_SOURCE: "cloudflare" })).toBe(
+      "198.51.100.20"
+    );
+  });
+
+  it("reads only x-vercel-forwarded-for when source is vercel", () => {
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: {
+        "cf-connecting-ip": "198.51.100.20",
         "x-vercel-forwarded-for": "198.51.100.30, 10.0.0.2",
         "x-forwarded-for": "203.0.113.9, 10.0.0.1",
       },
     });
-    expect(clientIpFromRequest(req)).toBe("198.51.100.30");
+    expect(clientIpFromRequest(req, { CLAWQL_CLIENT_IP_SOURCE: "vercel" })).toBe("198.51.100.30");
   });
 
-  it("does not trust the first X-Forwarded-For hop when trusted proxy count is 0", () => {
-    const req = new Request("http://127.0.0.1/org/delete", {
-      headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
-    });
-    expect(clientIpFromRequest(req, { CLAWQL_TRUSTED_PROXY_COUNT: "0" })).toBe("unknown");
-    expect(clientIpFromRequest(req, {})).toBe("unknown");
-  });
-
-  it("uses XFF hop after stripping trusted proxies from the right", () => {
-    // spoofed, real-client, edge-proxy — with 1 trusted proxy → real-client
-    expect(clientIpFromForwardedFor("203.0.113.9, 198.51.100.40, 10.0.0.1", 1)).toBe(
-      "198.51.100.40"
-    );
-    const req = new Request("http://127.0.0.1/org/delete", {
-      headers: { "x-forwarded-for": "203.0.113.9, 198.51.100.40, 10.0.0.1" },
-    });
-    expect(clientIpFromRequest(req, { CLAWQL_TRUSTED_PROXY_COUNT: "1" })).toBe("198.51.100.40");
-  });
-
-  it("falls back to x-real-ip when XFF is untrusted", () => {
+  it("reads only x-real-ip when source is real-ip", () => {
     const req = new Request("http://127.0.0.1/org/delete", {
       headers: {
+        "cf-connecting-ip": "198.51.100.20",
         "x-forwarded-for": "203.0.113.9",
         "x-real-ip": "198.51.100.50",
       },
     });
-    expect(clientIpFromRequest(req, { CLAWQL_TRUSTED_PROXY_COUNT: "0" })).toBe("198.51.100.50");
+    expect(clientIpFromRequest(req, { CLAWQL_CLIENT_IP_SOURCE: "real-ip" })).toBe("198.51.100.50");
+  });
+
+  it("selects real client after single proxy that appends to a spoofed header", () => {
+    // Proxy appends connecting peer — does NOT append its own address.
+    // Chain: "<client-spoofed>, <real client>" with N=1 → last hop.
+    expect(clientIpFromForwardedFor("203.0.113.9, 198.51.100.40", 1)).toBe("198.51.100.40");
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: { "x-forwarded-for": "203.0.113.9, 198.51.100.40" },
+    });
+    expect(clientIpFromRequest(req, { CLAWQL_CLIENT_IP_SOURCE: "xff:1" })).toBe("198.51.100.40");
+  });
+
+  it("returns unknown when fewer XFF hops than trusted proxies", () => {
+    expect(clientIpFromForwardedFor("203.0.113.9", 2)).toBeUndefined();
+    expect(clientIpFromForwardedFor("203.0.113.9, 198.51.100.40", 3)).toBeUndefined();
+    const req = new Request("http://127.0.0.1/org/delete", {
+      headers: { "x-forwarded-for": "203.0.113.9" },
+    });
+    // One hop with xff:2 — do not fall back to left-most attacker hop.
+    expect(clientIpFromRequest(req, { CLAWQL_CLIENT_IP_SOURCE: "xff:2" })).toBe(UNKNOWN_CLIENT_IP);
+  });
+
+  it("uses hops[len - N] for two trusted proxies without treating proxy self-IP as last hop", () => {
+    // Two proxies: each appends the peer it saw → "spoofed, real-client, proxy1-as-seen-by-proxy2"
+    expect(clientIpFromForwardedFor("203.0.113.9, 198.51.100.40, 192.0.2.10", 2)).toBe(
+      "198.51.100.40"
+    );
   });
 
   it("bounds the bucket map under many spoofed IPs", () => {
@@ -101,8 +153,64 @@ describe("managed rate-limit token bucket", () => {
     expect(managedRateLimitBucketCountForTests()).toBe(max);
   });
 
+  it("skips IP rate limit when source is none even if cf-connecting-ip is present", () => {
+    const env = {
+      CLAWQL_CLIENT_IP_SOURCE: "none",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_PER_MIN: "100",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_IP_PER_MIN: "1",
+    };
+    const mk = () =>
+      new Request("http://127.0.0.1/org/delete", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "198.51.100.99" },
+      });
+    // IP budget is 1 — if IP were used, the second call would 429. With none, IP is skipped.
+    expect(
+      enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u-a", env })
+    ).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u-b", env })
+    ).toBeNull();
+    expect(managedRateLimitBucketCountForTests()).toBe(2); // only per-user buckets
+  });
+
+  it("two users on unknown IP do not block each other via IP bucket", () => {
+    const env = {
+      CLAWQL_CLIENT_IP_SOURCE: "none",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_PER_MIN: "2",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_IP_PER_MIN: "1",
+    };
+    const req = new Request("http://127.0.0.1/org/delete", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.1" },
+    });
+    // Each user can use their full per-user budget; shared unknown IP must not bind them.
+    expect(
+      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-1", env })
+    ).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-1", env })
+    ).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-2", env })
+    ).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-2", env })
+    ).toBeNull();
+    // user-1 exhausted; user-2 still ok until their own limit
+    const limitedU1 = enforceManagedRateLimit({
+      req,
+      route: "org-delete",
+      userId: "user-1",
+      env,
+    });
+    expect(limitedU1).not.toBeNull();
+    expect(limitedU1!.status).toBe(429);
+  });
+
   it("still enforces per-user budgets on signed-in routes", async () => {
     const env = {
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_PER_MIN: "2",
       // Generous IP so user bucket is the binding constraint across IPs.
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_IP_PER_MIN: "100",
@@ -131,6 +239,7 @@ describe("managed rate-limit token bucket", () => {
 
   it("enforces per-IP then per-user budgets with 429 JSON", async () => {
     const env = {
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_PER_MIN: "2",
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_DELETE_IP_PER_MIN: "2",
     };
@@ -169,6 +278,7 @@ describe("managed rate-limit token bucket", () => {
 
   it("Effect form fails with ManagedRateLimitError when limited", async () => {
     const env = {
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_PER_MIN: "1",
       CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_IP_PER_MIN: "1",
     };
