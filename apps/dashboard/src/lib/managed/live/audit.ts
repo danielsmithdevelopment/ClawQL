@@ -116,6 +116,17 @@ export const listManagedAuditEffect = (input: {
       };
     }
 
+    // Explicit fixture (single-tenant demo): never claim "live" from leftover durable
+    // chain files under a shared CLAWQL_HOME — keep Acme rows + unverified chain.
+    if (readManagedDataSource(env) === "fixture") {
+      return {
+        entries: [...AUDIT_ENTRIES],
+        incident: fixtureIncident(),
+        chain: fixtureAuditChainUnverified(),
+        source: "fixture" as const,
+      };
+    }
+
     if (merged.length > 0) {
       const chain = yield* verifyManagedAuditChainEffect({ orgId, env });
       return {
