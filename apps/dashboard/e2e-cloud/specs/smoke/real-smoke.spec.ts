@@ -223,7 +223,7 @@ test('REV-01 adjust_contract_value requires mandate; badges agree', async ({ pag
   await changeTitle.click()
   await expect(page.getByText(/\$52,000\.00|\$48,500\.00|Annual value/i).first()).toBeVisible()
   await page.goto('/')
-  await expect(page.getByText(/Needs action/i).first()).toBeVisible()
+  await expect(page.getByText(/Needs you/i).first()).toBeVisible()
 })
 
 test('REV-02 Propose → CDP WebAuthn approve → write CRM $52,000.00', async ({ page }) => {

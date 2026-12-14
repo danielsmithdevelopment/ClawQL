@@ -160,7 +160,17 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
     '/api/managed/usage': emptyUsage,
     '/api/managed/billing': emptyUsage,
     '/api/managed/review': { items: [], policies: [], source },
-    '/api/managed/audit': { entries: [], incident: null, source },
+    '/api/managed/audit': {
+      entries: [],
+      incident: null,
+      chain: {
+        status: 'verified',
+        verifiedAt: '2026-01-01T00:00:00.000Z',
+        entries: 0,
+        latestRoot: '0000…0000',
+      },
+      source,
+    },
     '/api/managed/gateway': emptyGateway,
     '/api/managed/sessions': { sessions: [], source },
     '/api/managed/skills': {

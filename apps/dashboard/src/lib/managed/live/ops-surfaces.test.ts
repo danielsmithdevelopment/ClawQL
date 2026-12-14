@@ -51,7 +51,13 @@ describe("managed ops surfaces", () => {
     const audit = await Effect.runPromise(
       listManagedAuditEffect({
         orgId: "org_fixture",
-        env: { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "fixture" },
+        env: {
+          ...process.env,
+          CLAWQL_MANAGED_DATA_SOURCE: "fixture",
+          // Fixture path must not be refused by a shared multi-tenant CI env.
+          CLAWQL_MANAGED_MULTI_TENANT: "",
+          CLAWQL_MANAGED_ORG_ID: "",
+        },
       })
     );
     expect(audit.source).toBe("fixture");

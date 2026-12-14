@@ -8,19 +8,30 @@ import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import {
   fetchManagedAudit,
+  type ManagedAuditApiChain,
   type ManagedAuditApiEntry,
   type ManagedAuditApiIncident,
 } from "@/lib/managed/client";
-import { AUDIT_CHAIN, AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
+import { AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
+import { auditChainStatusCopy } from "@/lib/managed/home-model";
 import { AUDIT_EXPORT_DISABLED_REASON } from "@/lib/managed/live/audit-export-copy";
 import { cn } from "@/lib/utils";
 
 type View = "log" | "incident";
 
+const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
+  status: "unverified",
+  verifiedAt: null,
+  entries: 0,
+  latestRoot: null,
+  detail: "Chain verification has not run yet.",
+};
+
 export function AuditPage() {
   const [view, setView] = useState<View>("log");
   const [entries, setEntries] = useState<ManagedAuditApiEntry[]>([]);
   const [incident, setIncident] = useState<ManagedAuditApiIncident | null>(null);
+  const [chain, setChain] = useState<ManagedAuditApiChain>(UNVERIFIED_CHAIN);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -32,6 +43,7 @@ export function AuditPage() {
         if (cancelled) return;
         setEntries([...res.entries]);
         setIncident(res.incident);
+        setChain(res.chain ?? UNVERIFIED_CHAIN);
         setSource(res.source);
         setSelectedId(res.entries[0]?.id ?? null);
         setLoadError(null);
@@ -40,6 +52,7 @@ export function AuditPage() {
         if (cancelled) return;
         setEntries([]);
         setIncident(null);
+        setChain(UNVERIFIED_CHAIN);
         setSource("live");
         setLoadError(err instanceof Error ? err.message : "Failed to load audit feed");
       });
@@ -58,7 +71,7 @@ export function AuditPage() {
       <PageChrome
         crumbs={["Audit"]}
         title="Audit"
-        description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+        description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
         actions={
           <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
@@ -204,7 +217,7 @@ export function AuditPage() {
       <PageChrome
         crumbs={["Audit"]}
         title="Audit"
-        description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+        description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
         actions={
           <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
@@ -231,7 +244,7 @@ export function AuditPage() {
     <PageChrome
       crumbs={["Audit"]}
       title="Audit"
-      description="Every action through ClawQL, written once and chained, so anyone can check that nothing was changed or removed."
+      description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
       actions={
         <>
           {incident ? (
@@ -253,50 +266,52 @@ export function AuditPage() {
         </>
       }
     >
-      {source === "fixture" ? (
-        <div
-          className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-sm shadow-sm"
-          data-testid="audit-verified"
-        >
-          <span className="inline-flex items-center gap-2 font-medium text-emerald-950">
-            <StatusDot tone="ok" /> Chain verified (Checked {AUDIT_CHAIN.checkedAgo})
-          </span>
-          <span className="text-slate-600">Entries: {AUDIT_CHAIN.entries}</span>
-          <span className="font-mono text-xs text-slate-500">
-            Latest root ({AUDIT_CHAIN.latestRootAt}): {AUDIT_CHAIN.latestRoot}
-          </span>
-          <span className="text-slate-600">Retention: {AUDIT_CHAIN.retention}</span>
-          {incident ? (
-            <button
-              type="button"
-              className="ml-auto font-medium text-sky-700 hover:underline"
-              onClick={() => setView("incident")}
-            >
-              Open sample incident
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <div
-          className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm shadow-sm"
-          data-testid="audit-live-status"
-        >
-          <span className="font-medium text-slate-800">
-            {source === "loading" ? "Loading audit feed…" : "Live audit feed"}
-          </span>
-          <span className="text-slate-600">Entries: {entries.length}</span>
-          <span className="text-xs uppercase tracking-wide text-slate-500">source: live</span>
-          {incident ? (
-            <button
-              type="button"
-              className="ml-auto font-medium text-sky-700 hover:underline"
-              onClick={() => setView("incident")}
-            >
-              Open incident
-            </button>
-          ) : null}
-        </div>
-      )}
+      {(() => {
+        const copy = auditChainStatusCopy(chain);
+        const border =
+          copy.tone === "ok"
+            ? "border-emerald-200 bg-emerald-50/70"
+            : copy.tone === "danger"
+              ? "border-rose-200 bg-rose-50/70"
+              : "border-slate-200 bg-slate-50";
+        const text =
+          copy.tone === "ok"
+            ? "text-emerald-950"
+            : copy.tone === "danger"
+              ? "text-rose-950"
+              : "text-slate-800";
+        return (
+          <div
+            className={cn(
+              "mb-4 flex flex-wrap items-center gap-4 rounded-xl border px-4 py-3 text-sm shadow-sm",
+              border,
+            )}
+            data-testid={copy.showVerified ? "audit-verified" : "audit-live-status"}
+          >
+            <span className={cn("inline-flex items-center gap-2 font-medium", text)}>
+              <StatusDot tone={copy.tone === "neutral" ? "ok" : copy.tone} /> {copy.label}
+            </span>
+            <span className="text-slate-600">Feed entries: {entries.length}</span>
+            {chain.latestRoot ? (
+              <span className="font-mono text-xs text-slate-500">
+                Latest root: {chain.latestRoot}
+              </span>
+            ) : null}
+            <span className="text-xs uppercase tracking-wide text-slate-500">
+              source: {source === "loading" ? "…" : source}
+            </span>
+            {incident ? (
+              <button
+                type="button"
+                className="ml-auto font-medium text-sky-700 hover:underline"
+                onClick={() => setView("incident")}
+              >
+                {source === "fixture" ? "Open sample incident" : "Open incident"}
+              </button>
+            ) : null}
+          </div>
+        );
+      })()}
 
       {loadError ? (
         <p className="mb-4 text-sm text-rose-700" data-testid="audit-load-error">
@@ -409,8 +424,8 @@ export function AuditPage() {
               <h3 className="text-sm font-semibold text-slate-900">Integrity</h3>
               <p className="mt-2 text-sm text-slate-600">
                 {source === "fixture"
-                  ? "Demo chain metadata — verify against a live trail in production."
-                  : "Entry from this organization’s runtime audit feed."}
+                  ? "Demo fixture entries are not a verified hash chain."
+                  : "Live feed entry. Status above is from a real hash-chain check of the org audit file (catches entry edits; not wholesale file rewrite)."}
               </p>
             </div>
           </div>
