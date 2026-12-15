@@ -11,8 +11,10 @@ import { readVaultTextFile, writeVaultTextFileAtomic } from "clawql-memory/vault
 import { Effect } from "effect";
 import { mkdir } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
 import {
   resolveDashboardManagedHomeEffect,
@@ -22,6 +24,12 @@ import type { ManagedSession } from "@/lib/managed/session";
 
 /** Default per-file cap (matches MCP `CLAWQL_MEMORY_INGEST_FILE_MAX_BYTES`). */
 export const MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT = 10_000_000;
+
+/**
+ * Multipart MIME overhead allowance when checking Content-Length before parse.
+ * File bytes are capped separately after formData(); this only enables early 413.
+ */
+export const MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES = 256 * 1024;
 
 /** Console uploads are untrusted user files — stamp like MCP untrusted ingest. */
 export const MEMORY_CONSOLE_UPLOAD_IFC_LABELS = [
@@ -51,6 +59,8 @@ export type ManagedMemoryUploadRecord = {
   readonly file: string;
   readonly meta: string;
   readonly addedBy: string;
+  /** Stable principal that uploaded this note — erase ACL (uploader OR billing admin). */
+  readonly uploaderUserId: string;
   readonly pipeline: string;
   readonly added: string;
   readonly status: string;
@@ -104,43 +114,70 @@ export function classifyUploadFile(input: {
 }
 
 /**
- * Best-effort PDF literal extraction (no native OCR). Enough for text-based PDFs
- * so Memory search can find uploaded content; scanned PDFs still get a titled note.
+ * Extract plaintext from a PDF via pdfjs-dist (handles compressed streams used by
+ * Word / Google Docs exports). No OCR — scanned image-only PDFs still get a titled stub.
  */
-export function extractPdfPlaintext(bytes: Uint8Array): string {
-  const raw = Buffer.from(bytes).toString("latin1");
-  const chunks: string[] = [];
-  const re = /\(((?:\\.|[^\\)])*)\)\s*Tj/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(raw)) !== null) {
-    const lit = (m[1] ?? "")
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, "\r")
-      .replace(/\\t/g, "\t")
-      .replace(/\\\(/g, "(")
-      .replace(/\\\)/g, ")")
-      .replace(/\\\\/g, "\\");
-    if (lit.trim()) chunks.push(lit);
+export async function extractPdfPlaintext(bytes: Uint8Array): Promise<string> {
+  // pdfjs rejects Node Buffer (a Uint8Array subclass); always pass a plain copy.
+  const data = new Uint8Array(bytes.byteLength);
+  data.set(bytes);
+  const loadingTask = getDocument({
+    data,
+    useSystemFonts: true,
+    isEvalSupported: false,
+    useWorkerFetch: false,
+    disableFontFace: true,
+  });
+  const pdf = await loadingTask.promise;
+  try {
+    const parts: string[] = [];
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
+      const page = await pdf.getPage(pageNum);
+      const content = await page.getTextContent();
+      const line = content.items
+        .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
+        .filter((s) => s.length > 0)
+        .join(" ");
+      if (line.trim()) parts.push(line);
+    }
+    return parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\s+/g, " ").trim();
+  } finally {
+    await pdf.destroy();
   }
-  const joined = chunks.join(" ").replace(/\s+/g, " ").trim();
-  return joined;
 }
 
-export function bytesToIngestText(input: {
+export async function bytesToIngestText(input: {
   readonly ext: string;
   readonly filename: string;
   readonly bytes: Uint8Array;
-}): string {
+}): Promise<string> {
   if (input.ext === ".pdf") {
-    const extracted = extractPdfPlaintext(input.bytes);
+    let extracted = "";
+    try {
+      extracted = await extractPdfPlaintext(input.bytes);
+    } catch {
+      extracted = "";
+    }
     if (extracted.length >= 32) return extracted;
     return [
       `PDF upload: ${input.filename}`,
       `Size: ${input.bytes.byteLength} bytes`,
-      extracted ? `Partial text: ${extracted}` : "No extractable text stream (scanned or compressed PDF).",
+      extracted ? `Partial text: ${extracted}` : "No extractable text stream (scanned or image-only PDF).",
     ].join("\n");
   }
   return new TextDecoder("utf-8", { fatal: false }).decode(input.bytes).replace(/^\uFEFF/, "");
+}
+
+/** True when Content-Length (whole body) clearly exceeds the per-file cap + multipart slack. */
+export function isContentLengthOverUploadCap(
+  contentLengthHeader: string | null,
+  maxBytes: number,
+  slackBytes: number = MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES,
+): boolean {
+  if (contentLengthHeader == null || contentLengthHeader.trim() === "") return false;
+  const n = Number.parseInt(contentLengthHeader, 10);
+  if (!Number.isFinite(n) || n < 0) return false;
+  return n > maxBytes + slackBytes;
 }
 
 function splitFrontmatter(raw: string): { frontmatter: string | null; body: string } {
@@ -260,6 +297,41 @@ export const markManagedMemoryUploadErasedEffect = (input: {
     yield* writeUploadRecordsEffect(next, input);
   });
 
+/**
+ * Erase ACL for console Memory notes: billing admin OR the recorded uploader.
+ * Irreversible — members who did not upload cannot erase others' notes.
+ */
+export const assertConsoleMemoryEraseAuthorizedEffect = (input: {
+  readonly session: ManagedSession;
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const billing = yield* assertSessionBillingAdminEffect({
+      orgId: input.orgId,
+      session: input.session,
+      env,
+    }).pipe(
+      Effect.map(() => true as const),
+      Effect.catch(() => Effect.succeed(false as const)),
+    );
+    if (billing) return;
+
+    const wanted = input.notePath.trim().replace(/\\/g, "/");
+    const uploads = yield* readManagedMemoryUploadRecordsEffect({
+      orgId: input.orgId,
+      env,
+    });
+    const record = uploads.find((u) => u.notePath === wanted || u.id === wanted);
+    const uploaderId = record?.uploaderUserId?.trim() ?? "";
+    if (uploaderId && uploaderId === input.session.userId.trim()) {
+      return;
+    }
+    return yield* Effect.fail(new Error("erase_forbidden"));
+  });
+
 function assertNotePathInOrgUploads(notePath: string): string {
   const rel = notePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
   if (!rel || rel.split("/").some((p) => p === "..")) {
@@ -315,10 +387,14 @@ export const uploadManagedMemoryFileEffect = (
     const filename = normalizeUploadFilename(input.filename);
     const titleBase = filename.replace(/\.[^.]+$/, "") || filename;
     const title = titleBase.slice(0, 120);
-    const text = bytesToIngestText({
-      ext: classified.ext,
-      filename,
-      bytes: input.bytes,
+    const text = yield* Effect.tryPromise({
+      try: () =>
+        bytesToIngestText({
+          ext: classified.ext,
+          filename,
+          bytes: input.bytes,
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!text.trim()) {
       return yield* Effect.fail(new Error("empty_content"));
@@ -374,12 +450,17 @@ export const uploadManagedMemoryFileEffect = (
     });
 
     const actor = input.session.displayName || input.session.email || "Console";
+    const uploaderUserId = input.session.userId.trim();
+    if (!uploaderUserId) {
+      return yield* Effect.fail(new Error("uploader_required"));
+    }
     const now = new Date();
     const upload: ManagedMemoryUploadRecord = {
       id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}`,
       file: filename,
       meta: `${classified.ext.replace(".", "").toUpperCase()}, ${formatBytes(input.bytes.byteLength)}`,
       addedBy: actor,
+      uploaderUserId,
       pipeline: "Console upload",
       added: now.toISOString(),
       status: "Indexed",

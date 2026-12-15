@@ -20,10 +20,12 @@ import {
 } from "@/lib/managed/fixtures-ops";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import {
+  assertConsoleMemoryEraseAuthorizedEffect,
   markManagedMemoryUploadErasedEffect,
   readManagedMemoryUploadRecordsEffect,
   type ManagedMemoryUploadRecord,
 } from "@/lib/managed/live/memory-upload";
+import type { ManagedSession } from "@/lib/managed/session";
 import {
   filterVaultNotes,
   getOrgVaultNoteEffect,
@@ -364,6 +366,8 @@ export const eraseManagedMemorySubjectEffect = (
     readonly acceptAuditKept: boolean;
     readonly orgId?: string | null;
     readonly actor?: string | null;
+    /** Required for vault-note erase ACL (billing admin OR uploader). */
+    readonly session?: ManagedSession | null;
     readonly env?: NodeJS.ProcessEnv;
   },
 ): Effect.Effect<
@@ -425,6 +429,17 @@ export const eraseManagedMemorySubjectEffect = (
     if (!orgId) {
       return yield* Effect.fail(new Error("org_required"));
     }
+
+    const session = input.session;
+    if (!session) {
+      return yield* Effect.fail(new Error("erase_forbidden"));
+    }
+    yield* assertConsoleMemoryEraseAuthorizedEffect({
+      session,
+      orgId,
+      notePath,
+      env,
+    });
 
     const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
       Effect.mapError((e) => new Error(e.detail ?? e.reason)),

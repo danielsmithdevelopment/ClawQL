@@ -10,8 +10,10 @@ import {
 } from "@/lib/managed/live/memory";
 import {
   getMemoryConsoleUploadMaxBytes,
+  isContentLengthOverUploadCap,
   uploadManagedMemoryFileEffect,
 } from "@/lib/managed/live/memory-upload";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -63,17 +65,33 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
+  // Same pattern as team / keys / connections mutating routes: session cookie
+  // (SameSite) + per-route rate limit. Auth JSON CSRF helper is login-only.
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "memory",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
+
   const contentType = req.headers.get("content-type") ?? "";
+  const maxBytes = getMemoryConsoleUploadMaxBytes();
 
   // Multipart console upload (PDF / Markdown / text).
   if (contentType.toLowerCase().includes("multipart/form-data")) {
+    // Prefer early 413 from Content-Length before buffering the full body.
+    if (isContentLengthOverUploadCap(req.headers.get("content-length"), maxBytes)) {
+      return NextResponse.json(
+        { error: "file_too_large", maxBytes, code: "content_length_exceeded" },
+        { status: 413 },
+      );
+    }
     try {
       const form = await req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) {
         return NextResponse.json({ error: "file_required" }, { status: 400 });
       }
-      const maxBytes = getMemoryConsoleUploadMaxBytes();
       if (file.size > maxBytes) {
         return NextResponse.json(
           { error: "file_too_large", maxBytes },
@@ -128,11 +146,15 @@ export async function POST(req: Request) {
         acceptAuditKept: Boolean(body.acceptAuditKept),
         orgId: auth.session.orgId,
         actor: auth.session.displayName || auth.session.email,
+        session: auth.session,
       }),
     );
     return NextResponse.json(result);
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
+    if (msg.includes("erase_forbidden") || msg.includes("not_billing_admin")) {
+      return NextResponse.json({ error: "erase_forbidden", detail: msg }, { status: 403 });
+    }
     const reason = msg.includes("acceptance_required")
       ? "acceptance_required"
       : msg.includes("subject")
