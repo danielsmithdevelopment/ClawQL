@@ -10,6 +10,7 @@ import {
   readCookieValue,
   REFRESH_TOKEN_COOKIE,
 } from "@/lib/managed/auth-cookies";
+import { assertManagedMutatingOrigin } from "@/lib/managed/auth-csrf";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
 import { managedUiSessionGate } from "@/lib/managed/session-gate";
 import { refreshSessionEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
@@ -135,6 +136,13 @@ export async function middleware(request: NextRequest) {
     // Auth session routes set cookies; allow without prior credential.
     if (pathname.startsWith("/api/auth/")) {
       return nextWithAuthHeader(request);
+    }
+
+    // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs).
+    // Require allowlisted Origin on mutating /api/managed/* unless Bearer/desktop token.
+    if (pathname.startsWith("/api/managed/")) {
+      const csrf = assertManagedMutatingOrigin(request);
+      if (csrf) return csrf;
     }
 
     const needsCred =

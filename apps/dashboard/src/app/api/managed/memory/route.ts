@@ -8,6 +8,12 @@ import {
   listManagedMemoryEffect,
   listManagedMemoryUploadsEffect,
 } from "@/lib/managed/live/memory";
+import {
+  getMemoryConsoleUploadMaxBytes,
+  isContentLengthOverUploadCap,
+  uploadManagedMemoryFileEffect,
+} from "@/lib/managed/live/memory-upload";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -24,7 +30,6 @@ export async function GET(req: Request) {
   if (denied) return denied;
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
-
 
   const url = new URL(req.url);
   const view = url.searchParams.get("view")?.trim();
@@ -60,6 +65,60 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
+  // Same pattern as team / keys / connections mutating routes: session cookie
+  // (SameSite) + per-route rate limit. Auth JSON CSRF helper is login-only.
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "memory",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
+
+  const contentType = req.headers.get("content-type") ?? "";
+  const maxBytes = getMemoryConsoleUploadMaxBytes();
+
+  // Multipart console upload (PDF / Markdown / text).
+  if (contentType.toLowerCase().includes("multipart/form-data")) {
+    // Prefer early 413 from Content-Length before buffering the full body.
+    if (isContentLengthOverUploadCap(req.headers.get("content-length"), maxBytes)) {
+      return NextResponse.json(
+        { error: "file_too_large", maxBytes, code: "content_length_exceeded" },
+        { status: 413 },
+      );
+    }
+    try {
+      const form = await req.formData();
+      const file = form.get("file");
+      if (!(file instanceof File)) {
+        return NextResponse.json({ error: "file_required" }, { status: 400 });
+      }
+      if (file.size > maxBytes) {
+        return NextResponse.json(
+          { error: "file_too_large", maxBytes },
+          { status: 413 },
+        );
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = await Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: auth.session,
+          filename: file.name || "upload.txt",
+          bytes,
+          contentType: file.type || null,
+        }),
+      );
+      return NextResponse.json(result);
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      const status =
+        msg === "file_too_large"
+          ? 413
+          : msg === "type_not_allowed" || msg === "empty_file" || msg === "empty_content"
+            ? 400
+            : 400;
+      return NextResponse.json({ error: msg }, { status });
+    }
+  }
 
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
@@ -67,6 +126,13 @@ export async function POST(req: Request) {
     acceptIrreversible?: boolean;
     acceptAuditKept?: boolean;
   };
+
+  if (body.action === "upload") {
+    return NextResponse.json(
+      { error: "use_multipart", detail: "POST multipart/form-data with field file" },
+      { status: 400 },
+    );
+  }
 
   if (body.action !== "erase") {
     return NextResponse.json({ error: "unsupported_action" }, { status: 400 });
@@ -79,11 +145,16 @@ export async function POST(req: Request) {
         acceptIrreversible: Boolean(body.acceptIrreversible),
         acceptAuditKept: Boolean(body.acceptAuditKept),
         orgId: auth.session.orgId,
+        actor: auth.session.displayName || auth.session.email,
+        session: auth.session,
       }),
     );
     return NextResponse.json(result);
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
+    if (msg.includes("erase_forbidden") || msg.includes("not_billing_admin")) {
+      return NextResponse.json({ error: "erase_forbidden", detail: msg }, { status: 403 });
+    }
     const reason = msg.includes("acceptance_required")
       ? "acceptance_required"
       : msg.includes("subject")

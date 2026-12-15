@@ -2,9 +2,13 @@
 # Boots Postgres + NATS JetStream + Vault (-dev) per run. Console / Supabase /
 # gateway profiles are documented follow-ups (see docs/release/behavioral-staging-ci.md).
 #
-# Secrets (repo secrets — humans only; never invent values in PRs):
+# Secrets live in the GitHub Environment `behavioral-staging` (not bare repo
+# secrets), so same-repo PRs that edit this workflow cannot print them without
+# environment approval. Pull-request runs are infra-only (no secret injection).
+#
+# Environment secrets (humans only; never invent values in PRs):
 #   STRIPE_TEST_SECRET_KEY  — test-mode only; workflow refuses sk_live_
-# Optional later: GITHUB_TEST_TOKEN, SLACK_TEST_TOKEN, GOOGLE_TEST_*
+# Optional later: GITHUB_TEST_TOKEN, SLACK_TEST_TOKEN (throwaway accounts, least scope)
 name: Behavioral staging
 
 on:
@@ -32,14 +36,19 @@ concurrency:
 
 env:
   CLAWQL_STAGING_EVIDENCE_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/compose/behavioral-staging/evidence
-  # Map GHA secret into compose/console without printing it.
-  STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
 
 jobs:
   staging-smoke:
     name: Staging infra + seed smoke
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Dispatch/schedule → `behavioral-staging` (secrets + required reviewers).
+    # pull_request → `behavioral-staging-pr` (no secrets, no approval) so same-repo
+    # PRs that edit this workflow cannot print Environment secrets.
+    environment: ${{ github.event_name == 'pull_request' && 'behavioral-staging-pr' || 'behavioral-staging' }}
+    env:
+      # Secrets exist only on the `behavioral-staging` Environment.
+      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -148,6 +157,21 @@ jobs:
           CLAWQL_CONSOLE_ORIGIN=http://127.0.0.1:13040 \
             bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/assert-e2e-404.sh
 
+      - name: Strip secrets from evidence before upload
+        if: always()
+        run: |
+          set -euo pipefail
+          EVIDENCE="${CLAWQL_STAGING_EVIDENCE_DIR}"
+          if [[ -d "${EVIDENCE}" ]]; then
+            # Never upload once-tokens / API keys — relocate outside the artifact tree.
+            mkdir -p "${RUNNER_TEMP}/clawql-staging-secrets"
+            find "${EVIDENCE}" -type f -name '*.secrets.json' -print0 \
+              | while IFS= read -r -d '' f; do
+                  mv -f "$f" "${RUNNER_TEMP}/clawql-staging-secrets/$(basename "$f")"
+                  echo "stripped $(basename "$f") from evidence upload"
+                done
+          fi
+
       - name: Upload staging evidence artifacts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -156,7 +180,6 @@ jobs:
           path: |
             apps/dashboard/e2e-cloud/compose/behavioral-staging/evidence/
           if-no-files-found: warn
-          # orgs.secrets.json may contain once-tokens for same-job reuse; keep retention short.
           retention-days: 7
 
       - name: Tear down
