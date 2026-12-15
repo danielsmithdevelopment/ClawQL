@@ -33,9 +33,7 @@ import { Context, Effect, Layer } from "effect";
 
 import {
   isManagedMultiTenant,
-  setConnectionSecretsEnvLookup,
   trimProviderCredentialEnv,
-  type ConnectionSecretsEnvLookup,
 } from "./connection-secrets-env-lookup.js";
 
 export {
