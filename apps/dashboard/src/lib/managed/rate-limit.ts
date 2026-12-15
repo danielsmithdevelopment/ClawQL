@@ -15,6 +15,7 @@
  * | impersonation    | 10 / min | 20 / min |
  * | billing-portal   | 10 / min | 20 / min |
  * | session-control  | 10 / min | 20 / min |
+ * | memory           | 10 / min | 20 / min |
  *
  * Override any row with `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_PER_MIN` (user budget);
  * IP budget is 2× user unless `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_IP_PER_MIN` is set.
@@ -70,7 +71,8 @@ export type ManagedRateLimitRoute =
   | "api-keys"
   | "impersonation"
   | "billing-portal"
-  | "session-control";
+  | "session-control"
+  | "memory";
 
 /** Sentinel when no trusted client IP can be derived. */
 export const UNKNOWN_CLIENT_IP = "unknown";
@@ -106,6 +108,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   impersonation: 10,
   "billing-portal": 10,
   "session-control": 10,
+  memory: 10,
 };
 
 /** Default max distinct bucket keys (IP + user) retained in-process. */
