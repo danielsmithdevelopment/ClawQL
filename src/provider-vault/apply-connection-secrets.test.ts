@@ -43,7 +43,7 @@ describe("apply-connection-secrets", () => {
             lastFour: "ABCD",
           },
         ],
-      }),
+      })
     );
     writeFileSync(
       join(home, "vault", "connection-secrets.json"),
@@ -55,11 +55,11 @@ describe("apply-connection-secrets", () => {
             NODE_ENV: "test",
           }),
         },
-      }),
+      })
     );
     writeFileSync(
       join(home, "Connections", "registry.json"),
-      JSON.stringify({ version: 1, providers: ["github", "linear"] }),
+      JSON.stringify({ version: 1, providers: ["github", "linear"] })
     );
 
     const env: NodeJS.ProcessEnv = {

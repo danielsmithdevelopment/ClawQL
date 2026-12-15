@@ -23,7 +23,7 @@ export class ConnectionSecretsCryptoError extends Data.TaggedError("ConnectionSe
 
 /** Read configured key material (raw string), or null when unset. */
 export function readConfiguredConnectionSecretsKeyRaw(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): string | null {
   const direct = env.CLAWQL_CONNECTION_SECRETS_KEY?.trim();
   if (direct) return direct;
@@ -52,14 +52,12 @@ function isProductionLike(env: NodeJS.ProcessEnv): boolean {
  */
 let ephemeralDevKey: Buffer | null = null;
 
-export function resolveConnectionSecretsKeyMaterial(
-  env: NodeJS.ProcessEnv = process.env,
-): Buffer {
+export function resolveConnectionSecretsKeyMaterial(env: NodeJS.ProcessEnv = process.env): Buffer {
   const configured = readConfiguredConnectionSecretsKeyRaw(env);
   if (configured) return materializeKey(configured);
   if (isProductionLike(env)) {
     throw new Error(
-      "CLAWQL_CONNECTION_SECRETS_KEY (or CLAWQL_SECRET_CONNECTION_SECRETS_KEY) is required in production",
+      "CLAWQL_CONNECTION_SECRETS_KEY (or CLAWQL_SECRET_CONNECTION_SECRETS_KEY) is required in production"
     );
   }
   if (!ephemeralDevKey) ephemeralDevKey = randomBytes(32);
@@ -67,7 +65,7 @@ export function resolveConnectionSecretsKeyMaterial(
 }
 
 export const resolveConnectionSecretsKeyMaterialEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<Buffer, ConnectionSecretsKeyError> =>
   Effect.try({
     try: () => resolveConnectionSecretsKeyMaterial(env),
@@ -80,7 +78,7 @@ export const resolveConnectionSecretsKeyMaterialEffect = (
 /** Encrypt UTF-8 plaintext → `clawql-conn-v1:<iv>.<ct+tag>` (base64url). */
 export function encryptConnectionSecret(
   plaintext: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   const key = resolveConnectionSecretsKeyMaterial(env);
   const iv = randomBytes(12);
@@ -92,7 +90,7 @@ export function encryptConnectionSecret(
 
 export const encryptConnectionSecretEffect = (
   plaintext: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string, ConnectionSecretsKeyError | ConnectionSecretsCryptoError> =>
   Effect.try({
     try: () => encryptConnectionSecret(plaintext, env),
@@ -108,7 +106,7 @@ export const encryptConnectionSecretEffect = (
 /** Decrypt stored blob. Rejects non-prefixed / truncated ciphertext. */
 export function decryptConnectionSecret(
   stored: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): string {
   if (!stored.startsWith(CONNECTION_SECRETS_ENC_PREFIX)) {
     throw new ConnectionSecretsCryptoError({ reason: "missing_prefix" });
@@ -129,7 +127,7 @@ export function decryptConnectionSecret(
 
 export const decryptConnectionSecretEffect = (
   stored: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string, ConnectionSecretsKeyError | ConnectionSecretsCryptoError> =>
   Effect.try({
     try: () => decryptConnectionSecret(stored, env),

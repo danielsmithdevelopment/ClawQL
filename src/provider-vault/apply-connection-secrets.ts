@@ -10,10 +10,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  decryptConnectionSecret,
-  type StoredOAuthToken,
-} from "clawql-auth";
+import { decryptConnectionSecret, type StoredOAuthToken } from "clawql-auth";
 import { getClawqlHome } from "../onboarding/paths.js";
 import { vaultProviderDataToEnv } from "./catalog.js";
 import { applyLocalProvidersVaultToEnv } from "./local-store.js";
@@ -50,13 +47,11 @@ function readJsonSilent<T>(path: string): T | null {
 
 export function materializeConnectionVaultData(
   orgHome: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Record<string, string> {
-  const accountsFile = readJsonSilent<AccountsFile>(
-    join(orgHome, "Connections", "accounts.json"),
-  );
+  const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
   const secretsFile = readJsonSilent<SecretsFile>(
-    join(orgHome, "vault", "connection-secrets.json"),
+    join(orgHome, "vault", "connection-secrets.json")
   );
   if (!accountsFile?.accounts?.length || !secretsFile?.secrets) return {};
 
@@ -96,7 +91,7 @@ export function materializeConnectionVaultData(
 
 export function applyConnectionSecretsToEnv(
   orgHome = getClawqlHome(),
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): string[] {
   const vault = materializeConnectionVaultData(orgHome, env);
   if (Object.keys(vault).length === 0) return [];
@@ -118,12 +113,10 @@ export function applyConnectionSecretsToEnv(
 /** Merge registry providers into CLAWQL_BUNDLED_PROVIDERS when unset. */
 export function applyConnectionRegistryToBundledProviders(
   orgHome = getClawqlHome(),
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): void {
   if (env.CLAWQL_BUNDLED_PROVIDERS?.trim() || env.CLAWQL_PROVIDER?.trim()) return;
-  const registry = readJsonSilent<RegistryFile>(
-    join(orgHome, "Connections", "registry.json"),
-  );
+  const registry = readJsonSilent<RegistryFile>(join(orgHome, "Connections", "registry.json"));
   const providers = registry?.providers?.filter((p) => p.trim()) ?? [];
   if (providers.length === 0) return;
   env.CLAWQL_BUNDLED_PROVIDERS = providers.join(",");

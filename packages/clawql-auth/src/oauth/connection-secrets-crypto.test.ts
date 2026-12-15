@@ -25,7 +25,7 @@ describe("connection-secrets-crypto", () => {
     expect(() =>
       resolveConnectionSecretsKeyMaterial({
         NODE_ENV: "production",
-      }),
+      })
     ).toThrow(/CLAWQL_CONNECTION_SECRETS_KEY/);
   });
 
