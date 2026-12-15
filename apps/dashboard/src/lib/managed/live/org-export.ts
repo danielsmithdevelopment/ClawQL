@@ -72,7 +72,7 @@ const OMIT_FIELD_RE = /^(secretHash|secret_hash|salt)$/i;
 
 /** Relative paths that must not appear in the zip at all. */
 const SKIP_PATH_RE =
-  /(^|[/\\])(\.env([./].*)?|.*\.(pem|p12|pfx|key)|id_rsa|id_ed25519|credentials\.secret)([/\\]|$)/i;
+  /(^|[/\\])(\.env([./].*)?|.*\.(pem|p12|pfx|key)|id_rsa|id_ed25519|credentials\.secret|connection-secrets\.json|oauth-pending\.json)([/\\]|$)/i;
 
 const REDACTED = "[REDACTED]";
 

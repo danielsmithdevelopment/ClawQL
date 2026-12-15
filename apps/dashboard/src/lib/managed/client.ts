@@ -38,6 +38,120 @@ export async function fetchManagedConnections(): Promise<{
   return getJson("/api/managed/connections");
 }
 
+export type ConnectionCatalogEntry = {
+  readonly id: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly authMethods: readonly ("api_key" | "oauth_code" | "oauth_client_credentials")[];
+  readonly vaultProperty?: string;
+  readonly envKey?: string;
+  readonly defaultAuthMethod: "api_key" | "oauth_code" | "oauth_client_credentials";
+};
+
+export async function fetchConnectionCatalog(): Promise<ConnectionCatalogEntry[]> {
+  const res = await getJson<{ catalog: ConnectionCatalogEntry[] }>(
+    "/api/managed/connections?view=catalog",
+  );
+  return Array.isArray(res.catalog) ? res.catalog : [];
+}
+
+export async function enableManagedConnection(input: {
+  providerId: string;
+}): Promise<{ providerId: string }> {
+  const res = await fetch("/api/managed/connections", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "add_connection", providerId: input.providerId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    providerId?: string;
+    error?: string;
+    code?: string;
+  };
+  if (!res.ok || !body.providerId) {
+    throw new Error(body.error || `Add connection failed (${res.status})`);
+  }
+  return { providerId: body.providerId };
+}
+
+export async function addManagedConnectionAccount(input: {
+  providerId: string;
+  secret: string;
+  handle?: string;
+  ownership?: "org" | "personal";
+  accountId?: string;
+  action?: "add_account" | "rotate";
+}): Promise<{ lastFour: string; account: { id: string; lastFour: string } }> {
+  const res = await fetch("/api/managed/connections", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: input.action ?? (input.accountId ? "rotate" : "add_account"),
+      providerId: input.providerId,
+      secret: input.secret,
+      handle: input.handle,
+      ownership: input.ownership,
+      accountId: input.accountId,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    lastFour?: string;
+    account?: { id: string; lastFour: string };
+    error?: string;
+  };
+  if (!res.ok || !body.lastFour || !body.account) {
+    throw new Error(body.error || `Save account failed (${res.status})`);
+  }
+  return { lastFour: body.lastFour, account: body.account };
+}
+
+export async function removeManagedConnectionAccount(input: {
+  accountId: string;
+}): Promise<{ ok: true; accountId: string }> {
+  const res = await fetch("/api/managed/connections", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ accountId: input.accountId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    accountId?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.ok || !body.accountId) {
+    throw new Error(body.error || `Remove failed (${res.status})`);
+  }
+  return { ok: true, accountId: body.accountId };
+}
+
+export async function startManagedConnectionOAuth(input: {
+  providerId: string;
+  ownership?: "org" | "personal";
+  handle?: string;
+  accountId?: string;
+}): Promise<{ authorizationUrl: string; state: string }> {
+  const res = await fetch("/api/managed/connections", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "oauth_start",
+      providerId: input.providerId,
+      ownership: input.ownership,
+      handle: input.handle,
+      accountId: input.accountId,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    authorizationUrl?: string;
+    state?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.authorizationUrl || !body.state) {
+    throw new Error(body.error || `OAuth start failed (${res.status})`);
+  }
+  return { authorizationUrl: body.authorizationUrl, state: body.state };
+}
+
 export async function openManagedBillingPortal(returnUrl?: string): Promise<{
   url: string;
   customerId: string;

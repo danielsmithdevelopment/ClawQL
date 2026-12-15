@@ -71,3 +71,17 @@ export {
   type ReauthNotifyPayload,
   type ReauthNotifier,
 } from "./reauth-notify.js";
+export {
+  CONNECTION_SECRETS_ENC_PREFIX,
+  ConnectionSecretsCryptoError,
+  ConnectionSecretsKeyError,
+  connectionSecretLastFour,
+  decryptConnectionSecret,
+  decryptConnectionSecretEffect,
+  encryptConnectionSecret,
+  encryptConnectionSecretEffect,
+  readConfiguredConnectionSecretsKeyRaw,
+  resetConnectionSecretsEphemeralKeyForTests,
+  resolveConnectionSecretsKeyMaterial,
+  resolveConnectionSecretsKeyMaterialEffect,
+} from "./connection-secrets-crypto.js";

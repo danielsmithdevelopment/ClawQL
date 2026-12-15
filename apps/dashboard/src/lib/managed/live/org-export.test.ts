@@ -138,6 +138,12 @@ describe("buildOrgDataExportZipEffect", () => {
     expect(err.status).toBe(401);
   });
 
+  it("skips connection-secrets.json and oauth-pending.json entirely", () => {
+    expect(shouldSkipExportPath("vault/connection-secrets.json")).toBe(true);
+    expect(shouldSkipExportPath("Connections/oauth-pending.json")).toBe(true);
+    expect(shouldSkipExportPath("Connections/accounts.json")).toBe(false);
+  });
+
   it("skips corrupt JSON instead of copying raw buffers, omits hashes from metadata", async () => {
     home = await mkdtemp(join(tmpdir(), "clawql-export-"));
     process.env.CLAWQL_HOME = home;

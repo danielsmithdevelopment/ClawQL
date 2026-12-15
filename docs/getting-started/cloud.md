@@ -25,7 +25,16 @@ ClawQL is **not** an identity provider. Humans sign in via Supabase (or a custom
 
 Do not paste session cookies or Supabase JWTs into agent configs. Agents hold **capabilities** (scoped keys), not human credentials.
 
-## 2. Issue your first API key
+## 2. Add a provider connection (optional)
+
+1. Open **Connections & keys** → **Add connection**. Pick a bundled provider (GitHub, Slack, Linear, …).
+2. **Add account** with an API key/token, or **Sign in with OAuth** when the provider supports it (Google, Microsoft, Slack user). Billing admins only; a fresh sign-in within 5 minutes is required to add or rotate.
+3. Secrets are encrypted at rest under the org home (`vault/connection-secrets.json`) with **`CLAWQL_CONNECTION_SECRETS_KEY`** (or `CLAWQL_SECRET_CONNECTION_SECRETS_KEY`). The console shows only the last four characters after save. Removing an account deletes the ciphertext. Org data export skips these files.
+4. OAuth redirect URLs are built only from **`CLAWQL_CONSOLE_ORIGIN`** (PKCE; `state` bound to the console session). Tokens refresh on the server.
+
+Agent-proposed MCP sources still land in **Review** for approve/decline — that path is unchanged.
+
+## 3. Issue your first API key
 
 1. In the managed console, open **Connections & keys** (`/connections`).
 2. Create a key. Enable at least **Tools** (scopes `search` + `execute` for `/mcp`). Add **Models** / **Memory** only if you need `/v1` or `/memory`.
@@ -33,7 +42,7 @@ Do not paste session cookies or Supabase JWTs into agent configs. Agents hold **
 
 Issuing a key may require device-bound passkey step-up (managed Approver / admin path). If create is blocked, complete security-key registration under Profile / Settings first.
 
-## 3. Point an MCP client at Cloud
+## 4. Point an MCP client at Cloud
 
 Use **Streamable HTTP** (URL), not stdio `npx clawql-mcp`.
 
@@ -56,7 +65,7 @@ Some clients accept `X-API-Key` instead of `Authorization: Bearer`. Gateway auth
 
 Do **not** use Acme fixture hosts (`acme.cloud.clawql.com`). Point clients at `https://cloud.clawql.com/mcp` (or the tenant / gateway base shown on **Home → Your gateway** after provision). The console **Gateway** page is nav-hidden for launch and an empty inventory shell — it is not a fixture hostname picker.
 
-## 4. First MCP call
+## 5. First MCP call
 
 After the client connects:
 

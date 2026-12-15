@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { AddAccountModal } from "@/components/managed/AddAccountModal";
+import { AddConnectionModal } from "@/components/managed/AddConnectionModal";
 import { CreateKeyModal } from "@/components/managed/CreateKeyModal";
 import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
@@ -11,6 +13,7 @@ import {
   fetchManagedConnections,
   fetchManagedGateway,
   fetchManagedKeys,
+  removeManagedConnectionAccount,
 } from "@/lib/managed/client";
 import { type ApiKeyItem, type ConnectionItem } from "@/lib/managed/fixtures";
 import { buildKeyGroupMatrix } from "@/lib/managed/key-groups";
@@ -32,6 +35,9 @@ export function ConnectionsPage() {
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [addConnectionOpen, setAddConnectionOpen] = useState(false);
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const [rotateAccountId, setRotateAccountId] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [keysSource, setKeysSource] = useState<"live" | "fixture" | "loading">("loading");
   const [gatewayBase, setGatewayBase] = useState("https://cloud.clawql.com");
@@ -40,6 +46,23 @@ export function ConnectionsPage() {
     [connections, selectedId]
   );
   const keyGroups = useMemo(() => buildKeyGroupMatrix({ keys, connections }), [keys, connections]);
+
+  const reloadConnections = useCallback(() => {
+    return fetchManagedConnections()
+      .then((res) => {
+        const next = Array.isArray(res.connections) ? res.connections : [];
+        setConnections(next);
+        setConnectionsSource(res.source ?? "live");
+        setSelectedId((prev) => {
+          if (prev && next.some((c) => c.id === prev)) return prev;
+          return next[0]?.id ?? null;
+        });
+      })
+      .catch(() => {
+        setConnections([]);
+        setConnectionsSource("live");
+      });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,19 +77,9 @@ export function ConnectionsPage() {
         setKeys([]);
         setKeysSource("live");
       });
-    void fetchManagedConnections()
-      .then((res) => {
-        if (cancelled) return;
-        const next = Array.isArray(res.connections) ? res.connections : [];
-        setConnections(next);
-        setConnectionsSource(res.source ?? "live");
-        if (next[0]) setSelectedId(next[0].id);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setConnections([]);
-        setConnectionsSource("live");
-      });
+    void reloadConnections().finally(() => {
+      /* source set inside */
+    });
     void fetchManagedGateway()
       .then((res) => {
         if (cancelled || !res?.base) return;
@@ -78,7 +91,7 @@ export function ConnectionsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadConnections]);
 
   return (
     <>
@@ -109,12 +122,13 @@ export function ConnectionsPage() {
               New key group
             </DisabledAction>
           ) : (
-            <DisabledAction
-              reason="Coming soon"
+            <Button
+              type="button"
+              onClick={() => setAddConnectionOpen(true)}
               data-testid="connections-add"
             >
               Add connection
-            </DisabledAction>
+            </Button>
           )
         }
       >
@@ -214,14 +228,29 @@ export function ConnectionsPage() {
                       </h2>
                       <p className="text-sm text-slate-500">{selected.detailSubtitle}</p>
                     </div>
-                    <DisabledAction
-                      variant="outline"
-                      size="sm"
-                      reason="Coming soon"
-                      data-testid="connections-add-account"
-                    >
-                      Add account
-                    </DisabledAction>
+                    {selected.status !== "waiting-review" ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="connections-add-account"
+                        onClick={() => {
+                          setRotateAccountId(null);
+                          setAddAccountOpen(true);
+                        }}
+                      >
+                        Add account
+                      </Button>
+                    ) : (
+                      <DisabledAction
+                        variant="outline"
+                        size="sm"
+                        reason="Approve this connection in Review first"
+                        data-testid="connections-add-account"
+                      >
+                        Add account
+                      </DisabledAction>
+                    )}
                   </div>
 
                   {selected.accounts.length > 0 ? (
@@ -244,17 +273,42 @@ export function ConnectionsPage() {
                                 {account.ownershipLabel}
                               </span>
                             </div>
-                            <DisabledAction
-                              size="sm"
-                              variant={account.action === "reconnect" ? "default" : "outline"}
-                              reason={
-                                account.action === "reconnect"
-                                  ? "Coming soon"
-                                  : "Coming soon"
-                              }
-                            >
-                              {account.action === "reconnect" ? "Reconnect" : "Manage"}
-                            </DisabledAction>
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={account.action === "reconnect" ? "default" : "outline"}
+                                data-testid={`connections-rotate-${account.id}`}
+                                onClick={() => {
+                                  setRotateAccountId(account.id);
+                                  setAddAccountOpen(true);
+                                }}
+                              >
+                                {account.action === "reconnect" ? "Reconnect" : "Rotate"}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid={`connections-remove-${account.id}`}
+                                onClick={() => {
+                                  if (
+                                    !window.confirm(
+                                      `Remove account "${account.handle}"? The stored secret is deleted.`,
+                                    )
+                                  ) {
+                                    return;
+                                  }
+                                  void removeManagedConnectionAccount({ accountId: account.id })
+                                    .then(() => reloadConnections())
+                                    .catch(() => {
+                                      /* keep list; user can retry */
+                                    });
+                                }}
+                              >
+                                Remove
+                              </Button>
+                            </div>
                           </div>
                           <p className="mt-2 text-xs text-slate-600">{account.detail}</p>
                         </div>
@@ -268,7 +322,7 @@ export function ConnectionsPage() {
                     <p className="mt-5 text-sm text-slate-500">
                       {selected.status === "waiting-review"
                         ? "This connection is waiting in Review before agents can use it."
-                        : "Connected. Open Overrides to change operation defaults."}
+                        : "No accounts yet. Add an API key or finish OAuth so agents can call this provider."}
                     </p>
                   )}
 
@@ -430,6 +484,32 @@ export function ConnectionsPage() {
         onCreated={(key) => setKeys((prev) => [key, ...prev])}
         gatewayBase={gatewayBase}
       />
+
+      <AddConnectionModal
+        open={addConnectionOpen}
+        onClose={() => setAddConnectionOpen(false)}
+        onAdded={(providerId) => {
+          void reloadConnections().then(() => setSelectedId(providerId));
+        }}
+      />
+
+      {selected ? (
+        <AddAccountModal
+          open={addAccountOpen}
+          onClose={() => {
+            setAddAccountOpen(false);
+            setRotateAccountId(null);
+          }}
+          onSaved={() => {
+            void reloadConnections();
+          }}
+          providerId={selected.id}
+          providerName={selected.name}
+          supportsOAuth={/google|microsoft|slack/i.test(selected.id)}
+          accountId={rotateAccountId ?? undefined}
+          mode={rotateAccountId ? "rotate" : "add"}
+        />
+      ) : null}
     </>
   );
 }
