@@ -6,14 +6,14 @@
 
 **Sessions and Skills stay nav-hidden for launch** until org-scoped inventory backends exist. Do **not** re-show them in the managed sidebar, and do **not** restore Home / Review primary CTAs that deep-link into those empty pages as if they were ready. Direct URL routes (`/sessions`, `/skills`) remain for harness/debug only. Prefer hide over always-empty launch surfaces.
 
-**Memory** is back in managed launch nav with a **read-only** list + search over org-scoped vault notes under `$CLAWQL_HOME/…/Memory/` (multi-tenant: `orgs/<orgId>/Memory/`). Upload / erase / entity-index BFFs remain deferred — empty Uploads tab and `DisabledAction` Upload are honest. No Acme/Northwind fixtures on `live`.
+**Memory** is back in managed launch nav with list + search over org-scoped vault notes under `$CLAWQL_HOME/…/Memory/` (multi-tenant: `orgs/<orgId>/Memory/`), plus console **Upload** (PDF/Markdown/text → `Memory/uploads/`) and **Erase** (crypto-shred + certificate). Entity-index / field explorer BFFs remain deferred. No Acme/Northwind fixtures on `live`.
 
 `MANAGED_NAV_HIDDEN_UNTIL_READY` in `apps/dashboard/src/lib/managed/nav.ts` (and e2e `SIDEBAR_ROUTES` / `ANTI_DEMO_DEEP_LINK_ROUTES`) must stay aligned with this lock — **`/memory` is not on the hidden list**.
 
 ## What shipped
 
 - Production/`live` paths **remove demo fixtures** and show **empty states** for a new org on Home, Sessions, Memory (no notes yet), Skills, Team, Gateway, Automations, Settings, Usage/Billing, Review, and Connections.
-- Real live backends today: keys, usage/spend summary, review, connections, billing Customer Portal, **Memory vault note list/search** (org-scoped `Memory/`).
+- Real live backends today: keys, usage/spend summary, review, connections, billing Customer Portal, **Memory vault note list/search + upload + erase** (org-scoped `Memory/`).
 - Usage **Payment** tab: when the live payload has no Stripe payment-method digits, billed/Stripe-linked orgs show **Managed in Stripe** with a Customer Portal link — never invented card last4, and never “No payment method on file” for paying customers just because Stripe PM data was not loaded.
 - Usage **Plan** “Included” copy (`MANAGED_LAUNCH_INCLUDED_SURFACES`): launch-nav surfaces — Review, Memory, Audit, Connections, Team, Settings, Usage. Never claim Gateway, Skills, Automations, or Sessions (nav-hidden empty shells).
 - **Sessions** and **Skills** load via `fetchManaged*` → `/api/managed/*` and show honest empty UI for a new org (no Acme fixtures on `live` / production). They are **nav-hidden for launch** (same list as Gateway/Automations); empty pages are not launch destinations.
@@ -33,6 +33,6 @@ These surfaces still hard-code empty live Effects (`Effect.succeed(empty)`). Say
 3. Sessions (nav-hidden for launch — do not re-show until org-scoped backend exists)
 4. Skills (nav-hidden for launch — do not re-show until org-scoped backend exists)
 5. Settings Network hosts / egress + retention (stays in nav; General Save → `settings.json`; hosts/retention CTAs disabled until a fuller settings store)
-6. Memory **uploads / erase / entity fields** (list+search notes are live; upload BFF and field index stay deferred)
+6. Memory **entity fields / field index** (list+search, upload, and erase are live; field explorer stays deferred)
 
 Do not fake live session/skills registry backends in the W1 honesty pass.

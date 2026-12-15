@@ -1,3 +1,9 @@
+import { createHash } from "node:crypto";
+import { name, PrincipalId, VaultPath } from "clawql-gdp";
+import {
+  eraseAuthorizedEffect,
+  executeMemoryEraseAuthorizedEffect,
+} from "clawql-memory/erase/erase";
 import { Effect } from "effect";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -12,6 +18,12 @@ import {
   MEMORY_RESULTS,
   MEMORY_UPLOADS,
 } from "@/lib/managed/fixtures-ops";
+import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import {
+  markManagedMemoryUploadErasedEffect,
+  readManagedMemoryUploadRecordsEffect,
+  type ManagedMemoryUploadRecord,
+} from "@/lib/managed/live/memory-upload";
 import {
   filterVaultNotes,
   getOrgVaultNoteEffect,
@@ -20,7 +32,10 @@ import {
   MEMORY_VIEWER_MAX_NOTES,
   type VaultMemoryNote,
 } from "@/lib/managed/live/memory-vault";
-import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+import {
+  resolveDashboardManagedHomeEffect,
+  resolveManagedStorePathEffect,
+} from "@/lib/managed/org-home";
 
 export type ManagedMemoryResult = {
   readonly id: string;
@@ -33,7 +48,15 @@ export type ManagedMemoryResult = {
   readonly labels: readonly string[];
 };
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
-export type ManagedMemoryUpload = (typeof MEMORY_UPLOADS)[number];
+export type ManagedMemoryUpload = ManagedMemoryUploadRecord | (typeof MEMORY_UPLOADS)[number];
+
+export type ManagedMemoryEraseCertificate = {
+  readonly jobId: string;
+  readonly pathId: string;
+  readonly contentHash: string;
+  readonly issuedAt: string;
+  readonly notePath: string;
+};
 
 export { MEMORY_VIEWER_CAP_MESSAGE, MEMORY_VIEWER_MAX_NOTES };
 
@@ -273,6 +296,23 @@ export const listManagedMemoryUploadsEffect = (
       readonly erasurePreview: ManagedErasurePreview;
     };
 
+    const liveUploads: Effect.Effect<Bundle> = Effect.gen(function* () {
+      const orgId = input.orgId?.trim();
+      if (!orgId) {
+        return {
+          uploads: [] as ManagedMemoryUpload[],
+          erasurePreview: EMPTY_ERASURE_PREVIEW,
+        } satisfies Bundle;
+      }
+      const uploads = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[])),
+      );
+      return {
+        uploads: uploads.filter((u) => !u.erased),
+        erasurePreview: EMPTY_ERASURE_PREVIEW,
+      } satisfies Bundle;
+    });
+
     const resolved = yield* resolveWithFallbackEffect({
       source: readManagedDataSource(env),
       fixture: {
@@ -288,11 +328,9 @@ export const listManagedMemoryUploadsEffect = (
       } satisfies Bundle,
       empty: { uploads: [], erasurePreview: EMPTY_ERASURE_PREVIEW } satisfies Bundle,
       env,
-      isLiveUseful: (b) => b.uploads.length > 0,
-      live: Effect.succeed({
-        uploads: [] as ManagedMemoryUpload[],
-        erasurePreview: EMPTY_ERASURE_PREVIEW,
-      } satisfies Bundle),
+      // Live uploads registry (and empty org) are honest — never fall back to fixture demos.
+      isLiveUseful: () => true,
+      live: liveUploads,
     });
 
     return {
@@ -303,12 +341,29 @@ export const listManagedMemoryUploadsEffect = (
     };
   });
 
+function normalizeEraseNotePath(subject: string): string {
+  const cleaned = subject.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleaned || cleaned.split("/").some((p) => p === "..")) {
+    throw new Error("invalid_subject_path");
+  }
+  if (!cleaned.startsWith("Memory/")) {
+    throw new Error("subject_must_be_memory_path");
+  }
+  return cleaned;
+}
+
+/**
+ * Erase a vault note via clawql-memory crypto-shred path and return a completion
+ * certificate (opaque pathId + contentHash). Subject must be a vault-relative
+ * Memory/ path (console explorer note id).
+ */
 export const eraseManagedMemorySubjectEffect = (
   input: {
     readonly subject: string;
     readonly acceptIrreversible: boolean;
     readonly acceptAuditKept: boolean;
     readonly orgId?: string | null;
+    readonly actor?: string | null;
     readonly env?: NodeJS.ProcessEnv;
   },
 ): Effect.Effect<
@@ -317,27 +372,145 @@ export const eraseManagedMemorySubjectEffect = (
     readonly subject: string;
     readonly source: "live" | "fixture";
     readonly jobId: string;
+    readonly certificateReady: true;
+    readonly certificate: ManagedMemoryEraseCertificate;
   },
   Error
 > =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const subject = input.subject.trim();
-    if (!subject) {
+    const subjectRaw = input.subject.trim();
+    if (!subjectRaw) {
       return yield* Effect.fail(new Error("subject required"));
     }
     if (!input.acceptIrreversible || !input.acceptAuditKept) {
       return yield* Effect.fail(new Error("acceptance_required"));
     }
-    const scope = { orgId: input.orgId, env };
+
+    const dataSource = readManagedDataSource(env);
+    const jobId = `era_${Date.now().toString(36)}`;
+    const issuedAt = new Date().toISOString();
+    const isVaultNote = subjectRaw.replace(/\\/g, "/").startsWith("Memory/");
+
+    // Fixture mode, or non-path subject names (ops-surfaces / GDPR subject list):
+    // durable erased-subjects tombstone + opaque certificate.
+    if (dataSource === "fixture" || !isVaultNote) {
+      const scope = { orgId: input.orgId, env };
+      const existing = yield* readErasedSubjectsEffect(scope);
+      const next = existing.includes(subjectRaw) ? existing : [...existing, subjectRaw];
+      yield* writeErasedSubjectsEffect(next, scope);
+      const subjectHash = createHash("sha256").update(subjectRaw, "utf8").digest("hex");
+      return {
+        ok: true as const,
+        subject: subjectRaw,
+        source: dataSource === "fixture" ? ("fixture" as const) : ("live" as const),
+        jobId,
+        certificateReady: true as const,
+        certificate: {
+          jobId,
+          pathId: subjectHash.slice(0, 32),
+          contentHash: subjectHash,
+          issuedAt,
+          notePath: subjectRaw,
+        },
+      };
+    }
+
+    const notePath = yield* Effect.try({
+      try: () => normalizeEraseNotePath(subjectRaw),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const orgId = input.orgId?.trim();
+    if (!orgId) {
+      return yield* Effect.fail(new Error("org_required"));
+    }
+
+    const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
+      Effect.mapError((e) => new Error(e.detail ?? e.reason)),
+    );
+
+    yield* Effect.tryPromise({
+      try: () => mkdir(vault, { recursive: true }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const principalId = (input.actor?.trim() || orgId).slice(0, 200);
+
+    const eraseResult = yield* Effect.tryPromise({
+      try: async () => {
+        const prevVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+        process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+        try {
+          return await Effect.runPromise(
+            name(PrincipalId(principalId), VaultPath(notePath), (namedPrincipal, namedPath) =>
+              Effect.gen(function* () {
+                const proof = yield* eraseAuthorizedEffect(namedPrincipal, namedPath, {
+                  principalId,
+                  vaultPath: notePath,
+                  memoryScope: "Memory",
+                  keysEnforcementActive: false,
+                });
+                if (!proof) {
+                  return { ok: false as const, error: "erase_unauthorized" };
+                }
+                return yield* executeMemoryEraseAuthorizedEffect(
+                  namedPrincipal,
+                  namedPath,
+                  proof,
+                  { path: notePath, correlationId: jobId },
+                );
+              }),
+            ),
+          );
+        } finally {
+          if (prevVault === undefined) delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+          else process.env.CLAWQL_OBSIDIAN_VAULT_PATH = prevVault;
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    if (!eraseResult.ok || !eraseResult.pathId || !eraseResult.contentHash) {
+      return yield* Effect.fail(new Error(eraseResult.error ?? "erase_failed"));
+    }
+
+    const scope = { orgId, env };
     const existing = yield* readErasedSubjectsEffect(scope);
-    const next = existing.includes(subject) ? existing : [...existing, subject];
+    const next = existing.includes(notePath) ? existing : [...existing, notePath];
     yield* writeErasedSubjectsEffect(next, scope);
+    yield* markManagedMemoryUploadErasedEffect({
+      orgId,
+      notePath,
+      env,
+    }).pipe(Effect.catch(() => Effect.void));
+
+    const certificate: ManagedMemoryEraseCertificate = {
+      jobId,
+      pathId: eraseResult.pathId,
+      contentHash: eraseResult.contentHash,
+      issuedAt,
+      notePath,
+    };
+
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId,
+        actor: input.actor?.trim() || orgId,
+        action: "memory.erase",
+        outcome: `Erased note pathId=${certificate.pathId}`,
+        tone: "ok",
+      },
+      env,
+    );
+
     return {
       ok: true as const,
-      subject,
+      subject: notePath,
       source: "live" as const,
-      jobId: `era_${Date.now().toString(36)}`,
+      jobId,
+      certificateReady: true as const,
+      certificate,
     };
   });
 

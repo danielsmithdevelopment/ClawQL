@@ -115,6 +115,95 @@ export async function fetchManagedMemory(input?: {
   return getJson(`/api/managed/memory${qs ? `?${qs}` : ""}`);
 }
 
+export async function uploadManagedMemoryFile(file: File): Promise<{
+  ok: true;
+  source: "live";
+  upload: ManagedMemoryUpload;
+  notePath: string;
+}> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch("/api/managed/memory", {
+    method: "POST",
+    body: form,
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: true;
+    source?: "live";
+    upload?: ManagedMemoryUpload;
+    notePath?: string;
+    error?: string;
+    maxBytes?: number;
+  };
+  if (!res.ok || !body.ok || !body.upload || !body.notePath) {
+    const detail =
+      body.error === "file_too_large" && body.maxBytes
+        ? `File too large (max ${body.maxBytes} bytes)`
+        : body.error || `Upload failed (${res.status})`;
+    throw new Error(detail);
+  }
+  return {
+    ok: true,
+    source: body.source ?? "live",
+    upload: body.upload,
+    notePath: body.notePath,
+  };
+}
+
+export async function eraseManagedMemoryNote(input: {
+  subject: string;
+  acceptIrreversible: boolean;
+  acceptAuditKept: boolean;
+}): Promise<{
+  ok: true;
+  subject: string;
+  jobId: string;
+  certificateReady: true;
+  certificate: {
+    jobId: string;
+    pathId: string;
+    contentHash: string;
+    issuedAt: string;
+    notePath: string;
+  };
+}> {
+  const res = await fetch("/api/managed/memory", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "erase",
+      subject: input.subject,
+      acceptIrreversible: input.acceptIrreversible,
+      acceptAuditKept: input.acceptAuditKept,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: true;
+    subject?: string;
+    jobId?: string;
+    certificateReady?: true;
+    certificate?: {
+      jobId: string;
+      pathId: string;
+      contentHash: string;
+      issuedAt: string;
+      notePath: string;
+    };
+    error?: string;
+    detail?: string;
+  };
+  if (!res.ok || !body.ok || !body.certificate || !body.jobId || !body.subject) {
+    throw new Error(body.detail || body.error || `Erase failed (${res.status})`);
+  }
+  return {
+    ok: true,
+    subject: body.subject,
+    jobId: body.jobId,
+    certificateReady: true,
+    certificate: body.certificate,
+  };
+}
+
 export async function fetchManagedSessions(): Promise<{
   sessions: ManagedSessionRow[];
   source: "live" | "fixture";

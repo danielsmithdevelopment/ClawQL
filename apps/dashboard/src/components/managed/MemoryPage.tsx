@@ -1,13 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
-import { fetchManagedMemory } from "@/lib/managed/client";
+import {
+  eraseManagedMemoryNote,
+  fetchManagedMemory,
+  uploadManagedMemoryFile,
+} from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
 import { cn } from "@/lib/utils";
 
@@ -16,6 +19,7 @@ type Tab = "explorer" | "uploads";
 export function MemoryPage() {
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q")?.trim() ?? "";
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
   const [query, setQuery] = useState(initialQ);
   const [results, setResults] = useState<ManagedMemoryResult[]>([]);
@@ -23,7 +27,18 @@ export function MemoryPage() {
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [eraseBusy, setEraseBusy] = useState(false);
   const [capMessage, setCapMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [certificate, setCertificate] = useState<{
+    pathId: string;
+    contentHash: string;
+    jobId: string;
+    issuedAt: string;
+  } | null>(null);
+  const [acceptIrreversible, setAcceptIrreversible] = useState(false);
+  const [acceptAuditKept, setAcceptAuditKept] = useState(false);
 
   const loadExplorer = (q?: string) => {
     setBusy(true);
@@ -43,8 +58,7 @@ export function MemoryPage() {
       .finally(() => setBusy(false));
   };
 
-  useEffect(() => {
-    loadExplorer(initialQ);
+  const loadUploads = () => {
     void fetchManagedMemory({ view: "uploads" })
       .then((res) => {
         setUploads([...(res.uploads ?? [])]);
@@ -53,6 +67,11 @@ export function MemoryPage() {
       .catch(() => {
         setUploads([]);
       });
+  };
+
+  useEffect(() => {
+    loadExplorer(initialQ);
+    loadUploads();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
@@ -61,24 +80,107 @@ export function MemoryPage() {
     [results, selectedId]
   );
 
+  const onUploadPicked = (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (!file) return;
+    setActionError(null);
+    setCertificate(null);
+    setUploadBusy(true);
+    void uploadManagedMemoryFile(file)
+      .then((res) => {
+        setUploads((prev) => [res.upload, ...prev]);
+        setTab("explorer");
+        loadExplorer(query || res.upload.file.replace(/\.[^.]+$/, ""));
+        loadUploads();
+      })
+      .catch((err: unknown) => {
+        setActionError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        setUploadBusy(false);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+      });
+  };
+
+  const onErase = () => {
+    if (!selected) return;
+    setActionError(null);
+    setCertificate(null);
+    setEraseBusy(true);
+    void eraseManagedMemoryNote({
+      subject: selected.id,
+      acceptIrreversible,
+      acceptAuditKept,
+    })
+      .then((res) => {
+        setCertificate({
+          pathId: res.certificate.pathId,
+          contentHash: res.certificate.contentHash,
+          jobId: res.certificate.jobId,
+          issuedAt: res.certificate.issuedAt,
+        });
+        setAcceptIrreversible(false);
+        setAcceptAuditKept(false);
+        loadExplorer(query);
+        loadUploads();
+      })
+      .catch((err: unknown) => {
+        setActionError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => setEraseBusy(false));
+  };
+
   return (
     <PageChrome
       crumbs={["Memory & documents"]}
       title="Memory & documents"
       description="What your agents can recall: notes, extracted fields, and uploaded documents — scoped to this org."
       actions={
-        <DisabledAction
-          reason="Coming soon"
-          data-testid="memory-upload"
-        >
-          Upload
-        </DisabledAction>
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.md,.markdown,.txt,application/pdf,text/plain,text/markdown"
+            className="sr-only"
+            data-testid="memory-upload-input"
+            onChange={(e) => onUploadPicked(e.target.files)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={uploadBusy}
+            data-testid="memory-upload"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            {uploadBusy ? "Uploading…" : "Upload"}
+          </Button>
+        </>
       }
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="memory-data-source">
         Memory source:{" "}
         {source === "loading" ? "…" : source === "live" ? "Org vault notes" : "Sample data"}
       </p>
+      {actionError ? (
+        <p
+          className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900"
+          data-testid="memory-action-error"
+        >
+          {actionError}
+        </p>
+      ) : null}
+      {certificate ? (
+        <div
+          className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-950"
+          data-testid="memory-erase-certificate"
+        >
+          <p className="font-semibold">Erasure certificate</p>
+          <p className="mt-1 font-mono text-xs">job {certificate.jobId}</p>
+          <p className="font-mono text-xs">pathId {certificate.pathId}</p>
+          <p className="font-mono text-xs">contentHash {certificate.contentHash}</p>
+          <p className="text-xs text-emerald-800">{certificate.issuedAt}</p>
+        </div>
+      ) : null}
       <TabBar
         testIdPrefix="memory-tab"
         value={tab}
@@ -118,7 +220,8 @@ export function MemoryPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
             >
-              No vault notes for this org yet. Ingest via MCP memory_ingest (or gateway). Console upload is coming soon.
+              No vault notes for this org yet. Upload a PDF, Markdown, or text file, or ingest via MCP
+              memory_ingest.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(14rem,22rem)_1fr]">
@@ -202,6 +305,46 @@ export function MemoryPage() {
                     </ul>
                   ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
+
+                  <div
+                    className="mt-6 space-y-3 border-t border-slate-100 pt-4"
+                    data-testid="memory-erase-panel"
+                  >
+                    <p className="text-sm font-semibold text-slate-900">Erase this note</p>
+                    <p className="text-xs text-slate-500">
+                      Crypto-shreds the vault note and derived indexes. Audit keeps an opaque
+                      certificate (pathId + content hash), not the readable body.
+                    </p>
+                    <label className="flex items-start gap-2 text-sm text-slate-700">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={acceptIrreversible}
+                        onChange={(e) => setAcceptIrreversible(e.target.checked)}
+                        data-testid="memory-erase-accept-irreversible"
+                      />
+                      <span>I understand erasure is irreversible for this note.</span>
+                    </label>
+                    <label className="flex items-start gap-2 text-sm text-slate-700">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={acceptAuditKept}
+                        onChange={(e) => setAcceptAuditKept(e.target.checked)}
+                        data-testid="memory-erase-accept-audit"
+                      />
+                      <span>I understand the audit trail keeps an opaque certificate.</span>
+                    </label>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      disabled={eraseBusy || !acceptIrreversible || !acceptAuditKept}
+                      onClick={onErase}
+                      data-testid="memory-erase"
+                    >
+                      {eraseBusy ? "Erasing…" : "Erase note"}
+                    </Button>
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -215,7 +358,7 @@ export function MemoryPage() {
             className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
             data-testid="memory-uploads-empty"
           >
-            No uploads yet for this org.
+            No uploads yet for this org. Use Upload to add a PDF, Markdown, or text file.
           </p>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -229,7 +372,7 @@ export function MemoryPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {uploads.map((u) => (
-                  <tr key={u.id}>
+                  <tr key={u.id} data-testid={`memory-upload-row-${u.id}`}>
                     <td className="px-4 py-3 font-medium text-slate-900">{u.file}</td>
                     <td className="px-4 py-3 text-slate-600">{u.addedBy}</td>
                     <td className="px-4 py-3 text-slate-600">{u.status}</td>
