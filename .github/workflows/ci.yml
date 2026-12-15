@@ -752,6 +752,11 @@ jobs:
           CLAWQL_BUNDLED_OFFLINE: "1"
         run: npx vitest run --coverage
 
+      # Dashboard is not an npm workspace; its deps (e.g. pdfjs-dist) are not
+      # installed by the root `npm ci` above.
+      - name: Install dashboard deps
+        run: npm ci --prefix apps/dashboard
+
       - name: Dashboard unit tests
         run: npm run test --prefix apps/dashboard
 
