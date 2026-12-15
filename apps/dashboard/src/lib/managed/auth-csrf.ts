@@ -49,6 +49,32 @@ export function isAllowedConsoleOrigin(
   }
 }
 
+export function isMutatingHttpMethod(method: string | null | undefined): boolean {
+  const m = (method ?? "").toUpperCase();
+  return m === "POST" || m === "PUT" || m === "PATCH" || m === "DELETE";
+}
+
+/**
+ * Origin check for cookie-authenticated mutating `/api/managed/*` requests.
+ * SameSite=Lax does not stop docs.clawql.com (same-site sibling). Bearer /
+ * desktop-token callers are not CSRF-vulnerable the same way and may omit Origin.
+ */
+export function assertManagedMutatingOrigin(
+  req: Request,
+  env: NodeJS.ProcessEnv = process.env
+): Response | null {
+  if (!isMutatingHttpMethod(req.method)) return null;
+
+  const auth = req.headers.get("authorization")?.trim() ?? "";
+  if (auth.toLowerCase().startsWith("bearer ") && auth.length > 8) return null;
+  if (req.headers.get("x-clawql-desktop-token")?.trim()) return null;
+
+  if (!isAllowedConsoleOrigin(req.headers.get("origin"), env)) {
+    return jsonResponse({ error: "Forbidden origin" }, { status: 403 });
+  }
+  return null;
+}
+
 /**
  * Reject POSTs that are not JSON from an allowlisted Origin.
  * Call before reading the body.

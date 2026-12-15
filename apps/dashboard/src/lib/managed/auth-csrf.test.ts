@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { assertAuthPostCsrf, isAllowedConsoleOrigin, isJsonContentType } from "./auth-csrf";
+import {
+  assertAuthPostCsrf,
+  assertManagedMutatingOrigin,
+  isAllowedConsoleOrigin,
+  isJsonContentType,
+} from "./auth-csrf";
 
 describe("auth-csrf", () => {
   const keys = ["CLAWQL_DASHBOARD_ALLOWED_HOSTS", "CLAWQL_DASHBOARD_PUBLIC_HOST"] as const;
@@ -76,5 +81,46 @@ describe("auth-csrf", () => {
       body: "{}",
     });
     expect(assertAuthPostCsrf(req)).toBeNull();
+  });
+
+  it("managed mutating cookie POST rejects sibling-subdomain Origin (SEC-03)", () => {
+    const req = new Request("https://cloud.clawql.com/api/managed/memory", {
+      method: "POST",
+      headers: {
+        host: "cloud.clawql.com",
+        origin: "https://docs.clawql.com",
+        "content-type": "multipart/form-data; boundary=x",
+      },
+      body: "--x--",
+    });
+    const denied = assertManagedMutatingOrigin(req);
+    expect(denied).not.toBeNull();
+    expect(denied!.status).toBe(403);
+  });
+
+  it("managed mutating Bearer POST may omit Origin", () => {
+    const req = new Request("https://cloud.clawql.com/api/managed/team", {
+      method: "POST",
+      headers: {
+        host: "cloud.clawql.com",
+        authorization: "Bearer cqk_test_token_value",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(assertManagedMutatingOrigin(req)).toBeNull();
+  });
+
+  it("managed mutating cookie POST allows console Origin", () => {
+    const req = new Request("https://cloud.clawql.com/api/managed/connections", {
+      method: "POST",
+      headers: {
+        host: "cloud.clawql.com",
+        origin: "https://cloud.clawql.com",
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(assertManagedMutatingOrigin(req)).toBeNull();
   });
 });

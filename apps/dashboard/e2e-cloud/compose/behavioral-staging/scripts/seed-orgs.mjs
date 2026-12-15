@@ -5,8 +5,9 @@
  * Today: writes redacted-friendly job artifacts for subsequent steps.
  * Follow-up: call live managed APIs / Supabase Admin once console+supabase profiles are up.
  *
- * Never prints API keys or session tokens to stdout — only writes them under
- * EVIDENCE_DIR with *.secrets.json (uploaded as redacted artifacts in GHA).
+ * Never prints API keys or session tokens to stdout. Writes once-tokens under
+ * EVIDENCE_DIR as `*.secrets.json` for same-job reuse; the GHA workflow must
+ * strip those files before uploading evidence artifacts.
  */
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

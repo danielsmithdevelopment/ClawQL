@@ -43,7 +43,14 @@ Do **not** use Acme fixture worlds as Pass-when for empty-org HOME checks.
 
 ## Required GitHub Actions secrets (humans only)
 
-Documented **names** — do not invent or commit values.
+Store these on the GitHub **Environment** named `behavioral-staging` (with required
+reviewers), **not** as bare repository secrets. Create a second Environment
+`behavioral-staging-pr` with **no** secrets and no required reviewers for
+`pull_request` infra smokes. Same-repo PRs that edit the workflow then cannot
+materialize billing/provider secrets without environment approval.
+
+Documented **names** — do not invent or commit values. Prefer throwaway provider
+accounts with the smallest scopes for GitHub/Slack test tokens.
 
 | Secret                   | Required for                   | Notes                                                                                               |
 | ------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------- |
@@ -55,6 +62,7 @@ Documented **names** — do not invent or commit values.
 Infra smoke (Postgres / NATS / Vault / org stubs) runs even when Stripe is unset. Billing assertions must skip or fail closed until `STRIPE_TEST_SECRET_KEY` is added by a human.
 
 Never print secret values in logs. Seed scripts emit fingerprints / redacted previews only.
+`*.secrets.json` under the evidence dir is stripped before artifact upload.
 
 ## Vault paths
 
