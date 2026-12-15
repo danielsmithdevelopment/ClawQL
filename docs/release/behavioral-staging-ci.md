@@ -41,9 +41,10 @@ Under test, `CLAWQL_E2E_HARNESS` must be **unset**. The workflow fails if any `/
 
 Do **not** use Acme fixture worlds as Pass-when for empty-org HOME checks.
 
-## Throwaway defaults (no GitHub Environment required)
+## Throwaway defaults (`pull_request` — no Environment)
 
-Infra smoke uses committed test-only credentials — no human Environment setup:
+PR infra smoke uses committed test-only credentials and does **not** attach a
+GitHub Environment, so PRs are not blocked on reviewer approval:
 
 | Service   | Credential                        | Value                              |
 | --------- | --------------------------------- | ---------------------------------- |
@@ -51,14 +52,18 @@ Infra smoke uses committed test-only credentials — no human Environment setup:
 | Vault     | `-dev` root token                 | `behavioral-staging-root`          |
 | Providers | GitHub / Slack when secrets unset | `PLACEHOLDER_*` in Vault           |
 
-The workflow does **not** attach a GitHub Environment, so PRs are not blocked on
-missing Environment configuration.
+## Environment secrets (`workflow_dispatch` / `schedule` only)
 
-## Optional GitHub Actions secrets (humans only)
+Real test secrets live **only** in the GitHub Environment `behavioral-staging`
+with a **required reviewer**. That Environment is attached to the job for
+`workflow_dispatch` and `schedule` — not for `pull_request`.
 
-Optional **repository** secrets for `workflow_dispatch` / `schedule` only — never
-injected on `pull_request` (PRs stay on throwaway placeholders). Prefer throwaway
-provider accounts with the smallest scopes. Do not invent or commit values.
+Do **not** configure these as repository secrets. Repository secrets are
+readable by any same-repo branch workflow; an Environment with a required
+reviewer is the real gate even if a branch rewrites the workflow YAML.
+
+Prefer throwaway provider accounts with the smallest scopes. Do not invent or
+commit values.
 
 | Secret                   | Required for                   | Notes                                                                                               |
 | ------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------- |
@@ -67,7 +72,9 @@ provider accounts with the smallest scopes. Do not invent or commit values.
 | `SLACK_TEST_TOKEN`       | Optional                       | Later                                                                                               |
 | `GOOGLE_TEST_*`          | Optional                       | Later (document concrete names when wiring Google rows)                                             |
 
-Infra smoke (Postgres / NATS / Vault / org stubs) runs even when Stripe is unset. Billing assertions must skip or fail closed until `STRIPE_TEST_SECRET_KEY` is added by a human.
+Infra smoke (Postgres / NATS / Vault / org stubs) runs on PRs even when the
+Environment has no secrets yet. Billing assertions must skip or fail closed
+until `STRIPE_TEST_SECRET_KEY` is added to the Environment by a human.
 
 Never print secret values in logs. Seed scripts emit fingerprints / redacted previews only.
 `*.secrets.json` under the evidence dir is stripped before artifact upload.

@@ -2,9 +2,10 @@
 
 Disposable **prod-shaped** stack for ClawQL Cloud behavioral Launch tests in GitHub Actions.
 
-Agents and developer VMs never receive live keys — optional Stripe/provider
-tokens stay in GHA repo secrets (dispatch/schedule only). Infra smoke uses
-throwaway defaults below (no GitHub Environment required).
+Agents and developer VMs never receive live keys. PR infra smoke uses the
+throwaway defaults below (no GitHub Environment). Optional Stripe/provider
+tokens belong only in Environment `behavioral-staging` (required reviewer) for
+`workflow_dispatch` / `schedule` — never as repository secrets.
 
 ## What boots today (default)
 
