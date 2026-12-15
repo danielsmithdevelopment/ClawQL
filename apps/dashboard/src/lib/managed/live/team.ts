@@ -1,15 +1,18 @@
+import { createIssuedApiKeyStore, offboardSubjectEffect } from "clawql-auth";
 import {
+  acceptTeamInviteEffect,
+  changeOrgMemberRoleEffect,
   countActiveSeats,
   createTeamInviteEffect,
   getOrg,
   isOrgBillingAdmin,
   listTeamInvitesEffect,
   parseOrgMemberRole,
+  removeOrgMemberEffect,
   resolveOrgSeatLimit,
   revokeTeamInviteEffect,
   sendTeamInviteEmailEffect,
   shouldSendTeamInviteEmail,
-  acceptTeamInviteEffect,
   type OrgMemberRole,
 } from "clawql-payments";
 import { getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
@@ -22,7 +25,9 @@ import {
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
 import { TEAM_APPROVERS, TEAM_GROUPS, TEAM_PEOPLE, TEAM_ROLES } from "@/lib/managed/fixtures-ops";
+import { endAllConsoleSessionsForUserEffect } from "@/lib/managed/live/console-sessions";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
 export type ManagedTeamPerson = {
@@ -137,21 +142,23 @@ export const listManagedTeamEffect = (
         const pending = yield* listTeamInvitesEffect({ orgId, status: "pending" }, env).pipe(
           Effect.catch(() => Effect.succeed([]))
         );
-        const people: ManagedTeamPerson[] = summary.members.map((m) => {
-          const email = m.email?.trim() || `${m.memberTenantId}@org.local`;
-          const name = m.displayName?.trim() || email;
-          return {
-            id: `member_${m.memberTenantId}`,
-            name,
-            email,
-            role: consoleRoleLabel(m.orgRole),
-            groups: ["Org"],
-            canApprove: m.orgRole === "billing_admin" || m.orgRole === "manager",
-            keysReady: false,
-            lastActive: "Live org member",
-            canApproveSummary: "From org spend roster",
-          };
-        });
+        const people: ManagedTeamPerson[] = summary.members
+          .filter((m) => m.status === "active")
+          .map((m) => {
+            const email = m.email?.trim() || `${m.memberTenantId}@org.local`;
+            const name = m.displayName?.trim() || email;
+            return {
+              id: `member_${m.memberTenantId}`,
+              name,
+              email,
+              role: consoleRoleLabel(m.orgRole),
+              groups: ["Org"],
+              canApprove: m.orgRole === "billing_admin" || m.orgRole === "manager",
+              keysReady: false,
+              lastActive: "Live org member",
+              canApproveSummary: "From org spend roster",
+            };
+          });
         for (const inv of pending) {
           if (people.some((p) => p.email.toLowerCase() === inv.email.toLowerCase())) continue;
           people.push({
@@ -506,6 +513,190 @@ const bindSupabaseOrgMembershipEffect = (input: {
       }
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Clear org membership from Supabase app_metadata + sign out all refresh tokens. */
+const clearSupabaseOrgMembershipEffect = (input: {
+  readonly userId: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const url =
+        input.env.CLAWQL_SUPABASE_URL?.trim() || input.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+      const serviceKey = input.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim();
+      if (!url || !serviceKey) return;
+      const base = url.replace(/\/$/, "");
+      const headers = {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        "content-type": "application/json",
+      };
+      const clear = await fetch(`${base}/auth/v1/admin/users/${encodeURIComponent(input.userId)}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          app_metadata: {
+            org_id: null,
+            org_name: null,
+            role: null,
+            plan: null,
+            plan_label: null,
+          },
+        }),
+      });
+      if (!clear.ok && clear.status !== 404) {
+        const text = await clear.text().catch(() => "");
+        throw new Error(
+          `supabase clear HTTP ${clear.status}${text ? `: ${text.slice(0, 160)}` : ""}`
+        );
+      }
+      // Best-effort: end every refresh token for this user.
+      await fetch(`${base}/auth/v1/admin/users/${encodeURIComponent(input.userId)}/logout`, {
+        method: "POST",
+        headers,
+      }).catch(() => undefined);
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+function memberTenantIdFromPersonId(personId: string): string {
+  const raw = personId.trim();
+  if (raw.startsWith("member_")) return raw.slice("member_".length);
+  return raw;
+}
+
+export const changeManagedTeamMemberRoleEffect = (input: {
+  readonly orgId: string;
+  readonly memberTenantId: string;
+  readonly role: string;
+  readonly session: ManagedSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly memberTenantId: string; readonly role: OrgMemberRole; readonly source: "live" },
+  Error
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const memberTenantId = memberTenantIdFromPersonId(input.memberTenantId);
+    if (!memberTenantId) {
+      return yield* Effect.fail(new Error("member_required"));
+    }
+    yield* assertSessionBillingAdminEffect({
+      orgId: input.orgId,
+      session: input.session,
+      env,
+    });
+    const org = yield* changeOrgMemberRoleEffect(
+      {
+        orgId: input.orgId,
+        memberTenantId,
+        actorTenantId: input.session.userId,
+        actorEmail: input.session.email,
+        orgRole: parseOrgMemberRole(input.role),
+      },
+      env
+    ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+
+    const member = org.members.find((m) => m.memberTenantId === memberTenantId);
+    const role = member?.orgRole ?? parseOrgMemberRole(input.role);
+
+    yield* bindSupabaseOrgMembershipEffect({
+      userId: memberTenantId,
+      orgId: input.orgId,
+      orgName: input.session.orgName || input.orgId,
+      role,
+      planLabel: input.session.planLabel || "Team plan",
+      env,
+    }).pipe(Effect.catch(() => Effect.void));
+
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.orgId,
+      actor: input.session.displayName || input.session.email,
+      action: "team.member.role",
+      outcome: `Changed role of ${memberTenantId} to ${role}`,
+      tone: "ok",
+    });
+
+    return { memberTenantId, role, source: "live" as const };
+  });
+
+export const removeManagedTeamMemberEffect = (input: {
+  readonly orgId: string;
+  readonly memberTenantId: string;
+  readonly session: ManagedSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  {
+    readonly memberTenantId: string;
+    readonly revokedKeyIds: readonly string[];
+    readonly endedSessions: number;
+    readonly source: "live";
+  },
+  Error
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const memberTenantId = memberTenantIdFromPersonId(input.memberTenantId);
+    if (!memberTenantId) {
+      return yield* Effect.fail(new Error("member_required"));
+    }
+    yield* assertSessionBillingAdminEffect({
+      orgId: input.orgId,
+      session: input.session,
+      env,
+    });
+
+    yield* removeOrgMemberEffect(
+      {
+        orgId: input.orgId,
+        memberTenantId,
+        actorTenantId: input.session.userId,
+      },
+      env
+    ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+
+    const keysPath = yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      segments: ["Auth", "api-keys.json"],
+      overrideEnvKey: "CLAWQL_API_KEYS_PATH",
+      env,
+    }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+    const store = createIssuedApiKeyStore({ path: keysPath });
+    const offboard = yield* offboardSubjectEffect(store, {
+      orgId: input.orgId,
+      subjectId: memberTenantId,
+    }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+
+    const sessions = yield* endAllConsoleSessionsForUserEffect({
+      orgId: input.orgId,
+      userId: memberTenantId,
+      actorLabel: input.session.displayName || input.session.email,
+      env,
+      audit: false,
+    }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+
+    yield* clearSupabaseOrgMembershipEffect({
+      userId: memberTenantId,
+      env,
+    }).pipe(Effect.catch(() => Effect.void));
+
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.orgId,
+      actor: input.session.displayName || input.session.email,
+      action: "team.member.remove",
+      outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
+        offboard.revokedKeyIds.length === 1 ? "" : "s"
+      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"})`,
+      tone: "warn",
+    });
+
+    return {
+      memberTenantId,
+      revokedKeyIds: offboard.revokedKeyIds,
+      endedSessions: sessions.ended,
+      source: "live" as const,
+    };
   });
 
 export function assertSessionBillingAdminEffect(input: {

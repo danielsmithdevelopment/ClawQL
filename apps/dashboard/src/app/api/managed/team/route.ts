@@ -5,8 +5,10 @@ import { isManagedConsole } from "@/lib/console-surface";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
   assertSessionBillingAdminEffect,
+  changeManagedTeamMemberRoleEffect,
   inviteManagedTeamPersonEffect,
   listManagedTeamEffect,
+  removeManagedTeamMemberEffect,
   revokeManagedTeamInviteEffect,
 } from "@/lib/managed/live/team";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
@@ -19,6 +21,20 @@ function guard() {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
   return null;
+}
+
+function mapTeamMutationError(msg: string): { error: string; status: number } {
+  if (msg.includes("not_billing_admin")) return { error: "not_billing_admin", status: 403 };
+  if (msg.includes("last billing admin") || msg.includes("Cannot demote the last")) {
+    return { error: "last_billing_admin", status: 400 };
+  }
+  if (msg.includes("cannot be higher") || msg.includes("higher role")) {
+    return { error: "role_ceiling", status: 400 };
+  }
+  if (msg.includes("Unknown member") || msg.includes("member_required")) {
+    return { error: "member_not_found", status: 400 };
+  }
+  return { error: "team_mutation_failed", status: 400 };
 }
 
 export async function GET(req: Request) {
@@ -47,6 +63,8 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
     inviteId?: string;
+    memberTenantId?: string;
+    personId?: string;
     email?: string;
     name?: string;
     role?: string;
@@ -78,14 +96,58 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, ...revoked });
     } catch (cause: unknown) {
       const msg = cause instanceof Error ? cause.message : String(cause);
-      const status = msg.includes("not_billing_admin") ? 403 : 400;
+      const mapped = mapTeamMutationError(msg);
       return NextResponse.json(
         {
-          error: msg.includes("not_billing_admin") ? "not_billing_admin" : "revoke_failed",
+          error: mapped.error === "team_mutation_failed" ? "revoke_failed" : mapped.error,
           detail: msg,
         },
-        { status }
+        { status: mapped.status }
       );
+    }
+  }
+
+  if (body.action === "change_role") {
+    const memberTenantId = (body.memberTenantId ?? body.personId ?? "").trim();
+    const role = (body.role ?? "").trim();
+    if (!memberTenantId || !role) {
+      return NextResponse.json({ error: "member_and_role_required" }, { status: 400 });
+    }
+    try {
+      const result = await Effect.runPromise(
+        changeManagedTeamMemberRoleEffect({
+          orgId: auth.session.orgId,
+          memberTenantId,
+          role,
+          session: auth.session,
+        })
+      );
+      return NextResponse.json({ ok: true, ...result });
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      const mapped = mapTeamMutationError(msg);
+      return NextResponse.json({ error: mapped.error, detail: msg }, { status: mapped.status });
+    }
+  }
+
+  if (body.action === "remove") {
+    const memberTenantId = (body.memberTenantId ?? body.personId ?? "").trim();
+    if (!memberTenantId) {
+      return NextResponse.json({ error: "member_required" }, { status: 400 });
+    }
+    try {
+      const result = await Effect.runPromise(
+        removeManagedTeamMemberEffect({
+          orgId: auth.session.orgId,
+          memberTenantId,
+          session: auth.session,
+        })
+      );
+      return NextResponse.json({ ok: true, ...result });
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      const mapped = mapTeamMutationError(msg);
+      return NextResponse.json({ error: mapped.error, detail: msg }, { status: mapped.status });
     }
   }
 

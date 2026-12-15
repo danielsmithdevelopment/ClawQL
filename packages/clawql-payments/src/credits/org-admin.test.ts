@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appendCreditEntry, resetCreditsLedgerForTests } from "./ledger.js";
 import {
+  changeOrgMemberRole,
   createOrg,
   findOrgByEmailDomain,
   inviteOrgMember,
@@ -100,6 +101,56 @@ describe("enterprise org admin + spend", () => {
         (m) => m.memberTenantId === intern.memberTenantId
       )?.status
     ).toBe("left");
+  });
+
+  it("changes member role with ceiling and protects last billing admin", async () => {
+    await createOrg(
+      {
+        orgId: "acme",
+        billingAdminTenantId: "cfo",
+        billingAdminEmail: "cfo@acme.com",
+        allowedEmailDomains: ["acme.com"],
+      },
+      process.env
+    );
+    await inviteOrgMember(
+      {
+        orgId: "acme",
+        actorTenantId: "cfo",
+        email: "dev@acme.com",
+        memberTenantId: "dev",
+        allocationRoleId: "employee",
+        orgRole: "member",
+      },
+      process.env
+    );
+
+    await changeOrgMemberRole(
+      {
+        orgId: "acme",
+        actorTenantId: "cfo",
+        memberTenantId: "dev",
+        orgRole: "manager",
+      },
+      process.env
+    );
+    expect(
+      (await listOrgMembers("acme", { status: "active" }, process.env)).find(
+        (m) => m.memberTenantId === "dev"
+      )?.orgRole
+    ).toBe("manager");
+
+    await expect(
+      changeOrgMemberRole(
+        {
+          orgId: "acme",
+          actorTenantId: "cfo",
+          memberTenantId: "cfo",
+          orgRole: "member",
+        },
+        process.env
+      )
+    ).rejects.toThrow(/last billing admin/i);
   });
 
   it("builds unified spend summary and prometheus metrics", async () => {

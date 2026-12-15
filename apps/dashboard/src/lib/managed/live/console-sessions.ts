@@ -322,3 +322,53 @@ export const endSingleConsoleSessionEffect = (input: {
     });
     return { ok: true as const, ended: true, source: "live" as const };
   });
+
+/**
+ * End every console device session for a teammate (e.g. on org remove).
+ * Does not require the target's live ManagedSession — only org + user ids.
+ */
+export const endAllConsoleSessionsForUserEffect = (input: {
+  readonly orgId: string;
+  readonly userId: string;
+  readonly actorLabel: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly audit?: boolean;
+}): Effect.Effect<{ readonly ended: number }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const path = yield* resolveStorePathEffect({
+      orgId: input.orgId,
+      userId: input.userId,
+      env,
+    });
+    const store = yield* Effect.tryPromise({
+      try: () => readStore(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (!store) {
+      return { ended: 0 };
+    }
+    let ended = 0;
+    for (const s of store.sessions) {
+      if (s.ended) continue;
+      s.ended = true;
+      ended += 1;
+    }
+    if (ended === 0) {
+      return { ended: 0 };
+    }
+    if (input.audit !== false) {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: input.orgId,
+        actor: input.actorLabel,
+        action: "session.end_all",
+        outcome: `Ended ${ended} console session${ended === 1 ? "" : "s"} for removed member`,
+        tone: "warn",
+      });
+    }
+    yield* Effect.tryPromise({
+      try: () => writeStore(path, store),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return { ended };
+  });

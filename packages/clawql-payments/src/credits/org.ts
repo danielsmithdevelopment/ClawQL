@@ -1173,6 +1173,108 @@ export async function removeOrgMember(
   return Effect.runPromise(removeOrgMemberEffect(input, env));
 }
 
+export type ChangeOrgMemberRoleInput = {
+  orgId: string;
+  memberTenantId: string;
+  actorTenantId: string;
+  /** New capability role — must be ≤ actor's own role. */
+  orgRole: OrgMemberRole;
+  actorEmail?: string;
+};
+
+/**
+ * Change an active member's orgRole. Billing admin only; new role capped at the
+ * actor's own role; last billing admin cannot be demoted.
+ */
+async function changeOrgMemberRoleImpl(
+  input: ChangeOrgMemberRoleInput,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord> {
+  const { parseOrgMemberRole, orgMemberRoleRank, resolveActorOrgRole, isOrgBillingAdmin } =
+    await import("./team-invites.js");
+  const file = await loadOrgCreditsFile(env);
+  const key = input.orgId.trim().toLowerCase();
+  const org = file.orgs[key];
+  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+
+  const actor = { userId: input.actorTenantId.trim(), email: input.actorEmail };
+  if (!isOrgBillingAdmin(org, actor) && !org.billingAdminTenantIds.includes(actor.userId)) {
+    throw new Error("not_billing_admin");
+  }
+
+  const memberId = input.memberTenantId.trim();
+  const member = org.members.find((m) => m.memberTenantId === memberId && m.status === "active");
+  if (!member) throw new Error(`Unknown member: ${memberId}`);
+
+  const actorRole = resolveActorOrgRole(org, actor) ?? "billing_admin";
+  const newRole = parseOrgMemberRole(input.orgRole);
+  if (orgMemberRoleRank(newRole) > orgMemberRoleRank(actorRole)) {
+    throw new Error(
+      `Assigned role (${newRole}) cannot be higher than actor role (${actorRole})`
+    );
+  }
+  if (orgMemberRoleRank(member.orgRole) > orgMemberRoleRank(actorRole)) {
+    throw new Error(
+      `Cannot change role of member with higher role (${member.orgRole}) than actor (${actorRole})`
+    );
+  }
+
+  const wasBillingAdmin =
+    member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId);
+  if (wasBillingAdmin && newRole !== "billing_admin") {
+    const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
+    if (otherAdmins.length === 0) {
+      throw new Error("Cannot demote the last billing admin");
+    }
+    org.billingAdminTenantIds = otherAdmins;
+  }
+  if (newRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberId)) {
+    org.billingAdminTenantIds.push(memberId);
+  }
+
+  member.orgRole = newRole;
+  org.updatedAt = new Date().toISOString();
+  file.orgs[key] = org;
+  await saveOrgCreditsFile(file, env);
+
+  // Demotion from billing admin: revoke pending invites they created.
+  if (wasBillingAdmin && newRole !== "billing_admin") {
+    try {
+      const { revokePendingInvitesByInviter } = await import("./team-invites.js");
+      await revokePendingInvitesByInviter(
+        {
+          orgId: key,
+          invitedByTenantId: memberId,
+          revokedByTenantId: actor.userId,
+        },
+        env
+      );
+    } catch {
+      // Best-effort: role change already persisted.
+    }
+  }
+
+  return org;
+}
+
+export function changeOrgMemberRoleEffect(
+  input: ChangeOrgMemberRoleInput,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<OrgRecord, Error> {
+  return Effect.tryPromise({
+    try: () => changeOrgMemberRoleImpl(input, env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** Promise façade — prefer {@link changeOrgMemberRoleEffect} for Effect callers. */
+export async function changeOrgMemberRole(
+  input: ChangeOrgMemberRoleInput,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord> {
+  return Effect.runPromise(changeOrgMemberRoleEffect(input, env));
+}
+
 /** @deprecated Prefer OrgCreditsService.reactivateMember — Promise façade retained for legacy callers. */
 async function reactivateOrgMemberImpl(
   input: { orgId: string; memberTenantId: string; actorTenantId: string },
@@ -1222,9 +1324,10 @@ async function setMemberStatus(
   const memberId = input.memberTenantId.trim();
   const member = org.members.find((m) => m.memberTenantId === memberId);
   if (!member) throw new Error(`Unknown member: ${memberId}`);
-  const wasBillingAdmin =
-    member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId);
-  if (member.orgRole === "billing_admin" && input.status !== "active") {
+  if (
+    (member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId)) &&
+    input.status !== "active"
+  ) {
     const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
     if (otherAdmins.length === 0) {
       throw new Error("Cannot suspend/remove the last billing admin");
@@ -1237,8 +1340,8 @@ async function setMemberStatus(
   file.orgs[key] = org;
   await saveOrgCreditsFile(file, env);
 
-  // When an inviter leaves / is suspended (and thus loses billing-admin), revoke their pending invites.
-  if (input.status !== "active" && wasBillingAdmin) {
+  // When a member leaves / is suspended, revoke any pending invites they created.
+  if (input.status !== "active") {
     try {
       const { revokePendingInvitesByInviter } = await import("./team-invites.js");
       await revokePendingInvitesByInviter(
@@ -1596,6 +1699,9 @@ export class OrgCreditsService extends Context.Service<
     ) => Effect.Effect<CreditTransferResult, OrgCreditsError>;
     readonly suspendMember: (input: MemberActorInput) => Effect.Effect<OrgRecord, OrgCreditsError>;
     readonly removeMember: (input: MemberActorInput) => Effect.Effect<OrgRecord, OrgCreditsError>;
+    readonly changeMemberRole: (
+      input: ChangeOrgMemberRoleInput
+    ) => Effect.Effect<OrgRecord, OrgCreditsError>;
     readonly reactivateMember: (
       input: MemberActorInput
     ) => Effect.Effect<OrgRecord, OrgCreditsError>;
@@ -1663,6 +1769,8 @@ export function orgCreditsLiveLayer(
         run("Failed to suspend org member", () => suspendOrgMember(input, env)),
       removeMember: (input) =>
         run("Failed to remove org member", () => removeOrgMember(input, env)),
+      changeMemberRole: (input) =>
+        run("Failed to change org member role", () => changeOrgMemberRole(input, env)),
       reactivateMember: (input) =>
         run("Failed to reactivate org member", () => reactivateOrgMember(input, env)),
       allocateFromPool: (input) =>

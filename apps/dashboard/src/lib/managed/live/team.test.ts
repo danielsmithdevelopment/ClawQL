@@ -1,17 +1,28 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createOrg, resetOrgCreditsForTests, resetOrgTeamInvitesForTests } from "clawql-payments";
+import { createIssuedApiKeyStore } from "clawql-auth";
+import {
+  addOrgMember,
+  createOrg,
+  getOrg,
+  resetOrgCreditsForTests,
+  resetOrgTeamInvitesForTests,
+} from "clawql-payments";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   acceptManagedTeamInviteEffect,
+  changeManagedTeamMemberRoleEffect,
   inviteManagedTeamPersonEffect,
   listManagedTeamEffect,
+  removeManagedTeamMemberEffect,
   resetManagedTeamInvitesEffect,
   revokeManagedTeamInviteEffect,
 } from "./team";
+import { endAllConsoleSessionsForUserEffect, loadOrInitConsoleSessionsEffect } from "./console-sessions";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
 describe("managed team live layer", () => {
@@ -191,5 +202,196 @@ describe("managed team live layer", () => {
       })
     );
     expect(afterRevoke._tag).toBe("Failure");
+  });
+
+  it("changes role with ceiling and refuses demoting the last billing admin", async () => {
+    await createOrg(
+      {
+        orgId: "roleco",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@roleco.com",
+        planId: "team",
+        allowedEmailDomains: ["roleco.com"],
+      },
+      process.env
+    );
+    await addOrgMember(
+      {
+        orgId: "roleco",
+        actorTenantId: "admin-1",
+        memberTenantId: "member-1",
+        email: "member@roleco.com",
+        allocationRoleId: "employee",
+        orgRole: "member",
+      },
+      process.env
+    );
+
+    const session: ManagedSession = {
+      mode: "mock",
+      userId: "admin-1",
+      email: "admin@roleco.com",
+      displayName: "Admin",
+      role: "Billing admin",
+      initials: "A",
+      orgId: "roleco",
+      orgName: "Role Co",
+      planLabel: "Team plan",
+    };
+
+    const changed = await Effect.runPromise(
+      changeManagedTeamMemberRoleEffect({
+        orgId: "roleco",
+        memberTenantId: "member-1",
+        role: "manager",
+        session,
+      })
+    );
+    expect(changed.role).toBe("manager");
+    const org = await getOrg("roleco", process.env);
+    expect(org?.members.find((m) => m.memberTenantId === "member-1")?.orgRole).toBe("manager");
+
+    const lastAdmin = await Effect.runPromiseExit(
+      changeManagedTeamMemberRoleEffect({
+        orgId: "roleco",
+        memberTenantId: "admin-1",
+        role: "member",
+        session,
+      })
+    );
+    expect(lastAdmin._tag).toBe("Failure");
+    if (lastAdmin._tag === "Failure") {
+      expect(String(lastAdmin.cause)).toMatch(/last billing admin/i);
+    }
+  });
+
+  it("remove revokes API keys and ends console sessions", async () => {
+    await createOrg(
+      {
+        orgId: "kickco",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@kickco.com",
+        planId: "team",
+        allowedEmailDomains: ["kickco.com"],
+      },
+      process.env
+    );
+    await addOrgMember(
+      {
+        orgId: "kickco",
+        actorTenantId: "admin-1",
+        memberTenantId: "member-1",
+        email: "member@kickco.com",
+        allocationRoleId: "employee",
+        orgRole: "member",
+      },
+      process.env
+    );
+
+    const env = {
+      ...process.env,
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_ORG_ID: "kickco",
+    };
+
+    const keysPath = await Effect.runPromise(
+      resolveManagedStorePathEffect({
+        orgId: "kickco",
+        segments: ["Auth", "api-keys.json"],
+        env,
+      })
+    );
+    const store = createIssuedApiKeyStore({ path: keysPath });
+    const issued = await Effect.runPromise(
+      store.issue({
+        subjectId: "member-1",
+        orgId: "kickco",
+        label: "member-bot",
+        scope: ["execute"],
+      })
+    );
+
+    const memberSession: ManagedSession = {
+      mode: "mock",
+      userId: "member-1",
+      email: "member@kickco.com",
+      displayName: "Member",
+      role: "Member",
+      initials: "M",
+      orgId: "kickco",
+      orgName: "Kick Co",
+      planLabel: "Team plan",
+    };
+    const req = new Request("https://cloud.clawql.com/home", {
+      headers: { "user-agent": "Mozilla/5.0 (Macintosh)" },
+    });
+    await Effect.runPromise(
+      loadOrInitConsoleSessionsEffect({
+        session: memberSession,
+        req,
+        env,
+      })
+    );
+
+    const beforeValidate = await Effect.runPromise(store.validate(issued.secret));
+    expect(beforeValidate.ok).toBe(true);
+
+    const adminSession: ManagedSession = {
+      mode: "mock",
+      userId: "admin-1",
+      email: "admin@kickco.com",
+      displayName: "Admin",
+      role: "Billing admin",
+      initials: "A",
+      orgId: "kickco",
+      orgName: "Kick Co",
+      planLabel: "Team plan",
+    };
+
+    const removed = await Effect.runPromise(
+      removeManagedTeamMemberEffect({
+        orgId: "kickco",
+        memberTenantId: "member-1",
+        session: adminSession,
+        env,
+      })
+    );
+    expect(removed.revokedKeyIds).toContain(issued.record.id);
+    expect(removed.endedSessions).toBeGreaterThanOrEqual(1);
+
+    const afterValidate = await Effect.runPromise(store.validate(issued.secret));
+    expect(afterValidate.ok).toBe(false);
+    if (!afterValidate.ok) {
+      expect(afterValidate.reason).toBe("revoked");
+    }
+
+    const sessions = await Effect.runPromise(
+      endAllConsoleSessionsForUserEffect({
+        orgId: "kickco",
+        userId: "member-1",
+        actorLabel: "test",
+        env,
+        audit: false,
+      })
+    );
+    // Already ended on remove — second pass finds nothing active.
+    expect(sessions.ended).toBe(0);
+
+    const org = await getOrg("kickco", process.env);
+    expect(org?.members.find((m) => m.memberTenantId === "member-1")?.status).toBe("left");
+
+    const lastAdmin = await Effect.runPromiseExit(
+      removeManagedTeamMemberEffect({
+        orgId: "kickco",
+        memberTenantId: "admin-1",
+        session: adminSession,
+        env,
+      })
+    );
+    expect(lastAdmin._tag).toBe("Failure");
+    if (lastAdmin._tag === "Failure") {
+      expect(String(lastAdmin.cause)).toMatch(/last billing admin/i);
+    }
   });
 });
