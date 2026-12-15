@@ -2,13 +2,15 @@
 
 Disposable **prod-shaped** stack for ClawQL Cloud behavioral Launch tests in GitHub Actions.
 
-Agents and developer VMs never receive live keys — secrets stay in GHA secrets / in-job Vault.
+Agents and developer VMs never receive live keys — optional Stripe/provider
+tokens stay in GHA repo secrets (dispatch/schedule only). Infra smoke uses
+throwaway defaults below (no GitHub Environment required).
 
 ## What boots today (default)
 
 | Service  | Port(s)           | Notes                                       |
 | -------- | ----------------- | ------------------------------------------- |
-| Postgres | `15432`           | WORM + pending; least-privilege app roles   |
+| Postgres | `15432`           | user `clawql_owner` / password `clawql_owner_pw`; least-privilege app roles |
 | NATS     | `15422` / `18422` | JetStream (`-js`) + monitor                 |
 | Vault    | `18200`           | `-dev` root token `behavioral-staging-root` |
 

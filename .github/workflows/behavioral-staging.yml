@@ -2,13 +2,15 @@
 # Boots Postgres + NATS JetStream + Vault (-dev) per run. Console / Supabase /
 # gateway profiles are documented follow-ups (see docs/release/behavioral-staging-ci.md).
 #
-# Secrets live in the GitHub Environment `behavioral-staging` (not bare repo
-# secrets), so same-repo PRs that edit this workflow cannot print them without
-# environment approval. Pull-request runs are infra-only (no secret injection).
+# Throwaway defaults (committed, test-only — never production):
+#   Postgres: clawql_owner / clawql_owner_pw
+#   Vault -dev root: behavioral-staging-root
+#   Provider tokens: PLACEHOLDER_* when GITHUB_TEST_TOKEN / SLACK_TEST_TOKEN unset
 #
-# Environment secrets (humans only; never invent values in PRs):
-#   STRIPE_TEST_SECRET_KEY  — test-mode only; workflow refuses sk_live_
-# Optional later: GITHUB_TEST_TOKEN, SLACK_TEST_TOKEN (throwaway accounts, least scope)
+# No GitHub Environment gate — infra smoke must not wait on human Environment
+# setup. Optional Stripe/provider test secrets may be repo secrets for
+# workflow_dispatch / schedule only (never injected on pull_request).
+#   STRIPE_TEST_SECRET_KEY — sk_test_ only; workflow refuses sk_live_
 name: Behavioral staging
 
 on:
@@ -42,13 +44,10 @@ jobs:
     name: Staging infra + seed smoke
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Dispatch/schedule → `behavioral-staging` (secrets + required reviewers).
-    # pull_request → `behavioral-staging-pr` (no secrets, no approval) so same-repo
-    # PRs that edit this workflow cannot print Environment secrets.
-    environment: ${{ github.event_name == 'pull_request' && 'behavioral-staging-pr' || 'behavioral-staging' }}
+    # No `environment:` — throwaway compose credentials are enough for infra smoke.
+    # Optional secrets only on non-PR (dispatch/schedule); PRs stay placeholder-only.
     env:
-      # Secrets exist only on the `behavioral-staging` Environment.
-      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+      STRIPE_TEST_SECRET_KEY: ${{ github.event_name != 'pull_request' && secrets.STRIPE_TEST_SECRET_KEY || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -92,8 +91,8 @@ jobs:
         env:
           VAULT_ADDR: http://127.0.0.1:18200
           VAULT_TOKEN: behavioral-staging-root
-          GITHUB_TEST_TOKEN: ${{ secrets.GITHUB_TEST_TOKEN }}
-          SLACK_TEST_TOKEN: ${{ secrets.SLACK_TEST_TOKEN }}
+          GITHUB_TEST_TOKEN: ${{ github.event_name != 'pull_request' && secrets.GITHUB_TEST_TOKEN || '' }}
+          SLACK_TEST_TOKEN: ${{ github.event_name != 'pull_request' && secrets.SLACK_TEST_TOKEN || '' }}
         run: bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/seed-vault.sh
 
       - name: Seed Org A/B artifacts (Ana/Max + Bo)

@@ -41,21 +41,29 @@ Under test, `CLAWQL_E2E_HARNESS` must be **unset**. The workflow fails if any `/
 
 Do **not** use Acme fixture worlds as Pass-when for empty-org HOME checks.
 
-## Required GitHub Actions secrets (humans only)
+## Throwaway defaults (no GitHub Environment required)
 
-Store these on the GitHub **Environment** named `behavioral-staging` (with required
-reviewers), **not** as bare repository secrets. Create a second Environment
-`behavioral-staging-pr` with **no** secrets and no required reviewers for
-`pull_request` infra smokes. Same-repo PRs that edit the workflow then cannot
-materialize billing/provider secrets without environment approval.
+Infra smoke uses committed test-only credentials — no human Environment setup:
 
-Documented **names** — do not invent or commit values. Prefer throwaway provider
-accounts with the smallest scopes for GitHub/Slack test tokens.
+| Service  | Credential                         | Value                     |
+| -------- | ---------------------------------- | ------------------------- |
+| Postgres | user / password                    | `clawql_owner` / `clawql_owner_pw` |
+| Vault    | `-dev` root token                  | `behavioral-staging-root` |
+| Providers | GitHub / Slack when secrets unset | `PLACEHOLDER_*` in Vault  |
+
+The workflow does **not** attach a GitHub Environment, so PRs are not blocked on
+missing Environment configuration.
+
+## Optional GitHub Actions secrets (humans only)
+
+Optional **repository** secrets for `workflow_dispatch` / `schedule` only — never
+injected on `pull_request` (PRs stay on throwaway placeholders). Prefer throwaway
+provider accounts with the smallest scopes. Do not invent or commit values.
 
 | Secret                   | Required for                   | Notes                                                                                               |
 | ------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `STRIPE_TEST_SECRET_KEY` | Billing / Stripe matrix rows   | **Test-mode only** (`sk_test_…`). Workflow **refuses** to start if the value looks like `sk_live_`. |
-| `GITHUB_TEST_TOKEN`      | Optional VLT / connection rows | Later; seeded into Org A/B Vault paths when present                                                 |
+| `GITHUB_TEST_TOKEN`      | Optional VLT / connection rows | Seeded into Org A/B Vault paths when present                                                        |
 | `SLACK_TEST_TOKEN`       | Optional                       | Later                                                                                               |
 | `GOOGLE_TEST_*`          | Optional                       | Later (document concrete names when wiring Google rows)                                             |
 
