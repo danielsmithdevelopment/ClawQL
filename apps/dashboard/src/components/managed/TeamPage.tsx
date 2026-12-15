@@ -10,8 +10,10 @@ import { SupportViewAsButton } from "@/components/managed/SupportViewAsButton";
 import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
 import {
+  changeManagedTeamMemberRole,
   fetchManagedTeam,
   inviteManagedTeamPerson,
+  removeManagedTeamMember,
   revokeManagedTeamInvite,
 } from "@/lib/managed/client";
 import type { ManagedTeamPerson } from "@/lib/managed/live/team";
@@ -78,6 +80,9 @@ export function TeamPage() {
   const [inviteBusy, setInviteBusy] = useState(false);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviteNotice, setInviteNotice] = useState<string | null>(null);
+  const [managePersonId, setManagePersonId] = useState<string | null>(null);
+  const [manageRole, setManageRole] = useState("member");
+  const [manageBusy, setManageBusy] = useState(false);
 
   const reload = useCallback(() => {
     void fetchManagedTeam()
@@ -152,6 +157,58 @@ export function TeamPage() {
       reload();
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function openManage(person: ManagedTeamPerson) {
+    setManagePersonId(person.id);
+    const r = person.role.trim().toLowerCase();
+    if (r.includes("billing")) setManageRole("billing_admin");
+    else if (r.includes("manager")) setManageRole("manager");
+    else setManageRole("member");
+    setInviteError(null);
+    setInviteNotice(null);
+  }
+
+  async function onChangeRole(person: ManagedTeamPerson) {
+    setManageBusy(true);
+    setInviteError(null);
+    setInviteNotice(null);
+    try {
+      await changeManagedTeamMemberRole({
+        memberTenantId: person.id,
+        role: manageRole,
+      });
+      setInviteNotice(`Updated role for ${person.email}.`);
+      setManagePersonId(null);
+      reload();
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setManageBusy(false);
+    }
+  }
+
+  async function onRemoveMember(person: ManagedTeamPerson) {
+    if (
+      !window.confirm(
+        `Remove ${person.email} from the organization? Their API keys and console sessions will stop working.`
+      )
+    ) {
+      return;
+    }
+    setManageBusy(true);
+    setInviteError(null);
+    setInviteNotice(null);
+    try {
+      await removeManagedTeamMember({ memberTenantId: person.id });
+      setInviteNotice(`Removed ${person.email}. Keys and sessions have been ended.`);
+      setManagePersonId(null);
+      reload();
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setManageBusy(false);
     }
   }
 
@@ -361,15 +418,81 @@ export function TeamPage() {
                               targetDisplayName={person.name}
                             />
                           ) : null}
-                          <DisabledAction
-                            asLink
-                            reason="Coming soon"
-                            className="text-sky-400"
-                            data-testid={`team-manage-${person.id}`}
-                          >
-                            Manage
-                          </DisabledAction>
+                          {!person.invitePending && canInvite ? (
+                            <button
+                              type="button"
+                              className="text-sm font-medium text-sky-700 hover:underline"
+                              data-testid={`team-manage-${person.id}`}
+                              onClick={() => openManage(person)}
+                            >
+                              Manage
+                            </button>
+                          ) : !person.invitePending ? (
+                            <DisabledAction
+                              asLink
+                              reason="Only billing admins can manage members"
+                              className="text-sky-400"
+                              data-testid={`team-manage-${person.id}`}
+                            >
+                              Manage
+                            </DisabledAction>
+                          ) : null}
                         </div>
+                        {managePersonId === person.id && canInvite && !person.invitePending ? (
+                          <div
+                            className="mt-3 space-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3"
+                            data-testid={`team-manage-panel-${person.id}`}
+                          >
+                            <label className="block text-sm">
+                              <span className="text-slate-600">Role</span>
+                              <select
+                                value={manageRole}
+                                onChange={(e) => setManageRole(e.target.value)}
+                                className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                                data-testid={`team-manage-role-${person.id}`}
+                              >
+                                <option value="member">Member</option>
+                                <option value="manager">Manager</option>
+                                <option value="billing_admin">Billing admin</option>
+                              </select>
+                            </label>
+                            <p className="text-xs text-slate-500">
+                              Role cannot be higher than yours. The last billing admin cannot be
+                              demoted or removed.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={manageBusy}
+                                data-testid={`team-manage-save-${person.id}`}
+                                onClick={() => void onChangeRole(person)}
+                              >
+                                {manageBusy ? "Saving…" : "Save role"}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={manageBusy}
+                                className="text-rose-700"
+                                data-testid={`team-manage-remove-${person.id}`}
+                                onClick={() => void onRemoveMember(person)}
+                              >
+                                Remove
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={manageBusy}
+                                onClick={() => setManagePersonId(null)}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}
