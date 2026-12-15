@@ -1,16 +1,34 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  addOrgMember,
+  createOrg,
+  removeOrgMember,
+  resetOrgCreditsForTests,
+} from "clawql-payments";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  assertActiveOrgMembership,
   assertApiHostAllowed,
   isE2eApprovalProof,
   isWebAuthnApprovalProof,
   maskSecretValue,
+  requireManagedOrgSession,
   sessionCanApprove,
   sessionHasOrg,
   sessionIsAdmin,
   sessionMatchesDeployOrg,
 } from "./api-auth";
 import { MOCK_MANAGED_SESSION } from "./managed/session";
+import {
+  applyManagedEnv,
+  makeClawqlHome,
+  managedRequest,
+  startSupabaseStub,
+  type SupabaseStub,
+} from "@/test-utils/d6b-wire-harness";
 
 describe("api-auth", () => {
   const prevHost = process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS;
@@ -116,6 +134,191 @@ describe("api-auth", () => {
         CLAWQL_MANAGED_ORG_ID: "org_other",
       })
     ).toBe(false);
+  });
+});
+
+describe("assertActiveOrgMembership (TEAM-14)", () => {
+  let home: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-team14-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_CREDITS_ENABLED = "1";
+    process.env.CLAWQL_MANAGED_HOSTING = "1";
+    await resetOrgCreditsForTests(process.env);
+  });
+
+  afterEach(async () => {
+    delete process.env.CLAWQL_HOME;
+    delete process.env.CLAWQL_CREDITS_ENABLED;
+    delete process.env.CLAWQL_MANAGED_HOSTING;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("allows when org store has no record (fixture / pre-provision)", async () => {
+    const result = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      orgId: "org_missing",
+      userId: "anyone",
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("returns 401 when the user was removed but session still carries org_id", async () => {
+    await createOrg(
+      {
+        orgId: "kickco",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@kickco.com",
+        planId: "team",
+        allowedEmailDomains: ["kickco.com"],
+      },
+      process.env
+    );
+    await addOrgMember(
+      {
+        orgId: "kickco",
+        actorTenantId: "admin-1",
+        memberTenantId: "member-1",
+        email: "member@kickco.com",
+        allocationRoleId: "employee",
+        orgRole: "member",
+      },
+      process.env
+    );
+    await removeOrgMember(
+      { orgId: "kickco", actorTenantId: "admin-1", memberTenantId: "member-1" },
+      process.env
+    );
+
+    const lingering: typeof MOCK_MANAGED_SESSION = {
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase",
+      userId: "member-1",
+      email: "member@kickco.com",
+      orgId: "kickco",
+      orgName: "Kick Co",
+      role: "Member",
+    };
+    const result = await assertActiveOrgMembership(lingering);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.response.status).toBe(401);
+      const body = (await result.response.json()) as { error?: string };
+      expect(body.error).toMatch(/not an active member/i);
+    }
+  });
+
+  it("allows an active member", async () => {
+    await createOrg(
+      {
+        orgId: "stayco",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@stayco.com",
+        planId: "team",
+        allowedEmailDomains: ["stayco.com"],
+      },
+      process.env
+    );
+    const result = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase",
+      userId: "admin-1",
+      email: "admin@stayco.com",
+      orgId: "stayco",
+      role: "Billing admin",
+    });
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("requireManagedOrgSession TEAM-14 (removed member + lingering token)", () => {
+  let stub: SupabaseStub;
+  let home: string;
+  const prevEnv: Record<string, string | undefined> = {};
+  const envKeys = [
+    "CLAWQL_HOME",
+    "CLAWQL_OBSIDIAN_VAULT_PATH",
+    "CLAWQL_CONSOLE_SURFACE",
+    "NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_MANAGED_DATA_SOURCE",
+    "CLAWQL_CREDITS_ENABLED",
+    "CLAWQL_MANAGED_HOSTING",
+    "NODE_ENV",
+    "CLAWQL_E2E_HARNESS",
+    "CLAWQL_MANAGED_AUTH_MOCK",
+    "CLAWQL_DESKTOP_MANAGED_FIXTURE",
+    "CLAWQL_DESKTOP_MODE",
+    "CLAWQL_MANAGED_ORG_ID",
+    "CLAWQL_DASHBOARD_ALLOWED_HOSTS",
+  ] as const;
+
+  beforeEach(async () => {
+    for (const k of envKeys) prevEnv[k] = process.env[k];
+    stub = await startSupabaseStub();
+    home = await makeClawqlHome("clawql-team14-wire-");
+    applyManagedEnv({ home, stub });
+    process.env.CLAWQL_CREDITS_ENABLED = "1";
+    process.env.CLAWQL_MANAGED_HOSTING = "1";
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost";
+    await resetOrgCreditsForTests(process.env);
+  });
+
+  afterEach(async () => {
+    await stub.close();
+    for (const k of envKeys) {
+      if (prevEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = prevEnv[k];
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("TEAM-14: removed member with still-valid-looking session gets 401", async () => {
+    await createOrg(
+      {
+        orgId: "kickco",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@kickco.com",
+        planId: "team",
+        allowedEmailDomains: ["kickco.com"],
+      },
+      process.env
+    );
+    await addOrgMember(
+      {
+        orgId: "kickco",
+        actorTenantId: "admin-1",
+        memberTenantId: "member-1",
+        email: "member@kickco.com",
+        allocationRoleId: "employee",
+        orgRole: "member",
+      },
+      process.env
+    );
+    await removeOrgMember(
+      { orgId: "kickco", actorTenantId: "admin-1", memberTenantId: "member-1" },
+      process.env
+    );
+
+    const token = "tok-team14-removed";
+    // Token still carries org_id (IdP metadata not cleared yet / JWT not expired).
+    stub.users.set(token, {
+      id: "member-1",
+      email: "member@kickco.com",
+      app_metadata: {
+        org_id: "kickco",
+        org_name: "Kick Co",
+        role: "Member",
+      },
+    });
+
+    const auth = await requireManagedOrgSession(managedRequest(token));
+    expect(auth.ok).toBe(false);
+    if (!auth.ok) {
+      expect(auth.response.status).toBe(401);
+    }
   });
 });
 

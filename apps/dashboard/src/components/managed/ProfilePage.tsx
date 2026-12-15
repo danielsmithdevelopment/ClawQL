@@ -78,7 +78,6 @@ export function ProfilePage() {
   const [returnPath, setReturnPath] = useState("/home");
   const [sessions, setSessions] = useState<ProfileSession[]>([]);
   const [endOthersBusy, setEndOthersBusy] = useState(false);
-  const [endSessionBusyId, setEndSessionBusyId] = useState<string | null>(null);
   const [addKeyBusy, setAddKeyBusy] = useState(false);
   const [addKeyError, setAddKeyError] = useState<string | null>(null);
   const [revokeBusyId, setRevokeBusyId] = useState<string | null>(null);
@@ -469,43 +468,16 @@ export function ProfilePage() {
                     ) : s.ended ? (
                       <span className="shrink-0 text-xs text-slate-500">Signed out</span>
                     ) : (
-                      <button
-                        type="button"
-                        className="shrink-0 text-xs text-sky-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
-                        data-testid="profile-session-sign-out"
-                        disabled={endSessionBusyId !== null || endOthersBusy || !signedIn}
-                        onClick={() => {
-                          setEndSessionBusyId(s.id);
-                          void (async () => {
-                            try {
-                              const res = await fetch("/session/end", {
-                                method: "POST",
-                                headers: { "content-type": "application/json" },
-                                body: JSON.stringify({
-                                  sessionId: s.id,
-                                  person: session.displayName || "Dana Reyes",
-                                }),
-                              });
-                              if (!res.ok) return;
-                              const body = (await res.json()) as {
-                                signedIn?: boolean;
-                                sessions?: ProfileSession[];
-                              };
-                              setSignedIn(body.signedIn !== false);
-                              if (body.sessions) setSessions(body.sessions);
-                            } finally {
-                              setEndSessionBusyId(null);
-                            }
-                          })();
-                        }}
-                      >
-                        {endSessionBusyId === s.id ? "Working…" : "Sign out"}
-                      </button>
+                      <span className="shrink-0 text-xs text-slate-500">Other device</span>
                     )}
                   </li>
                 );
               })}
             </ul>
+            <p className="mt-3 text-xs text-slate-500">
+              Our identity provider cannot revoke a single device session. Signing out other
+              devices ends every session except this one.
+            </p>
             <Button
               type="button"
               variant="outline"

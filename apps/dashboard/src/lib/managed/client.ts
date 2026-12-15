@@ -425,6 +425,61 @@ export async function revokeManagedTeamInvite(inviteId: string): Promise<void> {
   }
 }
 
+export async function changeManagedTeamMemberRole(input: {
+  memberTenantId: string;
+  role: string;
+}): Promise<{ memberTenantId: string; role: string }> {
+  const res = await fetch("/api/managed/team", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "change_role",
+      memberTenantId: input.memberTenantId,
+      role: input.role,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    memberTenantId?: string;
+    role?: string;
+    error?: string;
+    detail?: string;
+  };
+  if (!res.ok || !body.ok || !body.memberTenantId || !body.role) {
+    throw new Error(body.detail || body.error || `Change role failed (${res.status})`);
+  }
+  return { memberTenantId: body.memberTenantId, role: body.role };
+}
+
+export async function removeManagedTeamMember(input: {
+  memberTenantId: string;
+}): Promise<{ memberTenantId: string; revokedKeyIds: string[]; endedSessions: number }> {
+  const res = await fetch("/api/managed/team", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "remove",
+      memberTenantId: input.memberTenantId,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    memberTenantId?: string;
+    revokedKeyIds?: string[];
+    endedSessions?: number;
+    error?: string;
+    detail?: string;
+  };
+  if (!res.ok || !body.ok || !body.memberTenantId) {
+    throw new Error(body.detail || body.error || `Remove member failed (${res.status})`);
+  }
+  return {
+    memberTenantId: body.memberTenantId,
+    revokedKeyIds: body.revokedKeyIds ?? [],
+    endedSessions: body.endedSessions ?? 0,
+  };
+}
+
 export async function acceptManagedTeamInvite(input: {
   token: string;
   inviteId?: string;

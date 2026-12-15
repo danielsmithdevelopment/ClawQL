@@ -1,0 +1,167 @@
+# Disposable prod-shaped staging for Cloud behavioral Launch smokes.
+# Boots Postgres + NATS JetStream + Vault (-dev) per run. Console / Supabase /
+# gateway profiles are documented follow-ups (see docs/release/behavioral-staging-ci.md).
+#
+# Secrets (repo secrets — humans only; never invent values in PRs):
+#   STRIPE_TEST_SECRET_KEY  — test-mode only; workflow refuses sk_live_
+# Optional later: GITHUB_TEST_TOKEN, SLACK_TEST_TOKEN, GOOGLE_TEST_*
+name: Behavioral staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_console:
+        description: "Also build production dashboard image and run harness-off against it"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - "apps/dashboard/e2e-cloud/compose/behavioral-staging/**"
+      - ".github/workflows/behavioral-staging.yml"
+      - "docs/release/behavioral-staging-ci.md"
+  schedule:
+    # Optional nightly skeleton (infra only unless secrets + console build are ready)
+    - cron: "17 7 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: behavioral-staging-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLAWQL_STAGING_EVIDENCE_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/compose/behavioral-staging/evidence
+  # Map GHA secret into compose/console without printing it.
+  STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+
+jobs:
+  staging-smoke:
+    name: Staging infra + seed smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Docker info
+        run: docker version && docker compose version
+
+      - name: Refuse live Stripe keys
+        run: bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/assert-stripe-test-key.sh
+
+      - name: Compose config
+        run: docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml config -q
+
+      - name: Bring up Postgres + NATS + Vault
+        run: |
+          set -euo pipefail
+          docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
+            up -d postgres nats vault
+
+      - name: Wait for health
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            pg_ok=0; nats_ok=0; vault_ok=0
+            docker exec clawql-staging-postgres pg_isready -U clawql_owner -d clawql_staging >/dev/null 2>&1 && pg_ok=1 || true
+            curl -fsS http://127.0.0.1:18422/healthz >/dev/null 2>&1 && nats_ok=1 || true
+            curl -fsS http://127.0.0.1:18200/v1/sys/health >/dev/null 2>&1 && vault_ok=1 || true
+            if [[ "$pg_ok" == 1 && "$nats_ok" == 1 && "$vault_ok" == 1 ]]; then
+              echo infra-healthy
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: infra not healthy" >&2
+          docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml ps || true
+          exit 1
+
+      - name: Seed Postgres least-privilege grants
+        run: bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/seed-postgres.sh
+
+      - name: Seed Vault Org A/B paths
+        env:
+          VAULT_ADDR: http://127.0.0.1:18200
+          VAULT_TOKEN: behavioral-staging-root
+          GITHUB_TEST_TOKEN: ${{ secrets.GITHUB_TEST_TOKEN }}
+          SLACK_TEST_TOKEN: ${{ secrets.SLACK_TEST_TOKEN }}
+        run: bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/seed-vault.sh
+
+      - name: Seed Org A/B artifacts (Ana/Max + Bo)
+        run: node apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/seed-orgs.mjs
+
+      - name: Smoke matrix evidence (AUTH-09, SEC-07, HOME-01, AUD-03)
+        run: |
+          set -euo pipefail
+          EVIDENCE="${CLAWQL_STAGING_EVIDENCE_DIR}"
+          for id in AUTH-09 SEC-07 HOME-01 AUD-03; do
+            test -f "${EVIDENCE}/${id}/result.json"
+            echo "evidence-ok ${id}"
+          done
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          evidence = pathlib.Path(os.environ["CLAWQL_STAGING_EVIDENCE_DIR"])
+          orgs = json.loads(evidence.joinpath("orgs.json").read_text(encoding="utf-8"))
+          blob = json.dumps(orgs).lower()
+          banned = ("acme", "northwind", "@acme.example", "4242")
+          hits = [b for b in banned if b in blob]
+          if hits:
+              print("ERROR: Acme/demo tokens in org seed:", hits, file=sys.stderr)
+              sys.exit(1)
+          print("home-01-seed-ok no-acme-in-orgs")
+          PY
+
+      - name: Build production console image (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_console }}
+        run: |
+          set -euo pipefail
+          docker build \
+            -f apps/dashboard/Dockerfile \
+            --platform linux/amd64 \
+            -t clawql-dashboard:behavioral-staging \
+            .
+
+      - name: Up console profile + harness-off 404 gate
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_console }}
+        env:
+          CLAWQL_STAGING_CONSOLE_IMAGE: clawql-dashboard:behavioral-staging
+          CLAWQL_CONSOLE_ORIGIN: http://127.0.0.1:13040
+        run: |
+          set -euo pipefail
+          docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
+            --profile console up -d console
+          ready=0
+          for _ in $(seq 1 90); do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:13040/ || true)"
+            if [[ "${code}" =~ ^[2345] ]]; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$ready" != "1" ]]; then
+            echo "console not ready" >&2
+            docker logs clawql-staging-console || true
+            exit 1
+          fi
+          # Fail closed: any non-404 from /api/e2e/* is a go-live fail for this stack.
+          CLAWQL_CONSOLE_ORIGIN=http://127.0.0.1:13040 \
+            bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/assert-e2e-404.sh
+
+      - name: Upload staging evidence artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: behavioral-staging-evidence-${{ github.run_id }}
+          path: |
+            apps/dashboard/e2e-cloud/compose/behavioral-staging/evidence/
+          if-no-files-found: warn
+          # orgs.secrets.json may contain once-tokens for same-job reuse; keep retention short.
+          retention-days: 7
+
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
+            --profile console --profile gateway --profile supabase \
+            down -v --remove-orphans || true
