@@ -2,10 +2,11 @@
 
 Closing remaining honest limits from `docs/closing-integrations.md`.
 
-| Stack | Path | Status |
-|---|---|---|
-| Keycloak (OIDC + realm) | `keycloak/docker-compose.yml` | Realm `clawql-e2e`; live Admin API arrange → `/sync/scim` |
-| Multi-gateway + NATS | `multi-gateway/docker-compose.yml` | 2× gateway stubs + JetStream; `kill-replica.sh` for RES-* |
+| Stack                   | Path                                    | Status                                                                                                                                  |
+| ----------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Keycloak (OIDC + realm) | `keycloak/docker-compose.yml`           | Realm `clawql-e2e`; live Admin API arrange → `/sync/scim`                                                                               |
+| Multi-gateway + NATS    | `multi-gateway/docker-compose.yml`      | 2× gateway stubs + JetStream; `kill-replica.sh` for RES-*                                                                               |
+| Behavioral staging      | `behavioral-staging/docker-compose.yml` | Disposable Postgres + NATS + Vault for Launch smokes; console/Supabase profiles follow-up — see `docs/release/behavioral-staging-ci.md` |
 
 ## CI smoke
 
@@ -14,6 +15,14 @@ bash apps/dashboard/e2e-cloud/compose/smoke-compose.sh
 ```
 
 GitHub Actions: `.github/workflows/cloud-e2e-compose.yml` (path-filtered on compose/helpers).
+
+Behavioral staging (Postgres / Vault / NATS + seed stubs):
+
+```bash
+bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/smoke.sh
+```
+
+GitHub Actions: `.github/workflows/behavioral-staging.yml` (`workflow_dispatch` + path filter).
 
 ## Keycloak
 

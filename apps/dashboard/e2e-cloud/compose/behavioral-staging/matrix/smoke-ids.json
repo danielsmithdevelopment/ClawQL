@@ -1,0 +1,27 @@
+{
+  "description": "Behavioral Launch smoke subset for disposable staging. Expand via matrix rows in the workflow or by appending IDs here.",
+  "smokeIds": [
+    {
+      "id": "AUTH-09",
+      "status": "infra-ready",
+      "note": "Full IdP round-trip needs Supabase local + console profile; staging witness today is harness-off + empty-org seed artifacts."
+    },
+    {
+      "id": "SEC-07",
+      "status": "catalog-nightly",
+      "catalogId": "SEC-07",
+      "note": "Catalog Nightly offboard case; staging reserves evidence dir until console/gateway profile is wired."
+    },
+    {
+      "id": "HOME-01",
+      "status": "infra-ready",
+      "note": "Empty org must not render Acme/demo fixtures; full crawl needs console profile + anti-demo helpers."
+    },
+    {
+      "id": "AUD-03",
+      "status": "catalog-nightly",
+      "catalogId": "AUD-03",
+      "note": "Catalog Nightly Merkle inclusion; staging reserves evidence dir once WORM postgres schema is live."
+    }
+  ]
+}
