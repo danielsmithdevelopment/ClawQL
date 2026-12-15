@@ -8,6 +8,7 @@ import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import {
   fetchManagedAudit,
+  verifyManagedAuditChainNow,
   type ManagedAuditApiChain,
   type ManagedAuditApiEntry,
   type ManagedAuditApiIncident,
@@ -35,6 +36,8 @@ export function AuditPage() {
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,6 +63,21 @@ export function AuditPage() {
       cancelled = true;
     };
   }, []);
+
+  async function onVerifyChainNow() {
+    if (verifying || source !== "live") return;
+    setVerifying(true);
+    setVerifyError(null);
+    try {
+      const res = await verifyManagedAuditChainNow();
+      setChain(res.chain);
+      if (res.source) setSource(res.source);
+    } catch (err: unknown) {
+      setVerifyError(err instanceof Error ? err.message : "Chain verification failed");
+    } finally {
+      setVerifying(false);
+    }
+  }
 
   const selected = entries.find((e) => e.id === selectedId) ?? entries[0] ?? null;
 
@@ -259,9 +277,22 @@ export function AuditPage() {
             Export
           </DisabledAction>
           {source === "fixture" ? (
-            <DisabledAction reason="Coming soon" data-testid="audit-verify-chain-disabled">
+            <DisabledAction
+              reason="Demo fixture entries are not a verified hash chain."
+              data-testid="audit-verify-chain-disabled"
+            >
               Verify chain now
             </DisabledAction>
+          ) : source === "live" ? (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={verifying}
+              onClick={() => void onVerifyChainNow()}
+              data-testid="audit-verify-chain"
+            >
+              {verifying ? "Verifying…" : "Verify chain now"}
+            </Button>
           ) : null}
         </>
       }
@@ -316,6 +347,12 @@ export function AuditPage() {
       {loadError ? (
         <p className="mb-4 text-sm text-rose-700" data-testid="audit-load-error">
           {loadError}
+        </p>
+      ) : null}
+
+      {verifyError ? (
+        <p className="mb-4 text-sm text-rose-700" data-testid="audit-verify-error">
+          {verifyError}
         </p>
       ) : null}
 

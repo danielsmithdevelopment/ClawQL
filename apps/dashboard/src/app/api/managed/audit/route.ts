@@ -1,15 +1,26 @@
 import { Effect } from "effect";
-import { NextResponse } from "next/server";
-
-import { isManagedConsole } from "@/lib/console-surface";
-import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
+import { isManagedConsole } from "@/lib/console-surface";
+import {
+  listManagedAuditEffect,
+  verifyManagedAuditNowEffect,
+} from "@/lib/managed/live/audit";
+import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+
 export const runtime = "nodejs";
+
+const NO_STORE = { "cache-control": "no-store" } as const;
+
+function json(body: unknown, init?: ResponseInit): Response {
+  const headers = new Headers(init?.headers);
+  headers.set("cache-control", "no-store");
+  return Response.json(body, { ...init, headers });
+}
 
 export async function GET(req: Request) {
   if (!isManagedConsole()) {
-    return NextResponse.json({ error: "Managed console only" }, { status: 404 });
+    return json({ error: "Managed console only" }, { status: 404 });
   }
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
@@ -17,5 +28,37 @@ export async function GET(req: Request) {
   const result = await Effect.runPromise(
     listManagedAuditEffect({ orgId: auth.session.orgId }),
   );
-  return NextResponse.json(result);
+  return json(result);
+}
+
+/**
+ * POST Verify chain now — rate-limited real hash-chain check.
+ * Body: `{ "action": "verify_chain" }` (action required for forward-compat).
+ */
+export async function POST(req: Request) {
+  if (!isManagedConsole()) {
+    return json({ error: "Managed console only" }, { status: 404 });
+  }
+  const auth = await requireManagedOrgSession(req);
+  if (!auth.ok) return auth.response;
+
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "audit-verify",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
+
+  const body = (await req.json().catch(() => ({}))) as { action?: string };
+  if (body.action !== "verify_chain") {
+    return json(
+      { error: 'action must be "verify_chain"', code: "invalid_action" },
+      { status: 400, headers: NO_STORE },
+    );
+  }
+
+  const result = await Effect.runPromise(
+    verifyManagedAuditNowEffect({ orgId: auth.session.orgId }),
+  );
+  return json(result);
 }
