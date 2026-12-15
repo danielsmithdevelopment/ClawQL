@@ -27,7 +27,27 @@ type ProfileSession = {
   device: string;
   path: string;
   ended: boolean;
+  lastActiveAt?: string;
+  current?: boolean;
 };
+
+function formatLastSeen(iso: string | undefined): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  const deltaSec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+  if (deltaSec < 60) return "Last seen just now";
+  if (deltaSec < 3600) {
+    const m = Math.floor(deltaSec / 60);
+    return `Last seen ${m}m ago`;
+  }
+  if (deltaSec < 86400) {
+    const h = Math.floor(deltaSec / 3600);
+    return `Last seen ${h}h ago`;
+  }
+  const d = Math.floor(deltaSec / 86400);
+  return `Last seen ${d}d ago`;
+}
 
 const FIXTURE_KEYS: ProfileKey[] = [
   {
@@ -58,6 +78,7 @@ export function ProfilePage() {
   const [returnPath, setReturnPath] = useState("/home");
   const [sessions, setSessions] = useState<ProfileSession[]>([]);
   const [endOthersBusy, setEndOthersBusy] = useState(false);
+  const [endSessionBusyId, setEndSessionBusyId] = useState<string | null>(null);
   const [addKeyBusy, setAddKeyBusy] = useState(false);
   const [addKeyError, setAddKeyError] = useState<string | null>(null);
   const [revokeBusyId, setRevokeBusyId] = useState<string | null>(null);
@@ -131,7 +152,13 @@ export function ProfilePage() {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
         });
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        // Ended / revoked device sessions fail closed with 401.
+        if (res.status === 401) {
+          setSignedIn(false);
+          return;
+        }
+        if (!res.ok) return;
         const body = (await res.json()) as {
           signedIn?: boolean;
           returnPath?: string;
@@ -402,40 +429,82 @@ export function ProfilePage() {
               {(sessions.length > 0
                 ? sessions
                 : [
-                    { id: "fixture-1", device: "MacBook Pro, Chrome", path: "/home", ended: false },
+                    {
+                      id: "fixture-1",
+                      device: "MacBook Pro, Chrome",
+                      path: "/home",
+                      ended: false,
+                      current: true,
+                      lastActiveAt: new Date().toISOString(),
+                    },
                     {
                       id: "fixture-2",
                       device: "iPhone, ClawQL app",
                       path: "/review",
                       ended: false,
+                      lastActiveAt: new Date(Date.now() - 3_600_000).toISOString(),
                     },
                   ]
-              ).map((s, i) => (
-                <li
-                  key={s.id}
-                  className="flex justify-between gap-2"
-                  data-testid="profile-session"
-                  data-session-ended={s.ended ? "true" : "false"}
-                  data-session-device={s.device}
-                >
-                  <span className={s.ended ? "text-slate-400 line-through" : undefined}>
-                    {s.device}
-                  </span>
-                  {i === 0 && !s.ended ? (
-                    <span className="text-xs text-slate-500">This device</span>
-                  ) : s.ended ? (
-                    <span className="text-xs text-slate-500">Signed out</span>
-                  ) : (
-                    <DisabledAction
-                      asLink
-                      reason="Use Sign out everywhere else to end other devices"
-                      className="text-xs text-sky-400"
-                    >
-                      Sign out
-                    </DisabledAction>
-                  )}
-                </li>
-              ))}
+              ).map((s) => {
+                const isCurrent = Boolean(s.current);
+                return (
+                  <li
+                    key={s.id}
+                    className="flex justify-between gap-2"
+                    data-testid="profile-session"
+                    data-session-ended={s.ended ? "true" : "false"}
+                    data-session-device={s.device}
+                    data-session-current={isCurrent ? "true" : "false"}
+                  >
+                    <span className={s.ended ? "text-slate-400 line-through" : undefined}>
+                      <span className="block">{s.device}</span>
+                      {!s.ended && s.lastActiveAt ? (
+                        <span className="mt-0.5 block text-xs font-normal text-slate-500">
+                          {formatLastSeen(s.lastActiveAt)}
+                        </span>
+                      ) : null}
+                    </span>
+                    {isCurrent && !s.ended ? (
+                      <span className="shrink-0 text-xs text-slate-500">This device</span>
+                    ) : s.ended ? (
+                      <span className="shrink-0 text-xs text-slate-500">Signed out</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="shrink-0 text-xs text-sky-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
+                        data-testid="profile-session-sign-out"
+                        disabled={endSessionBusyId !== null || endOthersBusy || !signedIn}
+                        onClick={() => {
+                          setEndSessionBusyId(s.id);
+                          void (async () => {
+                            try {
+                              const res = await fetch("/session/end", {
+                                method: "POST",
+                                headers: { "content-type": "application/json" },
+                                body: JSON.stringify({
+                                  sessionId: s.id,
+                                  person: session.displayName || "Dana Reyes",
+                                }),
+                              });
+                              if (!res.ok) return;
+                              const body = (await res.json()) as {
+                                signedIn?: boolean;
+                                sessions?: ProfileSession[];
+                              };
+                              setSignedIn(body.signedIn !== false);
+                              if (body.sessions) setSessions(body.sessions);
+                            } finally {
+                              setEndSessionBusyId(null);
+                            }
+                          })();
+                        }}
+                      >
+                        {endSessionBusyId === s.id ? "Working…" : "Sign out"}
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
             <Button
               type="button"

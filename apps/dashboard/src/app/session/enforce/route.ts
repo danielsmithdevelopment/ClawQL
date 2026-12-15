@@ -4,7 +4,10 @@ import { NextResponse } from "next/server";
 import { requireManagedOrgSession } from "@/lib/api-auth";
 import { postSessionEnforce } from "@/lib/managed/e2e/handlers";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
-import { enforceConsoleSessionsEffect } from "@/lib/managed/live/console-sessions";
+import {
+  applyDeviceSessionCookie,
+  enforceConsoleSessionsEffect,
+} from "@/lib/managed/live/console-sessions";
 import { runHarnessOrLive } from "@/lib/managed/prod-shaped-route";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
@@ -29,7 +32,9 @@ async function liveSessionEnforce(req: Request): Promise<Response> {
     const result = await Effect.runPromise(
       enforceConsoleSessionsEffect({ session: auth.session, req }),
     );
-    return NextResponse.json(result);
+    const res = NextResponse.json(result);
+    applyDeviceSessionCookie(res.cookies, result.currentId);
+    return res;
   } catch (cause) {
     captureManagedServerError(cause, {
       route: "/session/enforce",

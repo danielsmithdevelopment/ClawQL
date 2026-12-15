@@ -273,9 +273,18 @@ export const refreshSessionEffect = (input: {
     return yield* tokensFromBody(body);
   });
 
-/** Revoke the server-side session (best-effort; still clear cookies on failure). */
+/** GoTrue logout scopes — see Supabase Auth sign-out docs. */
+export type SupabaseLogoutScope = "global" | "local" | "others";
+
+/**
+ * Revoke server-side session(s) for the bearer access token (best-effort).
+ * - `global` — every session for the user (default; full sign-out)
+ * - `local` — only this access token's session
+ * - `others` — every session except this one (Profile “sign out everywhere else”)
+ */
 export const signOutAccessTokenEffect = (input: {
   readonly accessToken: string;
+  readonly scope?: SupabaseLogoutScope;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, SupabaseClientError> =>
   Effect.gen(function* () {
@@ -289,10 +298,10 @@ export const signOutAccessTokenEffect = (input: {
     }
     const token = input.accessToken.trim();
     if (!token) return;
-    // scope=global revokes refresh tokens for this user (not just the access JWT).
+    const scope = input.scope ?? "global";
     yield* Effect.tryPromise({
       try: async () => {
-        const res = await fetch(`${cfg.url}/auth/v1/logout?scope=global`, {
+        const res = await fetch(`${cfg.url}/auth/v1/logout?scope=${scope}`, {
           method: "POST",
           headers: {
             apikey: cfg.anonKey,
@@ -330,11 +339,12 @@ function accessTokenNeedsRefresh(accessToken: string): boolean {
 /**
  * Sign out with refresh-then-revoke when the access JWT is expired (or missing).
  * Supabase rejects `/logout` with an expired access token, which would leave the
- * refresh token alive; mint a fresh access token first, then revoke with `scope=global`.
+ * refresh token alive; mint a fresh access token first, then revoke.
  */
 export const signOutSessionEffect = (input: {
   readonly accessToken?: string;
   readonly refreshToken?: string;
+  readonly scope?: SupabaseLogoutScope;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, SupabaseClientError> =>
   Effect.gen(function* () {
@@ -353,9 +363,27 @@ export const signOutSessionEffect = (input: {
 
     yield* signOutAccessTokenEffect({
       accessToken,
+      scope: input.scope ?? "global",
       env: input.env,
     });
   });
+
+/**
+ * Revoke every Supabase session except the caller's (Profile end-others / end-one).
+ * Best-effort when Auth is unconfigured or the access token is missing — local
+ * console session store still marks devices ended.
+ */
+export const revokeOtherSupabaseSessionsEffect = (input: {
+  readonly accessToken?: string;
+  readonly refreshToken?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, never> =>
+  signOutSessionEffect({
+    accessToken: input.accessToken,
+    refreshToken: input.refreshToken,
+    scope: "others",
+    env: input.env,
+  }).pipe(Effect.catchTag("SupabaseClientError", () => Effect.void));
 
 /** Build Supabase OAuth authorize URL for SSO (Okta / Azure / Google / …). */
 export function buildSsoAuthorizeUrl(input: {
@@ -454,6 +482,7 @@ export async function refreshSession(input: {
 
 export async function signOutAccessToken(input: {
   accessToken: string;
+  scope?: SupabaseLogoutScope;
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   return Effect.runPromise(signOutAccessTokenEffect(input));
@@ -462,6 +491,7 @@ export async function signOutAccessToken(input: {
 export async function signOutSession(input: {
   accessToken?: string;
   refreshToken?: string;
+  scope?: SupabaseLogoutScope;
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   return Effect.runPromise(signOutSessionEffect(input));

@@ -1,15 +1,30 @@
 /**
- * Production console session lifecycle (idle / max / end-others / sign-out).
+ * Production console session lifecycle (idle / max / end-others / end-one / sign-out).
  * Durable under org-scoped $CLAWQL_HOME — does not require CLAWQL_E2E_HARNESS.
+ *
+ * Device rows are tracked with a httpOnly cookie + optional JWT `session_id` so
+ * ending a session can 401 the next request even before the access JWT expires.
+ * Supabase revocation uses logout `scope=others` (GoTrue has no per-session
+ * revoke API yet) — ending one other device therefore ends all other devices.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { Effect } from "effect";
 
+import { decodeJwtPayload } from "@/lib/managed/access-token-lifetime";
+import {
+  readCookieValue,
+  REFRESH_TOKEN_COOKIE,
+  sessionCookieSecure,
+} from "@/lib/managed/auth-cookies";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
+import { revokeOtherSupabaseSessionsEffect } from "@/lib/managed/supabase-client";
+
+/** httpOnly cookie binding this browser to a ConsoleDeviceSession.id */
+export const DEVICE_SESSION_COOKIE = "clawql-console-device-session";
 
 export type ConsoleDeviceSession = {
   readonly id: string;
@@ -18,6 +33,8 @@ export type ConsoleDeviceSession = {
   readonly signedInAt: string;
   lastActiveAt: string;
   ended: boolean;
+  /** Supabase JWT `session_id` claim when known (for ended-session 401 gate). */
+  supabaseSessionId?: string;
 };
 
 export type ConsoleSessionStore = {
@@ -27,6 +44,16 @@ export type ConsoleSessionStore = {
   idleTimeoutMinutes: number;
   maxSessionMinutes: number;
   sessions: ConsoleDeviceSession[];
+};
+
+export type ConsoleSessionSnapshotRow = {
+  readonly id: string;
+  readonly device: string;
+  readonly path: string;
+  readonly ended: boolean;
+  readonly signedInAt: string;
+  readonly lastActiveAt: string;
+  readonly current: boolean;
 };
 
 const DEFAULT_IDLE_MINUTES = 30;
@@ -66,6 +93,69 @@ function deviceLabel(req: Request): string {
   return "Browser session";
 }
 
+/** Read JWT `session_id` without verifying (token already verified via /auth/v1/user). */
+export function supabaseSessionIdFromAccessToken(accessToken: string | undefined): string | undefined {
+  if (!accessToken?.trim()) return undefined;
+  const payload = decodeJwtPayload(accessToken);
+  const sid = payload?.session_id;
+  return typeof sid === "string" && sid.trim() ? sid.trim() : undefined;
+}
+
+export function readDeviceSessionCookie(req: Request): string | null {
+  return readCookieValue(req.headers.get("cookie"), DEVICE_SESSION_COOKIE);
+}
+
+export function applyDeviceSessionCookie(
+  store: {
+    set: (
+      name: string,
+      value: string,
+      options: {
+        httpOnly: boolean;
+        secure: boolean;
+        sameSite: "lax";
+        path: string;
+        maxAge: number;
+      }
+    ) => void;
+  },
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  store.set(DEVICE_SESSION_COOKIE, sessionId, {
+    httpOnly: true,
+    secure: sessionCookieSecure(env),
+    sameSite: "lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 30,
+  });
+}
+
+export function clearDeviceSessionCookie(
+  store: {
+    set: (
+      name: string,
+      value: string,
+      options: {
+        httpOnly: boolean;
+        secure: boolean;
+        sameSite: "lax";
+        path: string;
+        maxAge: number;
+      }
+    ) => void;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  store.set(DEVICE_SESSION_COOKIE, "", {
+    httpOnly: true,
+    secure: sessionCookieSecure(env),
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  });
+}
+
 async function readStore(path: string): Promise<ConsoleSessionStore | null> {
   try {
     const raw = await readFile(path, "utf8");
@@ -86,26 +176,45 @@ async function writeStore(path: string, store: ConsoleSessionStore): Promise<voi
 function ensureCurrentSession(
   store: ConsoleSessionStore,
   req: Request,
-  returnPath: string
+  returnPath: string,
+  accessToken: string | undefined
 ): { store: ConsoleSessionStore; currentId: string } {
   const now = new Date().toISOString();
-  let current = store.sessions.find((s) => !s.ended);
-  if (!current) {
-    current = {
-      id: newSessionId(),
-      device: deviceLabel(req),
-      path: returnPath,
-      signedInAt: now,
-      lastActiveAt: now,
-      ended: false,
-    };
-    return {
-      store: { ...store, sessions: [current, ...store.sessions] },
-      currentId: current.id,
-    };
+  const cookieId = readDeviceSessionCookie(req);
+  const supabaseSessionId = supabaseSessionIdFromAccessToken(accessToken);
+
+  if (cookieId) {
+    const byCookie = store.sessions.find((s) => s.id === cookieId);
+    if (byCookie && !byCookie.ended) {
+      byCookie.lastActiveAt = now;
+      if (supabaseSessionId) byCookie.supabaseSessionId = supabaseSessionId;
+      return { store, currentId: byCookie.id };
+    }
   }
-  current.lastActiveAt = now;
-  return { store, currentId: current.id };
+
+  if (supabaseSessionId) {
+    const bySid = store.sessions.find(
+      (s) => !s.ended && s.supabaseSessionId === supabaseSessionId
+    );
+    if (bySid) {
+      bySid.lastActiveAt = now;
+      return { store, currentId: bySid.id };
+    }
+  }
+
+  const current: ConsoleDeviceSession = {
+    id: newSessionId(),
+    device: deviceLabel(req),
+    path: returnPath,
+    signedInAt: now,
+    lastActiveAt: now,
+    ended: false,
+    ...(supabaseSessionId ? { supabaseSessionId } : {}),
+  };
+  return {
+    store: { ...store, sessions: [current, ...store.sessions] },
+    currentId: current.id,
+  };
 }
 
 function snapshot(store: ConsoleSessionStore, currentId: string) {
@@ -115,16 +224,19 @@ function snapshot(store: ConsoleSessionStore, currentId: string) {
     signedIn: active.length > 0,
     idleTimeoutMinutes: store.idleTimeoutMinutes,
     maxSessionMinutes: store.maxSessionMinutes,
-    sessions: store.sessions.map((s) => ({
-      id: s.id,
-      device: s.device,
-      path: s.path,
-      ended: s.ended,
-      signedInAt: s.signedInAt,
-      lastActiveAt: s.lastActiveAt,
-      current: s.id === currentId && !s.ended,
-    })),
+    sessions: store.sessions.map(
+      (s): ConsoleSessionSnapshotRow => ({
+        id: s.id,
+        device: s.device,
+        path: s.path,
+        ended: s.ended,
+        signedInAt: s.signedInAt,
+        lastActiveAt: s.lastActiveAt,
+        current: s.id === currentId && !s.ended,
+      })
+    ),
     returnPath: ended[0]?.path ?? active[0]?.path ?? "/home",
+    currentId,
   };
 }
 
@@ -155,12 +267,59 @@ export const loadOrInitConsoleSessionsEffect = (input: {
         maxSessionMinutes: DEFAULT_MAX_MINUTES,
         sessions: [],
       } satisfies ConsoleSessionStore);
-    const { store, currentId } = ensureCurrentSession(base, input.req, input.returnPath ?? "/home");
+    const { store, currentId } = ensureCurrentSession(
+      base,
+      input.req,
+      input.returnPath ?? "/home",
+      input.session.accessToken
+    );
     yield* Effect.tryPromise({
       try: () => writeStore(path, store),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return { store, path, currentId };
+  });
+
+/**
+ * Fail closed when this request's device / Supabase session was previously ended.
+ * Used by managed API auth so revoked devices get 401 on the next call.
+ */
+export const assertConsoleDeviceSessionNotRevokedEffect = (input: {
+  readonly session: ManagedSession;
+  readonly req: Request;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    // Mock / desktop fixtures have no durable multi-device store.
+    if (input.session.mode !== "supabase") return;
+
+    const env = input.env ?? process.env;
+    const path = yield* resolveStorePathEffect({
+      orgId: input.session.orgId,
+      userId: input.session.userId,
+      env,
+    });
+    const store = yield* Effect.tryPromise({
+      try: () => readStore(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (!store) return;
+
+    const cookieId = readDeviceSessionCookie(input.req);
+    if (cookieId) {
+      const row = store.sessions.find((s) => s.id === cookieId);
+      if (row?.ended) {
+        return yield* Effect.fail(new Error("Device session ended"));
+      }
+    }
+
+    const sid = supabaseSessionIdFromAccessToken(input.session.accessToken);
+    if (sid) {
+      const row = store.sessions.find((s) => s.supabaseSessionId === sid);
+      if (row?.ended) {
+        return yield* Effect.fail(new Error("Device session ended"));
+      }
+    }
   });
 
 export const enforceConsoleSessionsEffect = (input: {
@@ -173,7 +332,8 @@ export const enforceConsoleSessionsEffect = (input: {
     readonly enforced: "idle" | "max" | null;
     readonly signedIn: boolean;
     readonly returnPath: string;
-    readonly sessions: ReturnType<typeof snapshot>["sessions"];
+    readonly sessions: ConsoleSessionSnapshotRow[];
+    readonly currentId: string;
     readonly source: "live";
   },
   Error
@@ -235,9 +395,19 @@ export const enforceConsoleSessionsEffect = (input: {
       signedIn: snap.signedIn,
       returnPath: reason ? returnPath : snap.returnPath,
       sessions: snap.sessions,
+      currentId: snap.currentId,
       source: "live" as const,
     };
   });
+
+const revokeOthersAtSupabase = (session: ManagedSession, req: Request, env?: NodeJS.ProcessEnv) => {
+  const refresh = readCookieValue(req.headers.get("cookie"), REFRESH_TOKEN_COOKIE) ?? undefined;
+  return revokeOtherSupabaseSessionsEffect({
+    accessToken: session.accessToken,
+    refreshToken: refresh,
+    env,
+  });
+};
 
 export const endOtherConsoleSessionsEffect = (input: {
   readonly session: ManagedSession;
@@ -248,7 +418,8 @@ export const endOtherConsoleSessionsEffect = (input: {
     readonly ok: true;
     readonly ended: number;
     readonly signedIn: boolean;
-    readonly sessions: ReturnType<typeof snapshot>["sessions"];
+    readonly sessions: ConsoleSessionSnapshotRow[];
+    readonly currentId: string;
     readonly source: "live";
   },
   Error
@@ -261,6 +432,8 @@ export const endOtherConsoleSessionsEffect = (input: {
       s.ended = true;
       ended += 1;
     }
+    // Server-side refresh-token revoke for every other Supabase session.
+    yield* revokeOthersAtSupabase(input.session, input.req, input.env);
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
@@ -281,46 +454,92 @@ export const endOtherConsoleSessionsEffect = (input: {
       ended,
       signedIn: snap.signedIn,
       sessions: snap.sessions,
+      currentId: snap.currentId,
       source: "live" as const,
     };
   });
 
+/**
+ * End one device session from Profile.
+ * Ending the current device is refused (use Sign out). Ending any other device
+ * also ends all other remotes: GoTrue only exposes logout scope=others, not
+ * per-session revoke — keep the store consistent with revoked refresh tokens.
+ */
 export const endSingleConsoleSessionEffect = (input: {
   readonly session: ManagedSession;
+  readonly req: Request;
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ readonly ok: true; readonly ended: boolean; readonly source: "live" }, Error> =>
+}): Effect.Effect<
+  {
+    readonly ok: true;
+    readonly ended: boolean;
+    readonly endedCount: number;
+    readonly signedIn: boolean;
+    readonly sessions: ConsoleSessionSnapshotRow[];
+    readonly currentId: string;
+    readonly source: "live";
+  },
+  Error
+> =>
   Effect.gen(function* () {
-    const env = input.env ?? process.env;
-    const path = yield* resolveStorePathEffect({
-      orgId: input.session.orgId,
-      userId: input.session.userId,
-      env,
+    const { store, path, currentId } = yield* loadOrInitConsoleSessionsEffect({
+      session: input.session,
+      req: input.req,
+      env: input.env,
     });
-    const store = yield* Effect.tryPromise({
-      try: () => readStore(path),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    if (!store) {
-      return { ok: true as const, ended: false, source: "live" as const };
-    }
     const target = store.sessions.find((s) => s.id === input.sessionId);
     if (!target || target.ended) {
-      return { ok: true as const, ended: false, source: "live" as const };
+      const snap = snapshot(store, currentId);
+      return {
+        ok: true as const,
+        ended: false,
+        endedCount: 0,
+        signedIn: snap.signedIn,
+        sessions: snap.sessions,
+        currentId: snap.currentId,
+        source: "live" as const,
+      };
     }
-    target.ended = true;
+    if (target.id === currentId) {
+      return yield* Effect.fail(new Error("Cannot end the current device session — use Sign out"));
+    }
+
+    let endedCount = 0;
+    const focusDevice = target.device;
+    for (const s of store.sessions) {
+      if (s.ended || s.id === currentId) continue;
+      s.ended = true;
+      endedCount += 1;
+    }
+
+    yield* revokeOthersAtSupabase(input.session, input.req, input.env);
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "session.end",
-      outcome: `Signed out device: ${target.device}`,
+      outcome:
+        endedCount > 1
+          ? `Signed out device: ${focusDevice} (and ${endedCount - 1} other session${
+              endedCount - 1 === 1 ? "" : "s"
+            })`
+          : `Signed out device: ${focusDevice}`,
       tone: "warn",
     });
     yield* Effect.tryPromise({
       try: () => writeStore(path, store),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return { ok: true as const, ended: true, source: "live" as const };
+    const snap = snapshot(store, currentId);
+    return {
+      ok: true as const,
+      ended: endedCount > 0,
+      endedCount,
+      signedIn: snap.signedIn,
+      sessions: snap.sessions,
+      currentId: snap.currentId,
+      source: "live" as const,
+    };
   });
 
 /**

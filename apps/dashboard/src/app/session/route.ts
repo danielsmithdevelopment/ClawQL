@@ -3,7 +3,10 @@ import { NextResponse } from "next/server";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 import { getSession } from "@/lib/managed/e2e/handlers";
-import { loadOrInitConsoleSessionsEffect } from "@/lib/managed/live/console-sessions";
+import {
+  applyDeviceSessionCookie,
+  loadOrInitConsoleSessionsEffect,
+} from "@/lib/managed/live/console-sessions";
 import { runHarnessOrLive } from "@/lib/managed/prod-shaped-route";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +23,7 @@ async function liveSessionGet(req: Request): Promise<NextResponse> {
     );
     const active = store.sessions.filter((s) => !s.ended);
     const ended = store.sessions.filter((s) => s.ended);
-    return NextResponse.json({
+    const res = NextResponse.json({
       signedIn: active.length > 0,
       idleTimeoutMinutes: store.idleTimeoutMinutes,
       maxSessionMinutes: store.maxSessionMinutes,
@@ -34,8 +37,11 @@ async function liveSessionGet(req: Request): Promise<NextResponse> {
         current: s.id === currentId && !s.ended,
       })),
       returnPath: ended[0]?.path ?? active[0]?.path ?? "/home",
+      currentId,
       source: "live",
     });
+    applyDeviceSessionCookie(res.cookies, currentId);
+    return res;
   } catch (cause) {
     return NextResponse.json(
       {

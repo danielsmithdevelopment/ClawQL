@@ -18,6 +18,7 @@ function sessionSnapshot(personName: string) {
   const active = person?.sessions.filter((s) => !s.ended) ?? [];
   const ended = person?.sessions.filter((s) => s.ended) ?? [];
   const signedIn = Boolean(person?.active && active.length > 0);
+  const currentId = active[0]?.id;
   return {
     person: personName,
     signedIn,
@@ -30,8 +31,10 @@ function sessionSnapshot(personName: string) {
       ended: s.ended,
       signedInAt: s.signedInAt,
       lastActiveAt: s.lastActiveAt,
+      current: Boolean(currentId && s.id === currentId),
     })),
     returnPath: ended[0]?.path ?? active[0]?.path ?? "/home",
+    currentId,
   };
 }
 
@@ -120,6 +123,56 @@ export function postSessionEndOthers(req: Request): Effect.Effect<NextResponse, 
     appendAudit(person.name, "session.end_others", "Signed out everywhere else");
 
     return NextResponse.json({ ok: true, ...sessionSnapshot(personName) });
+  });
+}
+
+/** End one device session (Profile per-row Sign out). */
+export function postSessionEnd(req: Request): Effect.Effect<NextResponse, unknown, E2eHarness> {
+  return Effect.gen(function* () {
+    const h = yield* E2eHarness;
+    if (!(yield* h.enabled())) {
+      return NextResponse.json({ error: "E2E harness disabled" }, { status: 404 });
+    }
+
+    const body = (yield* Effect.tryPromise({
+      try: () => req.json() as Promise<{ person?: string; sessionId?: string }>,
+      catch: () => ({}),
+    })) as { person?: string; sessionId?: string };
+
+    const personName = parsePerson(body);
+    const person = personByName(personName);
+    if (!person) {
+      return NextResponse.json({ error: "person not found" }, { status: 404 });
+    }
+    const sessionId = body.sessionId?.trim();
+    if (!sessionId) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+
+    const target = person.sessions.find((s) => s.id === sessionId);
+    if (!target || target.ended) {
+      return NextResponse.json({ ok: true, ended: false, ...sessionSnapshot(personName) });
+    }
+    // First active session is "current" — refuse ending it (use Sign out).
+    const current = person.sessions.find((s) => !s.ended);
+    if (current && current.id === sessionId) {
+      return NextResponse.json(
+        { error: "Cannot end the current device session — use Sign out" },
+        { status: 400 }
+      );
+    }
+
+    target.ended = true;
+    appendAudit(person.name, "session.end", `Signed out device: ${target.device}`, {
+      device: target.device,
+    });
+
+    return NextResponse.json({
+      ok: true,
+      ended: true,
+      endedCount: 1,
+      ...sessionSnapshot(personName),
+    });
   });
 }
 

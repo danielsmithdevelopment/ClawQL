@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { appendManagedAuditChainEntryEffect } from "./audit-chain";
-import { listManagedAuditEffect } from "./audit";
+import { listManagedAuditEffect, verifyManagedAuditNowEffect } from "./audit";
 import { appendManagedAuditRuntimeEffect, resetImpersonationForTestsEffect } from "./impersonation";
 
 describe("listManagedAuditEffect chain status", () => {
@@ -85,5 +85,49 @@ describe("listManagedAuditEffect chain status", () => {
     expect(result.chain.status).toBe("unverified");
     expect(result.chain.verifiedAt).toBeNull();
     expect(result.chain.detail).toMatch(/not a verified hash chain/i);
+  });
+});
+
+describe("verifyManagedAuditNowEffect", () => {
+  it("stamps verifiedAt on a live org chain", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-verify-now-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_verify_now";
+    await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        env,
+        entry: {
+          id: "aud_v1",
+          orgId,
+          time: "10:00:00",
+          actor: "dana@example.com",
+          action: "settings.save",
+          outcome: "ok",
+          tone: "ok",
+        },
+      })
+    );
+    const fixedNow = new Date("2026-06-15T18:30:00.000Z");
+    const result = await Effect.runPromise(
+      verifyManagedAuditNowEffect({ orgId, env, now: () => fixedNow })
+    );
+    expect(result.source).toBe("live");
+    expect(result.chain.status).toBe("verified");
+    expect(result.chain.verifiedAt).toBe("2026-06-15T18:30:00.000Z");
+    expect(result.chain.entries).toBe(1);
+  });
+
+  it("keeps fixture demos unverified (no green live claim)", async () => {
+    const env = { CLAWQL_MANAGED_DATA_SOURCE: "fixture" };
+    const result = await Effect.runPromise(
+      verifyManagedAuditNowEffect({ orgId: "org_demo", env })
+    );
+    expect(result.source).toBe("fixture");
+    expect(result.chain.status).toBe("unverified");
+    expect(result.chain.verifiedAt).toBeNull();
   });
 });

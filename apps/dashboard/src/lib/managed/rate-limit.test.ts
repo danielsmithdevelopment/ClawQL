@@ -311,6 +311,23 @@ describe("managed rate-limit token bucket", () => {
     expect(exit._tag).toBe("Failure");
   });
 
+  it("applies a tight budget to audit-verify", async () => {
+    const env = {
+      CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_VERIFY_PER_MIN: "1",
+      CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_VERIFY_IP_PER_MIN: "1",
+    };
+    const req = new Request("http://127.0.0.1/api/managed/audit", {
+      headers: { "x-forwarded-for": "203.0.113.51" },
+    });
+    await Effect.runPromise(
+      enforceManagedRateLimitEffect({ req, route: "audit-verify", userId: "u-verify", env })
+    );
+    const exit = await Effect.runPromiseExit(
+      enforceManagedRateLimitEffect({ req, route: "audit-verify", userId: "u-verify", env })
+    );
+    expect(exit._tag).toBe("Failure");
+  });
+
   it("applies CLAWQL_CONSOLE_RATE_LIMIT_MULTIPLIER to defaults", () => {
     const base = managedRateLimitBudgets("team-invite", {});
     const scaled = managedRateLimitBudgets("team-invite", {
