@@ -133,7 +133,7 @@ jobs:
           ready=0
           for _ in $(seq 1 90); do
             code="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:13040/ || true)"
-            if echo "${code}" | grep -qE '^[2345]'; then
+            if [[ "${code}" =~ ^[2345] ]]; then
               ready=1
               break
             fi
