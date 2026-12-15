@@ -515,17 +515,27 @@ const bindSupabaseOrgMembershipEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-/** Clear org membership from Supabase app_metadata + sign out all refresh tokens. */
+/** Outcome of identity-provider session revoke (admin logout). Never silent. */
+export type IdpSessionRevokeResult =
+  | { readonly status: "ok" | "skipped" }
+  | { readonly status: "failed" | "not_found"; readonly detail: string };
+
+/**
+ * Clear org membership from Supabase app_metadata + sign out all refresh tokens.
+ * Metadata clear failures still throw (caller may fail-open after local revoke).
+ * Admin logout failures are returned (and logged) so ops can see IdP revoke miss —
+ * remove itself already committed key revoke + console session end.
+ */
 const clearSupabaseOrgMembershipEffect = (input: {
   readonly userId: string;
   readonly env: NodeJS.ProcessEnv;
-}): Effect.Effect<void, Error> =>
+}): Effect.Effect<IdpSessionRevokeResult, Error> =>
   Effect.tryPromise({
     try: async () => {
       const url =
         input.env.CLAWQL_SUPABASE_URL?.trim() || input.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
       const serviceKey = input.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim();
-      if (!url || !serviceKey) return;
+      if (!url || !serviceKey) return { status: "skipped" as const };
       const base = url.replace(/\/$/, "");
       const headers = {
         apikey: serviceKey,
@@ -551,11 +561,43 @@ const clearSupabaseOrgMembershipEffect = (input: {
           `supabase clear HTTP ${clear.status}${text ? `: ${text.slice(0, 160)}` : ""}`
         );
       }
-      // Best-effort: end every refresh token for this user.
-      await fetch(`${base}/auth/v1/admin/users/${encodeURIComponent(input.userId)}/logout`, {
-        method: "POST",
-        headers,
-      }).catch(() => undefined);
+
+      let logoutRes: Response;
+      try {
+        logoutRes = await fetch(
+          `${base}/auth/v1/admin/users/${encodeURIComponent(input.userId)}/logout`,
+          {
+            method: "POST",
+            headers,
+          }
+        );
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        console.error(
+          `[managed-team] Identity provider session revoke failed for user ${input.userId}: network error (${detail.slice(0, 160)})`
+        );
+        return {
+          status: "failed" as const,
+          detail: `idp_logout_network: ${detail.slice(0, 160)}`,
+        };
+      }
+
+      if (logoutRes.ok || logoutRes.status === 204) {
+        return { status: "ok" as const };
+      }
+      if (logoutRes.status === 404) {
+        console.error(
+          `[managed-team] Identity provider session revoke failed for user ${input.userId}: endpoint 404 — session revoke at IdP failed`
+        );
+        return { status: "not_found" as const, detail: "idp_logout_http_404" };
+      }
+      console.error(
+        `[managed-team] Identity provider session revoke failed for user ${input.userId}: HTTP ${logoutRes.status}`
+      );
+      return {
+        status: "failed" as const,
+        detail: `idp_logout_http_${logoutRes.status}`,
+      };
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
@@ -631,6 +673,7 @@ export const removeManagedTeamMemberEffect = (input: {
     readonly memberTenantId: string;
     readonly revokedKeyIds: readonly string[];
     readonly endedSessions: number;
+    readonly idpSessionRevoke: IdpSessionRevokeResult;
     readonly source: "live";
   },
   Error
@@ -676,10 +719,29 @@ export const removeManagedTeamMemberEffect = (input: {
       audit: false,
     }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
 
-    yield* clearSupabaseOrgMembershipEffect({
+    // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
+    const idpSessionRevoke = yield* clearSupabaseOrgMembershipEffect({
       userId: memberTenantId,
       env,
-    }).pipe(Effect.catch(() => Effect.void));
+    }).pipe(
+      Effect.catch((cause) => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        console.error(
+          `[managed-team] Supabase org clear / IdP revoke failed for user ${memberTenantId}: ${detail.slice(0, 160)}`
+        );
+        return Effect.succeed({
+          status: "failed" as const,
+          detail: detail.slice(0, 160),
+        });
+      })
+    );
+
+    const idpAudit =
+      idpSessionRevoke.status === "ok" || idpSessionRevoke.status === "skipped"
+        ? idpSessionRevoke.status === "skipped"
+          ? "; IdP session revoke skipped (no service role)"
+          : "; IdP session revoke ok"
+        : `; IdP session revoke ${idpSessionRevoke.status}: ${idpSessionRevoke.detail}`;
 
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.orgId,
@@ -687,7 +749,7 @@ export const removeManagedTeamMemberEffect = (input: {
       action: "team.member.remove",
       outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
         offboard.revokedKeyIds.length === 1 ? "" : "s"
-      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"})`,
+      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit})`,
       tone: "warn",
     });
 
@@ -695,6 +757,7 @@ export const removeManagedTeamMemberEffect = (input: {
       memberTenantId,
       revokedKeyIds: offboard.revokedKeyIds,
       endedSessions: sessions.ended,
+      idpSessionRevoke,
       source: "live" as const,
     };
   });

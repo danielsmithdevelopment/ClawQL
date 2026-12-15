@@ -1,3 +1,4 @@
+import { createServer, type Server } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import {
   resetOrgTeamInvitesForTests,
 } from "clawql-payments";
 import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   acceptManagedTeamInviteEffect,
@@ -359,6 +360,8 @@ describe("managed team live layer", () => {
     );
     expect(removed.revokedKeyIds).toContain(issued.record.id);
     expect(removed.endedSessions).toBeGreaterThanOrEqual(1);
+    // No Supabase service role in this fixture — IdP revoke is skipped, never silent.
+    expect(removed.idpSessionRevoke.status).toBe("skipped");
 
     const afterValidate = await Effect.runPromise(store.validate(issued.secret));
     expect(afterValidate.ok).toBe(false);
@@ -392,6 +395,100 @@ describe("managed team live layer", () => {
     expect(lastAdmin._tag).toBe("Failure");
     if (lastAdmin._tag === "Failure") {
       expect(String(lastAdmin.cause)).toMatch(/last billing admin/i);
+    }
+  });
+
+  it("surfaces IdP admin logout 404 in remove result (no silent swallow)", async () => {
+    await createOrg(
+      {
+        orgId: "idperr",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@idperr.com",
+        planId: "team",
+        allowedEmailDomains: ["idperr.com"],
+      },
+      process.env
+    );
+    await addOrgMember(
+      {
+        orgId: "idperr",
+        actorTenantId: "admin-1",
+        memberTenantId: "member-1",
+        email: "member@idperr.com",
+        allocationRoleId: "employee",
+        orgRole: "member",
+      },
+      process.env
+    );
+
+    const hits: string[] = [];
+    const server: Server = createServer((req, res) => {
+      hits.push(`${req.method} ${req.url ?? ""}`);
+      if (req.method === "PUT" && req.url?.includes("/auth/v1/admin/users/")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      if (req.method === "POST" && req.url?.includes("/logout")) {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "not_found" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("no listen address");
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const env = {
+        ...process.env,
+        CLAWQL_MANAGED_DATA_SOURCE: "live",
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_MANAGED_ORG_ID: "idperr",
+        CLAWQL_SUPABASE_URL: baseUrl,
+        CLAWQL_SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
+      };
+      const adminSession: ManagedSession = {
+        mode: "mock",
+        userId: "admin-1",
+        email: "admin@idperr.com",
+        displayName: "Admin",
+        role: "Billing admin",
+        initials: "A",
+        orgId: "idperr",
+        orgName: "IdP Err",
+        planLabel: "Team plan",
+      };
+
+      const removed = await Effect.runPromise(
+        removeManagedTeamMemberEffect({
+          orgId: "idperr",
+          memberTenantId: "member-1",
+          session: adminSession,
+          env,
+        })
+      );
+
+      expect(removed.idpSessionRevoke.status).toBe("not_found");
+      if (removed.idpSessionRevoke.status === "not_found") {
+        expect(removed.idpSessionRevoke.detail).toBe("idp_logout_http_404");
+      }
+      expect(hits.some((h) => h.includes("/logout"))).toBe(true);
+      expect(
+        errorSpy.mock.calls.some((args) =>
+          String(args[0] ?? "").includes("session revoke at IdP failed")
+        )
+      ).toBe(true);
+    } finally {
+      errorSpy.mockRestore();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
     }
   });
 });

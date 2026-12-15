@@ -8,6 +8,7 @@
  * shells, or approve from a separate device/session.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { getOrg } from "clawql-payments";
 import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
@@ -179,9 +180,60 @@ export async function requireManagedApiSession(req: Request): Promise<ApiSession
 }
 
 /**
- * Managed APIs that touch org data (BB1 / CC1): require a real org membership.
+ * TEAM-14: JWT / app_metadata.org_id can outlive member removal. When the org
+ * store has a record, require an **active** membership for session.userId.
+ * Missing org store → allow (fixture / pre-provision paths).
+ */
+export async function assertActiveOrgMembership(
+  session: ManagedSession,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ApiSessionResult> {
+  const orgId = session.orgId?.trim();
+  if (!orgId) return { ok: true, session };
+
+  let org;
+  try {
+    org = await getOrg(orgId, env);
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    console.error(
+      `[managed-auth] Org membership lookup failed for org ${orgId}: ${detail.slice(0, 160)}`
+    );
+    return {
+      ok: false,
+      response: jsonResponse(
+        { error: "Organization membership check unavailable" },
+        { status: 503 }
+      ),
+    };
+  }
+
+  if (!org) return { ok: true, session };
+
+  const active = org.members.some(
+    (m) => m.memberTenantId === session.userId.trim() && m.status === "active"
+  );
+  if (!active) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        {
+          error:
+            "Organization membership required — this account is not an active member of the organization",
+        },
+        { status: 401 }
+      ),
+    };
+  }
+  return { ok: true, session };
+}
+
+/**
+ * Managed APIs that touch org data (BB1 / CC1 / TEAM-14): require a real org membership.
  * Supabase users without app_metadata.org_id get 403 (not auto-joined to the deploy org).
  * When CLAWQL_MANAGED_ORG_ID is set (single-tenant / shared Supabase), session org must match.
+ * After those checks, verify the user is still an **active** member in the org store
+ * so a removed member’s lingering token cannot keep calling managed APIs.
  */
 export async function requireManagedOrgSession(req: Request): Promise<ApiSessionResult> {
   const auth = await requireManagedApiSession(req);
@@ -210,7 +262,7 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
       ),
     };
   }
-  return auth;
+  return assertActiveOrgMembership(auth.session);
 }
 
 /** Admin-only managed surfaces: keys, team, settings, billing (BB1). */
