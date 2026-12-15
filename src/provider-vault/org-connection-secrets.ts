@@ -15,16 +15,12 @@ import {
   setConnectionSecretsEnvLookup,
   type StoredOAuthToken,
 } from "clawql-auth";
-import {
-  getMcpRequestContext,
-  resolveContainedOrgHomeEffect,
-} from "clawql-core";
+import { getMcpRequestContext, resolveContainedOrgHomeEffect } from "clawql-core";
 import { Effect } from "effect";
 import { getClawqlHome } from "../onboarding/paths.js";
 import { vaultProviderDataToEnv } from "./catalog.js";
 
-export const CONNECTION_SECRETS_GENERATION_REL =
-  "vault/connection-secrets.generation";
+export const CONNECTION_SECRETS_GENERATION_REL = "vault/connection-secrets.generation";
 
 const DEFAULT_TTL_MS = 15_000;
 
@@ -159,9 +155,7 @@ export function materializeOrgConnectionSecrets(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
 ): OrgConnectionMaterializeResult {
-  const accountsFile = readJsonSilent<AccountsFile>(
-    join(orgHome, "Connections", "accounts.json")
-  );
+  const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
   const secretsFile = readJsonSilent<SecretsFile>(
     join(orgHome, "vault", "connection-secrets.json")
   );

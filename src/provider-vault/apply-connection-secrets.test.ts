@@ -71,10 +71,14 @@ describe("apply-connection-secrets / org resolver", () => {
       JSON.stringify({
         version: 1,
         secrets: {
-          [accountId]: encryptConnectionSecret(secret, {
-            CLAWQL_CONNECTION_SECRETS_KEY: key,
-            NODE_ENV: "test",
-          }, { orgId, accountId }),
+          [accountId]: encryptConnectionSecret(
+            secret,
+            {
+              CLAWQL_CONNECTION_SECRETS_KEY: key,
+              NODE_ENV: "test",
+            },
+            { orgId, accountId }
+          ),
         },
       })
     );

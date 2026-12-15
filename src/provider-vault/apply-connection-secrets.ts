@@ -66,11 +66,7 @@ export function applyConnectionRegistryToBundledProviders(
     return;
   }
   const home =
-    resolveOrgConnectionHome(
-      env.CLAWQL_MANAGED_ORG_ID?.trim() || null,
-      env,
-      orgHome
-    ) ?? orgHome;
+    resolveOrgConnectionHome(env.CLAWQL_MANAGED_ORG_ID?.trim() || null, env, orgHome) ?? orgHome;
   const registry = readJsonSilent<RegistryFile>(join(home, "Connections", "registry.json"));
   const providers = registry?.providers?.filter((p) => p.trim()) ?? [];
   if (providers.length === 0) return;

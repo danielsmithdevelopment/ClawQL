@@ -163,7 +163,9 @@ export class AuthorizationCodeFlow {
 
       const ageMs = this.now() - flowState.createdAtMs;
       if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > OAUTH_PENDING_STATE_TTL_MS) {
-        yield* this.options.persistence.deleteFlowState(state).pipe(Effect.catch(() => Effect.void));
+        yield* this.options.persistence
+          .deleteFlowState(state)
+          .pipe(Effect.catch(() => Effect.void));
         return yield* Effect.fail(new AuthCodeError({ reason: "EXPIRED_STATE" }));
       }
 
