@@ -41,25 +41,40 @@ Under test, `CLAWQL_E2E_HARNESS` must be **unset**. The workflow fails if any `/
 
 Do **not** use Acme fixture worlds as Pass-when for empty-org HOME checks.
 
-## Required GitHub Actions secrets (humans only)
+## Throwaway defaults (`pull_request` — no Environment)
 
-Store these on the GitHub **Environment** named `behavioral-staging` (with required
-reviewers), **not** as bare repository secrets. Create a second Environment
-`behavioral-staging-pr` with **no** secrets and no required reviewers for
-`pull_request` infra smokes. Same-repo PRs that edit the workflow then cannot
-materialize billing/provider secrets without environment approval.
+PR infra smoke uses committed test-only credentials and does **not** attach a
+GitHub Environment, so PRs are not blocked on reviewer approval:
 
-Documented **names** — do not invent or commit values. Prefer throwaway provider
-accounts with the smallest scopes for GitHub/Slack test tokens.
+| Service   | Credential                        | Value                              |
+| --------- | --------------------------------- | ---------------------------------- |
+| Postgres  | user / password                   | `clawql_owner` / `clawql_owner_pw` |
+| Vault     | `-dev` root token                 | `behavioral-staging-root`          |
+| Providers | GitHub / Slack when secrets unset | `PLACEHOLDER_*` in Vault           |
+
+## Environment secrets (`workflow_dispatch` / `schedule` only)
+
+Real test secrets live **only** in the GitHub Environment `behavioral-staging`
+with a **required reviewer**. That Environment is attached to the job for
+`workflow_dispatch` and `schedule` — not for `pull_request`.
+
+Do **not** configure these as repository secrets. Repository secrets are
+readable by any same-repo branch workflow; an Environment with a required
+reviewer is the real gate even if a branch rewrites the workflow YAML.
+
+Prefer throwaway provider accounts with the smallest scopes. Do not invent or
+commit values.
 
 | Secret                   | Required for                   | Notes                                                                                               |
 | ------------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------- |
 | `STRIPE_TEST_SECRET_KEY` | Billing / Stripe matrix rows   | **Test-mode only** (`sk_test_…`). Workflow **refuses** to start if the value looks like `sk_live_`. |
-| `GITHUB_TEST_TOKEN`      | Optional VLT / connection rows | Later; seeded into Org A/B Vault paths when present                                                 |
+| `GITHUB_TEST_TOKEN`      | Optional VLT / connection rows | Seeded into Org A/B Vault paths when present                                                        |
 | `SLACK_TEST_TOKEN`       | Optional                       | Later                                                                                               |
 | `GOOGLE_TEST_*`          | Optional                       | Later (document concrete names when wiring Google rows)                                             |
 
-Infra smoke (Postgres / NATS / Vault / org stubs) runs even when Stripe is unset. Billing assertions must skip or fail closed until `STRIPE_TEST_SECRET_KEY` is added by a human.
+Infra smoke (Postgres / NATS / Vault / org stubs) runs on PRs even when the
+Environment has no secrets yet. Billing assertions must skip or fail closed
+until `STRIPE_TEST_SECRET_KEY` is added to the Environment by a human.
 
 Never print secret values in logs. Seed scripts emit fingerprints / redacted previews only.
 `*.secrets.json` under the evidence dir is stripped before artifact upload.
