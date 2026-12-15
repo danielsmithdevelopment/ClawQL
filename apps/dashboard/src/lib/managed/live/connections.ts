@@ -3,8 +3,14 @@ import { getPendingSourcesDir, readPendingSourceEffect } from "clawql-api/source
 import { Effect } from "effect";
 import { readdir } from "node:fs/promises";
 
-import { CONNECTIONS, type ConnectionItem } from "@/lib/managed/fixtures";
+import { CONNECTIONS, type ConnectionAccount, type ConnectionItem } from "@/lib/managed/fixtures";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
+import {
+  listConnectionAccountsEffect,
+  listEnabledConnectionProvidersEffect,
+  type ConnectionAccountRecord,
+} from "@/lib/managed/live/connection-accounts";
+import { findConnectionCatalogEntry } from "@/lib/managed/live/connection-catalog";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
 function relativeTime(iso: string): string {
@@ -30,6 +36,69 @@ function kindOps(kind: CustomSourceEntry["kind"]): ConnectionItem["ops"] {
     return { readsAllowed: 60, writesMandate: 25, deletesBlocked: 4 };
   }
   return { readsAllowed: 10, writesMandate: 5, deletesBlocked: 0 };
+}
+
+function mapAccountRecord(account: ConnectionAccountRecord): ConnectionAccount {
+  const needsAttention = account.status === "needs-attention";
+  const needsSignin = account.status === "needs-signin";
+  return {
+    id: account.id,
+    handle: account.handle,
+    ownership: account.ownership,
+    ownershipLabel: account.ownership === "personal" ? "Personal" : "Organization",
+    detail: needsAttention
+      ? `Needs attention · ends in …${account.lastFour}`
+      : needsSignin
+        ? `Needs sign-in · ends in …${account.lastFour}`
+        : `Connected · ends in …${account.lastFour}`,
+    action: needsSignin || needsAttention ? "reconnect" : "manage",
+    alert: needsSignin || needsAttention || undefined,
+  };
+}
+
+function mapRegistryProviderToConnection(
+  providerId: string,
+  accounts: readonly ConnectionAccountRecord[],
+): ConnectionItem {
+  const catalog = findConnectionCatalogEntry(providerId);
+  const providerAccounts = accounts.filter((a) => a.providerId === providerId);
+  const needsAttention = providerAccounts.some((a) => a.status === "needs-attention");
+  const needsSignin = providerAccounts.some((a) => a.status === "needs-signin");
+  const connected = providerAccounts.some((a) => a.status === "connected");
+  const status: ConnectionItem["status"] = needsAttention
+    ? "needs-attention"
+    : needsSignin
+      ? "needs-signin"
+      : connected
+        ? "connected"
+        : "connected";
+  const statusLabel = needsAttention
+    ? "Needs attention"
+    : needsSignin
+      ? "Needs sign-in"
+      : connected
+        ? "Connected"
+        : "Connected · add an account";
+  const latest = providerAccounts
+    .map((a) => a.updatedAt)
+    .sort()
+    .at(-1);
+  return {
+    id: providerId,
+    name: catalog?.name ?? providerId,
+    summary:
+      providerAccounts.length > 0
+        ? `${providerAccounts.length} account${providerAccounts.length === 1 ? "" : "s"}`
+        : catalog?.summary ?? "Bundled provider",
+    lastUsed: latest ? relativeTime(latest) : "Not used yet",
+    status,
+    statusLabel,
+    detailTitle: catalog?.name ?? providerId,
+    detailSubtitle: catalog?.summary ?? `Bundled provider · ${providerId}`,
+    accounts: providerAccounts.map(mapAccountRecord),
+    ops: { readsAllowed: 80, writesMandate: 30, deletesBlocked: 5 },
+    usedBy: [],
+  };
 }
 
 export function mapCustomSourceToConnection(entry: CustomSourceEntry): ConnectionItem {
@@ -95,6 +164,48 @@ export const listManagedConnectionsEffect = (
       }).pipe(Effect.orDie);
       const file = yield* readCustomSourcesFileEffect(home);
       const items: ConnectionItem[] = file.sources.map(mapCustomSourceToConnection);
+
+      const orgId = (input.orgId ?? "").trim();
+      const accounts = orgId
+        ? yield* listConnectionAccountsEffect({ orgId, env }).pipe(
+            Effect.catch(() => Effect.succeed([] as ConnectionAccountRecord[])),
+          )
+        : [];
+      const enabled = orgId
+        ? yield* listEnabledConnectionProvidersEffect({ orgId, env }).pipe(
+            Effect.catch(() => Effect.succeed([] as string[])),
+          )
+        : [];
+
+      const providerIds = new Set<string>([
+        ...enabled,
+        ...accounts.map((a) => a.providerId),
+      ]);
+      for (const providerId of providerIds) {
+        const existingIdx = items.findIndex((c) => c.id === providerId);
+        const mapped = mapRegistryProviderToConnection(providerId, accounts);
+        if (existingIdx >= 0) {
+          // Merge accounts onto an existing custom-source row with the same id.
+          items[existingIdx] = {
+            ...items[existingIdx]!,
+            accounts: mapped.accounts,
+            summary:
+              mapped.accounts.length > 0
+                ? mapped.summary
+                : items[existingIdx]!.summary,
+            status:
+              mapped.status === "needs-attention" || mapped.status === "needs-signin"
+                ? mapped.status
+                : items[existingIdx]!.status,
+            statusLabel:
+              mapped.status === "needs-attention" || mapped.status === "needs-signin"
+                ? mapped.statusLabel
+                : items[existingIdx]!.statusLabel,
+          };
+        } else {
+          items.push(mapped);
+        }
+      }
 
       const pendingIds = yield* listPendingSourceIdsEffect(home);
       for (const id of pendingIds) {

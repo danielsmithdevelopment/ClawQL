@@ -10,6 +10,7 @@
 
 import { Context, Data, Effect, Layer } from "effect";
 
+import { trimProviderCredentialEnv } from "./connection-secrets-env-lookup.js";
 import type { OpenAPIDoc } from "./openapi-types.js";
 
 const AWS_SPEC_LABEL_RE = /^[a-z0-9][a-z0-9-]*-\d{4}-\d{2}-\d{2}$/;
@@ -27,13 +28,8 @@ export function isAwsSpecLabel(label: string): boolean {
   return AWS_SPEC_LABEL_RE.test(s);
 }
 
-function trimEnv(...keys: string[]): string | undefined {
-  for (const k of keys) {
-    const v = process.env[k]?.trim();
-    if (v) return v;
-  }
-  return undefined;
-}
+/** Multi-tenant: org connections only; never gateway process.env. */
+const trimEnv = trimProviderCredentialEnv;
 
 export interface AwsCredentials {
   accessKeyId: string;

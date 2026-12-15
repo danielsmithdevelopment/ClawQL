@@ -12,6 +12,7 @@
  * | team-invite      | 10 / min | 20 / min |
  * | review-passkey   | 30 / min | 60 / min |
  * | api-keys         | 20 / min | 40 / min |
+ * | connections      | 20 / min | 40 / min |
  * | impersonation    | 10 / min | 20 / min |
  * | billing-portal   | 10 / min | 20 / min |
  * | session-control  | 10 / min | 20 / min |
@@ -69,6 +70,7 @@ export type ManagedRateLimitRoute =
   | "team-invite"
   | "review-passkey"
   | "api-keys"
+  | "connections"
   | "impersonation"
   | "billing-portal"
   | "session-control"
@@ -105,6 +107,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "team-invite": 10,
   "review-passkey": 30,
   "api-keys": 20,
+  connections: 20,
   impersonation: 10,
   "billing-portal": 10,
   "session-control": 10,

@@ -47,6 +47,9 @@ export type AuthFlowState = {
   createdAtMs: number;
 };
 
+/** Pending OAuth `state` lifetime — expired state is rejected and deleted. */
+export const OAUTH_PENDING_STATE_TTL_MS = 10 * 60 * 1000;
+
 /** Host-injected PKCE state + token persistence. Effect-primary. */
 export type AuthFlowPersistence = {
   storeFlowState: (state: string, data: AuthFlowState) => Effect.Effect<void, unknown>;
@@ -158,6 +161,17 @@ export class AuthorizationCodeFlow {
         return yield* Effect.fail(new AuthCodeError({ reason: "INVALID_STATE" }));
       }
 
+      const ageMs = this.now() - flowState.createdAtMs;
+      if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > OAUTH_PENDING_STATE_TTL_MS) {
+        yield* this.options.persistence
+          .deleteFlowState(state)
+          .pipe(Effect.catch(() => Effect.void));
+        return yield* Effect.fail(new AuthCodeError({ reason: "EXPIRED_STATE" }));
+      }
+
+      // One-time state: delete before code exchange so replay cannot succeed.
+      yield* this.options.persistence.deleteFlowState(state);
+
       const tokenEndpoint = config?.tokenEndpoint ?? flowState.tokenEndpoint;
       const clientId = config?.clientId ?? flowState.clientId;
       const clientSecret = config?.clientSecret ?? flowState.clientSecret;
@@ -228,7 +242,6 @@ export class AuthorizationCodeFlow {
       };
 
       yield* this.options.persistence.setOAuthToken(flowState.providerId, tokenSet);
-      yield* this.options.persistence.deleteFlowState(state);
 
       yield* emitEffect(this.eventSink, {
         type: "OAUTH_AUTHORIZATION_COMPLETED",

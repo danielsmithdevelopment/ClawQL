@@ -119,6 +119,67 @@ describe("AuthorizationCodeFlow + PKCE", () => {
     }
   });
 
+  it("rejects expired state and deletes it before exchange", async () => {
+    const persistence = createMemoryAuthFlowPersistence();
+    let now = 1_000_000;
+    const flow = createAuthorizationCodeFlow({
+      persistence,
+      now: () => now,
+      fetchImpl: async () => {
+        throw new Error("exchange must not run for expired state");
+      },
+    });
+    const start = await Effect.runPromise(
+      flow.startFlow({
+        providerId: "google",
+        authEndpoint: GOOGLE_OAUTH_CONFIG.authEndpoint,
+        tokenEndpoint: GOOGLE_OAUTH_CONFIG.tokenEndpoint,
+        clientId: "google-client",
+        redirectUri: "http://127.0.0.1:8787/callback",
+        scope: ["openid"],
+      })
+    );
+    now += 11 * 60 * 1000;
+    const exit = await Effect.runPromiseExit(flow.handleCallback("code", start.state));
+    expect(exit._tag).toBe("Failure");
+    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
+      expect(exit.cause.error).toMatchObject({ _tag: "AuthCodeError", reason: "EXPIRED_STATE" });
+    }
+    expect(persistence.flows.has(start.state)).toBe(false);
+  });
+
+  it("consumes state before token exchange (one-time)", async () => {
+    const persistence = createMemoryAuthFlowPersistence();
+    let sawStateDuringFetch = false;
+    const flow = createAuthorizationCodeFlow({
+      persistence,
+      fetchImpl: async () => {
+        sawStateDuringFetch = [...persistence.flows.keys()].length === 0;
+        return new Response(
+          JSON.stringify({
+            access_token: "once",
+            expires_in: 3600,
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    const start = await Effect.runPromise(
+      flow.startFlow({
+        providerId: "google",
+        authEndpoint: GOOGLE_OAUTH_CONFIG.authEndpoint,
+        tokenEndpoint: GOOGLE_OAUTH_CONFIG.tokenEndpoint,
+        clientId: "google-client",
+        redirectUri: "http://127.0.0.1:8787/callback",
+        scope: ["openid"],
+      })
+    );
+    await Effect.runPromise(flow.handleCallback("auth-code", start.state));
+    expect(sawStateDuringFetch).toBe(true);
+    const replay = await Effect.runPromiseExit(flow.handleCallback("auth-code", start.state));
+    expect(replay._tag).toBe("Failure");
+  });
+
   it("S256 challenge is deterministic for a verifier", async () => {
     const v = await Effect.runPromise(generateCodeVerifierEffect());
     const [a, b] = await Effect.runPromise(

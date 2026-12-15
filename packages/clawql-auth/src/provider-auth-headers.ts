@@ -31,13 +31,18 @@
 
 import { Context, Effect, Layer } from "effect";
 
-function trimEnv(...keys: string[]): string | undefined {
-  for (const k of keys) {
-    const v = process.env[k]?.trim();
-    if (v) return v;
-  }
-  return undefined;
-}
+import {
+  isManagedMultiTenant,
+  trimProviderCredentialEnv,
+} from "./connection-secrets-env-lookup.js";
+
+export {
+  setConnectionSecretsEnvLookup,
+  type ConnectionSecretsEnvLookup,
+} from "./connection-secrets-env-lookup.js";
+
+/** @deprecated Prefer {@link trimProviderCredentialEnv}; kept as local alias. */
+const trimEnv = trimProviderCredentialEnv;
 
 function parseJsonHeaders(raw: string | undefined, label: string): Record<string, string> {
   if (!raw?.trim()) return {};
@@ -268,6 +273,13 @@ function envResolvedAuthHeaders(specLabel?: string): Record<string, string> {
  * for every call (legacy single-tenant mode).
  */
 export function mergedAuthHeaders(specLabel?: string): Record<string, string> {
+  // Shared multi-tenant gateway: provider credentials come only from the
+  // caller's org connections (via ConnectionSecretsEnvLookup). Never overlay
+  // process.env maps that may hold the gateway operator's own tokens.
+  if (isManagedMultiTenant()) {
+    return collapseAuthorization({ ...envResolvedAuthHeaders(specLabel) });
+  }
+
   const http = parseJsonHeaders(process.env.CLAWQL_HTTP_HEADERS, "CLAWQL_HTTP_HEADERS");
   const providerMap = loadProviderAuthMap();
   const labelKey = specLabel?.trim().toLowerCase();

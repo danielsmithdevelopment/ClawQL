@@ -4,6 +4,12 @@
  * root — so REST execute does not evaluate inbound OAuth / SIWE.
  */
 export {
+  setConnectionSecretsEnvLookup,
+  type ConnectionSecretsEnvLookup,
+  isManagedMultiTenant,
+  trimProviderCredentialEnv,
+} from "../connection-secrets-env-lookup.js";
+export {
   mergedAuthHeadersEffect,
   isGoogleDiscoverySpecLabelEffect,
   ProviderAuthHeadersService,
