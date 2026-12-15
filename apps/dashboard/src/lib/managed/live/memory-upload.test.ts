@@ -8,11 +8,13 @@ import { describe, expect, it } from "vitest";
 
 import { listManagedMemoryEffect, eraseManagedMemorySubjectEffect } from "./memory";
 import {
+  MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT,
   MEMORY_CONSOLE_UPLOAD_IFC_LABELS,
   MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT,
   MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES,
   classifyUploadFile,
   extractPdfPlaintext,
+  getMemoryConsolePdfMaxPages,
   getMemoryConsoleUploadMaxBytes,
   isContentLengthOverUploadCap,
   stampConsoleUploadIfcLabels,
@@ -86,12 +88,35 @@ describe("memory console upload", () => {
     }
   });
 
+  it("caps PDF page count (default 500)", () => {
+    expect(getMemoryConsolePdfMaxPages({})).toBe(MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT);
+    expect(getMemoryConsolePdfMaxPages({ CLAWQL_CONSOLE_MEMORY_PDF_MAX_PAGES: "12" })).toBe(12);
+  });
+
   it("extracts text from Word-like PDF fixture via pdfjs-dist", async () => {
     const pdf = await readFile(join(fixturesDir, "word-like-renewal.pdf"));
     const text = await extractPdfPlaintext(pdf);
     expect(text).toContain("escrow holdback");
     expect(text).toContain("Renewal Terms");
     expect(text.toLowerCase()).not.toContain("no extractable text");
+  });
+
+  it("honors PDF page and time caps during extraction", async () => {
+    const pdf = await readFile(join(fixturesDir, "word-like-renewal.pdf"));
+    // maxPages=0 would be clamped by getter; pass opts directly.
+    const empty = await extractPdfPlaintext(pdf, { maxPages: 0, timeoutMs: 30_000 });
+    expect(empty).toBe("");
+    // Immediate deadline → stop before pages.
+    let t = 1_000_000;
+    const timedOut = await extractPdfPlaintext(pdf, {
+      maxPages: 500,
+      timeoutMs: 1,
+      nowMs: () => {
+        t += 10;
+        return t;
+      },
+    });
+    expect(timedOut).toBe("");
   });
 
   it("extracts text from Google Docs–style PDF fixture via pdfjs-dist", async () => {

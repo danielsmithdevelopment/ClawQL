@@ -113,11 +113,50 @@ export function classifyUploadFile(input: {
   return { ok: true, ext };
 }
 
+/** Cap PDF pages processed per upload (blocks huge tiny-page bombs within the 10 MB size cap). */
+export const MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT = 500;
+
+/** Wall-clock budget for pdfjs extraction (ms). */
+export const MEMORY_CONSOLE_PDF_EXTRACT_TIMEOUT_MS_DEFAULT = 30_000;
+
+export function getMemoryConsolePdfMaxPages(
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const raw = env.CLAWQL_CONSOLE_MEMORY_PDF_MAX_PAGES?.trim();
+  if (!raw) return MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1) return MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT;
+  return Math.min(n, 5_000);
+}
+
+export function getMemoryConsolePdfExtractTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const raw = env.CLAWQL_CONSOLE_MEMORY_PDF_EXTRACT_TIMEOUT_MS?.trim();
+  if (!raw) return MEMORY_CONSOLE_PDF_EXTRACT_TIMEOUT_MS_DEFAULT;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1_000) return MEMORY_CONSOLE_PDF_EXTRACT_TIMEOUT_MS_DEFAULT;
+  return Math.min(n, 120_000);
+}
+
 /**
  * Extract plaintext from a PDF via pdfjs-dist (handles compressed streams used by
  * Word / Google Docs exports). No OCR — scanned image-only PDFs still get a titled stub.
+ * Caps pages and wall-clock time so a 10 MB PDF with thousands of tiny pages cannot tie up the server.
  */
-export async function extractPdfPlaintext(bytes: Uint8Array): Promise<string> {
+export async function extractPdfPlaintext(
+  bytes: Uint8Array,
+  opts?: {
+    readonly maxPages?: number;
+    readonly timeoutMs?: number;
+    readonly nowMs?: () => number;
+  }
+): Promise<string> {
+  const maxPages = opts?.maxPages ?? getMemoryConsolePdfMaxPages();
+  const timeoutMs = opts?.timeoutMs ?? getMemoryConsolePdfExtractTimeoutMs();
+  const now = opts?.nowMs ?? Date.now;
+  const deadline = now() + timeoutMs;
+
   // pdfjs rejects Node Buffer (a Uint8Array subclass); always pass a plain copy.
   const data = new Uint8Array(bytes.byteLength);
   data.set(bytes);
@@ -131,7 +170,9 @@ export async function extractPdfPlaintext(bytes: Uint8Array): Promise<string> {
   const pdf = await loadingTask.promise;
   try {
     const parts: string[] = [];
-    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
+    const pageLimit = Math.min(pdf.numPages, maxPages);
+    for (let pageNum = 1; pageNum <= pageLimit; pageNum += 1) {
+      if (now() > deadline) break;
       const page = await pdf.getPage(pageNum);
       const content = await page.getTextContent();
       const line = content.items
