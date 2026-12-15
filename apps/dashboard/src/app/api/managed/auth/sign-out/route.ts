@@ -10,6 +10,8 @@ const CLEAR_COOKIES = [
   "sb-access-token",
   "sb-refresh-token",
   "clawql-supabase-access-token",
+  "clawql-supabase-refresh-token",
+  "clawql-console-device-session",
   "clawql-desktop-api-token",
 ] as const;
 

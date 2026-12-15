@@ -104,6 +104,21 @@ describe("supabase-client", () => {
     );
   });
 
+  it("signOutAccessTokenEffect supports scope=others for Profile end-others", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+
+    await Effect.runPromise(
+      signOutAccessTokenEffect({ accessToken: "access-xyz", scope: "others" })
+    );
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "https://proj.supabase.co/auth/v1/logout?scope=others",
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+
   it("signOutSessionEffect refreshes expired access then logout?scope=global", async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";

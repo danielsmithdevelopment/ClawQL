@@ -10,6 +10,7 @@ import {
   readCookieValue,
   REFRESH_TOKEN_COOKIE,
 } from "@/lib/managed/auth-cookies";
+import { clearDeviceSessionCookie } from "@/lib/managed/live/console-sessions";
 import { signOutSessionEffect } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
@@ -51,5 +52,6 @@ export async function POST(req: Request) {
 
   const res = NextResponse.redirect(new URL("/login", req.url));
   clearSessionCookies(res.cookies);
+  clearDeviceSessionCookie(res.cookies);
   return res;
 }

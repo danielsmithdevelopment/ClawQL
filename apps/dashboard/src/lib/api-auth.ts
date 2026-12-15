@@ -12,6 +12,7 @@ import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
 import { managedOrgId } from "@/lib/managed/data-source";
+import { assertConsoleDeviceSessionNotRevokedEffect } from "@/lib/managed/live/console-sessions";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 import { type ManagedSession, resolveManagedSessionEffect } from "@/lib/managed/session";
 
@@ -210,6 +211,18 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
       ),
     };
   }
+
+  // Profile end-session / end-others: ended device or revoked Supabase session_id → 401.
+  const revoked = await Effect.runPromiseExit(
+    assertConsoleDeviceSessionNotRevokedEffect({ session: auth.session, req })
+  );
+  if (revoked._tag === "Failure") {
+    return {
+      ok: false,
+      response: jsonResponse({ error: "Authentication required", reason: "session_ended" }, { status: 401 }),
+    };
+  }
+
   return auth;
 }
 
