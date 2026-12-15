@@ -31,9 +31,7 @@ export function isManagedMultiTenant(env: NodeJS.ProcessEnv = process.env): bool
  * Multi-tenant: org connection map only — never `process.env`.
  * Single-tenant / self-host: org map first, then process.env.
  */
-export function trimProviderCredentialEnv(
-  ...keys: string[]
-): string | undefined {
+export function trimProviderCredentialEnv(...keys: string[]): string | undefined {
   const multi = isManagedMultiTenant();
   for (const k of keys) {
     const fromOrg = connectionSecretsEnvLookup?.(k)?.trim();
