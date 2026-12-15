@@ -144,3 +144,32 @@ export const listManagedAuditEffect = (input: {
       source: "fixture" as const,
     };
   });
+
+/**
+ * Explicit "Verify chain now" — runs a real hash-chain check and stamps
+ * `verifiedAt`. Fixture demos stay unverified (never a green live claim).
+ */
+export const verifyManagedAuditNowEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  /** Override clock for tests. */
+  readonly now?: () => Date;
+}): Effect.Effect<{
+  readonly chain: ManagedAuditChainStatus;
+  readonly source: "live" | "fixture";
+}> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (readManagedDataSource(env) === "fixture") {
+      return {
+        chain: fixtureAuditChainUnverified(),
+        source: "fixture" as const,
+      };
+    }
+    const chain = yield* verifyManagedAuditChainEffect({
+      orgId: input.orgId,
+      env,
+      now: input.now,
+    });
+    return { chain, source: "live" as const };
+  });

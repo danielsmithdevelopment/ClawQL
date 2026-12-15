@@ -193,6 +193,34 @@ export async function fetchManagedAudit(): Promise<{
   return getJson("/api/managed/audit");
 }
 
+/** Explicit Verify chain now — stamps a fresh `verifiedAt` from a real check. */
+export async function verifyManagedAuditChainNow(): Promise<{
+  chain: ManagedAuditApiChain;
+  source: "live" | "fixture";
+}> {
+  const res = await fetch("/api/managed/audit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "verify_chain" }),
+    cache: "no-store",
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    chain?: ManagedAuditApiChain;
+    source?: "live" | "fixture";
+    error?: string;
+    code?: string;
+    retryAfterSec?: number;
+  };
+  if (!res.ok || !body.chain) {
+    if (res.status === 429) {
+      const retry = body.retryAfterSec ? ` Try again in ${body.retryAfterSec}s.` : "";
+      throw new Error((body.error || "Too many verification requests.") + retry);
+    }
+    throw new Error(body.error || `Verify chain failed (${res.status})`);
+  }
+  return { chain: body.chain, source: body.source ?? "live" };
+}
+
 export async function fetchManagedSettings(): Promise<
   ManagedSettingsBundle & { source: "live" | "fixture" }
 > {
