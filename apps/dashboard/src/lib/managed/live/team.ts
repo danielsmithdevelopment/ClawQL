@@ -517,8 +517,10 @@ const bindSupabaseOrgMembershipEffect = (input: {
 
 /** Outcome of identity-provider session revoke (admin logout). Never silent. */
 export type IdpSessionRevokeResult =
-  | { readonly status: "ok" | "skipped" }
-  | { readonly status: "failed" | "not_found"; readonly detail: string };
+  | { readonly status: "ok" }
+  | { readonly status: "skipped" }
+  | { readonly status: "failed"; readonly detail: string }
+  | { readonly status: "not_found"; readonly detail: string };
 
 /**
  * Clear org membership from Supabase app_metadata + sign out all refresh tokens.
@@ -720,28 +722,30 @@ export const removeManagedTeamMemberEffect = (input: {
     }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
 
     // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
-    const idpSessionRevoke = yield* clearSupabaseOrgMembershipEffect({
+    const idpSessionRevoke: IdpSessionRevokeResult = yield* clearSupabaseOrgMembershipEffect({
       userId: memberTenantId,
       env,
     }).pipe(
-      Effect.catch((cause) => {
+      Effect.catch((cause): Effect.Effect<IdpSessionRevokeResult> => {
         const detail = cause instanceof Error ? cause.message : String(cause);
         console.error(
           `[managed-team] Supabase org clear / IdP revoke failed for user ${memberTenantId}: ${detail.slice(0, 160)}`
         );
         return Effect.succeed({
-          status: "failed" as const,
+          status: "failed",
           detail: detail.slice(0, 160),
         });
       })
     );
 
-    const idpAudit =
-      idpSessionRevoke.status === "ok" || idpSessionRevoke.status === "skipped"
-        ? idpSessionRevoke.status === "skipped"
-          ? "; IdP session revoke skipped (no service role)"
-          : "; IdP session revoke ok"
-        : `; IdP session revoke ${idpSessionRevoke.status}: ${idpSessionRevoke.detail}`;
+    let idpAudit: string;
+    if (idpSessionRevoke.status === "ok") {
+      idpAudit = "; IdP session revoke ok";
+    } else if (idpSessionRevoke.status === "skipped") {
+      idpAudit = "; IdP session revoke skipped (no service role)";
+    } else {
+      idpAudit = `; IdP session revoke ${idpSessionRevoke.status}: ${idpSessionRevoke.detail}`;
+    }
 
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.orgId,
