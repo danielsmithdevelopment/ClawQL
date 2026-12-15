@@ -1,121 +1,8 @@
 {
   "sections": [
     {
-      "title": "0. Security defaults / escape hatches",
-      "keys": [
-        {
-          "key": "MCP_HOST",
-          "sensitive": false
-        },
-        {
-          "key": "MCP_ALLOWED_HOSTS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ALLOW_UNAUTHENTICATED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_WEBHOOK_ALLOW_UNAUTHENTICATED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_INFERENCE_ALLOW_UNAUTHENTICATED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ADAPTER_ALLOW_UNAUTHENTICATED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_OBSERVABILITY_ALLOW_UNAUTHENTICATED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_INFERENCE_LOCAL_ONLY",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_EMBEDDING_PROVIDER",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_EMBEDDING_HTTP_ALLOWLIST",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_WEB_ALLOW_LOOPBACK",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_NATS_ALLOW_INSECURE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_NATS_HITL_ALLOW_UNSIGNED_RESUME",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_HTTP_GRAPHQL",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_SOURCES_ALLOW_HTTP",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_SOURCES_GRPC_INSECURE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_DESKTOP_MODE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_DESKTOP_API_TOKEN",
-          "sensitive": true
-        },
-        {
-          "key": "CLAWQL_OPERATOR_APPROVE_KEY_HASH",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_OPERATOR_APPROVE_OIDC_AUDIENCE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ALLOW_OPERATOR_APPROVE_KEY_PLAINTEXT",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_WORM_ENABLED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_WORM_REQUIRED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_TIER",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ALLOW_NO_ENFORCEMENT",
-          "sensitive": false
-        }
-      ]
-    },
-    {
       "title": "1. API spec selection",
       "keys": [
-        {
-          "key": "CLAWQL_TIER",
-          "sensitive": false
-        },
         {
           "key": "CLAWQL_SPEC_PATHS",
           "sensitive": false
@@ -134,38 +21,6 @@
         },
         {
           "key": "CLAWQL_DISCOVERY_URL",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CATALOG_SQLITE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CATALOG_SQLITE_PATH",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CATALOG_SQLITE_BUILD",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CATALOG_SQLITE_LOAD",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CATALOG_SQLITE_REBUILD",
-          "sensitive": false
-        },
-        {
-          "key": "INVERTED_ONLY",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_SEARCH_FULL_SCAN",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_SEARCH_INVERTED_ONLY",
           "sensitive": false
         },
         {
@@ -533,10 +388,6 @@
           "sensitive": false
         },
         {
-          "key": "CLAWQL_BENCH_STATS",
-          "sensitive": false
-        },
-        {
           "key": "CLAWQL_ENABLE_HTTP_METRICS",
           "sensitive": false
         },
@@ -609,18 +460,6 @@
           "sensitive": false
         },
         {
-          "key": "CLAWQL_SECURITY_HEADERS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_HSTS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_EMAIL_PLUS_NORMALIZE",
-          "sensitive": false
-        },
-        {
           "key": "ENABLE_GRPC",
           "sensitive": false
         },
@@ -690,24 +529,12 @@
           "sensitive": false
         },
         {
-          "key": "MCP_HOST",
-          "sensitive": false
-        },
-        {
           "key": "CLAWQL_AUTH_MODE",
           "sensitive": false
         },
         {
           "key": "CLAWQL_API_KEY",
           "sensitive": true
-        },
-        {
-          "key": "CLAWQL_ALLOW_UNAUTHENTICATED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_HTTP_GRAPHQL",
-          "sensitive": false
         },
         {
           "key": "CLAWQL_AUTH_API_KEY_STORE_PATH",
@@ -730,39 +557,7 @@
           "sensitive": false
         },
         {
-          "key": "CLAWQL_ENABLE_SESSION_IFC",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_SESSION_IFC_ALLOWED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_OPENAPI_EXECUTE_PATH",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_EXECUTE_RESULT_MAX_CHARS",
-          "sensitive": false
-        },
-        {
           "key": "CLAWQL_PENDING_EXECUTION_TTL_HOURS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_PENDING_STORE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_PENDING_DATABASE_URL",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_PENDING_REQUIRE_POSTGRES",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_GATEWAY_REPLICAS",
           "sensitive": false
         },
         {
@@ -783,70 +578,6 @@
         },
         {
           "key": "CLAWQL_AUTH_REQUIRE_MFA_FOR_FINANCIAL",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_ENABLED",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_ISSUER",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_SIGNING_SECRET",
-          "sensitive": true
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_RESOURCE_AUDIENCE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_GRANT_AS_KEY",
-          "sensitive": true
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_CIMD",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_TRUSTED_CLIENTS_JSON",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_DEVICE_FLOW",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_OAUTH_DEVICE_VERIFICATION_URI",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ENABLE_PROGRAMS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_ENABLE_DURABLE_PROGRAMS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_PROGRAM_JOURNAL_DIR",
-          "sensitive": false
-        },
-        {
-          "key": "CELLD_VERSION",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_PROGRAM_CELLD_ISOLATE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CELLD_BIN",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_CELLD_PROBE_VERSION",
           "sensitive": false
         },
         {
@@ -879,10 +610,6 @@
         },
         {
           "key": "CLAWQL_TEE_DEBUG",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_TIER",
           "sensitive": false
         },
         {
@@ -1118,10 +845,6 @@
           "sensitive": false
         },
         {
-          "key": "CLAWQL_SYNC_ALWAYS_HASH",
-          "sensitive": false
-        },
-        {
           "key": "CLAWQL_BUNDLED_PROVIDERS",
           "sensitive": false
         },
@@ -1176,22 +899,6 @@
       "keys": [
         {
           "key": "CLAWQL_AUDIT_MAX_ENTRIES",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_SESSION_IDLE_MS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_SESSION_MAX",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MCP_DISABLE_STANDALONE_SSE",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_STREAMABLE_HTTP_JSON_RESPONSE",
           "sensitive": false
         },
         {
@@ -1428,18 +1135,6 @@
         },
         {
           "key": "CLAWQL_MEMORY_RECALL_SNIPPET_CHARS",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MEMORY_RECALL_SKIP_FULL_SCAN",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MEMORY_RECALL_FULL_SCAN",
-          "sensitive": false
-        },
-        {
-          "key": "CLAWQL_MEMORY_RECALL_INDEX_FIRST_THRESHOLD",
           "sensitive": false
         },
         {
