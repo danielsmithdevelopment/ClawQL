@@ -31,8 +31,26 @@
 
 import { Context, Effect, Layer } from "effect";
 
+/**
+ * Optional per-request lookup for org-scoped console connection secrets.
+ * Registered by the gateway host so multi-tenant Managed Cloud never injects
+ * one org's credentials into `process.env` at boot.
+ */
+export type ConnectionSecretsEnvLookup = (envKey: string) => string | undefined;
+
+let connectionSecretsEnvLookup: ConnectionSecretsEnvLookup | undefined;
+
+/** Install (or clear) the org connection-secrets env lookup used by execute auth. */
+export function setConnectionSecretsEnvLookup(
+  lookup: ConnectionSecretsEnvLookup | undefined
+): void {
+  connectionSecretsEnvLookup = lookup;
+}
+
 function trimEnv(...keys: string[]): string | undefined {
   for (const k of keys) {
+    const fromOrg = connectionSecretsEnvLookup?.(k)?.trim();
+    if (fromOrg) return fromOrg;
     const v = process.env[k]?.trim();
     if (v) return v;
   }

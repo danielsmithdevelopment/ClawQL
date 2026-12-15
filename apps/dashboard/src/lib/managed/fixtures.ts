@@ -33,7 +33,11 @@ export type GatewayEndpoint = {
   readonly description: string;
 };
 
-export type ConnectionStatus = "connected" | "needs-signin" | "waiting-review";
+export type ConnectionStatus =
+  | "connected"
+  | "needs-signin"
+  | "needs-attention"
+  | "waiting-review";
 
 export type ConnectionAccount = {
   readonly id: string;

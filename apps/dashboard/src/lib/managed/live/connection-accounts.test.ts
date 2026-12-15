@@ -82,15 +82,28 @@ describe("connection accounts live layer", () => {
     expect(secretsRaw).toContain("clawql-conn-v1:");
 
     const cipher = JSON.parse(secretsRaw).secrets[added.account.id] as string;
-    expect(decryptConnectionSecret(cipher, env)).toBe("ghp_example_secret_token_WXYZ");
+    expect(
+      decryptConnectionSecret(cipher, env, {
+        orgId,
+        accountId: added.account.id,
+      }),
+    ).toBe("ghp_example_secret_token_WXYZ");
+    expect(() =>
+      decryptConnectionSecret(cipher, env, {
+        orgId: "org_other",
+        accountId: added.account.id,
+      }),
+    ).toThrow();
 
-    const vault = await Effect.runPromise(
+    const materialized = await Effect.runPromise(
       materializeOrgConnectionVaultDataEffect({
         orgHome: join(home, "orgs", orgId),
+        orgId,
         env,
       }),
     );
-    expect(vault.githubToken).toBe("ghp_example_secret_token_WXYZ");
+    expect(materialized.vault.githubToken).toBe("ghp_example_secret_token_WXYZ");
+    expect(materialized.decryptFailures).toEqual([]);
 
     await Effect.runPromise(
       removeConnectionAccountEffect({

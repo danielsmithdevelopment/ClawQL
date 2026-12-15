@@ -34,8 +34,8 @@ Do not paste session cookies or Supabase JWTs into agent configs. Agents hold **
 
 1. Open **Connections & keys** → **Add connection**. Pick a bundled provider (GitHub, Slack, Linear, …).
 2. **Add account** with an API key/token, or **Sign in with OAuth** when the provider supports it (Google, Microsoft, Slack user). Billing admins only; a fresh sign-in within 5 minutes is required to add or rotate.
-3. Secrets are encrypted at rest under the org home (`vault/connection-secrets.json`) with **`CLAWQL_CONNECTION_SECRETS_KEY`** (or `CLAWQL_SECRET_CONNECTION_SECRETS_KEY`). The console shows only the last four characters after save. Removing an account deletes the ciphertext. Org data export skips these files.
-4. OAuth redirect URLs are built only from **`CLAWQL_CONSOLE_ORIGIN`** (PKCE; `state` bound to the console session). Tokens refresh on the server.
+3. Secrets are encrypted at rest under the org home (`orgs/<orgId>/vault/connection-secrets.json`) with **`CLAWQL_CONNECTION_SECRETS_KEY`** (or `CLAWQL_SECRET_CONNECTION_SECRETS_KEY`). Production keys must be **64 hex characters** or **base64 encoding exactly 32 bytes** (optional `CLAWQL_CONNECTION_SECRETS_KEY_ID` for rotation). Ciphertext is AES-GCM with AAD binding `orgId|accountId`. The gateway resolves secrets **per request by the caller's org** — they are never injected into `process.env` at boot. The console shows only the last four characters after save. Removing an account deletes the ciphertext and invalidates the gateway cache immediately. Org data export skips these files.
+4. OAuth redirect URLs are built only from **`CLAWQL_CONSOLE_ORIGIN`** (PKCE; `state` bound to the console session, 10-minute TTL, one-time). Tokens refresh on the server.
 
 Agent-proposed MCP sources still land in **Review** for approve/decline — that path is unchanged.
 

@@ -14,8 +14,8 @@ import {
 import { writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 import {
   accessTokenAuthTimeSec,
@@ -37,6 +37,15 @@ export const CONNECTION_FRESH_SIGN_IN_SECONDS = 300;
 /** Relative path under org home — skipped entirely by org export. */
 export const CONNECTION_SECRETS_REL_PATH = "vault/connection-secrets.json";
 
+/** Bumped on add/rotate/remove so gateway per-org caches drop credentials immediately. */
+export const CONNECTION_SECRETS_GENERATION_REL_PATH =
+  "vault/connection-secrets.generation";
+
+export type ConnectionAccountStatus =
+  | "connected"
+  | "needs-signin"
+  | "needs-attention";
+
 export type ConnectionAccountRecord = {
   readonly id: string;
   readonly connectionId: string;
@@ -46,7 +55,7 @@ export type ConnectionAccountRecord = {
   readonly authMethod: ConnectionCatalogAuthMethod;
   readonly lastFour: string;
   readonly vaultProperty?: string;
-  readonly status: "connected" | "needs-signin";
+  readonly status: ConnectionAccountStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly createdByUserId: string;
@@ -181,7 +190,33 @@ export const listConnectionAccountsEffect = (input: {
           "accounts_read_failed",
         ),
     });
-    return file.accounts;
+    const secretsFile = yield* readSecretsFileEffect(home).pipe(
+      Effect.catch(() => Effect.succeed(emptySecrets())),
+    );
+    // Surface decrypt failures as needs-attention (no secret material in logs/UI).
+    return file.accounts.map((account) => {
+      if (account.status !== "connected") return account;
+      const cipher = secretsFile.secrets[account.id];
+      if (!cipher) {
+        return { ...account, status: "needs-attention" as const };
+      }
+      try {
+        decryptConnectionSecret(cipher, env, {
+          orgId: input.orgId,
+          accountId: account.id,
+        });
+        return account;
+      } catch (e: unknown) {
+        const reason =
+          e && typeof e === "object" && "reason" in e
+            ? String((e as { reason: unknown }).reason)
+            : "decrypt_failed";
+        console.error(
+          `[clawql-console] connection secret needs attention account=${account.id} org=${input.orgId} reason=${reason}`,
+        );
+        return { ...account, status: "needs-attention" as const };
+      }
+    });
   });
 
 export const listEnabledConnectionProvidersEffect = (input: {
@@ -258,6 +293,31 @@ const readSecretsFileEffect = (
         cause instanceof Error ? cause.message : String(cause),
         500,
         "secrets_read_failed",
+      ),
+  });
+
+const bumpSecretsGenerationEffect = (
+  home: string,
+): Effect.Effect<void, ConnectionAccountsError> =>
+  Effect.tryPromise({
+    try: async () => {
+      const path = join(home, CONNECTION_SECRETS_GENERATION_REL_PATH);
+      await mkdir(dirname(path), { recursive: true });
+      let current = 0;
+      try {
+        const raw = (await readFile(path, "utf8")).trim();
+        const n = Number.parseInt(raw, 10);
+        if (Number.isFinite(n)) current = n;
+      } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+      }
+      await writeFile(path, `${current + 1}\n`, "utf8");
+    },
+    catch: (cause) =>
+      new ConnectionAccountsError(
+        cause instanceof Error ? cause.message : String(cause),
+        500,
+        "secrets_generation_failed",
       ),
   });
 
@@ -414,7 +474,10 @@ export const addOrRotateConnectionAccountEffect = (
 
     let ciphertext: string;
     try {
-      ciphertext = encryptConnectionSecret(secret, env);
+      ciphertext = encryptConnectionSecret(secret, env, {
+        orgId: input.session.orgId,
+        accountId: account.id,
+      });
     } catch (e: unknown) {
       return yield* Effect.fail(
         new ConnectionAccountsError(
@@ -439,6 +502,7 @@ export const addOrRotateConnectionAccountEffect = (
 
     yield* writeSecretsEffect(home, nextSecrets);
     yield* writeAccountsEffect(home, nextAccounts);
+    yield* bumpSecretsGenerationEffect(home);
     yield* ensureProviderRegisteredEffect(home, providerId);
 
     yield* appendManagedAuditRuntimeEffect({
@@ -537,7 +601,10 @@ export const upsertOAuthConnectionAccountEffect = (input: {
     });
     let ciphertext: string;
     try {
-      ciphertext = encryptConnectionSecret(payload, env);
+      ciphertext = encryptConnectionSecret(payload, env, {
+        orgId: input.session.orgId,
+        accountId: account.id,
+      });
     } catch (e: unknown) {
       return yield* Effect.fail(
         new ConnectionAccountsError(
@@ -559,6 +626,7 @@ export const upsertOAuthConnectionAccountEffect = (input: {
         ? accountsFile.accounts.map((a) => (a.id === account.id ? account : a))
         : [...accountsFile.accounts, account],
     });
+    yield* bumpSecretsGenerationEffect(home);
     yield* ensureProviderRegisteredEffect(home, providerId);
 
     yield* appendManagedAuditRuntimeEffect({
@@ -618,6 +686,8 @@ export const removeConnectionAccountEffect = (input: {
       version: 1,
       accounts: accountsFile.accounts.filter((a) => a.id !== input.accountId),
     });
+    // Generation bump ensures gateway in-memory cache drops this secret immediately (VLT-11).
+    yield* bumpSecretsGenerationEffect(home);
 
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
@@ -675,13 +745,17 @@ export const enableConnectionProviderEffect = (input: {
   });
 
 /**
- * Decrypt org-owned API-key accounts into vault-property map for gateway env injection.
- * OAuth tokens are returned separately for the refresh store (access token as bearer when needed).
+ * Decrypt org-owned API-key accounts into a vault-property map (for gateway tests /
+ * diagnostics). Prefer the gateway per-request resolver — do not inject into process.env.
  */
 export const materializeOrgConnectionVaultDataEffect = (input: {
   readonly orgHome: string;
+  readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<Record<string, string>, never> =>
+}): Effect.Effect<
+  { readonly vault: Record<string, string>; readonly decryptFailures: readonly string[] },
+  never
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const accountsFile = yield* Effect.tryPromise({
@@ -703,6 +777,7 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
     }).pipe(Effect.catch(() => Effect.succeed(emptySecrets())));
 
     const vault: Record<string, string> = {};
+    const decryptFailures: string[] = [];
     for (const account of accountsFile.accounts) {
       if (account.ownership !== "org") continue;
       if (account.status !== "connected") continue;
@@ -710,8 +785,19 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
       if (!cipher) continue;
       let plaintext: string;
       try {
-        plaintext = decryptConnectionSecret(cipher, env);
-      } catch {
+        plaintext = decryptConnectionSecret(cipher, env, {
+          orgId: input.orgId,
+          accountId: account.id,
+        });
+      } catch (e: unknown) {
+        decryptFailures.push(account.id);
+        const reason =
+          e && typeof e === "object" && "reason" in e
+            ? String((e as { reason: unknown }).reason)
+            : "decrypt_failed";
+        console.error(
+          `[clawql-console] connection secret decrypt failed account=${account.id} org=${input.orgId} reason=${reason}`,
+        );
         continue;
       }
       if (account.authMethod === "oauth_code") {
@@ -725,7 +811,10 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
             vault[account.vaultProperty] = access;
           }
         } catch {
-          /* skip bad oauth blob */
+          decryptFailures.push(account.id);
+          console.error(
+            `[clawql-console] connection OAuth blob parse failed account=${account.id} org=${input.orgId}`,
+          );
         }
         continue;
       }
@@ -733,7 +822,7 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
         vault[account.vaultProperty] = plaintext;
       }
     }
-    return vault;
+    return { vault, decryptFailures };
   });
 
 /** Enabled provider ids for merging into CLAWQL_BUNDLED_PROVIDERS at gateway load. */

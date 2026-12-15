@@ -4,8 +4,7 @@
  * 2. `process.cwd()/.env` (override)
  * 3. `$CLAWQL_HOME/clawql.env` or `~/.ClawQL/clawql.env`
  * 4. Local provider vault `vault/providers.json` → env (vault-first; does not override set keys)
- * 5. Encrypted console connection secrets (`vault/connection-secrets.json`) → env
- *    (requires `CLAWQL_CONNECTION_SECRETS_KEY`; org registry may seed `CLAWQL_BUNDLED_PROVIDERS`)
+ * 5. Register per-request org connection-secrets lookup (never injects into process.env)
  *
  * When `~/.ClawQL` exists and CLAWQL_OBSIDIAN_VAULT_PATH is unset, default memory vault to home.
  *
@@ -21,10 +20,8 @@ import {
   getClawqlHome,
   getLocalProvidersVaultPath,
 } from "../onboarding/paths.js";
-import {
-  applyConnectionRegistryToBundledProviders,
-  applyConnectionSecretsToEnv,
-} from "../provider-vault/apply-connection-secrets.js";
+import { applyConnectionRegistryToBundledProviders } from "../provider-vault/apply-connection-secrets.js";
+import { registerOrgConnectionSecretsEnvLookup } from "../provider-vault/org-connection-secrets.js";
 import { applyLocalProvidersVaultToEnv } from "../provider-vault/local-store.js";
 
 function loadEnvFile(path: string, override: boolean): void {
@@ -72,16 +69,14 @@ if (!process.env.CLAWQL_OBSIDIAN_VAULT_PATH?.trim() && existsSync(home)) {
 loadLocalProvidersVaultSync();
 
 try {
+  // Single-tenant only: may seed CLAWQL_BUNDLED_PROVIDERS from flat home registry.
   applyConnectionRegistryToBundledProviders(home);
-  const appliedConnections = applyConnectionSecretsToEnv(home);
-  if (appliedConnections.length && process.env.CLAWQL_DEBUG_LOAD_ENV === "1") {
-    console.error(
-      `[clawql-mcp] Loaded encrypted connection secrets for: ${appliedConnections.join(", ")}`
-    );
-  }
 } catch (e: unknown) {
   console.error(
-    "[clawql-mcp] Failed to load encrypted connection secrets:",
+    "[clawql-mcp] Failed to apply connection registry:",
     e instanceof Error ? e.message : e
   );
 }
+
+// Per-request org-keyed secrets for execute (multi-tenant safe).
+registerOrgConnectionSecretsEnvLookup();

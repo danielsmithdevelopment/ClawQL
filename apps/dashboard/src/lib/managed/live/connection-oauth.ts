@@ -11,6 +11,7 @@ import {
   createMemoryAuthFlowPersistence,
   GOOGLE_OAUTH_CONFIG,
   MICROSOFT_OAUTH_CONFIG,
+  OAUTH_PENDING_STATE_TTL_MS,
   SLACK_CONFIG,
   type AuthFlowPersistence,
   type AuthFlowState,
@@ -359,6 +360,15 @@ export const completeConnectionOAuthEffect = (input: {
       );
     }
 
+    const ageMs = Date.now() - flowState.createdAtMs;
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > OAUTH_PENDING_STATE_TTL_MS) {
+      const persistenceEarly = createFileAuthFlowPersistence(home);
+      yield* persistenceEarly.deleteFlowState(input.state).pipe(Effect.catch(() => Effect.void));
+      return yield* Effect.fail(
+        new ConnectionAccountsError("Invalid or expired OAuth state", 400, "invalid_state"),
+      );
+    }
+
     const persistence = createFileAuthFlowPersistence(home);
     // Memory setOAuthToken no-op — we persist via upsertOAuthConnectionAccountEffect.
     const mem = createMemoryAuthFlowPersistence();
@@ -370,6 +380,7 @@ export const completeConnectionOAuthEffect = (input: {
     };
 
     const flow = new AuthorizationCodeFlow({ persistence: hybrid });
+    // handleCallback deletes state before code exchange (one-time).
     const token = yield* flow
       .handleCallback(input.code, input.state, {
         providerId: flowState.providerId,
@@ -398,10 +409,6 @@ export const completeConnectionOAuthEffect = (input: {
       accountId: flowState.accountId,
       env,
     });
-
-    yield* persistence.deleteFlowState(input.state).pipe(
-      Effect.catch(() => Effect.void),
-    );
 
     return { accountId: result.account.id, lastFour: result.lastFour };
   });

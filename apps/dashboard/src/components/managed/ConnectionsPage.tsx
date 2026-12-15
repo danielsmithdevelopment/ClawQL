@@ -23,7 +23,7 @@ type Tab = "connections" | "keys" | "groups";
 
 function statusTone(status: ConnectionItem["status"]): "ok" | "warn" | "danger" {
   if (status === "connected") return "ok";
-  if (status === "waiting-review") return "warn";
+  if (status === "waiting-review" || status === "needs-attention") return "warn";
   return "danger";
 }
 

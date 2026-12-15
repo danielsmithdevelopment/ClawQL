@@ -39,17 +39,20 @@ function kindOps(kind: CustomSourceEntry["kind"]): ConnectionItem["ops"] {
 }
 
 function mapAccountRecord(account: ConnectionAccountRecord): ConnectionAccount {
+  const needsAttention = account.status === "needs-attention";
+  const needsSignin = account.status === "needs-signin";
   return {
     id: account.id,
     handle: account.handle,
     ownership: account.ownership,
     ownershipLabel: account.ownership === "personal" ? "Personal" : "Organization",
-    detail:
-      account.status === "needs-signin"
+    detail: needsAttention
+      ? `Needs attention · ends in …${account.lastFour}`
+      : needsSignin
         ? `Needs sign-in · ends in …${account.lastFour}`
         : `Connected · ends in …${account.lastFour}`,
-    action: account.status === "needs-signin" ? "reconnect" : "manage",
-    alert: account.status === "needs-signin" || undefined,
+    action: needsSignin || needsAttention ? "reconnect" : "manage",
+    alert: needsSignin || needsAttention || undefined,
   };
 }
 
@@ -59,18 +62,23 @@ function mapRegistryProviderToConnection(
 ): ConnectionItem {
   const catalog = findConnectionCatalogEntry(providerId);
   const providerAccounts = accounts.filter((a) => a.providerId === providerId);
+  const needsAttention = providerAccounts.some((a) => a.status === "needs-attention");
   const needsSignin = providerAccounts.some((a) => a.status === "needs-signin");
   const connected = providerAccounts.some((a) => a.status === "connected");
-  const status: ConnectionItem["status"] = needsSignin
-    ? "needs-signin"
-    : connected
-      ? "connected"
-      : "connected";
-  const statusLabel = needsSignin
-    ? "Needs sign-in"
-    : connected
-      ? "Connected"
-      : "Connected · add an account";
+  const status: ConnectionItem["status"] = needsAttention
+    ? "needs-attention"
+    : needsSignin
+      ? "needs-signin"
+      : connected
+        ? "connected"
+        : "connected";
+  const statusLabel = needsAttention
+    ? "Needs attention"
+    : needsSignin
+      ? "Needs sign-in"
+      : connected
+        ? "Connected"
+        : "Connected · add an account";
   const latest = providerAccounts
     .map((a) => a.updatedAt)
     .sort()
@@ -185,9 +193,12 @@ export const listManagedConnectionsEffect = (
               mapped.accounts.length > 0
                 ? mapped.summary
                 : items[existingIdx]!.summary,
-            status: mapped.status === "needs-signin" ? "needs-signin" : items[existingIdx]!.status,
+            status:
+              mapped.status === "needs-attention" || mapped.status === "needs-signin"
+                ? mapped.status
+                : items[existingIdx]!.status,
             statusLabel:
-              mapped.status === "needs-signin"
+              mapped.status === "needs-attention" || mapped.status === "needs-signin"
                 ? mapped.statusLabel
                 : items[existingIdx]!.statusLabel,
           };

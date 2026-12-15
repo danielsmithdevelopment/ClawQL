@@ -67,6 +67,8 @@ export {
   isGoogleDiscoverySpecLabelEffect,
   ProviderAuthHeadersService,
   ProviderAuthHeadersServiceLive,
+  setConnectionSecretsEnvLookup,
+  type ConnectionSecretsEnvLookup,
 } from "./provider-auth-headers.js";
 export {
   AwsAuthError,

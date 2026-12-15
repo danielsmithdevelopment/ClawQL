@@ -1,35 +1,17 @@
 /**
- * Apply encrypted console connection secrets into process.env for gateway execute.
+ * Console connection secrets helpers.
  *
- * Reads `$CLAWQL_HOME/Connections/accounts.json` + `vault/connection-secrets.json`,
- * decrypts with `CLAWQL_CONNECTION_SECRETS_KEY`, and maps org-owned accounts onto
- * the same vault property → env keys as local `providers.json`.
- *
- * Also merges `Connections/registry.json` provider ids into `CLAWQL_BUNDLED_PROVIDERS`
- * when that env var is unset (so a new org that added GitHub in the console can execute).
+ * Managed Cloud is multi-tenant: secrets are resolved **per request by orgId**
+ * (see `org-connection-secrets.ts`). Boot-time injection into `process.env` is
+ * intentionally a no-op so one org's credentials never leak into another.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { decryptConnectionSecret, type StoredOAuthToken } from "clawql-auth";
 import { getClawqlHome } from "../onboarding/paths.js";
-import { vaultProviderDataToEnv } from "./catalog.js";
-import { applyLocalProvidersVaultToEnv } from "./local-store.js";
-
-type AccountsFile = {
-  readonly version?: number;
-  readonly accounts?: readonly {
-    readonly id: string;
-    readonly ownership?: string;
-    readonly status?: string;
-    readonly authMethod?: string;
-    readonly vaultProperty?: string;
-  }[];
-};
-
-type SecretsFile = {
-  readonly version?: number;
-  readonly secrets?: Record<string, string>;
-};
+import {
+  materializeOrgConnectionSecrets,
+  resolveOrgConnectionHome,
+} from "./org-connection-secrets.js";
 
 type RegistryFile = {
   readonly version?: number;
@@ -45,78 +27,51 @@ function readJsonSilent<T>(path: string): T | null {
   }
 }
 
+/**
+ * @deprecated Prefer `materializeOrgConnectionSecrets` / per-request resolver.
+ * Kept for tests that pass an explicit org home + orgId via the new helpers.
+ */
 export function materializeConnectionVaultData(
   orgHome: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  orgId = "local"
 ): Record<string, string> {
-  const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
-  const secretsFile = readJsonSilent<SecretsFile>(
-    join(orgHome, "vault", "connection-secrets.json")
-  );
-  if (!accountsFile?.accounts?.length || !secretsFile?.secrets) return {};
-
-  const vault: Record<string, string> = {};
-  for (const account of accountsFile.accounts) {
-    if (account.ownership && account.ownership !== "org") continue;
-    if (account.status && account.status !== "connected") continue;
-    const cipher = secretsFile.secrets[account.id];
-    if (!cipher) continue;
-    let plaintext: string;
-    try {
-      plaintext = decryptConnectionSecret(cipher, env);
-    } catch {
-      continue;
-    }
-    if (account.authMethod === "oauth_code") {
-      try {
-        const parsed = JSON.parse(plaintext) as {
-          kind?: string;
-          token?: StoredOAuthToken;
-        };
-        const access = parsed.token?.accessToken?.trim();
-        if (access && account.vaultProperty) {
-          vault[account.vaultProperty] = access;
-        }
-      } catch {
-        /* skip */
-      }
-      continue;
-    }
-    if (account.vaultProperty) {
-      vault[account.vaultProperty] = plaintext;
-    }
-  }
-  return vault;
+  return materializeOrgConnectionSecrets(orgHome, orgId, env).vault;
 }
 
+/**
+ * Boot-time injection removed (VLT-11 / multi-tenant). Always returns [].
+ * Credentials are resolved per request via `registerOrgConnectionSecretsEnvLookup`.
+ */
 export function applyConnectionSecretsToEnv(
-  orgHome = getClawqlHome(),
-  env: NodeJS.ProcessEnv = process.env
+  _orgHome = getClawqlHome(),
+  _env: NodeJS.ProcessEnv = process.env
 ): string[] {
-  const vault = materializeConnectionVaultData(orgHome, env);
-  if (Object.keys(vault).length === 0) return [];
-  // Temporarily swap process.env target when env !== process.env (tests).
-  if (env === process.env) {
-    return applyLocalProvidersVaultToEnv(vault);
-  }
-  // Test / inject path: write into provided env bag via vault→env mapping locally.
-  const applied: string[] = [];
-  for (const [envKey, value] of Object.entries(vaultProviderDataToEnv(vault))) {
-    if (!env[envKey]?.trim()) {
-      env[envKey] = value;
-      applied.push(envKey);
-    }
-  }
-  return applied;
+  return [];
 }
 
-/** Merge registry providers into CLAWQL_BUNDLED_PROVIDERS when unset. */
+/**
+ * Seed `CLAWQL_BUNDLED_PROVIDERS` from the local/single-tenant registry when unset.
+ * Multi-tenant Managed Cloud should resolve providers per org at request time instead.
+ */
 export function applyConnectionRegistryToBundledProviders(
   orgHome = getClawqlHome(),
   env: NodeJS.ProcessEnv = process.env
 ): void {
   if (env.CLAWQL_BUNDLED_PROVIDERS?.trim() || env.CLAWQL_PROVIDER?.trim()) return;
-  const registry = readJsonSilent<RegistryFile>(join(orgHome, "Connections", "registry.json"));
+  if (
+    (env.CLAWQL_MANAGED_MULTI_TENANT ?? "").trim() === "1" ||
+    (env.CLAWQL_MANAGED_MULTI_TENANT ?? "").trim().toLowerCase() === "true"
+  ) {
+    return;
+  }
+  const home =
+    resolveOrgConnectionHome(
+      env.CLAWQL_MANAGED_ORG_ID?.trim() || null,
+      env,
+      orgHome
+    ) ?? orgHome;
+  const registry = readJsonSilent<RegistryFile>(join(home, "Connections", "registry.json"));
   const providers = registry?.providers?.filter((p) => p.trim()) ?? [];
   if (providers.length === 0) return;
   env.CLAWQL_BUNDLED_PROVIDERS = providers.join(",");
