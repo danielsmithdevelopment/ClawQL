@@ -1209,9 +1209,7 @@ async function changeOrgMemberRoleImpl(
   const actorRole = resolveActorOrgRole(org, actor) ?? "billing_admin";
   const newRole = parseOrgMemberRole(input.orgRole);
   if (orgMemberRoleRank(newRole) > orgMemberRoleRank(actorRole)) {
-    throw new Error(
-      `Assigned role (${newRole}) cannot be higher than actor role (${actorRole})`
-    );
+    throw new Error(`Assigned role (${newRole}) cannot be higher than actor role (${actorRole})`);
   }
   if (orgMemberRoleRank(member.orgRole) > orgMemberRoleRank(actorRole)) {
     throw new Error(
