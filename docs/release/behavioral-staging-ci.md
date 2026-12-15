@@ -45,11 +45,11 @@ Do **not** use Acme fixture worlds as Pass-when for empty-org HOME checks.
 
 Infra smoke uses committed test-only credentials — no human Environment setup:
 
-| Service  | Credential                         | Value                     |
-| -------- | ---------------------------------- | ------------------------- |
-| Postgres | user / password                    | `clawql_owner` / `clawql_owner_pw` |
-| Vault    | `-dev` root token                  | `behavioral-staging-root` |
-| Providers | GitHub / Slack when secrets unset | `PLACEHOLDER_*` in Vault  |
+| Service   | Credential                        | Value                              |
+| --------- | --------------------------------- | ---------------------------------- |
+| Postgres  | user / password                   | `clawql_owner` / `clawql_owner_pw` |
+| Vault     | `-dev` root token                 | `behavioral-staging-root`          |
+| Providers | GitHub / Slack when secrets unset | `PLACEHOLDER_*` in Vault           |
 
 The workflow does **not** attach a GitHub Environment, so PRs are not blocked on
 missing Environment configuration.
