@@ -63,12 +63,16 @@ export * from "./create-auth.js";
 export * from "./auth-layer.js";
 export * from "./step-up/index.js";
 export {
+  setConnectionSecretsEnvLookup,
+  type ConnectionSecretsEnvLookup,
+  isManagedMultiTenant,
+  trimProviderCredentialEnv,
+} from "./connection-secrets-env-lookup.js";
+export {
   mergedAuthHeadersEffect,
   isGoogleDiscoverySpecLabelEffect,
   ProviderAuthHeadersService,
   ProviderAuthHeadersServiceLive,
-  setConnectionSecretsEnvLookup,
-  type ConnectionSecretsEnvLookup,
 } from "./provider-auth-headers.js";
 export {
   AwsAuthError,

@@ -31,31 +31,20 @@
 
 import { Context, Effect, Layer } from "effect";
 
-/**
- * Optional per-request lookup for org-scoped console connection secrets.
- * Registered by the gateway host so multi-tenant Managed Cloud never injects
- * one org's credentials into `process.env` at boot.
- */
-export type ConnectionSecretsEnvLookup = (envKey: string) => string | undefined;
+import {
+  isManagedMultiTenant,
+  setConnectionSecretsEnvLookup,
+  trimProviderCredentialEnv,
+  type ConnectionSecretsEnvLookup,
+} from "./connection-secrets-env-lookup.js";
 
-let connectionSecretsEnvLookup: ConnectionSecretsEnvLookup | undefined;
+export {
+  setConnectionSecretsEnvLookup,
+  type ConnectionSecretsEnvLookup,
+} from "./connection-secrets-env-lookup.js";
 
-/** Install (or clear) the org connection-secrets env lookup used by execute auth. */
-export function setConnectionSecretsEnvLookup(
-  lookup: ConnectionSecretsEnvLookup | undefined
-): void {
-  connectionSecretsEnvLookup = lookup;
-}
-
-function trimEnv(...keys: string[]): string | undefined {
-  for (const k of keys) {
-    const fromOrg = connectionSecretsEnvLookup?.(k)?.trim();
-    if (fromOrg) return fromOrg;
-    const v = process.env[k]?.trim();
-    if (v) return v;
-  }
-  return undefined;
-}
+/** @deprecated Prefer {@link trimProviderCredentialEnv}; kept as local alias. */
+const trimEnv = trimProviderCredentialEnv;
 
 function parseJsonHeaders(raw: string | undefined, label: string): Record<string, string> {
   if (!raw?.trim()) return {};
@@ -286,6 +275,13 @@ function envResolvedAuthHeaders(specLabel?: string): Record<string, string> {
  * for every call (legacy single-tenant mode).
  */
 export function mergedAuthHeaders(specLabel?: string): Record<string, string> {
+  // Shared multi-tenant gateway: provider credentials come only from the
+  // caller's org connections (via ConnectionSecretsEnvLookup). Never overlay
+  // process.env maps that may hold the gateway operator's own tokens.
+  if (isManagedMultiTenant()) {
+    return collapseAuthorization({ ...envResolvedAuthHeaders(specLabel) });
+  }
+
   const http = parseJsonHeaders(process.env.CLAWQL_HTTP_HEADERS, "CLAWQL_HTTP_HEADERS");
   const providerMap = loadProviderAuthMap();
   const labelKey = specLabel?.trim().toLowerCase();

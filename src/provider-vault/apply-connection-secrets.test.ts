@@ -41,7 +41,10 @@ describe("apply-connection-secrets / org resolver", () => {
     setConnectionSecretsEnvLookup(undefined);
     delete process.env.CLAWQL_HOME;
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+    delete process.env.CLAWQL_CONNECTION_SECRETS_KEY;
     delete process.env.CLAWQL_GITHUB_TOKEN;
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.GH_TOKEN;
   });
 
   function writeOrgGithubSecret(root: string, orgId: string, accountId: string, secret: string) {
@@ -145,6 +148,38 @@ describe("apply-connection-secrets / org resolver", () => {
     );
     expect(headersA.Authorization).toBe(`Bearer ${secretA}`);
     expect(headersB.Authorization).toBe(`Bearer ${secretB}`);
+  });
+
+  it("multi-tenant never falls back to gateway process.env (VLT-04 / cross-tenant)", () => {
+    home = mkdtempSync(join(tmpdir(), "clawql-no-env-fb-"));
+    // Org C has no GitHub connection. Gateway process.env has a token (e.g. ClawQL's own).
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_CONNECTION_SECRETS_KEY: key,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      NODE_ENV: "test",
+    };
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.CLAWQL_CONNECTION_SECRETS_KEY = key;
+    process.env.GITHUB_TOKEN = "ghp_gateway_operator_should_not_leak";
+    process.env.CLAWQL_GITHUB_TOKEN = "ghp_gateway_operator_should_not_leak";
+    process.env.GH_TOKEN = "ghp_gateway_operator_should_not_leak";
+
+    mkdirSync(join(home, "orgs", "org_c", "Connections"), { recursive: true });
+    writeFileSync(
+      join(home, "orgs", "org_c", "Connections", "registry.json"),
+      JSON.stringify({ version: 1, providers: [] })
+    );
+
+    registerOrgConnectionSecretsEnvLookup();
+    const headers = runWithMcpRequestContext({ tenantId: "org_c", sessionId: "s-c" }, () =>
+      mergedAuthHeaders("github")
+    );
+    expect(headers.Authorization).toBeUndefined();
+    expect(
+      resolveOrgConnectionProviderEnv("org_c", env, { rootHome: home }).CLAWQL_GITHUB_TOKEN
+    ).toBeUndefined();
   });
 
   it("stops serving a secret immediately after generation bump (remove)", () => {

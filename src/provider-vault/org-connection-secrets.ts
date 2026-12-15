@@ -286,6 +286,9 @@ export function resolveOrgConnectionBundledProviders(
 
 function lookupConnectionEnvKey(envKey: string): string | undefined {
   const ctx = getMcpRequestContext();
+  // Managed API keys set ATR `tenantId` to the **org** id (`toAtrClaims` → `record.orgId`).
+  // Using the member's user id here would miss `orgs/<orgId>/vault/` and every connection
+  // would quietly fail (VLT-04). Prefer request context over deploy binding.
   const requestOrg = ctx?.tenantId?.trim() || null;
   const deployOrg =
     process.env.CLAWQL_MANAGED_ORG_ID?.trim() ||
