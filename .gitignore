@@ -103,6 +103,10 @@ artifacts/
 benchmarks/pageindex-ab/corpus/seed/*.txt
 benchmarks/pageindex-ab/results/
 
+# On-demand behavioral matrix runtime and evidence (scripts live in the repo)
+.behavioral-staging-runtime/
+.behavioral-staging-evidence/
+
 # Managed Edge Gateway local runtime
 docs/examples/managed-gateway/.env
 docs/examples/managed-gateway/data/

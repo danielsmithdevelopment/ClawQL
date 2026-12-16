@@ -111,6 +111,21 @@ Policies (seeded in `-dev`):
 2. Ensure the smoke / workflow step creates `evidence/<ID>/result.json` (and any screenshots under that directory).
 3. Prefer product witnesses over harness arrange. Catalog Nightly IDs (`SEC-07`, `AUD-03`, …) stay catalog-owned until the console/gateway profiles exercise them for real.
 
+## On-demand full matrix
+
+The 200+ row behavioral matrix is saved for a deliberate rerun. It is not part of
+every pull-request check.
+
+Plan: [`cloud-behavioral-test-plan.md`](cloud-behavioral-test-plan.md)
+
+```bash
+bash apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/boot-matrix.sh
+bash apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/run-matrix.sh
+```
+
+See `apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/README.md`.
+VLT-21, VLT-22, and VLT-23 are in the plan and do not have runner scripts yet.
+
 ## Local run (Docker available)
 
 ```bash
