@@ -68,14 +68,40 @@ export function pendingSqlitePath(home = resolveClawqlHome()): string {
   return join(home, "pending-executions.sqlite");
 }
 
+function isSqliteBusy(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false;
+  const err = cause as { errcode?: unknown; errstr?: string; message?: string };
+  if (typeof err.errcode === "number" && ((err.errcode & 0xff) === 5 || err.errcode === 261)) {
+    return true;
+  }
+  return /database is locked|SQLITE_BUSY/i.test(err.errstr ?? err.message ?? "");
+}
+
 function openDb(home: string): DatabaseSyncInstance {
   if (cached?.home === home) return cached.db;
+  let last: unknown;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      return openDbOnce(home);
+    } catch (cause) {
+      last = cause;
+      if (!isSqliteBusy(cause) || attempt === 7) throw cause;
+      const waitMs = 25 * (attempt + 1);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+    }
+  }
+  throw last;
+}
+
+function openDbOnce(home: string): DatabaseSyncInstance {
   mkdirSync(home, { recursive: true, mode: DIR_MODE });
   const DatabaseSync = loadDatabaseSync();
   const db = new DatabaseSync(pendingSqlitePath(home));
-  db.exec(`
-    PRAGMA journal_mode = WAL;
+  try {
+    // Busy timeout must be set before journal_mode: WAL setup takes a lock.
+    db.exec(`
     PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS pending_executions (
       execution_id TEXT PRIMARY KEY,
       payload_json TEXT NOT NULL,
@@ -89,6 +115,14 @@ function openDb(home: string): DatabaseSyncInstance {
     );
     CREATE INDEX IF NOT EXISTS idx_pending_status ON pending_executions(status);
   `);
+  } catch (cause) {
+    try {
+      db.close();
+    } catch {
+      /* ignore */
+    }
+    throw cause;
+  }
   cached = { home, db };
   return db;
 }
@@ -222,44 +256,50 @@ export const tryConsumeApprovedSqliteEffect = (
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
-      const db = openDb(home);
       const nowMs = input.nowMs ?? Date.now();
       const consumedAt = new Date(nowMs).toISOString();
       const consumedBy = input.consumedBy?.trim() || `pid:${process.pid}`;
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const hit = db
-          .prepare(CONSUME_SQL)
-          .get(consumedAt, consumedBy, consumedAt, executionId, input.argsHash, nowMs) as
-          { execution_id: string } | undefined;
-        if (!hit) {
-          db.exec("ROLLBACK");
-          return null;
-        }
-        const row = db
-          .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
-          .get(executionId) as { payload_json: string };
-        const existing = rowToRecord(row.payload_json);
-        const next: PendingExecutionRecord = {
-          ...existing,
-          status: "outcome_unknown",
-          consumedAt,
-          consumedBy,
-          lastError: null,
-        };
-        db.prepare(
-          `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
-        ).run(JSON.stringify(next), consumedAt, executionId);
-        db.exec("COMMIT");
-        return next;
-      } catch (e) {
+      let last: unknown;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const db = openDb(home);
         try {
-          db.exec("ROLLBACK");
-        } catch {
-          /* ignore */
+          db.exec("BEGIN IMMEDIATE");
+          const hit = db
+            .prepare(CONSUME_SQL)
+            .get(consumedAt, consumedBy, consumedAt, executionId, input.argsHash, nowMs) as
+            { execution_id: string } | undefined;
+          if (!hit) {
+            db.exec("ROLLBACK");
+            return null;
+          }
+          const row = db
+            .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
+            .get(executionId) as { payload_json: string };
+          const existing = rowToRecord(row.payload_json);
+          const next: PendingExecutionRecord = {
+            ...existing,
+            status: "outcome_unknown",
+            consumedAt,
+            consumedBy,
+            lastError: null,
+          };
+          db.prepare(
+            `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
+          ).run(JSON.stringify(next), consumedAt, executionId);
+          db.exec("COMMIT");
+          return next;
+        } catch (e) {
+          last = e;
+          try {
+            db.exec("ROLLBACK");
+          } catch {
+            /* ignore */
+          }
+          if (!isSqliteBusy(e) || attempt === 7) throw e;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
         }
-        throw e;
       }
+      throw last;
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });

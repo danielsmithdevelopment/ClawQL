@@ -52,6 +52,18 @@ function auditSqliteError(op: string, cause: unknown): AuditError {
 }
 
 /** node:sqlite: SQLITE_CONSTRAINT=19; extended UNIQUE=2067, PRIMARYKEY=1555. */
+function isSqliteBusy(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { errcode?: unknown }).errcode;
+  if (typeof code === "number" && ((code & 0xff) === 5 || code === 261)) return true;
+  const message = err instanceof Error ? err.message : String(err);
+  return /database is locked|SQLITE_BUSY/i.test(message);
+}
+
+function waitMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function isSqliteConstraintError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const code = (err as { errcode?: unknown }).errcode;
@@ -85,10 +97,15 @@ export class SQLiteBackend implements LocalStorageBackend {
   constructor(options: SQLiteBackendOptions) {
     mkdirSync(dirname(options.path), { recursive: true });
     const DatabaseSync = loadDatabaseSync();
-    this.db = new DatabaseSync(options.path);
-    // Busy timeout helps when a short-lived lock appears; WAL is friendlier under
-    // concurrent readers (HTTP verify) + writers (append / reconciler).
-    this.db.exec(`
+    let opened: DatabaseSyncInstance | undefined;
+    let last: unknown;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        opened = new DatabaseSync(options.path);
+        // Busy timeout must be set before journal_mode: WAL setup takes a lock.
+        // Schema setup is in the same retry so a lock here cannot leave the
+        // process without a trail while consume still succeeds.
+        opened.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS worm_entries (
@@ -129,12 +146,39 @@ export class SQLiteBackend implements LocalStorageBackend {
         SELECT RAISE(ABORT, 'worm_entries is append-only');
       END;
     `);
+        break;
+      } catch (cause) {
+        last = cause;
+        try {
+          opened?.close();
+        } catch {
+          /* ignore */
+        }
+        opened = undefined;
+        if (!isSqliteBusy(cause) || attempt === 7) throw cause;
+        waitMs(25 * (attempt + 1));
+      }
+    }
+    if (!opened) throw last;
+    this.db = opened;
   }
 
   private withGate = <A>(op: string, fn: () => A): Effect.Effect<A, AuditError> =>
     this.gate.withPermits(1)(
       Effect.try({
-        try: fn,
+        try: () => {
+          let last: unknown;
+          for (let attempt = 0; attempt < 8; attempt++) {
+            try {
+              return fn();
+            } catch (cause) {
+              last = cause;
+              if (!isSqliteBusy(cause) || attempt === 7) throw cause;
+              waitMs(25 * (attempt + 1));
+            }
+          }
+          throw last;
+        },
         catch: (cause) => auditSqliteError(op, cause),
       })
     );
