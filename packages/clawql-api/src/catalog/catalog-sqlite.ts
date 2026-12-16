@@ -133,6 +133,20 @@ export const catalogSqliteNeedsRebuild = (
     if (yield* catalogSqliteForceRebuild(env)) return true;
     const path = yield* resolveCatalogSqlitePath(env);
     if (!existsSync(path)) return true;
+    // A zero-operation catalog is never "fresh": a failed persist can leave an
+    // empty DB newer than the specs, and LOAD=db would then hide every vendor op.
+    try {
+      const db = openDb(path, true);
+      try {
+        const row = db.prepare("SELECT COUNT(*) AS n FROM operations").get() as
+          { n?: number } | undefined;
+        if (!row || Number(row.n) === 0) return true;
+      } finally {
+        db.close();
+      }
+    } catch {
+      return true;
+    }
     let dbMtime: number;
     try {
       dbMtime = statSync(path).mtimeMs;

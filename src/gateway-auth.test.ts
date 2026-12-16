@@ -57,4 +57,35 @@ describe("gateway-auth WORM sink", () => {
     const used = await Effect.runPromise(svc!.query({ type: "API_KEY_USED" }));
     expect(used.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("accepts console-issued keys stored under orgs/<orgId>/Auth", async () => {
+    process.env.CLAWQL_WORM_ENABLED = "1";
+    process.env.CLAWQL_WORM_LOCAL = "memory";
+    process.env.CLAWQL_WORM_REMOTE = "memory";
+    process.env.CLAWQL_AUTH_MODE = "apiKey";
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    delete process.env.CLAWQL_AUTH_API_KEY_STORE_PATH;
+    const home = mkdtempSync(join(tmpdir(), "clawql-mt-keys-"));
+    process.env.CLAWQL_HOME = home;
+    const { mkdirSync } = await import("node:fs");
+    const { createIssuedApiKeyStore } = await import("clawql-auth");
+    const orgDir = join(home, "orgs", "org-a", "Auth");
+    mkdirSync(orgDir, { recursive: true });
+    const store = createIssuedApiKeyStore({ path: join(orgDir, "api-keys.json") });
+    const { secret } = await Effect.runPromise(
+      store.issue({
+        subjectId: "user_ana",
+        role: "operator",
+        scope: ["execute", "search", "memory"],
+        orgId: "org-a",
+        label: "staging",
+      })
+    );
+    const auth = getClawqlGatewayAuth();
+    const claims = auth.resolveClaims({ authorization: `Bearer ${secret}` });
+    expect(claims.ok).toBe(true);
+    if (claims.ok) expect(claims.claims.tenantId).toBe("org-a");
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+    delete process.env.CLAWQL_HOME;
+  });
 });

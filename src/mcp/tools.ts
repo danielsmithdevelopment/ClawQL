@@ -228,7 +228,9 @@ export async function handleClawqlExecuteToolInput(
     Effect.gen(function* () {
       const params = yield* decodeExecuteInput(raw);
       // Host-only: bind IFC labels to this MCP session (never from agent args).
-      const sessionId = tenantScopedSessionId(getMcpRequestContext());
+      const mcpCtx = getMcpRequestContext();
+      const sessionId = tenantScopedSessionId(mcpCtx);
+      const tenantId = mcpCtx?.tenantId?.trim();
       const useCelld = yield* Effect.promise(() => coreCelldProxyEnabledAsync());
       if (useCelld) {
         const proxied = yield* callCoreCelldToolEffect("execute", {
@@ -242,6 +244,7 @@ export async function handleClawqlExecuteToolInput(
       const { content } = yield* execute.execute({
         ...params,
         ...(sessionId ? { sessionId } : {}),
+        ...(tenantId ? { tenantId } : {}),
       });
       return { content: [...content] };
     })

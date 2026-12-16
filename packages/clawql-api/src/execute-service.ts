@@ -13,6 +13,10 @@ export type ExecuteInput = ExecuteInputDecoded & {
    * never decoded from agent-supplied MCP `execute` arguments (C18).
    */
   readonly sessionId?: string;
+  /**
+   * Managed org / tenant from verified claims. Hosts inject; never from MCP args.
+   */
+  readonly tenantId?: string;
 };
 
 export type ExecuteOutput = {

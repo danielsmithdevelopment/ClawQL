@@ -1,36 +1,44 @@
-'use client'
+"use client";
 
-import Link from 'next/link'
-import { useState, type FormEvent } from 'react'
+import Link from "next/link";
+import { useEffect, useState, type FormEvent } from "react";
 
-import { Button } from '@/components/ui/button'
+import { Button } from "@/components/ui/button";
 
 export function ResetPasswordForm({ supabaseConfigured }: { supabaseConfigured: boolean }) {
-  const [email, setEmail] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [message, setMessage] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+
+  useEffect(() => {
+    void fetch("/session", { cache: "no-store" })
+      .then((res) => setSignedIn(res.ok))
+      .catch(() => setSignedIn(false));
+  }, []);
 
   async function onSubmit(e: FormEvent) {
-    e.preventDefault()
-    setError(null)
-    setMessage(null)
-    setPending(true)
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+    setPending(true);
     try {
-      const res = await fetch('/api/auth/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const res = await fetch("/api/auth/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string }
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
       if (!res.ok) {
-        throw new Error(body.error || `Reset failed (${res.status})`)
+        throw new Error(body.error || `Reset failed (${res.status})`);
       }
-      setMessage(body.message || 'If that email is registered, we sent a reset link.')
+      setMessage(body.message || "If that email is registered, we sent a reset link.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Reset failed')
+      setError(err instanceof Error ? err.message : "Reset failed");
     } finally {
-      setPending(false)
+      setPending(false);
     }
   }
 
@@ -63,6 +71,53 @@ export function ResetPasswordForm({ supabaseConfigured }: { supabaseConfigured: 
           </p>
         ) : null}
 
+        {signedIn ? (
+          <form
+            className="mt-5 space-y-3"
+            data-testid="reset-new-password-form"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError(null);
+              setMessage(null);
+              setPending(true);
+              try {
+                const res = await fetch("/api/auth/password", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ password }),
+                });
+                const body = (await res.json().catch(() => ({}))) as { error?: string };
+                if (!res.ok) {
+                  throw new Error(body.error || `Password update failed (${res.status})`);
+                }
+                setMessage("Password updated. You can sign in with the new password.");
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "Password update failed");
+              } finally {
+                setPending(false);
+              }
+            }}
+          >
+            <label className="block text-sm">
+              <span className="text-slate-700">New password</span>
+              <input
+                type="password"
+                name="new-password"
+                autoComplete="new-password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(ev) => setPassword(ev.target.value)}
+                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 text-slate-900"
+                data-testid="reset-new-password"
+              />
+            </label>
+            <Button type="submit" className="w-full" disabled={!supabaseConfigured || pending}>
+              {pending ? "Saving…" : "Save new password"}
+            </Button>
+          </form>
+        ) : null}
+
         <form onSubmit={onSubmit} className="mt-5 space-y-3" data-testid="reset-form">
           <label className="block text-sm">
             <span className="text-slate-700">Email</span>
@@ -83,7 +138,7 @@ export function ResetPasswordForm({ supabaseConfigured }: { supabaseConfigured: 
             disabled={!supabaseConfigured || pending}
             data-testid="reset-submit"
           >
-            {pending ? 'Sending…' : 'Send reset link'}
+            {pending ? "Sending…" : "Send reset link"}
           </Button>
         </form>
 
@@ -94,5 +149,5 @@ export function ResetPasswordForm({ supabaseConfigured }: { supabaseConfigured: 
         </p>
       </div>
     </div>
-  )
+  );
 }

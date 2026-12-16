@@ -4,10 +4,7 @@ import { requireManagedAdminSession } from "@/lib/api-auth";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
-import {
-  buildOrgDataExportZipEffect,
-  OrgExportError,
-} from "@/lib/managed/live/org-export";
+import { buildOrgDataExportZipEffect, OrgExportError } from "@/lib/managed/live/org-export";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +26,7 @@ export async function GET(req: Request) {
           "Org data export is not available in the e2e harness — use a managed console session",
         code: "e2e_unsupported",
       },
-      { status: 501 },
+      { status: 501 }
     );
   }
 
@@ -45,7 +42,7 @@ export async function GET(req: Request) {
 
   try {
     const exit = await Effect.runPromiseExit(
-      buildOrgDataExportZipEffect({ session: auth.session }),
+      buildOrgDataExportZipEffect({ session: auth.session })
     );
     if (exit._tag === "Failure") {
       const failure = extractOrgExportError(exit);
@@ -57,10 +54,7 @@ export async function GET(req: Request) {
           detail: failure.code,
         });
       }
-      return json(
-        { error: failure.message, code: failure.code },
-        { status: failure.status },
-      );
+      return json({ error: failure.message, code: failure.code }, { status: failure.status });
     }
 
     const value = exit.value;
@@ -84,10 +78,11 @@ export async function GET(req: Request) {
   }
 }
 
-function extractOrgExportError(exit: {
-  readonly _tag: "Failure";
-  readonly cause: unknown;
-}): { message: string; status: number; code: string } {
+function extractOrgExportError(exit: { readonly _tag: "Failure"; readonly cause: unknown }): {
+  message: string;
+  status: number;
+  code: string;
+} {
   const walk = (c: unknown): OrgExportError | null => {
     if (c instanceof OrgExportError) return c;
     if (c && typeof c === "object") {
@@ -99,6 +94,10 @@ function extractOrgExportError(exit: {
         for (const f of (c as { failures: unknown[] }).failures) {
           const hit = walk(f);
           if (hit) return hit;
+          if (f && typeof f === "object" && "error" in f) {
+            const nested = walk((f as { error: unknown }).error);
+            if (nested) return nested;
+          }
         }
       }
     }
@@ -106,8 +105,12 @@ function extractOrgExportError(exit: {
   };
   const err = walk(exit.cause);
   if (err) return { message: err.message, status: err.status, code: err.code };
+  const message = effectExitFailureMessage(exit, "Export failed") || "Export failed";
+  if (/sign in again/i.test(message) || /reauthentication_required/i.test(message)) {
+    return { message, status: 401, code: "reauthentication_required" };
+  }
   return {
-    message: effectExitFailureMessage(exit, "Export failed") || "Export failed",
+    message,
     status: 500,
     code: "export_failed",
   };

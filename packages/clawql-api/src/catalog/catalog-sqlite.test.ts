@@ -150,6 +150,20 @@ describe("catalog-sqlite", () => {
     );
     process.env.CLAWQL_CATALOG_SQLITE_PATH = path;
     expect(Effect.runSync(catalogSqliteNeedsRebuild())).toBe(false);
+    await Effect.runPromise(
+      writeCatalogSqliteEffect(path, {
+        operations: [],
+        openapis: [doc("t")],
+      })
+    );
+    expect(Effect.runSync(catalogSqliteNeedsRebuild())).toBe(true);
+    await Effect.runPromise(
+      writeCatalogSqliteEffect(path, {
+        operations: [op("p")],
+        openapis: [doc("t")],
+      })
+    );
+    expect(Effect.runSync(catalogSqliteNeedsRebuild())).toBe(false);
     // Touch spec newer than DB
     const future = new Date(Date.now() + 60_000);
     const { utimesSync } = await import("node:fs");

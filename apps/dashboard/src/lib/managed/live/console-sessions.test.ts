@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,6 +13,7 @@ import {
   enforceConsoleSessionsEffect,
   loadOrInitConsoleSessionsEffect,
 } from "./console-sessions";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
 function mintJwt(claims: Record<string, unknown>): string {
@@ -54,7 +55,9 @@ describe("console device sessions + revocation", () => {
     delete process.env.CLAWQL_E2E_HARNESS;
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
-    globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+    globalThis.fetch = vi.fn(
+      async () => new Response(null, { status: 204 })
+    ) as unknown as typeof fetch;
   });
 
   afterEach(async () => {
@@ -165,6 +168,43 @@ describe("console device sessions + revocation", () => {
       })
     );
     expect(revoked._tag).toBe("Failure");
+  });
+
+  it("does not 401 the current JWT when an older ended row shares its session_id", async () => {
+    const session = supabaseSession();
+    const first = await Effect.runPromise(
+      loadOrInitConsoleSessionsEffect({
+        session,
+        req: new Request("http://127.0.0.1/session"),
+        env: process.env,
+      })
+    );
+    const storePath = await Effect.runPromise(
+      resolveManagedStorePathEffect({
+        orgId: "org_test",
+        segments: ["Dashboard", "console-sessions", "user_test.json"],
+        env: process.env,
+      })
+    );
+    const raw = JSON.parse(await readFile(storePath, "utf8")) as {
+      sessions: Array<{ id: string; ended: boolean; supabaseSessionId?: string }>;
+    };
+    raw.sessions.unshift({
+      ...raw.sessions[0],
+      id: "sess_ended_sibling",
+      ended: true,
+    });
+    await writeFile(storePath, `${JSON.stringify(raw, null, 2)}\n`);
+
+    const stillOk = await Effect.runPromiseExit(
+      assertConsoleDeviceSessionNotRevokedEffect({
+        session,
+        req: new Request("http://127.0.0.1/api/managed/settings"),
+        env: process.env,
+      })
+    );
+    expect(stillOk._tag).toBe("Success");
+    expect(first.currentId).toBeTruthy();
   });
 
   it("end-one ends the target (and other remotes) and audits", async () => {

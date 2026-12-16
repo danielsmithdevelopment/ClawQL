@@ -13,14 +13,21 @@ type StatusPayload = {
   error?: string
 }
 
+type SurfaceProbe = { name: string; ok: boolean; detail: string }
+
 export function StatusProbeClient() {
   const [status, setStatus] = useState<StatusPayload | null>(null)
   const [httpStatus, setHttpStatus] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [surfaces, setSurfaces] = useState<SurfaceProbe[]>([])
 
   useEffect(() => {
     let cancelled = false
+    const consoleOrigin =
+      (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_CLAWQL_CONSOLE_ORIGIN?.trim()) ||
+      site.urls.console
     ;(async () => {
+      const probes: SurfaceProbe[] = []
       try {
         const res = await fetch(`${gatewayUrl}/status`, { cache: 'no-store' })
         if (cancelled) return
@@ -28,14 +35,70 @@ export function StatusProbeClient() {
         if (!res.ok) {
           setError(`HTTP ${res.status}`)
           setStatus({ ok: false })
-          return
+          probes.push({ name: 'Gateway /status', ok: false, detail: `HTTP ${res.status}` })
+        } else {
+          const body = (await res.json()) as StatusPayload
+          setStatus(body)
+          probes.push({
+            name: 'Gateway /status',
+            ok: Boolean(body.ok),
+            detail: body.ok ? 'operational' : 'degraded',
+          })
         }
-        setStatus((await res.json()) as StatusPayload)
       } catch (err) {
         if (cancelled) return
         setError(err instanceof Error ? err.message : String(err))
         setStatus({ ok: false })
+        probes.push({
+          name: 'Gateway /status',
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        })
       }
+      try {
+        const hz = await fetch(`${gatewayUrl}/healthz`, { cache: 'no-store' })
+        probes.push({ name: 'Gateway /healthz', ok: hz.ok, detail: `HTTP ${hz.status}` })
+      } catch (err) {
+        probes.push({
+          name: 'Gateway /healthz',
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        })
+      }
+      try {
+        const consoleHealth = await fetch(`${consoleOrigin.replace(/\/$/, '')}/api/k8s/health`, {
+          cache: 'no-store',
+        })
+        probes.push({
+          name: 'Console',
+          ok: consoleHealth.ok,
+          detail: `HTTP ${consoleHealth.status}`,
+        })
+      } catch (err) {
+        probes.push({
+          name: 'Console',
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        })
+      }
+      try {
+        const webhook = await fetch(`${consoleOrigin.replace(/\/$/, '')}/events/inbound/stripe`, {
+          method: 'POST',
+          cache: 'no-store',
+        })
+        probes.push({
+          name: 'Billing webhooks',
+          ok: webhook.status !== 404,
+          detail: `HTTP ${webhook.status}`,
+        })
+      } catch (err) {
+        probes.push({
+          name: 'Billing webhooks',
+          ok: false,
+          detail: err instanceof Error ? err.message : String(err),
+        })
+      }
+      if (!cancelled) setSurfaces(probes)
     })()
     return () => {
       cancelled = true
@@ -64,6 +127,17 @@ export function StatusProbeClient() {
       </div>
 
       <ul className="space-y-2">
+        {surfaces.map((row) => (
+          <li
+            key={row.name}
+            className="flex items-center justify-between border-b border-mist-100 py-2 text-sm"
+          >
+            <span className="font-medium text-mist-900">{row.name}</span>
+            <span className={row.ok ? 'text-emerald-700' : 'text-mist-500'}>
+              {row.ok ? 'up' : row.detail}
+            </span>
+          </li>
+        ))}
         {Object.entries(components).map(([name, up]) => (
           <li
             key={name}

@@ -2,7 +2,6 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
-import { refuseSharedMultiTenantDeployScoped } from "@/lib/managed/deploy-scoped";
 import { listManagedSkillsEffect } from "@/lib/managed/live/skills";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
@@ -14,11 +13,7 @@ export async function GET(req: Request) {
   }
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
-  const deployScoped = refuseSharedMultiTenantDeployScoped();
-  if (deployScoped) return deployScoped;
 
-  const result = await Effect.runPromise(
-    listManagedSkillsEffect({ orgId: auth.session.orgId }),
-  );
+  const result = await Effect.runPromise(listManagedSkillsEffect({ orgId: auth.session.orgId }));
   return NextResponse.json(result);
 }

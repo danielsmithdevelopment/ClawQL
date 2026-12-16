@@ -108,12 +108,64 @@ export function clearProcessRegisteredCapabilityToolsForTests(): void {
   Effect.runSync(makeCapabilityProcessToolSurface().clear());
 }
 
+/** ATR family tokens issued on API keys (`execute` / `search` / `memory` / `read`). */
+function toolMatchesAtrFamily(toolName: string, family: string): boolean {
+  if (family === "*" || family === toolName) return true;
+  if (family === "execute") {
+    return toolName === "execute" || toolName.startsWith("execute_") || toolName === "proxy_call";
+  }
+  if (family === "search") return toolName === "search" || toolName.startsWith("search_");
+  if (family === "memory") return toolName.startsWith("memory_") || toolName === "read_around";
+  if (family === "read") {
+    return (
+      toolName === "search" ||
+      toolName.startsWith("search_") ||
+      toolName.startsWith("memory_") ||
+      toolName === "read_around" ||
+      toolName.startsWith("skills_") ||
+      toolName === "audit" ||
+      toolName === "cache"
+    );
+  }
+  if (family === "data") return toolName.startsWith("data_") || toolName === "clawql_sql";
+  if (family === "documents") {
+    return (
+      toolName.startsWith("inspect_") ||
+      toolName.startsWith("extract_") ||
+      toolName.startsWith("convert_") ||
+      toolName.startsWith("classify_")
+    );
+  }
+  return false;
+}
+
+function expandAtrTokensToTools(atrTokens: readonly string[]): string[] {
+  const universe = omitAgentNeverIssued([
+    ...DEFAULT_CAPABILITY_SESSION_SEED,
+    ...processRegisteredTools,
+  ]);
+  if (atrTokens.includes("*")) return universe;
+  const families = new Set(atrTokens.map((t) => t.trim()).filter(Boolean));
+  const expanded = universe.filter((tool) =>
+    [...families].some((family) => toolMatchesAtrFamily(tool, family))
+  );
+  // Keep explicit tool names even if they are outside the default universe.
+  for (const token of families) {
+    if (
+      !["execute", "search", "memory", "read", "data", "documents", "web", "core"].includes(token)
+    ) {
+      expanded.push(token);
+    }
+  }
+  return omitAgentNeverIssued(expanded);
+}
+
 export function resolveCapabilitySessionSeed(
   atrTokens?: readonly string[] | null
 ): Effect.Effect<readonly string[]> {
   return Effect.sync(() => {
     if (atrTokens && atrTokens.length > 0) {
-      return omitAgentNeverIssued(atrTokens);
+      return expandAtrTokensToTools(atrTokens);
     }
     const fromEnv = process.env.CLAWQL_CAPABILITY_SESSION_SEED?.trim();
     if (fromEnv) {

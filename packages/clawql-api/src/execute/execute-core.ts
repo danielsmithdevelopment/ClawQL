@@ -4,6 +4,7 @@
  */
 
 import { Effect } from "effect";
+import { runWithMcpRequestContext } from "clawql-core";
 import { ArgsHash, ExecutionId, name, type Named } from "clawql-gdp";
 import { loadSpec, resolveApiBaseUrlForOperation, type OpenAPIDoc } from "../spec/spec-loader.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -35,6 +36,16 @@ import {
 } from "../ifc/session-ifc-enforce.js";
 import { executeRestOperation, type ExecuteRestOptions } from "./rest-operation.js";
 import type { ExecuteClawqlOperationParams, McpTextContent } from "./types.js";
+
+/** Effect fibers can drop MCP ALS; restore tenant for org connection secrets. */
+function withExecuteRequestContext<A>(
+  params: ExecuteClawqlOperationParams,
+  fn: () => Promise<A>
+): Promise<A> {
+  const tenantId = params.tenantId?.trim();
+  if (!tenantId) return fn();
+  return Promise.resolve(runWithMcpRequestContext({ tenantId, sessionId: params.sessionId }, fn));
+}
 
 function fromPromise<A>(fn: () => Promise<A>): Effect.Effect<A, Error> {
   return Effect.tryPromise({
@@ -399,7 +410,9 @@ export function executeClawqlOperationEffect(
 
       if (multi) {
         const fallback = yield* fromPromise(() =>
-          executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+          withExecuteRequestContext(params, () =>
+            executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+          )
         );
         if (!fallback.ok) {
           return yield* textContentEffect(
@@ -418,7 +431,9 @@ export function executeClawqlOperationEffect(
         op.requestBodyContentType?.toLowerCase() === "application/octet-stream"
       ) {
         const rest = yield* fromPromise(() =>
-          executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+          withExecuteRequestContext(params, () =>
+            executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+          )
         );
         if (!rest.ok) {
           return yield* textContentEffect(
@@ -437,7 +452,9 @@ export function executeClawqlOperationEffect(
       const useRest = yield* preferRestOpenApiExecuteEffect(operationId, outputFields);
       if (useRest) {
         const rest = yield* fromPromise(() =>
-          executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+          withExecuteRequestContext(params, () =>
+            executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+          )
         );
         if (!rest.ok) {
           return yield* textContentEffect(
@@ -462,7 +479,9 @@ export function executeClawqlOperationEffect(
           () => import("../graphql/in-process-execute.js")
         );
         const inProc = yield* fromPromise(() =>
-          executeOperationGraphQL(openapiForOp, baseUrl, op as Operation, args, selectedFields)
+          withExecuteRequestContext(params, () =>
+            executeOperationGraphQL(openapiForOp, baseUrl, op as Operation, args, selectedFields)
+          )
         );
         if (!inProc.ok) {
           return yield* Effect.fail(new Error(inProc.error));
@@ -472,7 +491,9 @@ export function executeClawqlOperationEffect(
         Effect.catch((err) =>
           Effect.gen(function* () {
             const fallback = yield* fromPromise(() =>
-              executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+              withExecuteRequestContext(params, () =>
+                executeRestOperation(op as Operation, args, openapiForOp, restOptions)
+              )
             );
             if (!fallback.ok) {
               const reason = err instanceof Error ? err.message : String(err);

@@ -94,7 +94,9 @@ function deviceLabel(req: Request): string {
 }
 
 /** Read JWT `session_id` without verifying (token already verified via /auth/v1/user). */
-export function supabaseSessionIdFromAccessToken(accessToken: string | undefined): string | undefined {
+export function supabaseSessionIdFromAccessToken(
+  accessToken: string | undefined
+): string | undefined {
   if (!accessToken?.trim()) return undefined;
   const payload = decodeJwtPayload(accessToken);
   const sid = payload?.session_id;
@@ -193,9 +195,7 @@ function ensureCurrentSession(
   }
 
   if (supabaseSessionId) {
-    const bySid = store.sessions.find(
-      (s) => !s.ended && s.supabaseSessionId === supabaseSessionId
-    );
+    const bySid = store.sessions.find((s) => !s.ended && s.supabaseSessionId === supabaseSessionId);
     if (bySid) {
       bySid.lastActiveAt = now;
       return { store, currentId: bySid.id };
@@ -224,17 +224,15 @@ function snapshot(store: ConsoleSessionStore, currentId: string) {
     signedIn: active.length > 0,
     idleTimeoutMinutes: store.idleTimeoutMinutes,
     maxSessionMinutes: store.maxSessionMinutes,
-    sessions: store.sessions.map(
-      (s): ConsoleSessionSnapshotRow => ({
-        id: s.id,
-        device: s.device,
-        path: s.path,
-        ended: s.ended,
-        signedInAt: s.signedInAt,
-        lastActiveAt: s.lastActiveAt,
-        current: s.id === currentId && !s.ended,
-      })
-    ),
+    sessions: store.sessions.map((s): ConsoleSessionSnapshotRow => ({
+      id: s.id,
+      device: s.device,
+      path: s.path,
+      ended: s.ended,
+      signedInAt: s.signedInAt,
+      lastActiveAt: s.lastActiveAt,
+      current: s.id === currentId && !s.ended,
+    })),
     returnPath: ended[0]?.path ?? active[0]?.path ?? "/home",
     currentId,
   };
@@ -315,8 +313,10 @@ export const assertConsoleDeviceSessionNotRevokedEffect = (input: {
 
     const sid = supabaseSessionIdFromAccessToken(input.session.accessToken);
     if (sid) {
-      const row = store.sessions.find((s) => s.supabaseSessionId === sid);
-      if (row?.ended) {
+      const rows = store.sessions.filter((s) => s.supabaseSessionId === sid);
+      // A JWT session_id can match more than one device row (cookie-less list
+      // calls used to insert extras). Revoke only when every matching row ended.
+      if (rows.length > 0 && rows.every((s) => s.ended)) {
         return yield* Effect.fail(new Error("Device session ended"));
       }
     }

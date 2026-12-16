@@ -10,7 +10,11 @@ import {
 import { runMcpProxyBeforeCallTool } from "../composition/clawql-api-adapters.js";
 import { recordMcpToolCallAudit, type McpToolAuditOutcome } from "./mcp-tool-audit.js";
 import { wrapMcpToolHandler } from "../observability/otel-tracing.js";
-import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
+import {
+  getMcpRequestContext,
+  runWithMcpRequestContext,
+  tenantScopedSessionId,
+} from "./mcp-request-context.js";
 import { decideAtrToolScope } from "./atr-tool-scope.js";
 import { scrubDetailJsonSlice } from "./scrub-detail-json-slice.js";
 import {
@@ -168,7 +172,8 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
   return wrapMcpToolHandler(toolName, async (...args: TArgs): Promise<TResult> => {
     await Effect.runPromise(appendMcpToolAttemptEffect(toolName, args[0]));
 
-    const scopeDecision = decideAtrToolScope(toolName, getMcpRequestContext()?.atrScopeTokens);
+    const mcpCtxStart = getMcpRequestContext();
+    const scopeDecision = decideAtrToolScope(toolName, mcpCtxStart?.atrScopeTokens);
     if (!scopeDecision.allow) {
       const reason = scrubTextWithEnvSecretsSync(scopeDecision.reason);
       await Effect.runPromise(appendMcpToolResultEffect(toolName, false, reason));
@@ -261,7 +266,13 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
     }
 
     try {
-      const result = scrubToolResult(await handler(...args));
+      // Re-enter the HTTP ALS so Effect.run / REST execute still see tenantId
+      // for org connection secrets (VLT-04). Some runtimes drop the store
+      // across the wrap await boundary.
+      const invoked = mcpCtxStart
+        ? await runWithMcpRequestContext(mcpCtxStart, () => handler(...args))
+        : await handler(...args);
+      const result = scrubToolResult(invoked);
       const ok = toolResultLooksOk(result);
       if (consumedExecutionId) {
         await markPendingCompleted(consumedExecutionId, {

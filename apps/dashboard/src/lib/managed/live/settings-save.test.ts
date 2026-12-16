@@ -54,6 +54,15 @@ describe("managed settings-save atomic / fail-closed", () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
     const raw = JSON.parse(readFileSync(path, "utf8")) as { name: string };
     expect(raw.name).toBe("Atomic Org");
+    const saved = await Effect.runPromise(
+      saveManagedSettingsEffect({
+        session,
+        patch: { name: "Atomic Org" },
+        env: { ...env, NEXT_PUBLIC_CLAWQL_GATEWAY_URL: "http://127.0.0.1:18080" },
+      })
+    );
+    expect(saved.org.consoleAddress).toBe("127.0.0.1:18080");
+    expect(saved.org.consoleAddress).not.toMatch(/acme/i);
   });
 
   it("fails closed on corrupt settings.json for load and save", async () => {

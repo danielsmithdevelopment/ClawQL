@@ -27,15 +27,16 @@ export type CapabilityReachabilityHookOptions = {
 };
 
 function defaultTargetTool(ctx: HookContext): string | undefined {
-  if (ctx.toolName && ctx.toolName !== "execute") return ctx.toolName;
+  // Three-bucket identity is the MCP tool (`execute`, `memory_ingest`, …).
+  // Inner execute() operationIds are arguments, not catalog tool names.
+  if (ctx.toolName) return ctx.toolName;
   const args = ctx.args as Record<string, unknown> | undefined;
-  if (!args) return ctx.toolName;
+  if (!args) return undefined;
   const inner =
-    (typeof args.operationId === "string" && args.operationId) ||
     (typeof args.tool === "string" && args.tool) ||
     (typeof args.name === "string" && args.name) ||
     (typeof args.toolName === "string" && args.toolName);
-  return inner || ctx.toolName;
+  return inner || undefined;
 }
 
 export function createCapabilityReachabilityHook(
