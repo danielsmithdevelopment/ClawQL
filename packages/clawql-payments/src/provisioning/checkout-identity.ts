@@ -56,10 +56,14 @@ export const resolveExistingSessionIdentityEffect = (
     const auth = yield* SupabaseAuthService;
     const identities = yield* IdentityStoreService;
     const claims = yield* auth.verifyAccessToken(accessToken, env, { privileged: true });
-    const user = yield* identities.getByLinkedIdentity("supabase", claims.sub);
-    if (!user) {
-      return yield* Effect.fail(new Error("unknown ClawQL user"));
-    }
+    const existing = yield* identities.getByLinkedIdentity("supabase", claims.sub);
+    const user =
+      existing ??
+      (yield* identities.getOrCreateFromLinkedIdentity({
+        provider: "supabase",
+        subject: claims.sub,
+        email: claims.email,
+      }));
     yield* auth.assertRecentAuthentication(claims, { env });
     return { claims, user };
   }).pipe(
