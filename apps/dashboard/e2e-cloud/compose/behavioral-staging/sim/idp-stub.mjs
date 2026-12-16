@@ -164,6 +164,35 @@ createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/auth/v1/admin/users") {
+    const body = await readBody(req);
+    const email = String(body.email || "").trim().toLowerCase();
+    if (!email.includes("@")) {
+      json(res, 400, { error: "email required" });
+      return;
+    }
+    const existing = usersByEmail.get(email);
+    if (existing) {
+      if (body.app_metadata && typeof body.app_metadata === "object") {
+        existing.user.app_metadata = { ...existing.user.app_metadata, ...body.app_metadata };
+      }
+      if (typeof body.password === "string" && body.password.length >= 8) existing.password = body.password;
+      json(res, 200, existing.user);
+      return;
+    }
+    const id = String(body.id || `user_${randomBytes(6).toString("hex")}`);
+    const password = typeof body.password === "string" && body.password.length >= 8 ? body.password : "throwaway-new";
+    const user = {
+      id,
+      email,
+      app_metadata: body.app_metadata || { role: "Org admin" },
+      user_metadata: body.user_metadata || {},
+    };
+    addUser(`tok-${id}`, user, password);
+    json(res, 200, user);
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/auth/v1/user") {
     const user = userFromBearer(bearer);
     if (!user) {

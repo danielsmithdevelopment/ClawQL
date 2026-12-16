@@ -512,6 +512,16 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
+      const upstream = /HTTP (\d{3}):\s*([\s\S]*)$/.exec(message);
+      const upstreamStatus = upstream ? Number(upstream[1]) : 0;
+      if (upstreamStatus >= 400 && upstreamStatus < 500) {
+        sendOpenAiError(res, upstreamStatus, upstream?.[2] || message, "invalid_request_error");
+        return;
+      }
+      if (upstreamStatus === 504 || /timeout/i.test(message)) {
+        sendOpenAiError(res, 504, message, "timeout");
+        return;
+      }
       sendOpenAiError(res, 502, message, "server_error");
     }
   });

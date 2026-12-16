@@ -1,5 +1,7 @@
 import { getOrg, getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
 import { Effect } from "effect";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { DAILY_SPEND, TEAM_SPEND, USAGE_SUMMARY } from "@/lib/managed/fixtures";
 import {
@@ -269,7 +271,11 @@ export const loadManagedUsageEffect = (
           toolCalls: 0,
         };
       });
-      const monthSpent = spentFromWorm > 0 ? spentFromWorm : 0;
+      const inferenceSpent = yield* Effect.tryPromise({
+        try: () => inferenceSpendUsd(env),
+        catch: () => 0,
+      }).pipe(Effect.catch(() => Effect.succeed(0)));
+      const monthSpent = (spentFromWorm > 0 ? spentFromWorm : 0) + inferenceSpent;
       const planId = org?.planId ?? "";
       const planName = titleCasePlan(planId);
       const memberCount = summary.members.length;
@@ -373,3 +379,40 @@ export const loadManagedUsageEffect = (
     }),
   }).pipe(Effect.map(({ data, source }) => ({ usage: data, source })));
 };
+
+/** USD per 1M tokens — same published card as clawql-inference pricing. */
+const INFERENCE_RATES_PER_1M: Record<string, { input: number; output: number }> = {
+  "gpt-4o-mini": { input: 0.15, output: 0.6 },
+  "openai/gpt-4o-mini": { input: 0.15, output: 0.6 },
+  "gpt-4o": { input: 2.5, output: 10 },
+  "openai/gpt-4o": { input: 2.5, output: 10 },
+};
+
+async function inferenceSpendUsd(env: NodeJS.ProcessEnv): Promise<number> {
+  const home = env.CLAWQL_HOME?.trim();
+  if (!home) return 0;
+  let raw = "";
+  try {
+    raw = await readFile(join(home, "Inference", "calls.jsonl"), "utf8");
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line) as {
+        modelId?: string;
+        usage?: { inputTokens?: number; outputTokens?: number };
+      };
+      const rates = INFERENCE_RATES_PER_1M[String(row.modelId || "").toLowerCase()];
+      if (!rates) continue;
+      const input = row.usage?.inputTokens ?? 0;
+      const output = row.usage?.outputTokens ?? 0;
+      total += (input * rates.input + output * rates.output) / 1_000_000;
+    } catch {
+      /* skip damaged rows */
+    }
+  }
+  return total;
+}

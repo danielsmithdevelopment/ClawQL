@@ -784,7 +784,28 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
   });
 
+  const mcpToolHits = new Map<string, number[]>();
   app.post(mcpPath, applyGatewayAuth, async (req, res) => {
+    const limitRaw = process.env.CLAWQL_MCP_TOOL_RATE_LIMIT_PER_MIN?.trim();
+    const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 0;
+    if (Number.isFinite(limit) && limit > 0) {
+      const auth = req.header("authorization") ?? "anonymous";
+      const now = Date.now();
+      const windowStart = now - 60_000;
+      const hits = (mcpToolHits.get(auth) ?? []).filter((t) => t > windowStart);
+      if (hits.length >= limit) {
+        const retryAfter = Math.max(1, Math.ceil((hits[0]! + 60_000 - now) / 1000));
+        res.setHeader("Retry-After", String(retryAfter));
+        res.status(429).json({
+          jsonrpc: "2.0",
+          error: { code: -32000, message: "Rate limit exceeded", retryAfterSeconds: retryAfter },
+          id: null,
+        });
+        return;
+      }
+      hits.push(now);
+      mcpToolHits.set(auth, hits);
+    }
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 

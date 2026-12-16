@@ -74,7 +74,8 @@ export type ManagedRateLimitRoute =
   | "impersonation"
   | "billing-portal"
   | "session-control"
-  | "memory";
+  | "memory"
+  | "account-delete";
 
 /** Sentinel when no trusted client IP can be derived. */
 export const UNKNOWN_CLIENT_IP = "unknown";
@@ -112,6 +113,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "billing-portal": 10,
   "session-control": 10,
   memory: 10,
+  "account-delete": 5,
 };
 
 /** Default max distinct bucket keys (IP + user) retained in-process. */
@@ -160,7 +162,10 @@ export function parseClientIpSource(env: NodeJS.ProcessEnv = process.env): Clien
 
 /** Cap for in-process token-bucket keys. */
 export function managedRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env): number {
-  return parsePositiveInt(env.CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS, DEFAULT_MAX_RATE_LIMIT_BUCKETS);
+  return parsePositiveInt(
+    env.CLAWQL_CONSOLE_RATE_LIMIT_MAX_BUCKETS,
+    DEFAULT_MAX_RATE_LIMIT_BUCKETS
+  );
 }
 
 /** Resolve per-minute budgets for a route (user + IP). */
@@ -201,10 +206,7 @@ function clipIp(value: string): string {
  * Real client is at `hops[hops.length - trustedCount]`. Returns undefined when
  * `trustedCount` is &lt; 1 or there are fewer hops than trusted proxies.
  */
-export function clientIpFromForwardedFor(
-  xff: string,
-  trustedCount: number
-): string | undefined {
+export function clientIpFromForwardedFor(xff: string, trustedCount: number): string | undefined {
   if (trustedCount < 1) return undefined;
   const hops = xff
     .split(",")
@@ -222,10 +224,7 @@ export function clientIpFromForwardedFor(
  * Client IP for rate keys — reads **only** the header/logic selected by
  * `CLAWQL_CLIENT_IP_SOURCE` (default `none` → {@link UNKNOWN_CLIENT_IP}).
  */
-export function clientIpFromRequest(
-  req: Request,
-  env: NodeJS.ProcessEnv = process.env
-): string {
+export function clientIpFromRequest(req: Request, env: NodeJS.ProcessEnv = process.env): string {
   const source = parseClientIpSource(env);
 
   switch (source.kind) {

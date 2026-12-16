@@ -6,6 +6,18 @@ function resolveStripeSecretKey(env: NodeJS.ProcessEnv): string | undefined {
   return env.STRIPE_SECRET_KEY?.trim() || undefined;
 }
 
+/** Optional Stripe API origin for a local mock. Unset keeps the SDK default host. */
+function createStripeSdk(key: string, env: NodeJS.ProcessEnv): Stripe {
+  const raw = env.STRIPE_API_BASE?.trim() || env.CLAWQL_STRIPE_API_BASE?.trim();
+  if (!raw) return new Stripe(key);
+  const url = new URL(raw);
+  return new Stripe(key, {
+    host: url.hostname,
+    port: url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80,
+    protocol: url.protocol === "https:" ? "https" : "http",
+  });
+}
+
 /** Effect service for Stripe SDK client lifecycle. */
 export class StripeClientService extends Context.Service<
   StripeClientService,
@@ -39,14 +51,14 @@ export function stripeClientLiveLayer(
           );
         }
         if (!cached) {
-          cached = new Stripe(key);
+          cached = createStripeSdk(key, env);
         }
         return Effect.succeed(cached);
       },
       getClientOptional: () => {
         const key = resolveStripeSecretKey(env);
         if (!key) return null;
-        if (!cached) cached = new Stripe(key);
+        if (!cached) cached = createStripeSdk(key, env);
         return cached;
       },
     })

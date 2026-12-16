@@ -202,13 +202,23 @@ export function AuditPage() {
             </li>
             <li>
               Find who had write access to log storage.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Coming soon">
+              <button
+                type="button"
+                className="font-medium text-sky-700 hover:underline"
+                disabled
+                title="Coming soon"
+              >
                 Storage access log
               </button>
             </li>
             <li>
               Rotate the storage credentials.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Coming soon">
+              <button
+                type="button"
+                className="font-medium text-sky-700 hover:underline"
+                disabled
+                title="Coming soon"
+              >
                 Rotate
               </button>
             </li>
@@ -220,7 +230,12 @@ export function AuditPage() {
             </li>
             <li>
               Tell your auditors. Mention the incident report.{" "}
-              <button type="button" className="font-medium text-sky-700 hover:underline" disabled title="Coming soon">
+              <button
+                type="button"
+                className="font-medium text-sky-700 hover:underline"
+                disabled
+                title="Coming soon"
+              >
                 Incident report
               </button>
             </li>
@@ -270,10 +285,7 @@ export function AuditPage() {
               Open incident
             </Button>
           ) : null}
-          <DisabledAction
-            reason={AUDIT_EXPORT_DISABLED_REASON}
-            data-testid="audit-export-disabled"
-          >
+          <DisabledAction reason={AUDIT_EXPORT_DISABLED_REASON} data-testid="audit-export-disabled">
             Export
           </DisabledAction>
           {source === "fixture" ? (
@@ -315,7 +327,7 @@ export function AuditPage() {
           <div
             className={cn(
               "mb-4 flex flex-wrap items-center gap-4 rounded-xl border px-4 py-3 text-sm shadow-sm",
-              border,
+              border
             )}
             data-testid={copy.showVerified ? "audit-verified" : "audit-live-status"}
           >
@@ -359,15 +371,25 @@ export function AuditPage() {
       <div className="mb-4 flex flex-wrap gap-2">
         <input
           placeholder="Search actions, actors, entry IDs"
+          aria-label="Search audit actions, actors, and entry IDs"
           className="h-9 min-w-[16rem] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
         />
-        <select className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700">
+        <select
+          aria-label="Filter audit by action"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
+        >
           <option>All actions</option>
         </select>
-        <select className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700">
+        <select
+          aria-label="Filter audit by actor"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
+        >
           <option>Anyone</option>
         </select>
-        <select className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700">
+        <select
+          aria-label="Filter audit by time range"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
+        >
           <option>Last 24 hours</option>
         </select>
       </div>

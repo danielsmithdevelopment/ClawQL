@@ -211,8 +211,12 @@ export async function assertActiveOrgMembership(
 
   if (!org) return { ok: true, session };
 
+  const sessionEmail = session.email.trim().toLowerCase();
   const active = org.members.some(
-    (m) => m.memberTenantId === session.userId.trim() && m.status === "active"
+    (m) =>
+      m.status === "active" &&
+      (m.memberTenantId === session.userId.trim() ||
+        (sessionEmail && (m.email || "").trim().toLowerCase() === sessionEmail))
   );
   if (!active) {
     return {
@@ -273,7 +277,10 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
   if (revoked._tag === "Failure") {
     return {
       ok: false,
-      response: jsonResponse({ error: "Authentication required", reason: "session_ended" }, { status: 401 }),
+      response: jsonResponse(
+        { error: "Authentication required", reason: "session_ended" },
+        { status: 401 }
+      ),
     };
   }
 

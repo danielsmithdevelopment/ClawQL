@@ -350,19 +350,21 @@ export function ProfilePage() {
                   true,
                 ],
               ].map(([label, help, on]) => (
-                <label key={String(label)} className="flex items-start gap-2">
-                  <input
-                    type="checkbox"
-                    defaultChecked={Boolean(on)}
-                    className="mt-1"
-                    disabled
-                    title="Coming soon"
-                  />
-                  <span>
-                    <strong className="text-slate-800">{label}</strong>
-                    <span className="mt-0.5 block text-xs text-slate-500">{help}</span>
-                  </span>
-                </label>
+                <li key={String(label)}>
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      defaultChecked={Boolean(on)}
+                      className="mt-1"
+                      disabled
+                      title="Coming soon"
+                    />
+                    <span>
+                      <strong className="text-slate-800">{label}</strong>
+                      <span className="mt-0.5 block text-xs text-slate-500">{help}</span>
+                    </span>
+                  </label>
+                </li>
               ))}
             </ul>
           </section>
@@ -388,7 +390,7 @@ export function ProfilePage() {
                     data-session-device={s.device}
                     data-session-current={isCurrent ? "true" : "false"}
                   >
-                    <span className={s.ended ? "text-slate-400 line-through" : undefined}>
+                    <span className={s.ended ? "text-slate-600 line-through" : undefined}>
                       <span className="block">{s.device}</span>
                       {!s.ended && s.lastActiveAt ? (
                         <span className="mt-0.5 block text-xs font-normal text-slate-500">

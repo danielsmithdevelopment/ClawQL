@@ -9,6 +9,7 @@ const customers = new Map();
 const checkouts = new Map();
 const events = new Map();
 const invoices = [];
+const subscriptions = new Map();
 const refunds = [];
 let usageCalls = 0;
 
@@ -104,14 +105,38 @@ createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/v1/checkout/sessions") {
+    const raw = await readRaw(req);
+    const params = new URLSearchParams(raw);
     const id = `cs_test_${checkouts.size + 1}`;
+    const metadata = {};
+    for (const [key, value] of params.entries()) {
+      const match = /^metadata\[(.+)\]$/.exec(key);
+      if (match) metadata[match[1]] = value;
+    }
     const session = {
       id,
       object: "checkout.session",
       url: `http://127.0.0.1:${port}/checkout/${id}`,
       status: "open",
+      customer: `cus_test_${customers.size + 1}`,
+      customer_email: params.get("customer_email") || undefined,
+      success_url: params.get("success_url") || undefined,
+      cancel_url: params.get("cancel_url") || undefined,
+      mode: params.get("mode") || "subscription",
+      metadata,
     };
+    customers.set(session.customer, { id: session.customer, object: "customer" });
     checkouts.set(id, session);
+    json(res, 200, session);
+    return;
+  }
+  if (req.method === "GET" && url.pathname.startsWith("/v1/checkout/sessions/")) {
+    const id = url.pathname.split("/")[4];
+    const session = checkouts.get(id);
+    if (!session) {
+      json(res, 404, { error: { message: "No such checkout session" } });
+      return;
+    }
     json(res, 200, session);
     return;
   }
@@ -123,7 +148,31 @@ createServer(async (req, res) => {
     return;
   }
   if (req.method === "POST" && url.pathname === "/v1/billing_portal/sessions") {
-    json(res, 200, { id: "bps_test_1", url: `http://127.0.0.1:${port}/portal` });
+    json(res, 200, { id: "bps_test_1", object: "billing_portal.session", url: `http://127.0.0.1:${port}/portal` });
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/portal") {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<html><body data-testid="stripe-portal"><h1>Billing portal</h1><form method="post" action="/v1/subscriptions/sub_org_a"><button name="plan" value="pro">Downgrade to Pro</button><button name="plan" value="team">Upgrade to Team</button><button name="cancel" value="1">Cancel subscription</button></form></body></html>`);
+    return;
+  }
+  if ((req.method === "GET" || req.method === "POST") && url.pathname.startsWith("/v1/subscriptions")) {
+    const raw = req.method === "POST" ? await readRaw(req) : "";
+    const params = new URLSearchParams(raw);
+    const id = url.pathname.split("/")[3] || "sub_org_a";
+    const current = subscriptions.get(id) || {
+      id,
+      object: "subscription",
+      status: "active",
+      customer: "cus_test_org_a",
+      items: { data: [{ price: { id: "price_team", nickname: "team" } }] },
+    };
+    if (params.get("cancel") === "1") current.status = "canceled";
+    if (params.get("plan")) {
+      current.items = { data: [{ price: { id: `price_${params.get("plan")}`, nickname: params.get("plan") } }] };
+    }
+    subscriptions.set(id, current);
+    json(res, 200, current);
     return;
   }
   if (req.method === "GET" && url.pathname === "/v1/invoices") {
