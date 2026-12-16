@@ -493,10 +493,11 @@ dashboard:
     path: clawql/providers
 ```
 
-Operational notes:
+Console deploy checklist:
 
 - `dashboard.vault.*` should target your Vault pod/mount/path for the environment data model used by ClawQL.
 - `dashboard.k8s.deploymentName` is the rollout target after Vault updates (defaults to `clawql-mcp-http`).
+- Set **`VAULT_KUBERNETES_ROLE`** on the console deployment for cluster Vault login. The chart sets it from **`gatewayVault.kubernetesAuth.role`** when Kubernetes auth is enabled. Bind that Vault role to the console pod ServiceAccount, and do not rely on a static `VAULT_TOKEN` in cluster.
 - For Docker Desktop, these are already preconfigured in `values-docker-desktop.yaml` with host `clawql.localhost`.
 
 ### Rancher / in-cluster OpenClaw (Agent Chat)
