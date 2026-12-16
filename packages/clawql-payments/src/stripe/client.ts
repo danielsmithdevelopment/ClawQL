@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { resolveStripeApiBase } from "./api-base.js";
 import { StripeNotConfiguredError } from "./errors.js";
 
 export function resolveStripeSecretKey(env: NodeJS.ProcessEnv = process.env): string {
@@ -15,10 +16,12 @@ export {
   stripeClientLiveLayer,
 } from "./stripe-client-service.js";
 
-function stripeClientOptions(env: NodeJS.ProcessEnv): Stripe.StripeConfig | undefined {
-  const raw = env.STRIPE_API_BASE?.trim() || env.CLAWQL_STRIPE_API_BASE?.trim();
-  if (!raw) return undefined;
-  const url = new URL(raw);
+function stripeClientOptions(
+  env: NodeJS.ProcessEnv,
+  secretKey: string
+): Stripe.StripeConfig | undefined {
+  const url = resolveStripeApiBase(env, secretKey);
+  if (!url) return undefined;
   return {
     host: url.hostname,
     port: url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80,
@@ -28,13 +31,13 @@ function stripeClientOptions(env: NodeJS.ProcessEnv): Stripe.StripeConfig | unde
 
 export function createStripeClient(env: NodeJS.ProcessEnv = process.env): Stripe {
   const key = resolveStripeSecretKey(env);
-  const options = stripeClientOptions(env);
+  const options = stripeClientOptions(env, key);
   return options ? new Stripe(key, options) : new Stripe(key);
 }
 
 export function createStripeClientOptional(env: NodeJS.ProcessEnv = process.env): Stripe | null {
   const key = env.STRIPE_SECRET_KEY?.trim();
   if (!key) return null;
-  const options = stripeClientOptions(env);
+  const options = stripeClientOptions(env, key);
   return options ? new Stripe(key, options) : new Stripe(key);
 }

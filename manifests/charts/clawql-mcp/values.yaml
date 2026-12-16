@@ -1291,6 +1291,14 @@ secretSourcing:
 
 # Bundled HashiCorp Vault Helm chart (**always** installed — see **Chart.yaml** dependencies). Do not set
 # **`hashicorpvault.enabled`** to **`false`**; template validation fails (`templates/zzz-defense-in-depth-secrets-policies.yaml`).
+# Gateway org connection secrets. In cluster the process logs in with the pod
+# ServiceAccount JWT. Create Vault role `clawql-gateway` before enabling.
+gatewayVault:
+  kubernetesAuth:
+    enabled: true
+    role: clawql-gateway
+    mount: kubernetes
+
 hashicorpvault:
   injector:
     enabled: true

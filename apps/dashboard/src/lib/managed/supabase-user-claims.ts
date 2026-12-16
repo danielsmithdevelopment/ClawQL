@@ -6,6 +6,9 @@
 export type SupabaseUserBody = {
   readonly id?: string;
   readonly email?: string;
+  readonly email_confirmed_at?: string | null;
+  readonly confirmed_at?: string | null;
+  readonly email_verified?: boolean;
   readonly app_metadata?: {
     readonly org_id?: string;
     readonly org_name?: string;
@@ -27,6 +30,7 @@ export type SupabaseUserBody = {
 export type SupabaseUserClaims = {
   readonly userId: string;
   readonly email: string;
+  readonly emailVerified: boolean;
   readonly displayName: string;
   readonly role: string;
   readonly orgId: string | undefined;
@@ -55,5 +59,9 @@ export function claimsFromSupabaseUserBody(body: SupabaseUserBody): SupabaseUser
   const orgId = app.org_id?.trim() || undefined;
   const orgName = app.org_name?.trim() || "Your organization";
   const planLabel = app.plan_label?.trim() || app.plan?.trim() || "Team plan";
-  return { userId, email, displayName, role, orgId, orgName, planLabel };
+  const emailVerified =
+    body.email_verified === true ||
+    Boolean(body.email_confirmed_at?.trim()) ||
+    Boolean(body.confirmed_at?.trim());
+  return { userId, email, emailVerified, displayName, role, orgId, orgName, planLabel };
 }

@@ -22,6 +22,7 @@ import {
 } from "./mcp-session-idle.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
 import { runWithMcpRequestContext } from "../mcp/mcp-request-context.js";
+import { prefetchOrgConnectionSecrets } from "../provider-vault/org-connection-secrets.js";
 import {
   clearSessionLabelsSync,
   fireSessionEnd,
@@ -1018,6 +1019,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         (typeof transport.sessionId === "string" ? transport.sessionId : undefined) ??
         "mcp";
       try {
+        await prefetchOrgConnectionSecrets(tenantId);
         await runWithOptionalX402Context(req, () =>
           runWithMcpRequestContext(
             {
@@ -1092,6 +1094,9 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       return;
     }
     sessionIdle?.touch(sessionId);
+    const getClaims = (req as import("express").Request & { clawqlClaims?: { tenantId?: string } })
+      .clawqlClaims;
+    await prefetchOrgConnectionSecrets(getClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext({ sessionId }, () => transport.handleRequest(req, res))
     );
@@ -1108,6 +1113,10 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
       return;
     }
+    const deleteClaims = (
+      req as import("express").Request & { clawqlClaims?: { tenantId?: string } }
+    ).clawqlClaims;
+    await prefetchOrgConnectionSecrets(deleteClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext({ sessionId }, () => transport.handleRequest(req, res))
     );

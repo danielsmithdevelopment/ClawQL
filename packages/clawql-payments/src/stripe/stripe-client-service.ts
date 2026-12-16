@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { Context, Effect, Layer } from "effect";
+import { resolveStripeApiBase } from "./api-base.js";
 import { StripeApiError, StripeNotConfigured } from "./stripe-errors.js";
 
 function resolveStripeSecretKey(env: NodeJS.ProcessEnv): string | undefined {
@@ -8,9 +9,8 @@ function resolveStripeSecretKey(env: NodeJS.ProcessEnv): string | undefined {
 
 /** Optional Stripe API origin for a local mock. Unset keeps the SDK default host. */
 function createStripeSdk(key: string, env: NodeJS.ProcessEnv): Stripe {
-  const raw = env.STRIPE_API_BASE?.trim() || env.CLAWQL_STRIPE_API_BASE?.trim();
-  if (!raw) return new Stripe(key);
-  const url = new URL(raw);
+  const url = resolveStripeApiBase(env, key);
+  if (!url) return new Stripe(key);
   return new Stripe(key, {
     host: url.hostname,
     port: url.port ? Number(url.port) : url.protocol === "https:" ? 443 : 80,

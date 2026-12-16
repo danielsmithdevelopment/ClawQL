@@ -49,6 +49,8 @@ Prefer this order:
 2. **AppRole** — acceptable for non-Kubernetes clients or bootstrap edge cases
 3. **Static token** — avoid for normal operations; reserve for temporary break-glass only
 
+The MCP gateway reads org connection secrets from Vault. Chart values **`gatewayVault.kubernetesAuth`** default on: the pod uses its ServiceAccount JWT (`VAULT_KUBERNETES_ROLE`, default `clawql-gateway`) and does not need a static `VAULT_TOKEN`. Bind that role to the gateway ServiceAccount and grant read/write on `secret/data/clawql/orgs/+/connection-secrets`. Local and throwaway runs may still set `VAULT_TOKEN` when no Kubernetes role is configured.
+
 Hardening notes from the defense-in-depth baseline:
 
 - Bind Vault policies to a dedicated sync-controller ServiceAccount with least privilege (`read` only on required KV paths).

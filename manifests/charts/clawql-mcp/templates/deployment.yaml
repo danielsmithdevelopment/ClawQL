@@ -492,6 +492,16 @@ spec:
               value: {{ .Values.teamSync.r2.accountId | quote }}
             {{- end }}
             {{- end }}
+            {{- $gatewayVault := .Values.gatewayVault | default dict }}
+            {{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict }}
+            {{- if $vaultK8s.enabled }}
+            - name: VAULT_ADDR
+              value: {{ include "clawql-mcp.vaultServiceUrl" . | quote }}
+            - name: VAULT_KUBERNETES_ROLE
+              value: {{ $vaultK8s.role | default "clawql-gateway" | quote }}
+            - name: VAULT_KUBERNETES_AUTH_MOUNT
+              value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+            {{- end }}
             {{- $mergedExtraEnv := include "clawql-mcp.mergedExtraEnv" . }}
             {{- if $mergedExtraEnv }}
             {{- $mergedExtraEnv | nindent 12 }}

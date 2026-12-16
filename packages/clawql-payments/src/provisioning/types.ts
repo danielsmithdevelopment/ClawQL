@@ -23,6 +23,11 @@ export type ProvisionOrgInput = {
   stripeCheckoutSessionId?: string;
   /** Internal ClawQL user id (`usr_…`) when signup used a linked identity store. */
   clawqlUserId?: string;
+  /**
+   * Supabase subject from verified checkout metadata. Used only to resolve the
+   * owner's ClawQL user id. Never stored as the member tenant id.
+   */
+  supabaseSubject?: string;
   /** Enterprise: additional seats to invite at provision time. */
   additionalMemberEmails?: readonly string[];
   /** Optional SSO domains (defaults to owner email domain when present). */

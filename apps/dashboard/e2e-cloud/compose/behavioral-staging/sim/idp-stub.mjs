@@ -46,8 +46,12 @@ function mintJwt(user, tokenId) {
 }
 
 function addUser(tokenId, user, password) {
-  usersByEmail.set(user.email.toLowerCase(), { user, password, tokenId });
-  tokenIndex.set(tokenId, user);
+  const confirmed = {
+    ...user,
+    email_confirmed_at: user.email_confirmed_at || "2026-01-01T00:00:00.000Z",
+  };
+  usersByEmail.set(confirmed.email.toLowerCase(), { user: confirmed, password, tokenId });
+  tokenIndex.set(tokenId, confirmed);
 }
 
 addUser(

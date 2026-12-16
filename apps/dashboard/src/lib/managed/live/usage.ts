@@ -1,4 +1,4 @@
-import { getOrg, getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
+import { getOrg, getOrgUnifiedSpendSummaryEffect, resolveStripeApiBase } from "clawql-payments";
 import { Effect } from "effect";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -477,8 +477,12 @@ export type StripeBillingOverlay = {
 };
 
 function stripeApiBase(env: NodeJS.ProcessEnv): string | null {
-  const raw = env.STRIPE_API_BASE?.trim() || env.CLAWQL_STRIPE_API_BASE?.trim();
-  return raw ? raw.replace(/\/$/, "") : null;
+  try {
+    const url = resolveStripeApiBase(env, env.STRIPE_SECRET_KEY ?? "");
+    return url ? url.origin : null;
+  } catch {
+    return null;
+  }
 }
 
 async function stripeGetJson(env: NodeJS.ProcessEnv, path: string): Promise<unknown> {
