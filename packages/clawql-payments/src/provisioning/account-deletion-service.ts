@@ -93,6 +93,31 @@ export const resolveOrgDataRootEffect = (input: {
     );
   });
 
+const destroyOrgVaultConnectionSecretsEffect = (
+  orgId: string,
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, AccountDeletionError> =>
+  Effect.tryPromise({
+    try: async () => {
+      const addr = env.VAULT_ADDR?.trim();
+      const token = env.VAULT_TOKEN?.trim();
+      if (!addr || !token) return;
+      const path = `secret/metadata/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`;
+      const res = await fetch(`${addr.replace(/\/$/, "")}/v1/${path}`, {
+        method: "DELETE",
+        headers: { "X-Vault-Token": token },
+      });
+      if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
+        throw new Error(`Vault destroy failed HTTP ${res.status}`);
+      }
+    },
+    catch: (cause) =>
+      new AccountDeletionError({
+        reason: `failed to destroy Vault secrets for org ${orgId}`,
+        cause,
+      }),
+  });
+
 const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionError> =>
   Effect.tryPromise({
     try: async () => {
@@ -111,35 +136,63 @@ const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionErr
       }),
   });
 
-const isBillingAdmin = (org: OrgRecord, userId: string): boolean => {
-  const id = userId.trim();
-  if (org.billingAdminTenantIds.includes(id)) return true;
+const tenantAliases = (userId: string, subjects: readonly string[] = []): string[] => {
+  const ids = new Set<string>();
+  const primary = userId.trim();
+  if (primary) ids.add(primary);
+  for (const subject of subjects) {
+    const id = subject.trim();
+    if (id) ids.add(id);
+  }
+  return [...ids];
+};
+
+const isBillingAdmin = (
+  org: OrgRecord,
+  userId: string,
+  subjects: readonly string[] = []
+): boolean => {
+  const ids = tenantAliases(userId, subjects);
+  if (ids.some((id) => org.billingAdminTenantIds.includes(id))) return true;
   return org.members.some(
-    (m) => m.memberTenantId === id && m.status === "active" && m.orgRole === "billing_admin"
+    (m) => m.status === "active" && m.orgRole === "billing_admin" && ids.includes(m.memberTenantId)
   );
 };
 
-const isSoleBillingAdmin = (org: OrgRecord, userId: string): boolean => {
-  const id = userId.trim();
-  if (!isBillingAdmin(org, id)) return false;
+const isSoleBillingAdmin = (
+  org: OrgRecord,
+  userId: string,
+  subjects: readonly string[] = []
+): boolean => {
+  if (!isBillingAdmin(org, userId, subjects)) return false;
   const adminIds = new Set<string>([
     ...org.billingAdminTenantIds,
     ...org.members
       .filter((m) => m.status === "active" && m.orgRole === "billing_admin")
       .map((m) => m.memberTenantId),
   ]);
-  return adminIds.size === 1 && adminIds.has(id);
+  const aliases = new Set(tenantAliases(userId, subjects));
+  return adminIds.size === 1 && [...adminIds].every((id) => aliases.has(id));
 };
 
-const isSoleActiveMember = (org: OrgRecord, userId: string): boolean => {
-  const id = userId.trim();
+const isSoleActiveMember = (
+  org: OrgRecord,
+  userId: string,
+  subjects: readonly string[] = []
+): boolean => {
+  const aliases = new Set(tenantAliases(userId, subjects));
   const active = org.members.filter((m) => m.status === "active");
-  return active.length === 1 && active[0]?.memberTenantId === id;
+  if (active.length !== 1) return false;
+  return aliases.has(active[0]?.memberTenantId ?? "");
 };
 
 /** Destroy only when sole billing admin AND sole active member. */
-const mayAutoDestroyOrg = (org: OrgRecord, userId: string): boolean =>
-  isSoleBillingAdmin(org, userId) && isSoleActiveMember(org, userId);
+const mayAutoDestroyOrg = (
+  org: OrgRecord,
+  userId: string,
+  subjects: readonly string[] = []
+): boolean =>
+  isSoleBillingAdmin(org, userId, subjects) && isSoleActiveMember(org, userId, subjects);
 
 const jobScope = (job: AccountDeletionJob): AccountDeletionScope => job.scope ?? "account";
 
@@ -522,26 +575,39 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               })
             );
           }
-          const home = resolveClawqlHome(env ?? process.env);
+          const vaultEnv = env ?? process.env;
+          const home = resolveClawqlHome(vaultEnv);
           let orgHomesErased = 0;
           for (const orgId of job.orgIds) {
-            const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env });
-            // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
-            yield* wipePathEffect(orgRoot);
+            const erased = yield* Effect.result(
+              Effect.gen(function* () {
+                const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env: vaultEnv });
+                // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
+                yield* wipePathEffect(orgRoot);
 
-            const agentsRoot = yield* resolveContainedOrgSubpathEffect({
-              home,
-              orgId,
-              segmentsBeforeOrgs: ["agents", "registry"],
-            }).pipe(Effect.mapError(mapOrgIdPathError));
-            yield* wipePathEffect(agentsRoot);
+                const agentsRoot = yield* resolveContainedOrgSubpathEffect({
+                  home,
+                  orgId,
+                  segmentsBeforeOrgs: ["agents", "registry"],
+                }).pipe(Effect.mapError(mapOrgIdPathError));
+                yield* wipePathEffect(agentsRoot);
 
-            const networkRoot = yield* resolveContainedOrgSubpathEffect({
-              home,
-              orgId,
-              segmentsBeforeOrgs: ["network", "registry"],
-            }).pipe(Effect.mapError(mapOrgIdPathError));
-            yield* wipePathEffect(networkRoot);
+                const networkRoot = yield* resolveContainedOrgSubpathEffect({
+                  home,
+                  orgId,
+                  segmentsBeforeOrgs: ["network", "registry"],
+                }).pipe(Effect.mapError(mapOrgIdPathError));
+                yield* wipePathEffect(networkRoot);
+                yield* destroyOrgVaultConnectionSecretsEffect(orgId, vaultEnv);
+              })
+            );
+            if (erased._tag === "Failure") {
+              const reason =
+                erased.failure && typeof erased.failure === "object" && "reason" in erased.failure
+                  ? String((erased.failure as { reason: string }).reason)
+                  : "failed to erase org data";
+              return yield* failStep(job, "vault", reason);
+            }
 
             orgHomesErased += 1;
           }
@@ -714,7 +780,10 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           if (!org) {
             return yield* Effect.fail(new AccountDeletionError({ reason: `unknown org ${orgId}` }));
           }
-          if (!isBillingAdmin(org, userId)) {
+          const subjects = user.identities
+            .filter((i) => i.provider === "supabase")
+            .map((i) => i.subject);
+          if (!isBillingAdmin(org, userId, subjects)) {
             return yield* Effect.fail(
               new AccountDeletionError({
                 reason: "only a billing admin can delete this organization",
@@ -735,6 +804,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
       const snapshotAccountTargets = (userId: string) =>
         Effect.gen(function* () {
           const user = yield* loadUser(userId);
+          const subjects = user.identities
+            .filter((i) => i.provider === "supabase")
+            .map((i) => i.subject);
           const candidateIds = new Set<string>([...user.orgIds]);
           const tenantOrgs = yield* orgs
             .findForTenant(userId)
@@ -744,7 +816,16 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               )
             );
           for (const org of tenantOrgs) candidateIds.add(org.orgId);
-
+          for (const subject of subjects) {
+            const linked = yield* orgs
+              .findForTenant(subject)
+              .pipe(
+                Effect.mapError(
+                  (cause) => new AccountDeletionError({ reason: "failed to list orgs", cause })
+                )
+              );
+            for (const org of linked) candidateIds.add(org.orgId);
+          }
           const orgIds: string[] = [];
           const leaveOrgIds: string[] = [];
           const stripeIds = new Set<string>();
@@ -758,14 +839,18 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 )
               );
             if (!org) continue;
-            const hasMembershipEntry = org.members.some((m) => m.memberTenantId === userId);
-            const listedAsBillingAdmin = org.billingAdminTenantIds.includes(userId);
+            const aliases = tenantAliases(userId, subjects);
+            const hasMembershipEntry = org.members.some((m) => aliases.includes(m.memberTenantId));
+            const listedAsBillingAdmin = aliases.some((id) =>
+              org.billingAdminTenantIds.includes(id)
+            );
             const isMember =
               org.members.some(
                 (m) =>
-                  m.memberTenantId === userId && (m.status === "active" || m.status === "suspended")
+                  aliases.includes(m.memberTenantId) &&
+                  (m.status === "active" || m.status === "suspended")
               ) || user.orgIds.includes(org.orgId);
-            if (!isMember && !isBillingAdmin(org, userId)) continue;
+            if (!isMember && !isBillingAdmin(org, userId, subjects)) continue;
 
             // Safe direction: billingAdminTenantIds without a members[] row is inconsistent —
             // refuse rather than leave a dangling admin listing after identity wipe.
@@ -777,13 +862,16 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               );
             }
 
-            if (mayAutoDestroyOrg(org, userId)) {
+            if (mayAutoDestroyOrg(org, userId, subjects)) {
               orgIds.push(org.orgId);
               if (org.stripeCustomerId?.trim()) stripeIds.add(org.stripeCustomerId.trim());
               continue;
             }
 
-            if (isSoleBillingAdmin(org, userId) && !isSoleActiveMember(org, userId)) {
+            if (
+              isSoleBillingAdmin(org, userId, subjects) &&
+              !isSoleActiveMember(org, userId, subjects)
+            ) {
               return yield* Effect.fail(
                 new AccountDeletionError({
                   reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; transfer billing admin or delete the organization first`,

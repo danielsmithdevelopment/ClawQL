@@ -1,10 +1,7 @@
 import { createCustomerPortalSession } from "clawql-payments";
 import { Effect } from "effect";
 
-import {
-  managedStripeCustomerId,
-  readManagedDataSource,
-} from "@/lib/managed/data-source";
+import { managedStripeCustomerId, readManagedDataSource } from "@/lib/managed/data-source";
 
 export type ManagedBillingError = {
   readonly _tag: "ManagedBillingError";
@@ -13,6 +10,8 @@ export type ManagedBillingError = {
 
 export const createManagedPortalSessionEffect = (input: {
   readonly returnUrl: string;
+  readonly customerId?: string;
+  readonly allowDeployCustomer?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   { readonly url: string; readonly customerId: string; readonly source: "live" },
@@ -26,7 +25,9 @@ export const createManagedPortalSessionEffect = (input: {
         reason: "Stripe portal disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture",
       });
     }
-    const customerId = managedStripeCustomerId(env);
+    const customerId =
+      input.customerId?.trim() ||
+      (input.allowDeployCustomer === false ? "" : managedStripeCustomerId(env));
     if (!customerId) {
       return yield* Effect.fail({
         _tag: "ManagedBillingError" as const,

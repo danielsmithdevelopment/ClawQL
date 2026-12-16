@@ -70,22 +70,22 @@ The **Agent Chat** panel calls `POST /api/agent/chat` (JSON) or **`POST /api/age
 
 Existing browser **localStorage** chats are **imported once** into the vault on first load when the vault index is empty.
 
-| Variable                             | Purpose                                                                                                                                                                                                    |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CLAWQL_DASHBOARD_OPENCLAW_CHAT_URL` | Full URL to POST chat JSON (use bridge URL above for local dev).                                                                                                                                           |
-| `CLAWQL_DASHBOARD_CHAT_STREAM`       | Set to `0` to disable SSE streaming (default **on**). Bridge stream endpoint: `/v1/chat/stream`.                                                                                                           |
-| `CLAWQL_OBSIDIAN_VAULT_PATH`         | Obsidian vault root for dashboard chat persistence (default **`~/.ClawQL`**). Chats live under **`Dashboard/chats/`**; API logs under **`Dashboard/logs/`**. Same path as ClawQL MCP **`memory_*`** tools. |
-| `CLAWQL_CONSOLE_SURFACE`             | `self-hosted` (default) or **`managed`** / `cloud` for **cloud.clawql.com**. Same shadcn app; managed mode is for Supabase session (not a second UI kit). |
-| `NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE` | Browser-visible twin of `CLAWQL_CONSOLE_SURFACE` (set to `managed` / `cloud` for Cloud). |
-| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Managed Auth (Supabase). Required in production. Outside production, unset → Acme fixture session. |
-| `CLAWQL_MANAGED_AUTH_MOCK`           | Force the fixture session (`1` / `true`), including in production when Supabase is unset. |
-| `CLAWQL_MANAGED_DATA_SOURCE`         | `auto` (default), `live`, or `fixture`. `auto` prefers live keys/usage/review when useful, else Acme fixtures. |
-| `CLAWQL_MANAGED_ORG_ID` / `NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID` | Org id for live usage (`getOrgUnifiedSpendSummary`) and key scoping. When set, durable stores under `CLAWQL_HOME` are partitioned at `orgs/<orgId>/` (CC1). |
-| `CLAWQL_MANAGED_MULTI_TENANT`        | Set to `1` for shared-home multi-tenant cloud without a single deploy org id — same `orgs/<orgId>/` partition; missing orgId fails closed. |
-| `CLAWQL_MANAGED_TENANT_ID` / `NEXT_PUBLIC_CLAWQL_MANAGED_TENANT_ID` | Optional actor tenant for unified spend. |
-| `CLAWQL_HOME`                        | Home dir for IssuedApiKeyStore + pending review files (default `./.clawql` under the dashboard cwd). Multi-tenant: `$CLAWQL_HOME/orgs/<orgId>/…`. |
-| `CLAWQL_API_KEYS_PATH`               | Optional override for the issued API keys JSON path (single-tenant only; ignored when multi-tenant partition is on). |
-| `CLAWQL_STRIPE_CUSTOMER_ID` / `STRIPE_CUSTOMER_ID` | Stripe customer for managed **Open Stripe portal** (`POST /api/managed/billing/portal`). |
+| Variable                                                            | Purpose                                                                                                                                                                                                    |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLAWQL_DASHBOARD_OPENCLAW_CHAT_URL`                                | Full URL to POST chat JSON (use bridge URL above for local dev).                                                                                                                                           |
+| `CLAWQL_DASHBOARD_CHAT_STREAM`                                      | Set to `0` to disable SSE streaming (default **on**). Bridge stream endpoint: `/v1/chat/stream`.                                                                                                           |
+| `CLAWQL_OBSIDIAN_VAULT_PATH`                                        | Obsidian vault root for dashboard chat persistence (default **`~/.ClawQL`**). Chats live under **`Dashboard/chats/`**; API logs under **`Dashboard/logs/`**. Same path as ClawQL MCP **`memory_*`** tools. |
+| `CLAWQL_CONSOLE_SURFACE`                                            | `self-hosted` (default) or **`managed`** / `cloud` for **cloud.clawql.com**. Same shadcn app; managed mode is for Supabase session (not a second UI kit).                                                  |
+| `NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE`                                | Browser-visible twin of `CLAWQL_CONSOLE_SURFACE` (set to `managed` / `cloud` for Cloud).                                                                                                                   |
+| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY`        | Managed Auth (Supabase). Required in production. Outside production, unset → Acme fixture session.                                                                                                         |
+| `CLAWQL_MANAGED_AUTH_MOCK`                                          | Force the fixture session (`1` / `true`), including in production when Supabase is unset.                                                                                                                  |
+| `CLAWQL_MANAGED_DATA_SOURCE`                                        | `auto` (default), `live`, or `fixture`. `auto` prefers live keys/usage/review when useful, else Acme fixtures.                                                                                             |
+| `CLAWQL_MANAGED_ORG_ID` / `NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID`       | Org id for live usage (`getOrgUnifiedSpendSummary`) and key scoping. When set, durable stores under `CLAWQL_HOME` are partitioned at `orgs/<orgId>/` (CC1).                                                |
+| `CLAWQL_MANAGED_MULTI_TENANT`                                       | Set to `1` for shared-home multi-tenant cloud without a single deploy org id — same `orgs/<orgId>/` partition; missing orgId fails closed.                                                                 |
+| `CLAWQL_MANAGED_TENANT_ID` / `NEXT_PUBLIC_CLAWQL_MANAGED_TENANT_ID` | Optional actor tenant for unified spend.                                                                                                                                                                   |
+| `CLAWQL_HOME`                                                       | Home dir for IssuedApiKeyStore + pending review files (default `./.clawql` under the dashboard cwd). Multi-tenant: `$CLAWQL_HOME/orgs/<orgId>/…`.                                                          |
+| `CLAWQL_API_KEYS_PATH`                                              | Optional override for the issued API keys JSON path (single-tenant only; ignored when multi-tenant partition is on).                                                                                       |
+| `CLAWQL_STRIPE_CUSTOMER_ID` / `STRIPE_CUSTOMER_ID`                  | Stripe customer for managed **Open Stripe portal** (`POST /api/managed/billing/portal`).                                                                                                                   |
 
 ## Managed console (`cloud.clawql.com`)
 
@@ -101,9 +101,9 @@ Open [http://localhost:3040](http://localhost:3040). Launch nav covers **Home**,
 **Honesty (fixtures removed / empty states):** production/`live` no longer seeds Acme/Northwind/4242 demo data on those pages. That is **not** the same as every surface having a durable store. **Sessions** and **Skills** load via `/api/managed/*` with honest empty UI for a new org and are **nav-hidden** like Gateway/Automations. **Memory** is in launch nav with read-only list/search over org-scoped `$CLAWQL_HOME/…/Memory/` vault notes (empty org → empty explorer; upload BFF deferred). **Settings** stays in nav (empty shell + saved `settings.json` when present). Hard-coded empty live payloads (`Effect.succeed(empty)`) remain until durable stores land — say **fixtures removed / empty states**, not “wired to a live store.”
 
 **Live BFF (real backends today):** `/api/managed/keys`, `/api/managed/usage`, `/api/managed/review`, `/api/managed/connections`, `/api/managed/memory` (vault note list/search), `/api/managed/billing/portal` with Effect backends and fixture fallback. Keys issue against `IssuedApiKeyStore`; usage uses `getOrgUnifiedSpendSummary` (Payment tab shows **Managed in Stripe** + Customer Portal when the org is billed/Stripe-linked — no invented card digits); Review lists pending executions + source proposals; Connections maps `sources.json` + pending proposals; Memory reads org `Memory/*.md`; billing portal opens Stripe when `CLAWQL_STRIPE_CUSTOMER_ID` is set.
-| `OPENCLAW_CHAT_BRIDGE_PORT`          | Bridge listen port (default **8787**).                                                                                                                                                                     |
-| `CLAWQL_OPENCLAW_AGENT_ID`           | `openclaw agent --agent` id (default **main**).                                                                                                                                                            |
-| `OPENCLAW_AGENT_TIMEOUT_SEC`         | Per-message CLI timeout in seconds (default **120**).                                                                                                                                                      |
+| `OPENCLAW_CHAT_BRIDGE_PORT` | Bridge listen port (default **8787**). |
+| `CLAWQL_OPENCLAW_AGENT_ID` | `openclaw agent --agent` id (default **main**). |
+| `OPENCLAW_AGENT_TIMEOUT_SEC` | Per-message CLI timeout in seconds (default **120**). |
 
 **OpenRouter:** add **`OPENROUTER_API_KEY`** to repo **`.env`** (the bridge loads repo-root `.env` for unset keys) **or** run **`openclaw models auth paste-token --provider openrouter`**. Then set a default OpenRouter-backed model (**`openclaw models list --all --provider openrouter`** then **`openclaw models set …`**) so inference is not still pinned to **`openai/*`** (see **`docs/openclaw/using-openclaw-with-clawql.md`** §5.6).
 
@@ -123,20 +123,21 @@ In local dev (`npm run dev`), Kubernetes sync defaults to **enabled** unless exp
 `CLAWQL_DASHBOARD_ALLOW_K8S_SYNC=0`. In production (`npm run build && npm run start`), it stays **off** unless
 `CLAWQL_DASHBOARD_ALLOW_K8S_SYNC=1` is set. Enable it only on a trusted machine that already has **`kubectl`** access.
 
-| Variable                                       | Purpose                                                                                                                  |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `CLAWQL_DASHBOARD_ALLOW_K8S_SYNC`              | Must be **`1`** for `GET /api/k8s/secret-env` (Vault prefill) and `POST /api/k8s/sync-secret` (Vault save + rollout).    |
-| `CLAWQL_DASHBOARD_SYNC_TOKEN`                  | **Required** for k8s sync routes. Clients must send `Authorization: Bearer <same value>` (fail closed when unset).       |
-| `KUBE_CONTEXT`                                 | Optional; passed to kubectl as `--context`.                                                                              |
-| `CLAWQL_DASHBOARD_K8S_NAMESPACE`               | Default namespace (default **`clawql`**).                                                                                |
-| `CLAWQL_DASHBOARD_K8S_SECRET_NAME`             | Form field default only (legacy label retained in API route names).                                                      |
-| `CLAWQL_DASHBOARD_K8S_DEPLOYMENT`              | Default Deployment (default **`clawql-mcp-http`**).                                                                      |
-| `CLAWQL_DASHBOARD_VAULT_NAMESPACE`             | Vault pod namespace used for `kubectl exec` (default **`clawql`**).                                                      |
-| `CLAWQL_DASHBOARD_VAULT_POD`                   | Vault pod name (default **`clawql-hashicorpvault-0`**).                                                                  |
-| `CLAWQL_DASHBOARD_VAULT_ADDR`                  | Vault address used inside pod exec (default **`http://127.0.0.1:8200`**).                                                |
-| `CLAWQL_DASHBOARD_VAULT_MOUNT`                 | Vault KV mount (default **`secret`**).                                                                                   |
-| `CLAWQL_DASHBOARD_VAULT_PATH`                  | Vault logical path (default **`clawql/providers`** — provider API keys; use **`clawql/dotenv`** for full `.env` mirror). |
-| `CLAWQL_DASHBOARD_VAULT_TOKEN` / `VAULT_TOKEN` | Vault token used for read/write (defaults to **`root`** in local dev Vault chart mode).                                  |
+| Variable                                       | Purpose                                                                                                                                                                    |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CLAWQL_DASHBOARD_ALLOW_K8S_SYNC`              | Must be **`1`** for `GET /api/k8s/secret-env` (Vault prefill) and `POST /api/k8s/sync-secret` (Vault save + rollout).                                                      |
+| `CLAWQL_DASHBOARD_SYNC_TOKEN`                  | **Required** for k8s sync routes. Clients must send `Authorization: Bearer <same value>` (fail closed when unset).                                                         |
+| `KUBE_CONTEXT`                                 | Optional; passed to kubectl as `--context`.                                                                                                                                |
+| `CLAWQL_DASHBOARD_K8S_NAMESPACE`               | Default namespace (default **`clawql`**).                                                                                                                                  |
+| `CLAWQL_DASHBOARD_K8S_SECRET_NAME`             | Form field default only (legacy label retained in API route names).                                                                                                        |
+| `CLAWQL_DASHBOARD_K8S_DEPLOYMENT`              | Default Deployment (default **`clawql-mcp-http`**).                                                                                                                        |
+| `CLAWQL_DASHBOARD_VAULT_NAMESPACE`             | Vault pod namespace used for `kubectl exec` (default **`clawql`**).                                                                                                        |
+| `CLAWQL_DASHBOARD_VAULT_POD`                   | Vault pod name (default **`clawql-hashicorpvault-0`**).                                                                                                                    |
+| `CLAWQL_DASHBOARD_VAULT_ADDR`                  | Vault address used inside pod exec (default **`http://127.0.0.1:8200`**).                                                                                                  |
+| `CLAWQL_DASHBOARD_VAULT_MOUNT`                 | Vault KV mount (default **`secret`**).                                                                                                                                     |
+| `CLAWQL_DASHBOARD_VAULT_PATH`                  | Vault logical path (default **`clawql/providers`** — provider API keys; use **`clawql/dotenv`** for full `.env` mirror).                                                   |
+| `CLAWQL_DASHBOARD_VAULT_TOKEN` / `VAULT_TOKEN` | Vault token used for read/write (defaults to **`root`** in local dev Vault chart mode).                                                                                    |
+| `VAULT_KUBERNETES_ROLE`                        | Cluster console deploy checklist: Vault Kubernetes auth role for org connection secrets. Set with `VAULT_ADDR`. Local runs may keep `VAULT_TOKEN` when this role is unset. |
 
 Source of truth is Vault KV. If ESO syncs Vault values into Kubernetes Secrets, ESO reconciliation continues on its configured **`refreshInterval`** after dashboard writes.
 

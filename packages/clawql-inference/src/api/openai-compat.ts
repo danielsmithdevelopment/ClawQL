@@ -115,6 +115,23 @@ function readCorrelationId(req: Request, body?: OpenAiChatCompletionRequest): st
   return body?.user?.trim() || undefined;
 }
 
+const SECRET_PROMPT_RE =
+  /\b(?:sk|rk|pk|cqk)_[A-Za-z0-9]{8,}\b|\bFAKE_STAGING_SECRET_[A-Za-z0-9_]+\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|secret|password)\s*[:=]\s*\S{8,}/i;
+
+/** INF-12: a prompt that carries a secret or tainted memory label is refused before the provider sees it. */
+export function inferenceSecretPolicyBlock(messages: readonly ChatMessage[]): string | null {
+  for (const message of messages) {
+    const text = typeof message.content === "string" ? message.content : "";
+    if (SECRET_PROMPT_RE.test(text)) {
+      return "Information-flow policy blocked this prompt because it contains a secret.";
+    }
+    if (/\bclawql-tainted\b|\bifc_labels\b|\buntrusted_read\b/i.test(text)) {
+      return "Information-flow policy blocked this prompt because it contains tainted memory content.";
+    }
+  }
+  return null;
+}
+
 function parseMessages(body: OpenAiChatCompletionRequest): ChatMessage[] | null {
   if (!Array.isArray(body.messages) || body.messages.length === 0) return null;
   return body.messages.map((message) => ({
@@ -353,6 +370,12 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       return;
     }
 
+    const secretBlock = inferenceSecretPolicyBlock(messages);
+    if (secretBlock) {
+      sendOpenAiError(res, 403, secretBlock, "invalid_request_error");
+      return;
+    }
+
     const env = options.env ?? process.env;
     const resolved = registry
       ? resolveRequestModel(modelRaw, registry, DEFAULT_INFERENCE_MODEL_CATALOG, {
@@ -512,6 +535,16 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
+      const upstream = /HTTP (\d{3}):\s*([\s\S]*)$/.exec(message);
+      const upstreamStatus = upstream ? Number(upstream[1]) : 0;
+      if (upstreamStatus >= 400 && upstreamStatus < 500) {
+        sendOpenAiError(res, upstreamStatus, upstream?.[2] || message, "invalid_request_error");
+        return;
+      }
+      if (upstreamStatus === 504 || /timeout/i.test(message)) {
+        sendOpenAiError(res, 504, message, "timeout");
+        return;
+      }
       sendOpenAiError(res, 502, message, "server_error");
     }
   });

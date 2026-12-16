@@ -37,8 +37,8 @@ export function refuseSharedMultiTenantDeployScoped(
  * Relative paths under `app/api/managed/` that are explicitly deploy-scoped
  * (process-bound Stripe customer — not session-org partitioned).
  *
- * Settings, gateway, sessions, automations, and skills already read the caller's
- * org (or return empty live bundles) and must stay available on a shared
+ * Settings, gateway, sessions, automations, skills, and the billing portal
+ * already read the caller's org and must stay available on a shared
  * multi-tenant console.
  */
-export const DEPLOY_SCOPED_MANAGED_ROUTES = ["billing/portal"] as const;
+export const DEPLOY_SCOPED_MANAGED_ROUTES = [] as const;

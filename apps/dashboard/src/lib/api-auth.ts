@@ -8,13 +8,14 @@
  * shells, or approve from a separate device/session.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { getOrg } from "clawql-payments";
+import { bindOrgMemberUserId, getOrg, memberHasNoStableUserId } from "clawql-payments";
 import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
 import { managedOrgId } from "@/lib/managed/data-source";
 import { assertConsoleDeviceSessionNotRevokedEffect } from "@/lib/managed/live/console-sessions";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
+import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
 import { type ManagedSession, resolveManagedSessionEffect } from "@/lib/managed/session";
 
 /** Prefer Response over NextResponse so unit tests do not need the Next package. */
@@ -211,8 +212,41 @@ export async function assertActiveOrgMembership(
 
   if (!org) return { ok: true, session };
 
-  const active = org.members.some(
-    (m) => m.memberTenantId === session.userId.trim() && m.status === "active"
+  const actor = await resolveManagedOrgActor(session, env);
+  const aliasMatch = org.members.some(
+    (m) => m.status === "active" && actor.aliases.includes(m.memberTenantId)
+  );
+  if (!aliasMatch) {
+    const sessionEmail = session.email.trim().toLowerCase();
+    const unbound = org.members.filter(
+      (m) =>
+        m.status === "active" &&
+        sessionEmail &&
+        (m.email || "").trim().toLowerCase() === sessionEmail &&
+        memberHasNoStableUserId(org.orgId, m.email, m.memberTenantId)
+    );
+    if (actor.emailVerified && unbound.length === 1 && unbound[0]) {
+      try {
+        await bindOrgMemberUserId(
+          {
+            orgId: org.orgId,
+            fromMemberTenantId: unbound[0].memberTenantId,
+            toMemberTenantId: actor.stableId,
+          },
+          env
+        );
+      } catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        console.error(
+          `[managed-auth] Could not bind member user id for org ${orgId}: ${detail.slice(0, 160)}`
+        );
+      }
+    }
+  }
+
+  const refreshed = aliasMatch ? org : ((await getOrg(orgId, env)) ?? org);
+  const active = refreshed.members.some(
+    (m) => m.status === "active" && actor.aliases.includes(m.memberTenantId)
   );
   if (!active) {
     return {
@@ -273,7 +307,10 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
   if (revoked._tag === "Failure") {
     return {
       ok: false,
-      response: jsonResponse({ error: "Authentication required", reason: "session_ended" }, { status: 401 }),
+      response: jsonResponse(
+        { error: "Authentication required", reason: "session_ended" },
+        { status: 401 }
+      ),
     };
   }
 

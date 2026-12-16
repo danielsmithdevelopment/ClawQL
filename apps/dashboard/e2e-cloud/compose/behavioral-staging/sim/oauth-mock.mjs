@@ -44,6 +44,20 @@ createServer(async (req, res) => {
     } catch {
       body = Object.fromEntries(params);
     }
+    if (String(body.grant_type || "") === "refresh_token") {
+      const refresh = String(body.refresh_token || "");
+      if (!refresh.startsWith("oauth_refresh_")) {
+        json(res, 400, { error: "invalid_grant" });
+        return;
+      }
+      json(res, 200, {
+        access_token: `oauth_access_refreshed_${refresh.slice(-8)}`,
+        refresh_token: refresh,
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+      return;
+    }
     const code = String(body.code || "");
     const rec = codes.get(code);
     if (!rec || rec.used) {
@@ -55,7 +69,7 @@ createServer(async (req, res) => {
       access_token: `oauth_access_${code}`,
       refresh_token: `oauth_refresh_${code}`,
       token_type: "Bearer",
-      expires_in: 3600,
+      expires_in: 8,
       scope: body.scope || "",
     });
     return;

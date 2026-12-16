@@ -33,6 +33,11 @@ const PROVIDER_VAULT_MAP: Readonly<
     envKey: "CLAWQL_SLACK_TOKEN",
     label: "Slack",
   },
+  google: {
+    vaultProperty: "googleAccessToken",
+    envKey: "CLAWQL_GOOGLE_ACCESS_TOKEN",
+    label: "Google",
+  },
   linear: {
     vaultProperty: "linearApiKey",
     envKey: "LINEAR_API_KEY",
@@ -177,9 +182,7 @@ export function listConnectionCatalog(): readonly ConnectionCatalogEntry[] {
   });
 }
 
-export function findConnectionCatalogEntry(
-  providerId: string,
-): ConnectionCatalogEntry | undefined {
+export function findConnectionCatalogEntry(providerId: string): ConnectionCatalogEntry | undefined {
   const id = providerId.trim().toLowerCase();
   return listConnectionCatalog().find((e) => e.id === id);
 }

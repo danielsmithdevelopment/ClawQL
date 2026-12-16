@@ -255,6 +255,12 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
         const detail = scrubDetailJsonSlice(nativeBlock);
         await Effect.runPromise(appendMcpToolResultEffect(toolName, false, detail));
         await auditWrappedTool(toolName, args[0], "blocked", nativeBlock as TResult, detail);
+        const { appendPolicyDenyAuditSafe } = await import("./policy-deny-audit.js");
+        await appendPolicyDenyAuditSafe({
+          orgId: mcpCtxGate?.tenantId,
+          toolName,
+          detail,
+        });
         return nativeBlock as TResult;
       }
       consumedExecutionId = decision.consumedExecutionId;

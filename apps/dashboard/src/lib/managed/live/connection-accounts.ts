@@ -14,13 +14,17 @@ import {
 import { writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
-  accessTokenAuthTimeSec,
-  recentAuthSatisfied,
-} from "@/lib/managed/approve-webauthn";
+  hashicorpVaultConfigured,
+  orgIdFromHome,
+  readHashicorpConnectionSecretsEffect,
+  writeHashicorpConnectionSecretsEffect,
+} from "@/lib/managed/live/hashicorp-connection-secrets";
+
+import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
 import { readManagedDataSource } from "@/lib/managed/data-source";
 import {
   findConnectionCatalogEntry,
@@ -38,13 +42,9 @@ export const CONNECTION_FRESH_SIGN_IN_SECONDS = 300;
 export const CONNECTION_SECRETS_REL_PATH = "vault/connection-secrets.json";
 
 /** Bumped on add/rotate/remove so gateway per-org caches drop credentials immediately. */
-export const CONNECTION_SECRETS_GENERATION_REL_PATH =
-  "vault/connection-secrets.generation";
+export const CONNECTION_SECRETS_GENERATION_REL_PATH = "vault/connection-secrets.generation";
 
-export type ConnectionAccountStatus =
-  | "connected"
-  | "needs-signin"
-  | "needs-attention";
+export type ConnectionAccountStatus = "connected" | "needs-signin" | "needs-attention";
 
 export type ConnectionAccountRecord = {
   readonly id: string;
@@ -116,15 +116,15 @@ const resolveHomeEffect = (input: {
         new ConnectionAccountsError(
           e.detail ?? e.reason,
           400,
-          e.reason === "org_required" ? "org_required" : "org_invalid",
-        ),
-    ),
+          e.reason === "org_required" ? "org_required" : "org_invalid"
+        )
+    )
   );
 
 const freshSignInOrFail = (
   session: ManagedSession,
   env: NodeJS.ProcessEnv,
-  action: string,
+  action: string
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.gen(function* () {
     const authTime =
@@ -147,8 +147,8 @@ const freshSignInOrFail = (
         new ConnectionAccountsError(
           "sign in again before adding or rotating a connection",
           401,
-          "reauthentication_required",
-        ),
+          "reauthentication_required"
+        )
       );
     }
   });
@@ -163,13 +163,8 @@ const requireBillingAdminEffect = (input: {
     env: input.env,
   }).pipe(
     Effect.mapError(
-      () =>
-        new ConnectionAccountsError(
-          "Billing admin role required",
-          403,
-          "not_billing_admin",
-        ),
-    ),
+      () => new ConnectionAccountsError("Billing admin role required", 403, "not_billing_admin")
+    )
   );
 
 export const listConnectionAccountsEffect = (input: {
@@ -187,11 +182,11 @@ export const listConnectionAccountsEffect = (input: {
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "accounts_read_failed",
+          "accounts_read_failed"
         ),
     });
-    const secretsFile = yield* readSecretsFileEffect(home).pipe(
-      Effect.catch(() => Effect.succeed(emptySecrets())),
+    const secretsFile = yield* readSecretsFileEffect(home, env).pipe(
+      Effect.catch(() => Effect.succeed(emptySecrets()))
     );
     // Surface decrypt failures as needs-attention (no secret material in logs/UI).
     return file.accounts.map((account) => {
@@ -212,7 +207,7 @@ export const listConnectionAccountsEffect = (input: {
             ? String((e as { reason: unknown }).reason)
             : "decrypt_failed";
         console.error(
-          `[clawql-console] connection secret needs attention account=${account.id} org=${input.orgId} reason=${reason}`,
+          `[clawql-console] connection secret needs attention account=${account.id} org=${input.orgId} reason=${reason}`
         );
         return { ...account, status: "needs-attention" as const };
       }
@@ -234,7 +229,7 @@ export const listEnabledConnectionProvidersEffect = (input: {
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "registry_read_failed",
+          "registry_read_failed"
         ),
     });
     return file.providers;
@@ -242,7 +237,7 @@ export const listEnabledConnectionProvidersEffect = (input: {
 
 const writeAccountsEffect = (
   home: string,
-  file: AccountsFile,
+  file: AccountsFile
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.tryPromise({
     try: () => writeJsonObjectFileAtomic(join(home, "Connections", "accounts.json"), file),
@@ -250,27 +245,53 @@ const writeAccountsEffect = (
       new ConnectionAccountsError(
         cause instanceof Error ? cause.message : String(cause),
         500,
-        "accounts_write_failed",
+        "accounts_write_failed"
       ),
   });
 
 const writeSecretsEffect = (
   home: string,
   file: SecretsFile,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, ConnectionAccountsError> =>
-  Effect.tryPromise({
-    try: () => writeJsonObjectFileAtomic(join(home, CONNECTION_SECRETS_REL_PATH), file),
-    catch: (cause) =>
-      new ConnectionAccountsError(
-        cause instanceof Error ? cause.message : String(cause),
-        500,
-        "secrets_write_failed",
-      ),
+  Effect.gen(function* () {
+    if (hashicorpVaultConfigured(env)) {
+      yield* writeHashicorpConnectionSecretsEffect(orgIdFromHome(home), file, env).pipe(
+        Effect.mapError(
+          (cause) => new ConnectionAccountsError(cause.message, 503, "vault_write_failed")
+        )
+      );
+      yield* Effect.tryPromise({
+        try: async () => {
+          try {
+            await unlink(join(home, CONNECTION_SECRETS_REL_PATH));
+          } catch (e: unknown) {
+            if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") throw e;
+          }
+        },
+        catch: (cause) =>
+          new ConnectionAccountsError(
+            cause instanceof Error ? cause.message : String(cause),
+            500,
+            "secrets_write_failed"
+          ),
+      });
+      return;
+    }
+    yield* Effect.tryPromise({
+      try: () => writeJsonObjectFileAtomic(join(home, CONNECTION_SECRETS_REL_PATH), file),
+      catch: (cause) =>
+        new ConnectionAccountsError(
+          cause instanceof Error ? cause.message : String(cause),
+          500,
+          "secrets_write_failed"
+        ),
+    });
   });
 
 const writeRegistryEffect = (
   home: string,
-  file: RegistryFile,
+  file: RegistryFile
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.tryPromise({
     try: () => writeJsonObjectFileAtomic(join(home, "Connections", "registry.json"), file),
@@ -278,27 +299,45 @@ const writeRegistryEffect = (
       new ConnectionAccountsError(
         cause instanceof Error ? cause.message : String(cause),
         500,
-        "registry_write_failed",
+        "registry_write_failed"
       ),
   });
 
 const readSecretsFileEffect = (
   home: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<SecretsFile, ConnectionAccountsError> =>
-  Effect.tryPromise({
-    try: () =>
-      readJsonFile<SecretsFile>(join(home, CONNECTION_SECRETS_REL_PATH), emptySecrets()),
-    catch: (cause) =>
-      new ConnectionAccountsError(
-        cause instanceof Error ? cause.message : String(cause),
-        500,
-        "secrets_read_failed",
-      ),
+  Effect.gen(function* () {
+    if (hashicorpVaultConfigured(env)) {
+      const fromVault = yield* readHashicorpConnectionSecretsEffect(orgIdFromHome(home), env).pipe(
+        Effect.mapError(
+          (cause) => new ConnectionAccountsError(cause.message, 503, "vault_read_failed")
+        )
+      );
+      if (Object.keys(fromVault.secrets).length > 0) return fromVault;
+      const disk = yield* Effect.tryPromise({
+        try: () =>
+          readJsonFile<SecretsFile>(join(home, CONNECTION_SECRETS_REL_PATH), emptySecrets()),
+        catch: () => emptySecrets(),
+      }).pipe(Effect.catch(() => Effect.succeed(emptySecrets())));
+      if (Object.keys(disk.secrets).length > 0) {
+        yield* writeSecretsEffect(home, disk, env);
+        return disk;
+      }
+      return fromVault;
+    }
+    return yield* Effect.tryPromise({
+      try: () => readJsonFile<SecretsFile>(join(home, CONNECTION_SECRETS_REL_PATH), emptySecrets()),
+      catch: (cause) =>
+        new ConnectionAccountsError(
+          cause instanceof Error ? cause.message : String(cause),
+          500,
+          "secrets_read_failed"
+        ),
+    });
   });
 
-const bumpSecretsGenerationEffect = (
-  home: string,
-): Effect.Effect<void, ConnectionAccountsError> =>
+const bumpSecretsGenerationEffect = (home: string): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.tryPromise({
     try: async () => {
       const path = join(home, CONNECTION_SECRETS_GENERATION_REL_PATH);
@@ -317,13 +356,13 @@ const bumpSecretsGenerationEffect = (
       new ConnectionAccountsError(
         cause instanceof Error ? cause.message : String(cause),
         500,
-        "secrets_generation_failed",
+        "secrets_generation_failed"
       ),
   });
 
 const ensureProviderRegisteredEffect = (
   home: string,
-  providerId: string,
+  providerId: string
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.gen(function* () {
     const file = yield* Effect.tryPromise({
@@ -333,7 +372,7 @@ const ensureProviderRegisteredEffect = (
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "registry_read_failed",
+          "registry_read_failed"
         ),
     });
     if (file.providers.includes(providerId)) return;
@@ -365,7 +404,7 @@ export type AddConnectionAccountResult = {
  * Add or rotate an API-key / token account. Returns metadata with lastFour only.
  */
 export const addOrRotateConnectionAccountEffect = (
-  input: AddConnectionAccountInput,
+  input: AddConnectionAccountInput
 ): Effect.Effect<AddConnectionAccountResult, ConnectionAccountsError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -374,8 +413,8 @@ export const addOrRotateConnectionAccountEffect = (
         new ConnectionAccountsError(
           "Connection changes disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture",
           400,
-          "fixture_mode",
-        ),
+          "fixture_mode"
+        )
       );
     }
     yield* requireBillingAdminEffect({ session: input.session, env });
@@ -386,11 +425,7 @@ export const addOrRotateConnectionAccountEffect = (
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog) {
       return yield* Effect.fail(
-        new ConnectionAccountsError(
-          `Unknown provider: ${providerId}`,
-          400,
-          "unknown_provider",
-        ),
+        new ConnectionAccountsError(`Unknown provider: ${providerId}`, 400, "unknown_provider")
       );
     }
     const authMethod = input.authMethod ?? catalog.defaultAuthMethod;
@@ -399,8 +434,8 @@ export const addOrRotateConnectionAccountEffect = (
         new ConnectionAccountsError(
           "Use the OAuth start flow for this provider",
           400,
-          "oauth_required",
-        ),
+          "oauth_required"
+        )
       );
     }
     if (!catalog.authMethods.includes(authMethod)) {
@@ -408,14 +443,14 @@ export const addOrRotateConnectionAccountEffect = (
         new ConnectionAccountsError(
           `Auth method ${authMethod} is not supported for ${providerId}`,
           400,
-          "unsupported_auth",
-        ),
+          "unsupported_auth"
+        )
       );
     }
     const secret = input.secret.trim();
     if (!secret || secret.length < 8) {
       return yield* Effect.fail(
-        new ConnectionAccountsError("API key or token is required", 400, "secret_required"),
+        new ConnectionAccountsError("API key or token is required", 400, "secret_required")
       );
     }
 
@@ -427,7 +462,7 @@ export const addOrRotateConnectionAccountEffect = (
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "accounts_read_failed",
+          "accounts_read_failed"
         ),
     });
 
@@ -439,12 +474,12 @@ export const addOrRotateConnectionAccountEffect = (
       const existing = accountsFile.accounts.find((a) => a.id === input.accountId);
       if (!existing) {
         return yield* Effect.fail(
-          new ConnectionAccountsError("Unknown account", 404, "account_not_found"),
+          new ConnectionAccountsError("Unknown account", 404, "account_not_found")
         );
       }
       if (existing.providerId !== providerId) {
         return yield* Effect.fail(
-          new ConnectionAccountsError("Provider mismatch for rotate", 400, "provider_mismatch"),
+          new ConnectionAccountsError("Provider mismatch for rotate", 400, "provider_mismatch")
         );
       }
       account = {
@@ -483,12 +518,12 @@ export const addOrRotateConnectionAccountEffect = (
         new ConnectionAccountsError(
           e instanceof Error ? e.message : "Could not encrypt secret",
           500,
-          "encrypt_failed",
-        ),
+          "encrypt_failed"
+        )
       );
     }
 
-    const secretsFile = yield* readSecretsFileEffect(home);
+    const secretsFile = yield* readSecretsFileEffect(home, env);
     const nextSecrets: SecretsFile = {
       version: 1,
       secrets: { ...secretsFile.secrets, [account.id]: ciphertext },
@@ -500,7 +535,7 @@ export const addOrRotateConnectionAccountEffect = (
         : [...accountsFile.accounts, account],
     };
 
-    yield* writeSecretsEffect(home, nextSecrets);
+    yield* writeSecretsEffect(home, nextSecrets, env);
     yield* writeAccountsEffect(home, nextAccounts);
     yield* bumpSecretsGenerationEffect(home);
     yield* ensureProviderRegisteredEffect(home, providerId);
@@ -539,13 +574,13 @@ export const upsertOAuthConnectionAccountEffect = (input: {
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog) {
       return yield* Effect.fail(
-        new ConnectionAccountsError(`Unknown provider: ${providerId}`, 400, "unknown_provider"),
+        new ConnectionAccountsError(`Unknown provider: ${providerId}`, 400, "unknown_provider")
       );
     }
     const access = input.token.accessToken?.trim() ?? "";
     if (!access) {
       return yield* Effect.fail(
-        new ConnectionAccountsError("OAuth token missing access token", 400, "token_invalid"),
+        new ConnectionAccountsError("OAuth token missing access token", 400, "token_invalid")
       );
     }
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
@@ -556,7 +591,7 @@ export const upsertOAuthConnectionAccountEffect = (input: {
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "accounts_read_failed",
+          "accounts_read_failed"
         ),
     });
     const now = new Date().toISOString();
@@ -566,7 +601,7 @@ export const upsertOAuthConnectionAccountEffect = (input: {
       const existing = accountsFile.accounts.find((a) => a.id === input.accountId);
       if (!existing) {
         return yield* Effect.fail(
-          new ConnectionAccountsError("Unknown account", 404, "account_not_found"),
+          new ConnectionAccountsError("Unknown account", 404, "account_not_found")
         );
       }
       account = {
@@ -610,16 +645,20 @@ export const upsertOAuthConnectionAccountEffect = (input: {
         new ConnectionAccountsError(
           e instanceof Error ? e.message : "Could not encrypt OAuth token",
           500,
-          "encrypt_failed",
-        ),
+          "encrypt_failed"
+        )
       );
     }
 
-    const secretsFile = yield* readSecretsFileEffect(home);
-    yield* writeSecretsEffect(home, {
-      version: 1,
-      secrets: { ...secretsFile.secrets, [account.id]: ciphertext },
-    });
+    const secretsFile = yield* readSecretsFileEffect(home, env);
+    yield* writeSecretsEffect(
+      home,
+      {
+        version: 1,
+        secrets: { ...secretsFile.secrets, [account.id]: ciphertext },
+      },
+      env
+    );
     yield* writeAccountsEffect(home, {
       version: 1,
       accounts: input.accountId
@@ -652,8 +691,8 @@ export const removeConnectionAccountEffect = (input: {
         new ConnectionAccountsError(
           "Connection changes disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture",
           400,
-          "fixture_mode",
-        ),
+          "fixture_mode"
+        )
       );
     }
     yield* requireBillingAdminEffect({ session: input.session, env });
@@ -667,21 +706,21 @@ export const removeConnectionAccountEffect = (input: {
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "accounts_read_failed",
+          "accounts_read_failed"
         ),
     });
     const existing = accountsFile.accounts.find((a) => a.id === input.accountId);
     if (!existing) {
       return yield* Effect.fail(
-        new ConnectionAccountsError("Unknown account", 404, "account_not_found"),
+        new ConnectionAccountsError("Unknown account", 404, "account_not_found")
       );
     }
 
-    const secretsFile = yield* readSecretsFileEffect(home);
+    const secretsFile = yield* readSecretsFileEffect(home, env);
     const nextSecrets = { ...secretsFile.secrets };
     delete nextSecrets[input.accountId];
 
-    yield* writeSecretsEffect(home, { version: 1, secrets: nextSecrets });
+    yield* writeSecretsEffect(home, { version: 1, secrets: nextSecrets }, env);
     yield* writeAccountsEffect(home, {
       version: 1,
       accounts: accountsFile.accounts.filter((a) => a.id !== input.accountId),
@@ -716,8 +755,8 @@ export const enableConnectionProviderEffect = (input: {
         new ConnectionAccountsError(
           "Connection changes disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture",
           400,
-          "fixture_mode",
-        ),
+          "fixture_mode"
+        )
       );
     }
     yield* requireBillingAdminEffect({ session: input.session, env });
@@ -727,7 +766,7 @@ export const enableConnectionProviderEffect = (input: {
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog) {
       return yield* Effect.fail(
-        new ConnectionAccountsError(`Unknown provider: ${providerId}`, 400, "unknown_provider"),
+        new ConnectionAccountsError(`Unknown provider: ${providerId}`, 400, "unknown_provider")
       );
     }
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
@@ -762,19 +801,14 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
       try: () =>
         readJsonFile<AccountsFile>(
           join(input.orgHome, "Connections", "accounts.json"),
-          emptyAccounts(),
+          emptyAccounts()
         ),
       catch: () => emptyAccounts(),
     }).pipe(Effect.catch(() => Effect.succeed(emptyAccounts())));
 
-    const secretsFile = yield* Effect.tryPromise({
-      try: () =>
-        readJsonFile<SecretsFile>(
-          join(input.orgHome, CONNECTION_SECRETS_REL_PATH),
-          emptySecrets(),
-        ),
-      catch: () => emptySecrets(),
-    }).pipe(Effect.catch(() => Effect.succeed(emptySecrets())));
+    const secretsFile = yield* readSecretsFileEffect(input.orgHome, env).pipe(
+      Effect.catch(() => Effect.succeed(emptySecrets()))
+    );
 
     const vault: Record<string, string> = {};
     const decryptFailures: string[] = [];
@@ -796,7 +830,7 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
             ? String((e as { reason: unknown }).reason)
             : "decrypt_failed";
         console.error(
-          `[clawql-console] connection secret decrypt failed account=${account.id} org=${input.orgId} reason=${reason}`,
+          `[clawql-console] connection secret decrypt failed account=${account.id} org=${input.orgId} reason=${reason}`
         );
         continue;
       }
@@ -813,7 +847,7 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
         } catch {
           decryptFailures.push(account.id);
           console.error(
-            `[clawql-console] connection OAuth blob parse failed account=${account.id} org=${input.orgId}`,
+            `[clawql-console] connection OAuth blob parse failed account=${account.id} org=${input.orgId}`
           );
         }
         continue;
@@ -827,7 +861,7 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
 
 /** Enabled provider ids for merging into CLAWQL_BUNDLED_PROVIDERS at gateway load. */
 export const readEnabledProvidersForHomeEffect = (
-  orgHome: string,
+  orgHome: string
 ): Effect.Effect<readonly string[], never> =>
   Effect.tryPromise({
     try: () =>
@@ -835,5 +869,5 @@ export const readEnabledProvidersForHomeEffect = (
     catch: () => emptyRegistry(),
   }).pipe(
     Effect.map((f) => f.providers),
-    Effect.catch(() => Effect.succeed([] as string[])),
+    Effect.catch(() => Effect.succeed([] as string[]))
   );

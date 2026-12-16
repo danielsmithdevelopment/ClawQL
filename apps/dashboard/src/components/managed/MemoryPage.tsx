@@ -143,6 +143,7 @@ export function MemoryPage() {
             accept=".pdf,.md,.markdown,.txt,application/pdf,text/plain,text/markdown"
             className="sr-only"
             data-testid="memory-upload-input"
+            aria-label="Upload a memory document"
             onChange={(e) => onUploadPicked(e.target.files)}
           />
           <Button
@@ -220,8 +221,8 @@ export function MemoryPage() {
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
             >
-              No vault notes for this org yet. Upload a PDF, Markdown, or text file, or ingest via MCP
-              memory_ingest.
+              No vault notes for this org yet. Upload a PDF, Markdown, or text file, or ingest via
+              MCP memory_ingest.
             </p>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(14rem,22rem)_1fr]">
@@ -290,10 +291,7 @@ export function MemoryPage() {
                   </div>
                   <p className="mt-1 font-mono text-xs text-slate-500">{selected.id}</p>
                   {(selected.labels ?? []).length > 0 ? (
-                    <ul
-                      className="mt-3 flex flex-wrap gap-1.5"
-                      data-testid="memory-detail-labels"
-                    >
+                    <ul className="mt-3 flex flex-wrap gap-1.5" data-testid="memory-detail-labels">
                       {(selected.labels ?? []).map((label) => (
                         <li
                           key={label}

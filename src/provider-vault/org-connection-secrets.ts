@@ -8,13 +8,20 @@
  * Never injects into `process.env`. Cache is keyed by orgId + file fingerprints
  * so rotate/remove (generation bump) stops credentials immediately.
  */
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   decryptConnectionSecret,
+  encryptConnectionSecret,
   setConnectionSecretsEnvLookup,
   type StoredOAuthToken,
 } from "clawql-auth";
+import { execFileSync } from "node:child_process";
+import {
+  hashicorpVaultConfigured,
+  readHashicorpConnectionSecrets,
+  writeHashicorpConnectionSecrets,
+} from "./hashicorp-connection-secrets.js";
 import { getMcpRequestContext, resolveContainedOrgHomeEffect } from "clawql-core";
 import { Effect } from "effect";
 import { getClawqlHome } from "../onboarding/paths.js";
@@ -32,6 +39,7 @@ type AccountsFile = {
     readonly status?: string;
     readonly authMethod?: string;
     readonly vaultProperty?: string;
+    readonly providerId?: string;
   }[];
 };
 
@@ -61,6 +69,8 @@ type CacheEntry = {
 };
 
 const cache = new Map<string, CacheEntry>();
+const vaultSecrets = new Map<string, SecretsFile>();
+const prefetchInflight = new Map<string, Promise<void>>();
 
 function truthy(raw: string | undefined): boolean {
   const v = (raw ?? "").trim().toLowerCase();
@@ -113,10 +123,12 @@ export function bumpConnectionSecretsGeneration(orgHome: string): void {
 export function invalidateOrgConnectionSecretsCache(orgId?: string): void {
   if (!orgId) {
     cache.clear();
+    vaultSecrets.clear();
     return;
   }
   cache.delete(orgId);
   cache.delete(`flat:${orgId}`);
+  vaultSecrets.delete(orgId);
 }
 
 export function resolveOrgConnectionHome(
@@ -136,14 +148,94 @@ export function resolveOrgConnectionHome(
   return rootHome;
 }
 
-function buildFingerprint(orgHome: string): string {
+function buildFingerprint(orgHome: string, env: NodeJS.ProcessEnv): string {
   const accountsPath = join(orgHome, "Connections", "accounts.json");
   const secretsPath = join(orgHome, "vault", "connection-secrets.json");
   return [
     fileFingerprint(accountsPath),
     fileFingerprint(secretsPath),
     readGeneration(orgHome),
+    hashicorpVaultConfigured(env) ? "vault" : "disk",
   ].join("|");
+}
+
+function oauthTokenUrl(providerId: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  const id = (providerId ?? "").toLowerCase();
+  if (id.includes("slack")) return env.CLAWQL_OAUTH_SLACK_TOKEN_URL?.trim();
+  return env.CLAWQL_OAUTH_GOOGLE_TOKEN_URL?.trim() || env.CLAWQL_OAUTH_SLACK_TOKEN_URL?.trim();
+}
+
+function refreshOAuthAccessToken(
+  refreshToken: string,
+  tokenUrl: string
+): { accessToken: string; refreshToken?: string; expiresAtMs: number } | null {
+  try {
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    }).toString();
+    const out = execFileSync(
+      "curl",
+      [
+        "-sS",
+        "-X",
+        "POST",
+        "-H",
+        "content-type: application/x-www-form-urlencoded",
+        "--data",
+        body,
+        tokenUrl,
+      ],
+      { encoding: "utf8", timeout: 8000 }
+    );
+    const parsed = JSON.parse(out) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!parsed.access_token) return null;
+    const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : 3600;
+    return {
+      accessToken: parsed.access_token,
+      refreshToken: parsed.refresh_token,
+      expiresAtMs: Date.now() + expiresIn * 1000,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function refreshOAuthAccessTokenAsync(
+  refreshToken: string,
+  tokenUrl: string
+): Promise<{ accessToken: string; refreshToken?: string; expiresAtMs: number } | null> {
+  try {
+    const body = new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken,
+    });
+    const res = await fetch(tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return null;
+    const parsed = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!parsed.access_token) return null;
+    const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : 3600;
+    return {
+      accessToken: parsed.access_token,
+      refreshToken: parsed.refresh_token,
+      expiresAtMs: Date.now() + expiresIn * 1000,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -156,12 +248,22 @@ export function materializeOrgConnectionSecrets(
   env: NodeJS.ProcessEnv = process.env
 ): OrgConnectionMaterializeResult {
   const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
-  const secretsFile = readJsonSilent<SecretsFile>(
-    join(orgHome, "vault", "connection-secrets.json")
-  );
+  let secretsFile: SecretsFile | null;
+  if (hashicorpVaultConfigured(env)) {
+    secretsFile = vaultSecrets.get(orgId) ?? null;
+    if (!secretsFile) {
+      console.error(
+        `[clawql-mcp] Vault connection secrets are not cached yet (org=${orgId}); lookup reads cache only`
+      );
+      return { vault: {}, env: {}, decryptFailures: ["vault"] };
+    }
+  } else {
+    secretsFile = readJsonSilent<SecretsFile>(join(orgHome, "vault", "connection-secrets.json"));
+  }
   if (!accountsFile?.accounts?.length || !secretsFile?.secrets) {
     return { vault: {}, env: {}, decryptFailures: [] };
   }
+  let secretMap: Record<string, string> = secretsFile.secrets;
 
   const vault: Record<string, string> = {};
   const decryptFailures: string[] = [];
@@ -169,7 +271,7 @@ export function materializeOrgConnectionSecrets(
   for (const account of accountsFile.accounts) {
     if (account.ownership && account.ownership !== "org") continue;
     if (account.status && account.status !== "connected") continue;
-    const cipher = secretsFile.secrets[account.id];
+    const cipher = secretMap[account.id];
     if (!cipher) continue;
     let plaintext: string;
     try {
@@ -190,15 +292,48 @@ export function materializeOrgConnectionSecrets(
       );
       continue;
     }
+    const vaultProperty =
+      account.vaultProperty || (account.providerId === "google" ? "googleAccessToken" : undefined);
     if (account.authMethod === "oauth_code") {
       try {
         const parsed = JSON.parse(plaintext) as {
           kind?: string;
           token?: StoredOAuthToken;
         };
-        const access = parsed.token?.accessToken?.trim();
-        if (access && account.vaultProperty) {
-          vault[account.vaultProperty] = access;
+        let access = parsed.token?.accessToken?.trim();
+        const expiresAt = parsed.token?.expiresAtMs ?? 0;
+        const refresh = parsed.token?.refreshToken?.trim();
+        if (
+          !hashicorpVaultConfigured(env) &&
+          refresh &&
+          expiresAt > 0 &&
+          expiresAt <= Date.now() + 5_000
+        ) {
+          const tokenUrl = oauthTokenUrl((account as { providerId?: string }).providerId, env);
+          const refreshed = tokenUrl ? refreshOAuthAccessToken(refresh, tokenUrl) : null;
+          if (refreshed) {
+            access = refreshed.accessToken;
+            const nextToken = {
+              ...parsed.token,
+              accessToken: refreshed.accessToken,
+              refreshToken: refreshed.refreshToken || refresh,
+              expiresAtMs: refreshed.expiresAtMs,
+            };
+            const nextCipher = encryptConnectionSecret(
+              JSON.stringify({ ...parsed, token: nextToken }),
+              env,
+              { orgId, accountId: account.id }
+            );
+            const nextSecrets: SecretsFile = {
+              version: 1,
+              secrets: { ...secretMap, [account.id]: nextCipher },
+            };
+            bumpConnectionSecretsGeneration(orgHome);
+            secretMap = nextSecrets.secrets ?? secretMap;
+          }
+        }
+        if (access && vaultProperty) {
+          vault[vaultProperty] = access;
         }
       } catch {
         decryptFailures.push(account.id);
@@ -208,8 +343,8 @@ export function materializeOrgConnectionSecrets(
       }
       continue;
     }
-    if (account.vaultProperty) {
-      vault[account.vaultProperty] = plaintext;
+    if (vaultProperty) {
+      vault[vaultProperty] = plaintext;
     }
   }
 
@@ -218,6 +353,114 @@ export function materializeOrgConnectionSecrets(
     env: vaultProviderDataToEnv(vault),
     decryptFailures,
   };
+}
+
+async function refreshVaultOAuthSecrets(
+  orgHome: string,
+  orgId: string,
+  secretsFile: SecretsFile,
+  env: NodeJS.ProcessEnv
+): Promise<SecretsFile> {
+  const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
+  if (!accountsFile?.accounts?.length || !secretsFile.secrets) return secretsFile;
+  const secretMap = { ...secretsFile.secrets };
+  let changed = false;
+  for (const account of accountsFile.accounts) {
+    if (account.authMethod !== "oauth_code") continue;
+    const cipher = secretMap[account.id];
+    if (!cipher) continue;
+    try {
+      const plaintext = decryptConnectionSecret(cipher, env, { orgId, accountId: account.id });
+      const parsed = JSON.parse(plaintext) as { token?: StoredOAuthToken };
+      const expiresAt = parsed.token?.expiresAtMs ?? 0;
+      const refresh = parsed.token?.refreshToken?.trim();
+      if (!refresh || expiresAt <= 0 || expiresAt > Date.now() + 5_000) continue;
+      const tokenUrl = oauthTokenUrl(account.providerId, env);
+      const refreshed = tokenUrl ? await refreshOAuthAccessTokenAsync(refresh, tokenUrl) : null;
+      if (!refreshed) continue;
+      const nextToken = {
+        ...parsed.token,
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken || refresh,
+        expiresAtMs: refreshed.expiresAtMs,
+      };
+      secretMap[account.id] = encryptConnectionSecret(
+        JSON.stringify({ ...parsed, token: nextToken }),
+        env,
+        { orgId, accountId: account.id }
+      );
+      changed = true;
+    } catch {
+      /* leave the stored blob; materialize records decrypt failure */
+    }
+  }
+  if (!changed) return { version: 1, secrets: secretMap };
+  const next = { version: 1, secrets: secretMap };
+  await writeHashicorpConnectionSecrets(orgId, next, env);
+  bumpConnectionSecretsGeneration(orgHome);
+  return next;
+}
+
+/**
+ * Resolve this org's Vault secrets before a tool runs.
+ * The execute-path lookup then reads the cache and does not call Vault.
+ */
+export async function prefetchOrgConnectionSecrets(
+  orgId: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { readonly rootHome?: string }
+): Promise<void> {
+  const multi = isMultiTenant(env);
+  const effectiveOrgId =
+    orgId?.trim() ||
+    env.CLAWQL_MANAGED_ORG_ID?.trim() ||
+    env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() ||
+    null;
+  if (multi && !effectiveOrgId) return;
+  const rootHome = opts?.rootHome ?? getClawqlHome();
+  const orgHome = resolveOrgConnectionHome(effectiveOrgId, env, rootHome);
+  if (!orgHome) return;
+  const aadOrgId = effectiveOrgId ?? "local";
+  if (!hashicorpVaultConfigured(env)) {
+    resolveOrgConnectionProviderEnv(effectiveOrgId, env, { rootHome });
+    return;
+  }
+  const existing = prefetchInflight.get(aadOrgId);
+  if (existing) {
+    await existing;
+    return;
+  }
+  const task = (async () => {
+    try {
+      let secrets = await readHashicorpConnectionSecrets(aadOrgId, env);
+      if (!secrets.secrets || Object.keys(secrets.secrets).length === 0) {
+        const disk = readJsonSilent<SecretsFile>(join(orgHome, "vault", "connection-secrets.json"));
+        if (disk?.secrets && Object.keys(disk.secrets).length > 0) {
+          await writeHashicorpConnectionSecrets(aadOrgId, disk, env);
+          try {
+            unlinkSync(join(orgHome, "vault", "connection-secrets.json"));
+          } catch {
+            /* disk copy may already be gone */
+          }
+          secrets = disk;
+        }
+      }
+      secrets = await refreshVaultOAuthSecrets(orgHome, aadOrgId, secrets, env);
+      vaultSecrets.set(aadOrgId, secrets);
+      cache.delete(cacheKeyFor(aadOrgId, multi));
+      resolveOrgConnectionProviderEnv(effectiveOrgId, env, { rootHome });
+    } catch (e: unknown) {
+      const reason = e instanceof Error ? e.message : "vault_unavailable";
+      console.error(`[clawql-mcp] Vault prefetch failed (org=${aadOrgId}): ${reason}`);
+      vaultSecrets.set(aadOrgId, { version: 1, secrets: {} });
+    }
+  })();
+  prefetchInflight.set(aadOrgId, task);
+  try {
+    await task;
+  } finally {
+    prefetchInflight.delete(aadOrgId);
+  }
 }
 
 function cacheKeyFor(orgId: string | null, multi: boolean): string {
@@ -246,7 +489,7 @@ export function resolveOrgConnectionProviderEnv(
   // Single-tenant flat layout still needs an AAD org id; use managed id or "local".
   const aadOrgId = effectiveOrgId ?? "local";
   const key = cacheKeyFor(aadOrgId, multi);
-  const fingerprint = buildFingerprint(orgHome);
+  const fingerprint = buildFingerprint(orgHome, env);
   const now = opts?.nowMs ?? Date.now();
   const ttl = opts?.ttlMs ?? DEFAULT_TTL_MS;
   const hit = cache.get(key);

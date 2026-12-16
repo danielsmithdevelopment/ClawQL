@@ -6,11 +6,14 @@
 import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
+  resolveOrgDataRootEffect,
   checkoutIdentityLayer,
   resolveExistingSessionIdentityEffect,
   type DeleteAccountResult,
 } from "clawql-payments";
 import { runPaymentsEffect } from "clawql-payments/plugin";
+import { rm } from "node:fs/promises";
+
 import { Effect } from "effect";
 
 import {
@@ -58,15 +61,19 @@ export class OrgDeleteError extends Error {
   }
 }
 
-const freshSignInOrFail = (session: ManagedSession, env: NodeJS.ProcessEnv): Effect.Effect<void, OrgDeleteError> =>
+const freshSignInOrFail = (
+  session: ManagedSession,
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, OrgDeleteError> =>
   Effect.gen(function* () {
     const authTime =
       accessTokenAuthTimeSec(session.accessToken) ??
       (session.mode === "mock" ? Math.floor(Date.now() / 1000) : undefined);
     const maxAgeRaw = env.CLAWQL_ACCOUNT_DELETE_MAX_AUTH_AGE_SECONDS?.trim();
-    const maxAge = maxAgeRaw && Number.isFinite(Number(maxAgeRaw))
-      ? Math.floor(Number(maxAgeRaw))
-      : ORG_DELETE_FRESH_SIGN_IN_SECONDS;
+    const maxAge =
+      maxAgeRaw && Number.isFinite(Number(maxAgeRaw))
+        ? Math.floor(Number(maxAgeRaw))
+        : ORG_DELETE_FRESH_SIGN_IN_SECONDS;
     if (!recentAuthSatisfied(authTime, maxAge)) {
       yield* appendManagedAuditRuntimeEffect({
         orgId: session.orgId,
@@ -79,8 +86,8 @@ const freshSignInOrFail = (session: ManagedSession, env: NodeJS.ProcessEnv): Eff
         new OrgDeleteError(
           "sign in again before deleting the org",
           401,
-          "reauthentication_required",
-        ),
+          "reauthentication_required"
+        )
       );
     }
   });
@@ -110,9 +117,9 @@ export const issueOrgDeleteChallengeEffect = (input: {
               ? "Register a passkey before deleting the organization"
               : "Could not issue delete challenge",
             403,
-            "challenge_failed",
-          ),
-      ),
+            "challenge_failed"
+          )
+      )
     );
     return issued;
   });
@@ -137,9 +144,8 @@ export const verifyOrgDeleteAssertionEffect = (input: {
     env: input.env,
   }).pipe(
     Effect.mapError(
-      () =>
-        new OrgDeleteError("Passkey assertion failed", 403, "webauthn_verify_failed"),
-    ),
+      () => new OrgDeleteError("Passkey assertion failed", 403, "webauthn_verify_failed")
+    )
   );
 
 export const runOrgAccountDeletionEffect = (input: {
@@ -164,8 +170,8 @@ export const runOrgAccountDeletionEffect = (input: {
       try: () =>
         Effect.runPromise(
           resolveExistingSessionIdentityEffect(input.accessToken, env).pipe(
-            Effect.provide(checkoutIdentityLayer(env)),
-          ),
+            Effect.provide(checkoutIdentityLayer(env))
+          )
         ),
       catch: (cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
@@ -173,7 +179,7 @@ export const runOrgAccountDeletionEffect = (input: {
           return new OrgDeleteError(
             "sign in again before deleting the org",
             401,
-            "reauthentication_required",
+            "reauthentication_required"
           );
         }
         if (/unknown ClawQL user|JWT|anonymous/i.test(message)) {
@@ -196,14 +202,21 @@ export const runOrgAccountDeletionEffect = (input: {
                 env,
               });
             }),
-            env,
+            env
           );
         } catch (err) {
-          if (err instanceof AccountDeletionIncompleteError) {
+          if (
+            err instanceof AccountDeletionIncompleteError ||
+            (err instanceof Error &&
+              err.name === "AccountDeletionIncompleteError" &&
+              "job" in err &&
+              "reason" in err)
+          ) {
+            const incomplete = err as AccountDeletionIncompleteError;
             return {
               incomplete: true as const,
-              job: err.job,
-              reason: err.reason,
+              job: incomplete.job,
+              reason: incomplete.reason,
             };
           }
           throw err;
@@ -237,6 +250,20 @@ export const runOrgAccountDeletionEffect = (input: {
         action: "org.delete",
         outcome: "Deletion complete",
         tone: "danger",
+      });
+      // Completion audit recreates the org home. Remove it again so the org tree stays gone.
+      const orgRoot = yield* resolveOrgDataRootEffect({
+        orgId: input.session.orgId,
+        env,
+      }).pipe(Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed")));
+      yield* Effect.tryPromise({
+        try: () => rm(orgRoot, { recursive: true, force: true }),
+        catch: (cause) =>
+          new OrgDeleteError(
+            cause instanceof Error ? cause.message : "failed to erase org data",
+            500,
+            "deletion_failed"
+          ),
       });
     }
 

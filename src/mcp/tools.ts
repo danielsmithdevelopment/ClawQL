@@ -70,6 +70,7 @@ import { handleAuditToolInput } from "./clawql-audit.js";
 import { wrapRegisteredMcpToolHandler } from "./mcp-tool-wrap.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import { noteProcessRegisteredCapabilityTools } from "clawql-core";
+import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
 
 /** Lazily loaded when INSTANCE_SPEC/tier enables the matching surface (§11.1 zero-import). */
 type ChatgptExtMod = typeof import("clawql-chatgpt-extensions");
@@ -287,6 +288,21 @@ export async function handleSourcesProposeToolInput(
       const proposedBy = yield* sources.agentPrincipalFromSessionIdEffect(
         typeof o.sessionId === "string" ? o.sessionId : undefined
       );
+      const tenantId = getMcpRequestContext()?.tenantId;
+      const home = resolveOrgConnectionHome(tenantId) ?? undefined;
+      if (!home) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                ok: false,
+                error: "Organization home is required to propose a source",
+              }),
+            },
+          ],
+        };
+      }
       const preview = yield* sources.proposeSourceEffect({
         url,
         name: typeof o.name === "string" ? o.name : undefined,
@@ -297,6 +313,7 @@ export async function handleSourcesProposeToolInput(
         id: typeof o.id === "string" ? o.id : undefined,
         dryRun: o.dryRun !== false,
         proposedBy,
+        home,
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(preview, null, 2) }] };
     })

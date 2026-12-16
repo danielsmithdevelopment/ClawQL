@@ -1,12 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  addOrgMember,
-  createOrg,
-  removeOrgMember,
-  resetOrgCreditsForTests,
-} from "clawql-payments";
+import { addOrgMember, createOrg, removeOrgMember, resetOrgCreditsForTests } from "clawql-payments";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -207,6 +202,78 @@ describe("assertActiveOrgMembership (TEAM-14)", () => {
       const body = (await result.response.json()) as { error?: string };
       expect(body.error).toMatch(/not an active member/i);
     }
+  });
+
+  it("rejects a different identity that only shares a member email", async () => {
+    await createOrg(
+      {
+        orgId: "mailco",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@mailco.com",
+        planId: "team",
+        allowedEmailDomains: ["mailco.com"],
+      },
+      process.env
+    );
+    const result = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase",
+      userId: "other-account",
+      email: "admin@mailco.com",
+      emailVerified: true,
+      orgId: "mailco",
+      role: "Billing admin",
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("binds a verified email only when the member has no user id yet", async () => {
+    await createOrg(
+      {
+        orgId: "slugco",
+        billingAdminTenantId: "slugco:owner",
+        billingAdminEmail: "owner@slugco.com",
+        planId: "team",
+        allowedEmailDomains: ["slugco.com"],
+      },
+      process.env
+    );
+    const unverified = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase",
+      userId: "sb-owner",
+      email: "owner@slugco.com",
+      emailVerified: false,
+      orgId: "slugco",
+      role: "Billing admin",
+    });
+    expect(unverified.ok).toBe(false);
+
+    const verified = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      mode: "mock",
+      userId: "sb-owner",
+      email: "owner@slugco.com",
+      emailVerified: true,
+      orgId: "slugco",
+      role: "Billing admin",
+    });
+    expect(verified.ok).toBe(true);
+    const { getOrg } = await import("clawql-payments");
+    const org = await getOrg("slugco", process.env);
+    expect(org?.members[0]?.memberTenantId).toBe("sb-owner");
+    expect(org?.billingAdminTenantIds).toContain("sb-owner");
+
+    const second = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase",
+      userId: "sb-other",
+      email: "owner@slugco.com",
+      emailVerified: true,
+      orgId: "slugco",
+      role: "Billing admin",
+    });
+    expect(second.ok).toBe(false);
   });
 
   it("allows an active member", async () => {

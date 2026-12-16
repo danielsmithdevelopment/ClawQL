@@ -118,6 +118,7 @@ export function provisionOrgInputFromCheckoutSession(
     : undefined;
 
   const clawqlUserId = metaString(metadata, "clawql_user_id");
+  const supabaseSubject = metaString(metadata, "clawql_supabase_user_id");
 
   return {
     ok: true,
@@ -134,6 +135,7 @@ export function provisionOrgInputFromCheckoutSession(
       additionalMemberEmails,
       ownerMemberTenantId: clawqlUserId,
       clawqlUserId,
+      supabaseSubject,
       correlationId: options.correlationId ?? session.id,
       env: options.env,
     },

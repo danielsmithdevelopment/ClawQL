@@ -812,6 +812,8 @@ export type InviteOrgMemberInput = {
   displayName?: string;
   reportsToTenantId?: string;
   actorTenantId: string;
+  /** Checkout owners sign in with a Supabase subject; billing admin may be keyed by email. */
+  actorEmail?: string;
   bypassSeatCheck?: boolean;
 };
 
@@ -833,7 +835,15 @@ async function inviteOrgMemberImpl(
   const key = input.orgId.trim().toLowerCase();
   const org = file.orgs[key];
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
+  const { isOrgBillingAdmin } = await import("./team-invites.js");
+  const { stableActorIds } = await import("./team-invites.js");
+  const actorIds = await stableActorIds(input.actorTenantId, env);
+  if (
+    !isOrgBillingAdmin(org, { userId: input.actorTenantId, userIds: actorIds }) &&
+    !actorIds.some((id) => org.billingAdminTenantIds.includes(id))
+  ) {
+    throw new Error(`Actor ${input.actorTenantId} is not a billing admin for org ${org.orgId}`);
+  }
   assertEmailMatchesOrgDomains(org, email);
 
   const now = new Date().toISOString();
@@ -894,6 +904,93 @@ export async function inviteOrgMember(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
   return Effect.runPromise(inviteOrgMemberEffect(input, env));
+}
+
+/** True when the member row was created from an email slug and has no stable user id yet. */
+export function memberHasNoStableUserId(
+  orgId: string,
+  email: string | undefined,
+  memberTenantId: string
+): boolean {
+  const id = memberTenantId.trim();
+  if (!id) return true;
+  const workEmail = email?.trim().toLowerCase() ?? "";
+  if (!workEmail.includes("@")) return false;
+  const org = orgId.trim().toLowerCase();
+  const local = workEmail.split("@")[0] ?? "owner";
+  const localSlug =
+    local
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "owner";
+  const emailSlug = workEmail.replace(/[^a-z0-9]+/gi, "-");
+  return id === `${org}:${localSlug}` || id === `${org}:${emailSlug}`;
+}
+
+/**
+ * Permanently bind a member that has no stable user id yet.
+ * Refuses when the target id already belongs to a different member.
+ */
+async function bindOrgMemberUserIdImpl(
+  input: {
+    readonly orgId: string;
+    readonly fromMemberTenantId: string;
+    readonly toMemberTenantId: string;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord> {
+  const fromId = input.fromMemberTenantId.trim();
+  const toId = input.toMemberTenantId.trim();
+  if (!fromId || !toId) throw new Error("member user id bind requires both ids");
+  const file = await loadOrgCreditsFile(env);
+  const key = input.orgId.trim().toLowerCase();
+  const org = file.orgs[key];
+  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+  if (fromId === toId) return org;
+  const member = org.members.find((m) => m.memberTenantId === fromId);
+  if (!member) throw new Error(`Unknown member: ${fromId}`);
+  if (!memberHasNoStableUserId(org.orgId, member.email, member.memberTenantId)) {
+    throw new Error("member already has a stable user id");
+  }
+  if (org.members.some((m) => m.memberTenantId === toId && m !== member)) {
+    throw new Error("target user id is already bound to another member");
+  }
+  member.memberTenantId = toId;
+  org.billingAdminTenantIds = org.billingAdminTenantIds.map((id) => (id === fromId ? toId : id));
+  for (const row of org.members) {
+    if (row.reportsToTenantId === fromId) row.reportsToTenantId = toId;
+    if (row.invitedByTenantId === fromId) row.invitedByTenantId = toId;
+  }
+  org.updatedAt = new Date().toISOString();
+  file.orgs[key] = org;
+  await saveOrgCreditsFile(file, env);
+  return org;
+}
+
+export function bindOrgMemberUserIdEffect(
+  input: {
+    readonly orgId: string;
+    readonly fromMemberTenantId: string;
+    readonly toMemberTenantId: string;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<OrgRecord, Error> {
+  return Effect.tryPromise({
+    try: () => bindOrgMemberUserIdImpl(input, env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** Promise façade — prefer {@link bindOrgMemberUserIdEffect}. */
+export async function bindOrgMemberUserId(
+  input: {
+    readonly orgId: string;
+    readonly fromMemberTenantId: string;
+    readonly toMemberTenantId: string;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord> {
+  return Effect.runPromise(bindOrgMemberUserIdEffect(input, env));
 }
 
 /** @deprecated Prefer OrgCreditsService.listMembers — Promise façade retained for legacy callers. */
@@ -1197,8 +1294,17 @@ async function changeOrgMemberRoleImpl(
   const org = file.orgs[key];
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
 
-  const actor = { userId: input.actorTenantId.trim(), email: input.actorEmail };
-  if (!isOrgBillingAdmin(org, actor) && !org.billingAdminTenantIds.includes(actor.userId)) {
+  const { stableActorIds } = await import("./team-invites.js");
+  const actorIds = await stableActorIds(input.actorTenantId, env);
+  const actor = {
+    userId: input.actorTenantId.trim(),
+    userIds: actorIds,
+    email: input.actorEmail,
+  };
+  if (
+    !isOrgBillingAdmin(org, actor) &&
+    !actorIds.some((id) => org.billingAdminTenantIds.includes(id))
+  ) {
     throw new Error("not_billing_admin");
   }
 

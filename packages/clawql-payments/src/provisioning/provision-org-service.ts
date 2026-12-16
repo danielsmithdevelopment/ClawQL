@@ -81,7 +81,9 @@ function parseProvisionInput(input: ProvisionOrgInput): Effect.Effect<
       );
     }
     const ownerMemberTenantId =
-      input.ownerMemberTenantId?.trim() || ownerTenantIdForOrg(orgId, ownerEmail);
+      input.ownerMemberTenantId?.trim() ||
+      input.clawqlUserId?.trim() ||
+      ownerTenantIdForOrg(orgId, ownerEmail);
     return { orgId, ownerEmail, ownerMemberTenantId, displayName };
   });
 }
@@ -124,7 +126,29 @@ export function provisionOrgLiveLayer(
             );
           }
 
-          const parsed = yield* parseProvisionInput(input);
+          const parsedBase = yield* parseProvisionInput(input);
+          let parsed = parsedBase;
+          const explicitOwner =
+            input.ownerMemberTenantId?.trim() || input.clawqlUserId?.trim() || "";
+          const supabaseSubject = input.supabaseSubject?.trim() || "";
+          if (!explicitOwner && supabaseSubject) {
+            const owner = yield* identities
+              .getOrCreateFromLinkedIdentity({
+                provider: "supabase",
+                subject: supabaseSubject,
+                email: parsedBase.ownerEmail,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProvisionOrgError({
+                      reason: "failed to resolve checkout owner identity",
+                      cause,
+                    })
+                )
+              );
+            parsed = { ...parsedBase, ownerMemberTenantId: owner.userId };
+          }
 
           if (input.stripeCheckoutSessionId?.trim()) {
             const prior = yield* orgs
@@ -270,14 +294,15 @@ export function provisionOrgLiveLayer(
             );
           }
 
-          if (input.clawqlUserId?.trim()) {
+          const recordedUserId = input.clawqlUserId?.trim() || parsed.ownerMemberTenantId;
+          if (recordedUserId.startsWith("usr_")) {
             yield* identities
-              .recordOrgId({ userId: input.clawqlUserId.trim(), orgId: org.orgId })
+              .recordOrgId({ userId: recordedUserId, orgId: org.orgId })
               .pipe(Effect.catch(() => Effect.void));
             if (input.stripeCustomerId?.trim()) {
               yield* identities
                 .recordStripeCustomerId({
-                  userId: input.clawqlUserId.trim(),
+                  userId: recordedUserId,
                   stripeCustomerId: input.stripeCustomerId.trim(),
                 })
                 .pipe(Effect.catch(() => Effect.void));

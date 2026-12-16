@@ -53,6 +53,13 @@ export async function startStdioMcpServer(): Promise<void> {
     await validateOrDegradeObsidianVaultAtStartup();
   }
 
+  const { prefetchOrgConnectionSecrets } =
+    await import("../provider-vault/org-connection-secrets.js");
+  await prefetchOrgConnectionSecrets(
+    process.env.CLAWQL_MANAGED_ORG_ID?.trim() ||
+      process.env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim()
+  );
+
   const server = await createRegisteredMcpServerAsync({
     name: "cloudrun-mcp",
     version: NPM_PACKAGE_VERSION,

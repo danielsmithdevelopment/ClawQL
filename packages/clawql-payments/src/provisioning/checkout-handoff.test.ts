@@ -48,5 +48,6 @@ describe("provisionOrgInputFromCheckoutSession", () => {
     if (!handoff.ok) return;
     expect(handoff.input.ownerMemberTenantId).toBeUndefined();
     expect(handoff.input.clawqlUserId).toBeUndefined();
+    expect(handoff.input.supabaseSubject).toBe("user-abc");
   });
 });

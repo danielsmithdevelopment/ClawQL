@@ -13,6 +13,7 @@ afterEach(() => {
   delete process.env.CLAWQL_ENABLE_SESSION_IFC;
   delete process.env.CLAWQL_OPERATION_RISK_ENFORCE;
   delete process.env.CLAWQL_SESSION_ID;
+  delete process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL;
 });
 
 describe("native tool policy", () => {
@@ -59,6 +60,20 @@ describe("native tool gate", () => {
     }
   });
 
+  it("parks memory_ingest when org policy requires memory approval", async () => {
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
+    process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL = "1";
+    process.env.CLAWQL_SESSION_ID = "gate-memory-approval";
+    const decision = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "x", insights: "y" },
+      sessionId: "gate-memory-approval",
+    });
+    expect(decision.blocked).toBe(true);
+    delete process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL;
+  });
+
   it("does not park memory_ingest when risk enforce is on (not a C19 rule rewrite)", async () => {
     process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
     process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
@@ -91,6 +106,22 @@ describe("native tool gate", () => {
       sessionId: "gate-chatgpt-to-memory",
     });
     expect(decision.blocked).toBe(false);
+  });
+
+  it("refuses a restricted policy folder before mandate parking", async () => {
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
+    process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL = "1";
+    const decision = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "policy", path: "Memory/policy/restricted.md", insights: "no" },
+    });
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) {
+      const body = JSON.parse(decision.errorResult.content[0]!.text);
+      expect(body.status).toBe("blocked");
+      expect(body.mechanism).toBe("policy_path");
+      expect(body.reason).toMatch(/restricted folder/i);
+    }
   });
 
   it("blocks memory_ingest after untrusted channel taint even when park opt-out", async () => {

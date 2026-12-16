@@ -16,6 +16,7 @@ import {
   type OrgMemberRole,
 } from "clawql-payments";
 import { getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
+import { matchingOrgActorId, resolveManagedOrgActor } from "@/lib/managed/org-actor";
 import { Effect, Ref } from "effect";
 
 import {
@@ -302,8 +303,21 @@ export const inviteManagedTeamPersonEffect = (
       return { person, source: "fixture" as const };
     }
 
+    const sessionActor = input.session
+      ? yield* Effect.promise(() => resolveManagedOrgActor(input.session!, env))
+      : undefined;
+    const inviteOrg = sessionActor
+      ? yield* Effect.tryPromise({
+          try: () => getOrg(orgKey, env),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        })
+      : undefined;
     const actorTenantId =
-      input.actorTenantId?.trim() || input.session?.userId?.trim() || managedTenantId(env) || "";
+      input.actorTenantId?.trim() ||
+      (sessionActor && inviteOrg ? matchingOrgActorId(inviteOrg, sessionActor) : "") ||
+      input.session?.userId?.trim() ||
+      managedTenantId(env) ||
+      "";
     if (!actorTenantId) {
       return yield* Effect.fail(new Error("actorTenantId required"));
     }
@@ -314,6 +328,7 @@ export const inviteManagedTeamPersonEffect = (
         orgId: orgKey,
         email,
         actorTenantId,
+        actorTenantIds: sessionActor?.aliases,
         actorEmail,
         orgRole: parseOrgMemberRole(input.role),
         displayName: input.name,
@@ -402,11 +417,17 @@ export const revokeManagedTeamInviteEffect = (input: {
 }): Effect.Effect<{ readonly inviteId: string; readonly status: string }, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const actor = yield* Effect.promise(() => resolveManagedOrgActor(input.session, env));
+    const org = yield* Effect.tryPromise({
+      try: () => getOrg(input.orgId, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     const revoked = yield* revokeTeamInviteEffect(
       {
         orgId: input.orgId,
         inviteId: input.inviteId,
-        actorTenantId: input.session.userId,
+        actorTenantId: org ? matchingOrgActorId(org, actor) : actor.stableId,
+        actorTenantIds: actor.aliases,
         actorEmail: input.session.email,
       },
       env
@@ -432,11 +453,12 @@ export const acceptManagedTeamInviteEffect = (input: {
 > =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const acceptor = yield* Effect.promise(() => resolveManagedOrgActor(input.session, env));
     const accepted = yield* acceptTeamInviteEffect(
       {
         token: input.token,
         inviteId: input.inviteId,
-        acceptorTenantId: input.session.userId,
+        acceptorTenantId: acceptor.stableId,
         acceptorEmail: input.session.email,
       },
       env
@@ -631,11 +653,16 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       session: input.session,
       env,
     });
+    const actor = yield* Effect.promise(() => resolveManagedOrgActor(input.session, env));
+    const current = yield* Effect.tryPromise({
+      try: () => getOrg(input.orgId, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     const org = yield* changeOrgMemberRoleEffect(
       {
         orgId: input.orgId,
         memberTenantId,
-        actorTenantId: input.session.userId,
+        actorTenantId: current ? matchingOrgActorId(current, actor) : actor.stableId,
         actorEmail: input.session.email,
         orgRole: parseOrgMemberRole(input.role),
       },
@@ -692,11 +719,16 @@ export const removeManagedTeamMemberEffect = (input: {
       env,
     });
 
+    const actor = yield* Effect.promise(() => resolveManagedOrgActor(input.session, env));
+    const current = yield* Effect.tryPromise({
+      try: () => getOrg(input.orgId, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     yield* removeOrgMemberEffect(
       {
         orgId: input.orgId,
         memberTenantId,
-        actorTenantId: input.session.userId,
+        actorTenantId: current ? matchingOrgActorId(current, actor) : actor.stableId,
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
@@ -782,10 +814,11 @@ export function assertSessionBillingAdminEffect(input: {
       if (/billing|owner|admin/i.test(input.session.role)) return;
       return yield* Effect.fail(new Error("not_billing_admin"));
     }
+    const actor = yield* Effect.promise(() => resolveManagedOrgActor(input.session, env));
     if (
       !isOrgBillingAdmin(org, {
-        userId: input.session.userId,
-        email: input.session.email,
+        userId: actor.stableId,
+        userIds: actor.aliases,
       })
     ) {
       return yield* Effect.fail(new Error("not_billing_admin"));

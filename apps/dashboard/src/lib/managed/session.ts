@@ -20,6 +20,8 @@ export type ManagedSession = {
   readonly mode: ManagedAuthMode;
   readonly userId: string;
   readonly email: string;
+  /** True when the identity provider confirmed the session email. */
+  readonly emailVerified?: boolean;
   readonly displayName: string;
   readonly role: string;
   readonly initials: string;
@@ -109,6 +111,7 @@ export const resolveManagedSessionEffect = (input: {
         mode: "supabase" as const,
         userId: claims.userId,
         email: claims.email,
+        emailVerified: claims.emailVerified,
         displayName: claims.displayName,
         role: claims.role,
         initials: initialsFromName(claims.displayName),

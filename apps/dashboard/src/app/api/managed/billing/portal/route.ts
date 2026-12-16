@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
-import { refuseSharedMultiTenantDeployScoped } from "@/lib/managed/deploy-scoped";
+import { getOrg } from "clawql-payments";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { createManagedPortalSessionEffect } from "@/lib/managed/live/billing-portal";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
@@ -24,9 +24,9 @@ export async function POST(req: Request) {
   });
   if (limited) return limited;
 
-  const deployScoped = refuseSharedMultiTenantDeployScoped();
-  if (deployScoped) return deployScoped;
-
+  const org = auth.session.orgId
+    ? await getOrg(auth.session.orgId).catch(() => undefined)
+    : undefined;
   const body = (await req.json().catch(() => ({}))) as { returnUrl?: string };
   const requestUrl = new URL(req.url);
   const returnUrl =
@@ -34,8 +34,13 @@ export async function POST(req: Request) {
     process.env.CLAWQL_CPC_DASHBOARD_RETURN_URL?.trim() ||
     `${requestUrl.origin}/usage`;
 
+  const multiTenant = process.env.CLAWQL_MANAGED_MULTI_TENANT?.trim() === "1";
   const result = await Effect.runPromise(
-    createManagedPortalSessionEffect({ returnUrl }).pipe(
+    createManagedPortalSessionEffect({
+      returnUrl,
+      customerId: org?.stripeCustomerId,
+      allowDeployCustomer: !multiTenant,
+    }).pipe(
       Effect.map((value) => ({ ok: true as const, ...value })),
       Effect.catch((err: { readonly reason?: string }) =>
         Effect.succeed({
@@ -43,9 +48,9 @@ export async function POST(req: Request) {
           error:
             err?.reason ||
             "Portal session failed — set CLAWQL_STRIPE_CUSTOMER_ID with Stripe configured",
-        }),
-      ),
-    ),
+        })
+      )
+    )
   );
 
   if (!result.ok) {

@@ -190,7 +190,12 @@ export function makeMcpEventsService(
         } satisfies DeliveryOutcome;
       }
 
-      const outcome = yield* sendSignedEvent(sub, screened, webhookFetch);
+      const attemptsRaw = Number(process.env.CLAWQL_EVENTS_DELIVERY_ATTEMPTS ?? "");
+      const delayRaw = Number(process.env.CLAWQL_EVENTS_DELIVERY_BASE_DELAY_MS ?? "");
+      const outcome = yield* sendSignedEvent(sub, screened, webhookFetch, {
+        maxAttempts: Number.isFinite(attemptsRaw) && attemptsRaw > 0 ? attemptsRaw : undefined,
+        baseDelayMs: Number.isFinite(delayRaw) && delayRaw > 0 ? delayRaw : undefined,
+      });
       yield* feedback.record({
         subscriptionId: sub.id,
         eventName: screened.name,
@@ -428,8 +433,7 @@ export function makeMcpEventsService(
             eventId: event.eventId,
             data: event.data,
             redactPii: enterprise.redactPii,
-            redactFn: async (d) =>
-              (await gatewayRedactPayload(d)) as Record<string, unknown>,
+            redactFn: async (d) => (await gatewayRedactPayload(d)) as Record<string, unknown>,
           }).pipe(Effect.catch(() => Effect.succeed(null)));
           if (!prepared) {
             yield* audit("mcp_events.stream_publish_proof_failed", {
@@ -469,104 +473,102 @@ export function makeMcpEventsService(
           const matches: StoredSubscription[] = [];
           for (const s of all) {
             if (!s.verified || s.name !== screened.name) continue;
-            if (
-              yield* matchesEventFiltersEffect(s.arguments, redactedData, s.claimsTenant)
-            ) {
+            if (yield* matchesEventFiltersEffect(s.arguments, redactedData, s.claimsTenant)) {
               matches.push(s);
             }
           }
 
-        const outcomes: DeliveryOutcome[] = [];
-        for (const sub of matches) {
-          const stillAllowed = yield* Effect.tryPromise({
-            try: async () =>
-              Boolean(
-                await accessCheck({
-                  principal: sub.principal,
-                  eventName: sub.name,
-                  arguments: sub.arguments,
-                })
-              ),
-            catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-          }).pipe(Effect.orElseSucceed(() => false));
-          if (!stillAllowed) {
-            dropPendingForSubscription(coalesce, sub.id);
-            yield* store.remove(sub.id);
-            yield* audit("mcp_events.access_revoked", { id: sub.id });
-            if (sub.name === "stream.changed") {
-              const topic = topicFromSubscription(sub);
-              if (topic) notifyStreamTopicReleased(topic, "access_revoked");
+          const outcomes: DeliveryOutcome[] = [];
+          for (const sub of matches) {
+            const stillAllowed = yield* Effect.tryPromise({
+              try: async () =>
+                Boolean(
+                  await accessCheck({
+                    principal: sub.principal,
+                    eventName: sub.name,
+                    arguments: sub.arguments,
+                  })
+                ),
+              catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+            }).pipe(Effect.orElseSucceed(() => false));
+            if (!stillAllowed) {
+              dropPendingForSubscription(coalesce, sub.id);
+              yield* store.remove(sub.id);
+              yield* audit("mcp_events.access_revoked", { id: sub.id });
+              if (sub.name === "stream.changed") {
+                const topic = topicFromSubscription(sub);
+                if (topic) notifyStreamTopicReleased(topic, "access_revoked");
+              }
+              outcomes.push({
+                accepted: false,
+                status: 0,
+                attempts: 0,
+                stopped: true,
+                reason: "access_revoked",
+              });
+              continue;
             }
-            outcomes.push({
-              accepted: false,
-              status: 0,
-              attempts: 0,
-              stopped: true,
-              reason: "access_revoked",
-            });
-            continue;
-          }
 
-          const rateOk = rateLimiter.wouldAllow(sub.principal);
-          const coalesceable =
-            screened.name === "stream.changed" && (enterprise.coalesceIntervalMs > 0 || !rateOk);
+            const rateOk = rateLimiter.wouldAllow(sub.principal);
+            const coalesceable =
+              screened.name === "stream.changed" && (enterprise.coalesceIntervalMs > 0 || !rateOk);
 
-          if (coalesceable) {
-            const toSend = takeOrHoldDelivery(coalesce, sub.id, screened, {
-              rateLimited: !rateOk,
-            });
-            if (!toSend) {
-              yield* audit("mcp_events.coalesced", {
+            if (coalesceable) {
+              const toSend = takeOrHoldDelivery(coalesce, sub.id, screened, {
+                rateLimited: !rateOk,
+              });
+              if (!toSend) {
+                yield* audit("mcp_events.coalesced", {
+                  id: sub.id,
+                  principal: sub.principal,
+                  eventId: screened.eventId,
+                  rate_limited: !rateOk,
+                });
+                outcomes.push({
+                  accepted: false,
+                  status: 0,
+                  attempts: 0,
+                  stopped: false,
+                  reason: rateOk ? "coalesced" : "rate_limited_coalesced",
+                });
+                continue;
+              }
+              if (!rateLimiter.tryConsume(sub.principal)) {
+                // Race: capacity vanished; hold for later flush
+                takeOrHoldDelivery(coalesce, sub.id, toSend, { rateLimited: true });
+                outcomes.push({
+                  accepted: false,
+                  status: 0,
+                  attempts: 0,
+                  stopped: false,
+                  reason: "rate_limited_coalesced",
+                });
+                continue;
+              }
+              const outcome = yield* deliverOne(sub, toSend);
+              if (outcome.accepted) markDelivered(coalesce, sub.id);
+              outcomes.push(outcome);
+              continue;
+            }
+
+            if (!rateLimiter.tryConsume(sub.principal)) {
+              yield* audit("mcp_events.rate_limited", {
                 id: sub.id,
                 principal: sub.principal,
                 eventId: screened.eventId,
-                rate_limited: !rateOk,
               });
               outcomes.push({
                 accepted: false,
-                status: 0,
+                status: 429,
                 attempts: 0,
                 stopped: false,
-                reason: rateOk ? "coalesced" : "rate_limited_coalesced",
+                reason: "rate_limited",
               });
               continue;
             }
-            if (!rateLimiter.tryConsume(sub.principal)) {
-              // Race: capacity vanished; hold for later flush
-              takeOrHoldDelivery(coalesce, sub.id, toSend, { rateLimited: true });
-              outcomes.push({
-                accepted: false,
-                status: 0,
-                attempts: 0,
-                stopped: false,
-                reason: "rate_limited_coalesced",
-              });
-              continue;
-            }
-            const outcome = yield* deliverOne(sub, toSend);
-            if (outcome.accepted) markDelivered(coalesce, sub.id);
-            outcomes.push(outcome);
-            continue;
-          }
 
-          if (!rateLimiter.tryConsume(sub.principal)) {
-            yield* audit("mcp_events.rate_limited", {
-              id: sub.id,
-              principal: sub.principal,
-              eventId: screened.eventId,
-            });
-            outcomes.push({
-              accepted: false,
-              status: 429,
-              attempts: 0,
-              stopped: false,
-              reason: "rate_limited",
-            });
-            continue;
+            outcomes.push(yield* deliverOne(sub, screened));
           }
-
-          outcomes.push(yield* deliverOne(sub, screened));
-        }
 
           const flushed = yield* flushCoalescedInternal();
           outcomes.push(...flushed);

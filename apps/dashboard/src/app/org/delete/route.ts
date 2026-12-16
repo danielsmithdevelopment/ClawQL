@@ -7,10 +7,7 @@ import {
   requireManagedAdminSession,
   type ApprovalProofInput,
 } from "@/lib/api-auth";
-import {
-  originFromRequest,
-  rpIdFromRequest,
-} from "@/lib/managed/approve-webauthn";
+import { originFromRequest, rpIdFromRequest } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
@@ -64,15 +61,10 @@ export async function POST(req: Request) {
     const origin = originFromRequest(req);
 
     if (body.action === "delete_challenge") {
-      const exit = await Effect.runPromiseExit(
-        issueOrgDeleteChallengeEffect({ session, rpId }),
-      );
+      const exit = await Effect.runPromiseExit(issueOrgDeleteChallengeEffect({ session, rpId }));
       if (exit._tag === "Failure") {
         const failure = extractOrgDeleteError(exit);
-        return json(
-          { error: failure.message, code: failure.code },
-          { status: failure.status },
-        );
+        return json({ error: failure.message, code: failure.code }, { status: failure.status });
       }
       return json({
         options: exit.value.options,
@@ -87,17 +79,16 @@ export async function POST(req: Request) {
       // Never honor e2e_passkey outside the harness branch above.
       return json(
         { error: "Passkey required — request delete_challenge and submit a WebAuthn assertion" },
-        { status: 403 },
+        { status: 403 }
       );
     }
 
     if (!isWebAuthnApprovalProof(body.approvalProof)) {
       return json(
         {
-          error:
-            "Passkey required — request delete_challenge and submit a WebAuthn assertion",
+          error: "Passkey required — request delete_challenge and submit a WebAuthn assertion",
         },
-        { status: 403 },
+        { status: 403 }
       );
     }
 
@@ -107,21 +98,18 @@ export async function POST(req: Request) {
         response: body.approvalProof.response,
         rpId,
         origin,
-      }),
+      })
     );
     if (verifyExit._tag === "Failure") {
       const failure = extractOrgDeleteError(verifyExit);
-      return json(
-        { error: failure.message, code: failure.code },
-        { status: failure.status },
-      );
+      return json({ error: failure.message, code: failure.code }, { status: failure.status });
     }
 
     const accessToken = extractAccessToken(req) ?? session.accessToken;
     if (!accessToken?.trim()) {
       return json(
         { error: "sign in again before deleting the org", code: "reauthentication_required" },
-        { status: 401 },
+        { status: 401 }
       );
     }
 
@@ -130,7 +118,7 @@ export async function POST(req: Request) {
         session,
         accessToken,
         correlationId: body.correlationId,
-      }),
+      })
     );
     if (deleteExit._tag === "Failure") {
       const failure = extractOrgDeleteError(deleteExit);
@@ -142,10 +130,7 @@ export async function POST(req: Request) {
           detail: failure.code,
         });
       }
-      return json(
-        { error: failure.message, code: failure.code },
-        { status: failure.status },
-      );
+      return json({ error: failure.message, code: failure.code }, { status: failure.status });
     }
 
     const value = deleteExit.value;
@@ -169,14 +154,18 @@ export async function POST(req: Request) {
   }
 }
 
-function extractOrgDeleteError(exit: {
-  readonly _tag: "Failure";
-  readonly cause: unknown;
-}): { message: string; status: number; code: string } {
+function extractOrgDeleteError(exit: { readonly _tag: "Failure"; readonly cause: unknown }): {
+  message: string;
+  status: number;
+  code: string;
+} {
   const walk = (c: unknown): OrgDeleteError | null => {
     if (c instanceof OrgDeleteError) return c;
     if (c && typeof c === "object") {
-      if ("error" in c) return walk((c as { error: unknown }).error);
+      if ("error" in c) {
+        const hit = walk((c as { error: unknown }).error);
+        if (hit) return hit;
+      }
       if ("_tag" in c && (c as { _tag: string })._tag === "Fail" && "error" in c) {
         return walk((c as { error: unknown }).error);
       }

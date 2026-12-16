@@ -4,6 +4,11 @@ export {
   isStripeConfigured,
   resolveStripeSecretKey,
 } from "./client.js";
+export {
+  resolveStripeApiBase,
+  resetStripeApiBaseLogForTests,
+  StripeApiBaseRefusedError,
+} from "./api-base.js";
 export { setupStripe, type StripeSetupInput, type StripeSetupResult } from "./setup.js";
 export {
   createStripeCustomer,

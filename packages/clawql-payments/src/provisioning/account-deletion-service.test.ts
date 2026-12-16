@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Layer } from "effect";
@@ -16,6 +16,7 @@ import { paymentsConfigLiveLayer } from "../config/payments-config-service.js";
 import { resolveClawqlHome, resolveOrgCreditsPath } from "../config/paths.js";
 import {
   getOrg,
+  getOrgEffect,
   orgCreditsLiveLayer,
   resetOrgCreditsForTests,
   OrgCreditsService,
@@ -447,6 +448,40 @@ describe("AccountDeletionService", () => {
     expect(leftover).toHaveLength(0);
   });
 
+  it("keeps a blocked org-home wipe resumable and finishes after the folder is writable", async () => {
+    const { userId, orgId } = await provisionUser();
+    const orgRoot = await Effect.runPromise(resolveOrgDataRootEffect({ orgId, env: process.env }));
+    const memoryDir = join(orgRoot, "Memory");
+    await mkdir(memoryDir, { recursive: true });
+    await writeFile(join(memoryDir, "blocked.md"), "blocked\n", "utf8");
+    await chmod(memoryDir, 0o000);
+
+    const failed = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      })
+    ).then(
+      () => null,
+      (err: unknown) => err
+    );
+    expect(failed).toBeInstanceOf(AccountDeletionIncompleteError);
+    const job = (failed as AccountDeletionIncompleteError).job;
+    expect(job.steps.vault.status).toBe("failed");
+    expect(job.wormWritten).toBe(false);
+
+    await chmod(memoryDir, 0o755);
+    const resumed = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.resumeDeletion(job.jobId);
+      })
+    );
+    expect(resumed.status).toBe("completed");
+    expect(resumed.wormWritten).toBe(true);
+    expect(await getOrg(orgId, process.env)).toBeUndefined();
+  });
+
   it("refuses path-escape org ids before wipe", async () => {
     const exit = await Effect.runPromiseExit(
       resolveOrgDataRootEffect({ orgId: "../etc", env: process.env })
@@ -622,6 +657,100 @@ describe("AccountDeletionService", () => {
 
     expect(await getOrg(orgId, process.env)).toBeUndefined();
     expect(await getOrg(shared.orgId, process.env)).toBeTruthy();
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("deleteOrg and deleteAccount match a checkout owner by stable user id, not email", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const setup = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        const user = yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "sb-checkout-owner",
+          email: "owner@checkout.example",
+        });
+        const stranger = yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "sb-other-account",
+          email: "owner@checkout.example",
+        });
+        const svc = yield* ProvisionOrgService;
+        const orgDelete = yield* svc.provisionOrg({
+          orgName: "Checkout Delete Co",
+          orgId: "checkoutdelete",
+          ownerEmail: "owner@checkout.example",
+          ownerMemberTenantId: user.userId,
+          clawqlUserId: user.userId,
+          planId: "pro",
+          createdVia: "self_serve",
+          billingMode: "credits_only",
+        });
+        const accountDelete = yield* svc.provisionOrg({
+          orgName: "Checkout Account Co",
+          orgId: "checkoutaccount",
+          ownerEmail: "owner@checkout.example",
+          supabaseSubject: "sb-checkout-owner",
+          planId: "pro",
+          createdVia: "self_serve",
+          billingMode: "credits_only",
+        });
+        const slugOnly = yield* svc.provisionOrg({
+          orgName: "Slug Only Co",
+          orgId: "slugonly",
+          ownerEmail: "owner@checkout.example",
+          planId: "pro",
+          createdVia: "self_serve",
+          billingMode: "credits_only",
+        });
+        return {
+          userId: user.userId,
+          strangerId: stranger.userId,
+          orgDeleteId: orgDelete.orgId,
+          accountDeleteId: accountDelete.orgId,
+          slugOnlyId: slugOnly.orgId,
+          memberTenantId: (yield* getOrgEffect(orgDelete.orgId))?.members[0]?.memberTenantId,
+          accountMemberTenantId: (yield* getOrgEffect(accountDelete.orgId))?.members[0]
+            ?.memberTenantId,
+          slugMemberTenantId: (yield* getOrgEffect(slugOnly.orgId))?.members[0]?.memberTenantId,
+        };
+      })
+    );
+    expect(setup.memberTenantId).toBe(setup.userId);
+    expect(setup.accountMemberTenantId).toBe(setup.userId);
+    expect(setup.slugMemberTenantId).toBe("slugonly:owner");
+
+    await expect(
+      runDeletion(
+        Effect.gen(function* () {
+          const del = yield* AccountDeletionService;
+          return yield* del.deleteOrg({ clawqlUserId: setup.strangerId, orgId: setup.orgDeleteId });
+        })
+      )
+    ).rejects.toMatchObject({
+      reason: "only a billing admin can delete this organization",
+    });
+    expect(await getOrg(setup.orgDeleteId, process.env)).toBeTruthy();
+
+    const deletedOrg = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: setup.userId, orgId: setup.orgDeleteId });
+      })
+    );
+    expect(deletedOrg.status).toBe("completed");
+    expect(await getOrg(setup.orgDeleteId, process.env)).toBeUndefined();
+
+    const deletedAccount = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteAccount({ clawqlUserId: setup.userId });
+      })
+    );
+    expect(deletedAccount.status).toBe("completed");
+    expect(deletedAccount.orgsDeleted).toBeGreaterThanOrEqual(1);
+    expect(await getOrg(setup.accountDeleteId, process.env)).toBeUndefined();
+    expect(await getOrg(setup.slugOnlyId, process.env)).toBeTruthy();
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 });

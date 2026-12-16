@@ -19,10 +19,8 @@ import { cn } from "@/lib/utils";
 type Tab = "usage" | "plan" | "payment";
 type Breakdown = "team" | "key" | "model" | "connection";
 
-const HARD_STOP_REASON =
-  "Coming soon";
-const TEAM_BUDGET_REASON =
-  "Coming soon";
+const HARD_STOP_REASON = "Coming soon";
+const TEAM_BUDGET_REASON = "Coming soon";
 
 const EMPTY_USAGE: ManagedUsageSnapshot = {
   monthSpent: 0,
@@ -167,6 +165,24 @@ export function UsageBillingPage() {
             : "Demo fixture"}
       </p>
 
+      {usage.payment.billingAlert ? (
+        <div
+          className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-950"
+          data-testid="usage-billing-alert"
+          role="status"
+        >
+          <p>{usage.payment.billingAlert}</p>
+          <button
+            type="button"
+            className="mt-2 font-medium text-sky-800 underline"
+            disabled={portalBusy}
+            onClick={openPortal}
+          >
+            Update payment method
+          </button>
+        </div>
+      ) : null}
+
       <div className="mb-5 flex gap-4 border-b border-slate-200 text-sm">
         {(
           [
@@ -241,7 +257,10 @@ export function UsageBillingPage() {
           <section className="grid gap-3 md:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5">
               <p className="text-xs font-medium text-slate-500">Spent this period</p>
-              <p className="mt-2 text-2xl font-semibold text-slate-900" data-testid="usage-month-spent">
+              <p
+                className="mt-2 text-2xl font-semibold text-slate-900"
+                data-testid="usage-month-spent"
+              >
                 {spendVsForecast.spentLabel}
               </p>
               <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
@@ -256,7 +275,10 @@ export function UsageBillingPage() {
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm shadow-slate-900/5">
               <p className="text-xs font-medium text-amber-800">Forecast</p>
-              <p className="mt-2 text-2xl font-semibold text-slate-900" data-testid="usage-forecast">
+              <p
+                className="mt-2 text-2xl font-semibold text-slate-900"
+                data-testid="usage-forecast"
+              >
                 {spendVsForecast.forecastLabel}
               </p>
               <p className="mt-2 text-xs text-amber-900">{spendVsForecast.forecastNote}</p>
@@ -517,6 +539,14 @@ function PlanCreditsPanel({
                       <button type="button" className="ml-2 text-sky-700 hover:underline">
                         PDF
                       </button>
+                    ) : /^https?:\/\//.test(inv.extra) ? (
+                      <a
+                        href={inv.extra}
+                        className="ml-2 text-sky-700 hover:underline"
+                        data-testid="usage-invoice-link"
+                      >
+                        Invoice
+                      </a>
                     ) : (
                       <span className="ml-2 text-xs text-slate-400">{inv.extra}</span>
                     )}

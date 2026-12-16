@@ -225,32 +225,71 @@ export function publicTeamInvite(
   };
 }
 
+function actorIds(actor: {
+  readonly userId: string;
+  readonly userIds?: readonly string[];
+}): string[] {
+  const ids = new Set<string>();
+  const primary = actor.userId.trim();
+  if (primary) ids.add(primary);
+  for (const raw of actor.userIds ?? []) {
+    const id = raw.trim();
+    if (id) ids.add(id);
+  }
+  return [...ids];
+}
+
 export function isOrgBillingAdmin(
   org: OrgRecord,
-  actor: { readonly userId: string; readonly email?: string }
+  actor: { readonly userId: string; readonly userIds?: readonly string[]; readonly email?: string }
 ): boolean {
-  const id = actor.userId.trim();
-  if (id && org.billingAdminTenantIds.includes(id)) return true;
-  const email = actor.email ? normalizeTeamInviteEmail(actor.email) : "";
-  if (!email) return false;
+  const ids = actorIds(actor);
+  if (ids.some((id) => org.billingAdminTenantIds.includes(id))) return true;
   return org.members.some(
-    (m) =>
-      m.status === "active" &&
-      m.email === email &&
-      (m.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(m.memberTenantId))
+    (m) => m.status === "active" && m.orgRole === "billing_admin" && ids.includes(m.memberTenantId)
   );
 }
 
 export function resolveActorOrgRole(
   org: OrgRecord,
-  actor: { readonly userId: string; readonly email?: string }
+  actor: { readonly userId: string; readonly userIds?: readonly string[]; readonly email?: string }
 ): OrgMemberRole | undefined {
-  const id = actor.userId.trim();
-  const byId = org.members.find((m) => m.memberTenantId === id && m.status === "active");
-  if (byId) return byId.orgRole;
-  const email = actor.email ? normalizeTeamInviteEmail(actor.email) : "";
-  if (!email) return undefined;
-  return org.members.find((m) => m.email === email && m.status === "active")?.orgRole;
+  const ids = actorIds(actor);
+  return org.members.find((m) => ids.includes(m.memberTenantId) && m.status === "active")?.orgRole;
+}
+
+/**
+ * Stable ids for a stored actor: the id itself, plus the ClawQL user and linked
+ * Supabase subject when the identity store knows that actor.
+ */
+export async function stableActorIds(
+  actorTenantId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string[]> {
+  const id = actorTenantId.trim();
+  if (!id) return [];
+  const ids = new Set<string>([id]);
+  try {
+    const { IdentityStoreService, identityStoreLiveLayer } = await import("clawql-auth");
+    const { Effect } = await import("effect");
+    const user = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* IdentityStoreService;
+        const byUser = yield* store.getByUserId(id);
+        if (byUser) return byUser;
+        return yield* store.getByLinkedIdentity("supabase", id);
+      }).pipe(Effect.provide(identityStoreLiveLayer(env)))
+    );
+    if (user) {
+      ids.add(user.userId);
+      for (const identity of user.identities) {
+        if (identity.subject.trim()) ids.add(identity.subject.trim());
+      }
+    }
+  } catch {
+    // Identity store unavailable: match the supplied id only.
+  }
+  return [...ids];
 }
 
 function countPendingInvites(file: TeamInvitesFile, orgId: string, nowMs: number): number {
@@ -268,6 +307,7 @@ export type CreateTeamInviteInput = {
   readonly orgId: string;
   readonly email: string;
   readonly actorTenantId: string;
+  readonly actorTenantIds?: readonly string[];
   readonly actorEmail?: string;
   readonly orgRole?: OrgMemberRole | string;
   readonly allocationRoleId?: string;
@@ -308,7 +348,11 @@ async function createTeamInviteImpl(
   const org = await Effect.runPromise(getOrgEffect(orgId, env));
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
 
-  const actor = { userId: input.actorTenantId.trim(), email: input.actorEmail };
+  const actor = {
+    userId: input.actorTenantId.trim(),
+    userIds: input.actorTenantIds,
+    email: input.actorEmail,
+  };
   if (!isOrgBillingAdmin(org, actor)) {
     throw new Error("not_billing_admin");
   }
@@ -454,12 +498,14 @@ async function acceptTeamInviteImpl(
     await saveFile(file, env);
 
     try {
-      // Authorize as the original billing-admin inviter (token possession + email match).
+      // Authorize as the original billing-admin inviter. Email is not an actor id.
+      const inviterIds = await stableActorIds(invite.invitedByTenantId, env);
       const org = await Effect.runPromise(
         inviteOrgMemberEffect(
           {
             orgId: invite.orgId,
-            actorTenantId: invite.invitedByTenantId,
+            actorTenantId: inviterIds[0] ?? invite.invitedByTenantId,
+            actorEmail: invite.invitedByEmail,
             email: invite.email,
             memberTenantId: input.acceptorTenantId.trim(),
             allocationRoleId: invite.allocationRoleId,
@@ -485,6 +531,7 @@ export type RevokeTeamInviteInput = {
   readonly orgId: string;
   readonly inviteId: string;
   readonly actorTenantId: string;
+  readonly actorTenantIds?: readonly string[];
   readonly actorEmail?: string;
 };
 
@@ -495,7 +542,13 @@ async function revokeTeamInviteImpl(
   const orgId = input.orgId.trim().toLowerCase();
   const org = await Effect.runPromise(getOrgEffect(orgId, env));
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  if (!isOrgBillingAdmin(org, { userId: input.actorTenantId, email: input.actorEmail })) {
+  if (
+    !isOrgBillingAdmin(org, {
+      userId: input.actorTenantId,
+      userIds: input.actorTenantIds,
+      email: input.actorEmail,
+    })
+  ) {
     throw new Error("not_billing_admin");
   }
 

@@ -154,6 +154,70 @@ describe("org team invites", () => {
     expect(ok.org.members.some((m) => m.email === "match@acme.com" && m.status === "active")).toBe(
       true
     );
+  });
+
+  it("rejects billing-admin rights granted by email alone", async () => {
+    const { isOrgBillingAdmin } = await import("./team-invites.js");
+    const org = await (await import("./org.js")).getOrg("acme", process.env);
+    expect(org).toBeTruthy();
+    expect(isOrgBillingAdmin(org!, { userId: "user_checkout_owner", email: "cfo@acme.com" })).toBe(
+      false
+    );
+    await expect(
+      createTeamInvite(
+        {
+          orgId: "acme",
+          actorTenantId: "user_checkout_owner",
+          actorEmail: "cfo@acme.com",
+          email: "owner-invite@acme.com",
+        },
+        process.env
+      )
+    ).rejects.toThrow(/not_billing_admin/);
+  });
+
+  it("accepts an invite after the checkout owner member id is bound to the Supabase subject", async () => {
+    const { bindOrgMemberUserId, createOrg } = await import("./org.js");
+    await createOrg(
+      {
+        orgId: "bindco",
+        billingAdminTenantId: "bindco:cfo",
+        billingAdminEmail: "cfo@bindco.com",
+        planId: "team",
+        allowedEmailDomains: ["bindco.com"],
+      },
+      process.env
+    );
+    await bindOrgMemberUserId(
+      {
+        orgId: "bindco",
+        fromMemberTenantId: "bindco:cfo",
+        toMemberTenantId: "user_checkout_owner",
+      },
+      process.env
+    );
+    const created = await createTeamInvite(
+      {
+        orgId: "bindco",
+        actorTenantId: "user_checkout_owner",
+        actorEmail: "cfo@bindco.com",
+        email: "owner-invite@bindco.com",
+      },
+      process.env
+    );
+    const ok = await acceptTeamInvite(
+      {
+        token: created.token,
+        inviteId: created.invite.inviteId,
+        acceptorTenantId: "user_invitee",
+        acceptorEmail: "owner-invite@bindco.com",
+      },
+      process.env
+    );
+    expect(ok.invite.status).toBe("accepted");
+    expect(
+      ok.org.members.some((m) => m.email === "owner-invite@bindco.com" && m.status === "active")
+    ).toBe(true);
 
     await expect(
       acceptTeamInvite(
