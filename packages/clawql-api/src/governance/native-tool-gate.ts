@@ -179,7 +179,7 @@ export async function gateNativeToolBeforeInvoke(opts: {
   const enforce = await Effect.runPromise(operationRiskEnforceEnabledEffect(env));
   if (!enforce) return allow();
   const memoryApproval = /^(1|true|yes|on)$/i.test(
-    (env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL ?? "").trim(),
+    (env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL ?? "").trim()
   );
   const shouldPark =
     policy.kind === "destructive" ||

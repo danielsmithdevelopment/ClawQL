@@ -295,7 +295,10 @@ export async function handleSourcesProposeToolInput(
           content: [
             {
               type: "text" as const,
-              text: JSON.stringify({ ok: false, error: "Organization home is required to propose a source" }),
+              text: JSON.stringify({
+                ok: false,
+                error: "Organization home is required to propose a source",
+              }),
             },
           ],
         };
