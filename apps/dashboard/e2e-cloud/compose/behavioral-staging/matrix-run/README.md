@@ -49,3 +49,8 @@ VLT-23, and it counted VLT-05 before the Google Workspace MCP requirement.
   record new evidence on the next run.
 
 Do not set `CLAWQL_E2E_HARNESS` while the matrix is running.
+
+VLT-17 seals the throwaway Vault and then unseals it. Set `VAULT_UNSEAL_KEY`
+from that Vault's unseal key before `run-matrix.sh`. The key is not stored in
+the repo. Vault `-dev` starts unsealed; capture the key only if this stack
+was initialized with one.

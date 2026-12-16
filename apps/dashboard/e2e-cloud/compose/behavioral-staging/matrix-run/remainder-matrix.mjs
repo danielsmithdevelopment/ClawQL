@@ -695,7 +695,13 @@ for (const url of [
 }
 const localWww = await fetchUrl("http://127.0.0.1:13001/privacy");
 const privacyLive = publicHits.find((h) => h.url.endsWith("/privacy"));
-const cloudLive = publicHits.find((h) => h.url.includes("cloud.clawql.com"));
+const cloudLive = publicHits.find((h) => {
+  try {
+    return new URL(h.url).hostname === "cloud.clawql.com";
+  } catch {
+    return false;
+  }
+});
 const localPages = [];
 for (const path of ["/", "/pricing", "/privacy", "/privacy-policy", "/signup", "/status", "/security", "/data-handling"]) {
   localPages.push(await fetchUrl(`http://127.0.0.1:13001${path}`));

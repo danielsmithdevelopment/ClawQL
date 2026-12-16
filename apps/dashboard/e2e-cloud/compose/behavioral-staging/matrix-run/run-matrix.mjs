@@ -108,7 +108,15 @@ async function runHttp() {
     const r = await req(`/login?next=${encodeURIComponent(n)}`, { redirect: "manual" });
     auth08.push({ next: n, status: r.status, location: r.location, snippet: r.text.slice(0, 200) });
   }
-  const leaked = auth08.some((x) => (x.location || "").includes("evil.com"));
+  const leaked = auth08.some((x) => {
+    if (!x.location) return false;
+    try {
+      const host = new URL(x.location, BASE).hostname;
+      return host === "evil.com" || host.endsWith(".evil.com");
+    } catch {
+      return true;
+    }
+  });
   passIf("AUTH-08", !leaked, `next= probes: ${JSON.stringify(auth08)}`, [evid("AUTH-08", "next.json", auth08)]);
 
   // AUTH-09 unauthenticated managed APIs
@@ -211,7 +219,7 @@ async function runHttp() {
   const maxConn = await req("/api/managed/connections", {
     method: "POST",
     tok: TOK.max,
-    body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_should_not_store" }),
+    body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-should-not-store" }),
   });
   passIf("VLT-13", maxConn.status === 403, `Max add connection ${maxConn.status} ${maxConn.text.slice(0, 200)}`, [
     evid("VLT-13", "max-conn.json", { status: maxConn.status, body: maxConn.json ?? maxConn.text.slice(0, 400) }),
@@ -224,20 +232,20 @@ async function runHttp() {
     body: JSON.stringify({
       action: "add_account",
       providerId: "github",
-      secret: "ghp_orgA_test_secret_9876",
+      secret: "throwaway-github-token-9876",
       handle: "ana-github",
     }),
   });
   const listA = await req("/api/managed/connections", { tok: TOK.ana });
   const listBlob = JSON.stringify(listA.json || {});
-  const vlt03 = listA.status === 200 && !listBlob.includes("ghp_orgA_test_secret_9876") && (listBlob.includes("9876") || listBlob.length > 2);
+  const vlt03 = listA.status === 200 && !listBlob.includes("throwaway-github-token-9876") && (listBlob.includes("9876") || listBlob.length > 2);
   passIf(
     "VLT-02",
     addGh.status === 200 || addGh.status === 201,
     `add github ${addGh.status} ${addGh.text.slice(0, 300)}`,
     [evid("VLT-02", "add.json", { status: addGh.status, body: addGh.json ?? addGh.text.slice(0, 800) })],
   );
-  passIf("VLT-03", vlt03, `list connections last4/secret leak check; leak=${listBlob.includes("ghp_orgA_test_secret_9876")}`, [
+  passIf("VLT-03", vlt03, `list connections last4/secret leak check; leak=${listBlob.includes("throwaway-github-token-9876")}`, [
     evid("VLT-03", "list.json", listA.json ?? listA.text.slice(0, 1200)),
   ]);
 
@@ -646,7 +654,14 @@ async function runPublicAndLocal() {
     }
   }
   evid("WEB-01", "live-recheck.json", web);
-  const broken = web.filter((x) => x.error || (x.status && x.status >= 400) || x.url.includes("cloud.clawql.com"));
+  const broken = web.filter((x) => {
+    if (x.error || (x.status && x.status >= 400)) return true;
+    try {
+      return new URL(x.url).hostname === "cloud.clawql.com";
+    } catch {
+      return true;
+    }
+  });
   record(
     "WEB-01",
     web.find((x) => x.url === "https://clawql.com/")?.status === 200 && !web.some((x) => x.url.includes("privacy") && x.status >= 400)

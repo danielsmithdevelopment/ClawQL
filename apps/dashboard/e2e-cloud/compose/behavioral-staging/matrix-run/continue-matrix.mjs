@@ -86,7 +86,7 @@ async function retries() {
     body: JSON.stringify({
       action: "add_account",
       providerId: "github",
-      secret: "ghp_orgA_test_secret_9876",
+      secret: "throwaway-github-token-9876",
       handle: "ana-github",
     }),
   });
@@ -97,8 +97,8 @@ async function retries() {
   ]);
   passIf(
     "VLT-03",
-    listA.status === 200 && !blob.includes("ghp_orgA_test_secret_9876"),
-    `list ${listA.status} secretLeak=${blob.includes("ghp_orgA_test_secret_9876")} last4=${blob.includes("9876")}`,
+    listA.status === 200 && !blob.includes("throwaway-github-token-9876"),
+    `list ${listA.status} secretLeak=${blob.includes("throwaway-github-token-9876")} last4=${blob.includes("9876")}`,
     [evid("VLT-03", "list.json", listA.json ?? listA.text.slice(0, 1200))],
   );
   passIf("VLT-14", addGh.status === 200 || addGh.status === 401, `fresh JWT add status ${addGh.status} (401 means reauth gate works when token lacks auth_time)`, [
@@ -284,8 +284,20 @@ async function publicRecheck() {
     }
   }
   const evidence = evid("WEB-01", "live-recheck.json", web);
-  const cloud = web.find((x) => x.url.includes("cloud.clawql.com"));
-  const privacy = web.find((x) => x.url.includes("privacy"));
+  const cloud = web.find((x) => {
+    try {
+      return new URL(x.url).hostname === "cloud.clawql.com";
+    } catch {
+      return false;
+    }
+  });
+  const privacy = web.find((x) => {
+    try {
+      return new URL(x.url).pathname.includes("privacy");
+    } catch {
+      return false;
+    }
+  });
   record(
     "WEB-01",
     "fail",

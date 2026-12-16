@@ -132,7 +132,7 @@ await pagePost(page, "/api/managed/security-keys", { action: "enroll_verify", re
 await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: firstAuth.authenticatorId, enabled: true });
 
 const login = await loginCookies(email);
-const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_del_matrix_1111", handle: "fu06" }) });
+const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "fu06" }) });
 
 // First org delete before identity exists.
 const challenge1 = await pagePost(page, "/org/delete", { action: "delete_challenge" });

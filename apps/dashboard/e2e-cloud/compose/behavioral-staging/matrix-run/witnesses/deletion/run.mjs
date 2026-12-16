@@ -467,7 +467,7 @@ async function seedConnection(login, handle) {
     body: JSON.stringify({
       action: "add_account",
       providerId: "github",
-      secret: "ghp_throwaway_del_matrix_1111",
+      secret: "throwaway-github-del-1111",
       handle,
     }),
   });

@@ -92,7 +92,15 @@ async function main() {
   const forgedUrl = forged.json?.acceptUrl || "";
   passIf(
     "TEAM-12",
-    !String(forgedUrl).includes("evil.example"),
+    (() => {
+      if (!forgedUrl) return true;
+      try {
+        const host = new URL(forgedUrl, "http://127.0.0.1:13040").hostname;
+        return host !== "evil.example" && !host.endsWith(".evil.example");
+      } catch {
+        return false;
+      }
+    })(),
     `forged Host invite ${forged.status} acceptUrl=${forgedUrl || "(none)"} prior=${acceptUrl}`,
     [evid("TEAM-12", "forged-host.json", { status: forged.status, acceptUrl: forgedUrl, body: forged.json ?? forged.text.slice(0, 300) })],
   );

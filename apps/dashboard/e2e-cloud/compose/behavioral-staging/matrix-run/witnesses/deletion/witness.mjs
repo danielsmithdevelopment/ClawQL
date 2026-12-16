@@ -368,7 +368,7 @@ if (del07Org) {
     await signIn(page, del07Email);
     const enroll = await enrollTwo(page, context);
     const login = await loginCookies(del07Email, PASSWORD);
-    const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_del_matrix_1111", handle: "wit07-github" }) });
+    const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit07-github" }) });
     const vaultBefore = vaultGet(del07Org);
     const memDir = join(HOME, "orgs", del07Org, "Memory");
     mkdirSync(memDir, { recursive: true });
@@ -414,7 +414,7 @@ if (del06Org) {
     await signIn(page, del06Email);
     const enroll = await enrollTwo(page, context);
     const login = await loginCookies(del06Email, PASSWORD);
-    const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_del_matrix_1111", handle: "wit06-github" }) });
+    const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit06-github" }) });
     const vaultBefore = vaultGet(del06Org);
     const beforeScan = storeScan(del06Org);
     // invite member before delete
@@ -546,7 +546,7 @@ const keepId = keepProv.org?.orgId;
 const dropId = dropProv.org?.orgId || dropProv.hook?.provisionedOrgId;
 await upsertUser(del09Email, { role: "Org admin", org_id: keepId, org_name: "Witness Nine Keep", plan_label: "Pro plan" }, "Witness Nine");
 const keepLogin = await loginCookies(del09Email, PASSWORD);
-const keepSeed = keepLogin.status === 200 ? await api("/api/managed/connections", keepLogin, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_del_matrix_1111", handle: "wit09-keep" }) }) : { status: 0 };
+const keepSeed = keepLogin.status === 200 ? await api("/api/managed/connections", keepLogin, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit09-keep" }) }) : { status: 0 };
 const keepVaultBefore = keepId ? vaultGet(keepId) : { status: 0 };
 const keepScanBefore = keepId ? storeScan(keepId) : {};
 await upsertUser(del09Email, { role: "Org admin", org_id: dropId, org_name: "Witness Nine Drop", plan_label: "Pro plan" }, "Witness Nine");
@@ -556,7 +556,7 @@ if (dropId) {
     await signIn(page, del09Email);
     const enroll = await enrollTwo(page, context);
     const login = await loginCookies(del09Email, PASSWORD);
-    const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_del_matrix_1111", handle: "wit09-drop" }) });
+    const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit09-drop" }) });
     const del = await deleteWithPasskey(page, enroll.client, enroll.firstAuth);
     return { enroll: { ok: enroll.ok, keys: enroll.keys }, seed: { status: seed.status }, del };
   });

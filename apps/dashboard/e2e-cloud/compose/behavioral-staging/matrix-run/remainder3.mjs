@@ -209,7 +209,7 @@ record(
 // restore a github token so later probes keep working
 await api("/api/managed/connections", ana, {
   method: "POST",
-  body: JSON.stringify({ action: "add_account", providerId: "github", secret: "ghp_throwaway_restore_9876", handle: "ana-github" }),
+  body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-restore-9876", handle: "ana-github" }),
 });
 
 // VLT-12 policy: org-b token cannot read org-a path
@@ -611,7 +611,10 @@ let sealedCall = { status: 0, text: "" };
 if (KEY) {
   sealedCall = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
 }
-const unseal = vault("/v1/sys/unseal", { method: "PUT", body: JSON.stringify({ key: "f6odvBOyYqwMLMwTOo/ArBdTInDRHwcnKez8SWE1Do0=" }) });
+const unsealKey = process.env.VAULT_UNSEAL_KEY?.trim();
+const unseal = unsealKey
+  ? vault("/v1/sys/unseal", { method: "PUT", body: JSON.stringify({ key: unsealKey }) })
+  : { status: 0, text: "VAULT_UNSEAL_KEY unset" };
 const health = vault("/v1/sys/health");
 record(
   "VLT-17",
