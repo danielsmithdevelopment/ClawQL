@@ -45,6 +45,8 @@ export type ManagedUsagePayment = {
   readonly teamBudgets: readonly { readonly team: string; readonly amount: number }[];
   readonly stripeCustomerId: string | null;
   readonly billingMode: string | null;
+  /** Present when Stripe reports a failed renewal the billing admin must fix. */
+  readonly billingAlert?: string | null;
 };
 
 export type ManagedUsageSnapshot = {
@@ -355,25 +357,51 @@ export const loadManagedUsageEffect = (
 
       // Fail closed on corrupt usage-limits.json (do not catch → empty overlay).
       const saved = yield* loadManagedUsageLimitsEffect({ orgId, env });
-      if (!saved) return snapshot;
+      const withLimits = !saved
+        ? snapshot
+        : {
+            ...snapshot,
+            monthBudget:
+              typeof saved.monthBudget === "number" && Number.isFinite(saved.monthBudget)
+                ? saved.monthBudget
+                : snapshot.monthBudget,
+            payment: {
+              ...snapshot.payment,
+              monthlyBudget:
+                typeof saved.monthBudget === "number" && Number.isFinite(saved.monthBudget)
+                  ? saved.monthBudget
+                  : snapshot.monthBudget,
+              // Hard stop is not enforced — budget is display/forecast comparison only.
+              at100: "alert" as const,
+              alerts:
+                snapshot.payment.alerts === "Not configured"
+                  ? "Shown against forecast (no notifications yet)"
+                  : snapshot.payment.alerts,
+            },
+          };
 
-      const monthBudget =
-        typeof saved.monthBudget === "number" && Number.isFinite(saved.monthBudget)
-          ? saved.monthBudget
-          : snapshot.monthBudget;
-
+      const billing = yield* Effect.tryPromise({
+        try: () =>
+          loadStripeBillingOverlay({
+            env,
+            customerId: org?.stripeCustomerId ?? null,
+            subscriptionId: org?.stripeSubscriptionId ?? null,
+          }),
+        catch: () => null,
+      }).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (!billing) return withLimits satisfies ManagedUsageSnapshot;
       return {
-        ...snapshot,
-        monthBudget,
+        ...withLimits,
+        planRenews: billing.planRenews ?? withLimits.planRenews,
+        plan: {
+          ...withLimits.plan,
+          renews: billing.planRenews ?? withLimits.plan.renews,
+          invoices: billing.invoices,
+        },
         payment: {
-          ...snapshot.payment,
-          monthlyBudget: monthBudget,
-          // Hard stop is not enforced — budget is display/forecast comparison only.
-          at100: "alert" as const,
-          alerts:
-            snapshot.payment.alerts === "Not configured"
-              ? "Shown against forecast (no notifications yet)"
-              : snapshot.payment.alerts,
+          ...withLimits.payment,
+          alerts: billing.billingAlert ?? withLimits.payment.alerts,
+          billingAlert: billing.billingAlert,
         },
       } satisfies ManagedUsageSnapshot;
     }),
@@ -415,4 +443,150 @@ async function inferenceSpendUsd(env: NodeJS.ProcessEnv): Promise<number> {
     }
   }
   return total;
+}
+
+type StripeInvoiceRow = {
+  readonly id?: string;
+  readonly status?: string;
+  readonly amount_due?: number;
+  readonly amount_paid?: number;
+  readonly currency?: string;
+  readonly period_start?: number;
+  readonly period_end?: number;
+  readonly hosted_invoice_url?: string | null;
+  readonly billing_reason?: string | null;
+  readonly lines?: {
+    readonly data?: readonly {
+      readonly description?: string | null;
+      readonly quantity?: number | null;
+      readonly amount?: number | null;
+    }[];
+  };
+};
+
+type StripeSubscriptionRow = {
+  readonly id?: string;
+  readonly status?: string;
+  readonly current_period_end?: number;
+};
+
+export type StripeBillingOverlay = {
+  readonly invoices: ManagedUsagePlan["invoices"];
+  readonly planRenews: string | null;
+  readonly billingAlert: string | null;
+};
+
+function stripeApiBase(env: NodeJS.ProcessEnv): string | null {
+  const raw = env.STRIPE_API_BASE?.trim() || env.CLAWQL_STRIPE_API_BASE?.trim();
+  return raw ? raw.replace(/\/$/, "") : null;
+}
+
+async function stripeGetJson(env: NodeJS.ProcessEnv, path: string): Promise<unknown> {
+  const base = stripeApiBase(env);
+  const key = env.STRIPE_SECRET_KEY?.trim();
+  if (!base || !key) return null;
+  const res = await fetch(`${base}${path}`, {
+    headers: { authorization: `Bearer ${key}` },
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+function money(cents: number, currency = "usd"): string {
+  const amount = (Number.isFinite(cents) ? cents : 0) / 100;
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: currency.toUpperCase(),
+    }).format(amount);
+  } catch {
+    return `$${amount.toFixed(2)}`;
+  }
+}
+
+function periodLabel(start?: number, end?: number): string {
+  const stamp = end || start;
+  if (!stamp) return "Billing period";
+  return new Date(stamp * 1000).toLocaleString("en-US", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+/** Map Stripe invoice rows onto the Usage invoices table. Exported for tests. */
+export function mapStripeInvoices(rows: readonly StripeInvoiceRow[]): ManagedUsagePlan["invoices"] {
+  return rows.map((row) => {
+    const status = String(row.status || "open");
+    const failed = status === "open" || status === "uncollectible" || status === "past_due";
+    const paid = status === "paid";
+    const usageLine = row.lines?.data?.find((line) =>
+      /inference|usage|meter/i.test(String(line.description || ""))
+    );
+    const usageNote =
+      usageLine && typeof usageLine.quantity === "number"
+        ? `${usageLine.quantity} metered calls`
+        : row.billing_reason === "subscription_cycle"
+          ? "Cycle invoice"
+          : "";
+    return {
+      period: periodLabel(row.period_start, row.period_end),
+      amount: money(
+        paid ? (row.amount_paid ?? row.amount_due ?? 0) : (row.amount_due ?? 0),
+        row.currency
+      ),
+      status: paid ? "Paid" : failed ? "Payment failed" : status,
+      statusTone: paid ? ("ok" as const) : failed ? ("danger" as const) : ("neutral" as const),
+      extra: row.hosted_invoice_url?.trim() || usageNote || row.id || "",
+    };
+  });
+}
+
+async function loadStripeBillingOverlay(input: {
+  env: NodeJS.ProcessEnv;
+  customerId: string | null;
+  subscriptionId: string | null;
+}): Promise<StripeBillingOverlay | null> {
+  if (!stripeApiBase(input.env) || !input.env.STRIPE_SECRET_KEY?.trim()) return null;
+  const customer = input.customerId?.trim();
+  const invoiceQuery = customer
+    ? `/v1/invoices?customer=${encodeURIComponent(customer)}&limit=20`
+    : "/v1/invoices?limit=20";
+  const invoiceBody = (await stripeGetJson(input.env, invoiceQuery)) as {
+    data?: StripeInvoiceRow[];
+  } | null;
+  const invoices = mapStripeInvoices(Array.isArray(invoiceBody?.data) ? invoiceBody.data : []);
+
+  let subscription: StripeSubscriptionRow | null = null;
+  if (input.subscriptionId?.trim()) {
+    subscription = (await stripeGetJson(
+      input.env,
+      `/v1/subscriptions/${encodeURIComponent(input.subscriptionId.trim())}`
+    )) as StripeSubscriptionRow | null;
+  } else if (customer) {
+    const listed = (await stripeGetJson(
+      input.env,
+      `/v1/subscriptions?customer=${encodeURIComponent(customer)}&status=all&limit=5`
+    )) as { data?: StripeSubscriptionRow[] } | null;
+    subscription = listed?.data?.[0] ?? null;
+  }
+
+  const status = String(subscription?.status || "");
+  const failed = status === "past_due" || status === "unpaid";
+  const renewsAt = subscription?.current_period_end
+    ? new Date(subscription.current_period_end * 1000).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+        timeZone: "UTC",
+      })
+    : null;
+  const billingAlert = failed
+    ? "Payment failed at renewal. Update the card in the Stripe portal. Console access stays available while the subscription is past due."
+    : null;
+  return {
+    invoices,
+    planRenews: failed ? billingAlert : renewsAt ? `Billed monthly, renews ${renewsAt}` : null,
+    billingAlert,
+  };
 }

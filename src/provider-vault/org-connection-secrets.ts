@@ -211,7 +211,7 @@ export function materializeOrgConnectionSecrets(
   env: NodeJS.ProcessEnv = process.env
 ): OrgConnectionMaterializeResult {
   const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
-  let secretsFile: SecretsFile | null = null;
+  let secretsFile: SecretsFile | null;
   if (hashicorpVaultConfigured(env)) {
     try {
       secretsFile = readHashicorpConnectionSecretsSync(orgId, env);
