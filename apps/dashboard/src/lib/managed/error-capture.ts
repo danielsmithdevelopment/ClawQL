@@ -112,7 +112,10 @@ function emitStructuredLog(payload: ManagedErrorCapturePayload): void {
   }
 }
 
-async function recordOtelException(payload: ManagedErrorCapturePayload, error: unknown): Promise<void> {
+async function recordOtelException(
+  payload: ManagedErrorCapturePayload,
+  error: unknown
+): Promise<void> {
   if (!dashboardOtelTracingEnabled() || !hasOtlpEndpointConfigured()) return;
   try {
     const { trace, SpanStatusCode } = await import("@opentelemetry/api");
@@ -148,6 +151,30 @@ export function captureManagedServerError(
   const payload = buildManagedErrorPayload(error, context);
   emitStructuredLog(payload);
   void recordOtelException(payload, error);
+  void notifyOnCall(payload);
+}
+
+/** Deliver a redacted production error to the configured on-call sink. Fail-open. */
+async function notifyOnCall(payload: ManagedErrorCapturePayload): Promise<void> {
+  const url = process.env.CLAWQL_ONCALL_WEBHOOK_URL?.trim();
+  if (!url) return;
+  try {
+    await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        source: payload.source,
+        level: payload.level,
+        message: payload.message,
+        route: payload.route,
+        method: payload.method,
+        orgId: payload.orgId,
+        ts: payload.ts,
+      }),
+    });
+  } catch {
+    /* paging must not break the request path */
+  }
 }
 
 /** Effect façade — always succeeds (fail-open). */
@@ -207,9 +234,7 @@ export async function maybeInitDashboardOtelTracing(
     const { defaultResource, resourceFromAttributes } = await import("@opentelemetry/resources");
 
     const serviceName =
-      env.OTEL_SERVICE_NAME?.trim() ||
-      env.CLAWQL_OTEL_SERVICE_NAME?.trim() ||
-      "clawql-dashboard";
+      env.OTEL_SERVICE_NAME?.trim() || env.CLAWQL_OTEL_SERVICE_NAME?.trim() || "clawql-dashboard";
 
     const exporter = new OTLPTraceExporter();
     const processor = new BatchSpanProcessor(exporter);

@@ -115,6 +115,23 @@ function readCorrelationId(req: Request, body?: OpenAiChatCompletionRequest): st
   return body?.user?.trim() || undefined;
 }
 
+const SECRET_PROMPT_RE =
+  /\b(?:sk|rk|pk|cqk)_[A-Za-z0-9]{8,}\b|\bFAKE_STAGING_SECRET_[A-Za-z0-9_]+\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:api[_-]?key|secret|password)\s*[:=]\s*\S{8,}/i;
+
+/** INF-12: a prompt that carries a secret or tainted memory label is refused before the provider sees it. */
+export function inferenceSecretPolicyBlock(messages: readonly ChatMessage[]): string | null {
+  for (const message of messages) {
+    const text = typeof message.content === "string" ? message.content : "";
+    if (SECRET_PROMPT_RE.test(text)) {
+      return "Information-flow policy blocked this prompt because it contains a secret.";
+    }
+    if (/\bclawql-tainted\b|\bifc_labels\b|\buntrusted_read\b/i.test(text)) {
+      return "Information-flow policy blocked this prompt because it contains tainted memory content.";
+    }
+  }
+  return null;
+}
+
 function parseMessages(body: OpenAiChatCompletionRequest): ChatMessage[] | null {
   if (!Array.isArray(body.messages) || body.messages.length === 0) return null;
   return body.messages.map((message) => ({
@@ -350,6 +367,12 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
     const messages = parseMessages(body);
     if (!messages) {
       sendOpenAiError(res, 400, "messages is required", "invalid_request_error");
+      return;
+    }
+
+    const secretBlock = inferenceSecretPolicyBlock(messages);
+    if (secretBlock) {
+      sendOpenAiError(res, 403, secretBlock, "invalid_request_error");
       return;
     }
 

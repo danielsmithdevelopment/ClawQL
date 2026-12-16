@@ -267,6 +267,8 @@ export function materializeOrgConnectionSecrets(
       );
       continue;
     }
+    const vaultProperty =
+      account.vaultProperty || (account.providerId === "google" ? "googleAccessToken" : undefined);
     if (account.authMethod === "oauth_code") {
       try {
         const parsed = JSON.parse(plaintext) as {
@@ -303,8 +305,8 @@ export function materializeOrgConnectionSecrets(
             secretMap = nextSecrets.secrets ?? secretMap;
           }
         }
-        if (access && account.vaultProperty) {
-          vault[account.vaultProperty] = access;
+        if (access && vaultProperty) {
+          vault[vaultProperty] = access;
         }
       } catch {
         decryptFailures.push(account.id);
@@ -314,8 +316,8 @@ export function materializeOrgConnectionSecrets(
       }
       continue;
     }
-    if (account.vaultProperty) {
-      vault[account.vaultProperty] = plaintext;
+    if (vaultProperty) {
+      vault[vaultProperty] = plaintext;
     }
   }
 

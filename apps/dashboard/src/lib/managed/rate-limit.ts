@@ -75,7 +75,8 @@ export type ManagedRateLimitRoute =
   | "billing-portal"
   | "session-control"
   | "memory"
-  | "account-delete";
+  | "account-delete"
+  | "passkey-recovery";
 
 /** Sentinel when no trusted client IP can be derived. */
 export const UNKNOWN_CLIENT_IP = "unknown";
@@ -114,6 +115,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "session-control": 10,
   memory: 10,
   "account-delete": 5,
+  "passkey-recovery": 10,
 };
 
 /** Default max distinct bucket keys (IP + user) retained in-process. */

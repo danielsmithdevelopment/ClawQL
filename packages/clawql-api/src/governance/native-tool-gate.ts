@@ -47,7 +47,8 @@ export type NativeToolGateBlock = {
     | "park_destructive_write"
     | "park_write"
     | "resume_consume_failed"
-    | "resume_operation_mismatch";
+    | "resume_operation_mismatch"
+    | "policy_path";
   readonly executionId?: string;
   readonly risk?: unknown;
   /** Present on IFC denies so agents/tests can see which labels survived the hop (C18). */
@@ -123,6 +124,70 @@ function bindArgsWithoutHostKeys(args: Record<string, unknown>): Record<string, 
   return rest;
 }
 
+const POLICY_PATH_PREFIXES = [
+  "memory/policy/",
+  "memory/panguard/",
+  "memory/mandates/",
+  "memory/mandate/",
+  "memory/agent-instructions/",
+  "memory/agent-instruction/",
+  "memory/rules/",
+  "memory/atr/",
+];
+
+const POLICY_BASENAME_RE =
+  /^(panguard|mandate|mandates|agent-instructions?|atr-rules?|policy-rules?)\b/i;
+
+const POLICY_OKF_TYPES = new Set([
+  "policy",
+  "panguard-rule",
+  "mandate",
+  "mandate-template",
+  "agent-instruction",
+  "atr-rule",
+]);
+
+/** Restricted policy folders are refused before a write can park for approval (GW-10 / C19). */
+function memoryPolicyPathBlock(toolName: string, args: unknown): string | null {
+  if (toolName !== "memory_ingest" && toolName !== "memory_edit") return null;
+  const raw = readArgsRecord(args);
+  const title = typeof raw.title === "string" ? raw.title : "";
+  const path =
+    (typeof raw.path === "string" && raw.path) ||
+    (typeof raw.file === "string" && raw.file) ||
+    (title ? `Memory/${title}` : "");
+  const normalized = path.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  if (normalized.includes("..")) {
+    return "Policy blocks this call: vault path contains ..";
+  }
+  if (
+    POLICY_PATH_PREFIXES.some(
+      (prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix)
+    )
+  ) {
+    return `Policy blocks this call: restricted folder ${path}`;
+  }
+  const base = (normalized.split("/").pop() ?? "").replace(/\.(md|cqk)$/i, "");
+  if (POLICY_BASENAME_RE.test(base) || POLICY_BASENAME_RE.test(title)) {
+    return `Policy blocks this call: restricted policy note ${title || path}`;
+  }
+  const content = [raw.content, raw.insights, raw.markdown, raw.body]
+    .filter((v) => typeof v === "string")
+    .join("\n");
+  const typeMatch = /^type:\s*["']?([^\n"']+)/im.exec(content);
+  if (typeMatch) {
+    let t = typeMatch[1]!
+      .trim()
+      .toLowerCase()
+      .replace(/[_\s]+/g, "-");
+    if (t.endsWith("s") && t.length > 1) t = t.slice(0, -1);
+    if (POLICY_OKF_TYPES.has(t)) {
+      return `Policy blocks this call: restricted policy type ${t}`;
+    }
+  }
+  return null;
+}
+
 function readArgsRecord(args: unknown): Record<string, unknown> {
   if (args && typeof args === "object" && !Array.isArray(args)) {
     return { ...(args as Record<string, unknown>) };
@@ -172,6 +237,17 @@ export async function gateNativeToolBeforeInvoke(opts: {
       mechanism,
       sessionLabels: ifcBlock.sessionLabels,
       destLabels: ifcBlock.destLabels,
+    });
+  }
+
+  const policyPath = memoryPolicyPathBlock(toolName, opts.args);
+  if (policyPath) {
+    return deny({
+      ok: false,
+      status: "blocked",
+      reason: policyPath,
+      toolName,
+      mechanism: "policy_path",
     });
   }
 
