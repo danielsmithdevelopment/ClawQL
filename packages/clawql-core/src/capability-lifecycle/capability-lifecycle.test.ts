@@ -386,6 +386,13 @@ describe("slow path WORM + hook enforcement", () => {
     );
     expect(atrSeed).toEqual(["search"]);
     expect(AGENT_NEVER_ISSUED_CAPABILITIES).toContain("sources_approve");
+
+    const familySeed = await Effect.runPromise(
+      resolveCapabilitySessionSeed(["execute", "search", "memory"])
+    );
+    expect(familySeed).toContain("execute");
+    expect(familySeed).toContain("memory_ingest");
+    expect(familySeed).toContain("search");
     clearProcessRegisteredCapabilityToolsForTests();
   });
 });

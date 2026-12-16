@@ -49,31 +49,10 @@ function formatLastSeen(iso: string | undefined): string {
   return `Last seen ${d}d ago`;
 }
 
-const FIXTURE_KEYS: ProfileKey[] = [
-  {
-    name: "YubiKey 5 NFC",
-    badge: "Can approve",
-    detail: "Your everyday key. Added Mar 3, last used today at 09:12.",
-    ok: true,
-  },
-  {
-    name: "YubiKey 5C, backup",
-    badge: "Can approve",
-    detail: "Kept somewhere safe. Added Mar 3, last used Aug 21.",
-    ok: true,
-  },
-  {
-    name: "iCloud Keychain passkey",
-    badge: "Sign-in only",
-    detail: "Syncs across your Apple devices, so it can't approve. Last used today at 08:40.",
-    ok: false,
-  },
-];
-
 export function ProfilePage() {
   const session = useManagedSession();
   const router = useRouter();
-  const [keys, setKeys] = useState<ProfileKey[]>(FIXTURE_KEYS);
+  const [keys, setKeys] = useState<ProfileKey[]>([]);
   const [signedIn, setSignedIn] = useState(true);
   const [returnPath, setReturnPath] = useState("/home");
   const [sessions, setSessions] = useState<ProfileSession[]>([]);
@@ -89,7 +68,7 @@ export function ProfilePage() {
       try {
         // Production path first — live enrollments from /api/managed/security-keys.
         const managed = await listManagedSecurityKeys();
-        if (!cancelled && managed.length > 0) {
+        if (!cancelled) {
           setKeys(
             managed.map((k) => ({
               id: k.id,
@@ -99,42 +78,9 @@ export function ProfilePage() {
               ok: k.canApprove,
             }))
           );
-          return;
         }
-
-        const res = await fetch("/api/e2e/keys", { cache: "no-store" });
-        if (!res.ok) return;
-        const body = (await res.json()) as {
-          people?: {
-            name: string;
-            keys: {
-              id?: string;
-              label: string;
-              status: string;
-              kind: string;
-              revoked?: boolean;
-            }[];
-          }[];
-        };
-        const person = body.people?.find((p) => p.name === session.displayName) ?? body.people?.[0];
-        if (!person || cancelled) return;
-        const mapped = person.keys
-          .filter((k) => !k.revoked)
-          .map((k) => ({
-            id: (k as { id?: string }).id,
-            name: k.label,
-            badge: k.status,
-            detail:
-              k.kind === "synced"
-                ? "Syncs across devices, so it can't approve."
-                : k.kind === "totp"
-                  ? "Authenticator app — sign-in only."
-                  : "Passkey (WebAuthn).",
-            ok: k.status === "Can approve",
-          }));
-        if (mapped.length > 0) setKeys(mapped);
       } catch {
-        /* keep fixtures */
+        if (!cancelled) setKeys([]);
       }
     })();
     return () => {
@@ -251,12 +197,10 @@ export function ProfilePage() {
                         detail: "Passkey (WebAuthn).",
                         ok: enrolled.canApprove,
                       };
-                      setKeys((prev) => {
-                        const withoutFixtures = prev.filter(
-                          (k) => !FIXTURE_KEYS.some((f) => f.name === k.name)
-                        );
-                        return [row, ...withoutFixtures.filter((k) => k.name !== row.name)];
-                      });
+                      setKeys((prev) => [
+                        row,
+                        ...prev.filter((k) => k.id !== row.id && k.name !== row.name),
+                      ]);
                     } catch (err) {
                       setAddKeyError(err instanceof Error ? err.message : "Could not add key");
                     } finally {
@@ -287,8 +231,15 @@ export function ProfilePage() {
               </p>
             ) : null}
             <p className="mt-1 text-sm text-slate-500">
-              You meet the org rule: two keys that can approve.
+              {keys.filter((k) => k.ok).length >= 2
+                ? "You meet the org rule: two keys that can approve."
+                : "Add two passkeys that can approve before removing a key."}
             </p>
+            {keys.length === 0 ? (
+              <p className="mt-3 text-sm text-slate-600" data-testid="profile-keys-empty">
+                No passkeys yet. Add a key after a fresh sign-in.
+              </p>
+            ) : null}
             <ul className="mt-4 space-y-3" data-testid="profile-security-keys">
               {keys.map((key) => (
                 <li
@@ -314,11 +265,7 @@ export function ProfilePage() {
                       <p className="mt-1 text-xs text-slate-500">{key.detail}</p>
                     </div>
                     <div className="flex gap-2 text-xs">
-                      <DisabledAction
-                        asLink
-                        reason="Coming soon"
-                        className="text-sky-400"
-                      >
+                      <DisabledAction asLink reason="Coming soon" className="text-sky-400">
                         Rename
                       </DisabledAction>
                       {key.id ? (
@@ -334,16 +281,16 @@ export function ProfilePage() {
                             void (async () => {
                               try {
                                 const confirmed = window.confirm(
-                                  `Remove "${key.name}"? Confirm with a different passkey (or a fresh sign-in). If you only have two approver keys, add a replacement first, then remove the lost one.`,
+                                  `Remove "${key.name}"? Confirm with a different passkey (or a fresh sign-in). If you only have two approver keys, add a replacement first, then remove the lost one.`
                                 );
                                 if (!confirmed) return;
                                 await revokeManagedPasskey({ credentialId });
                                 setKeys((prev) =>
-                                  prev.filter((k) => k.id !== credentialId && k.name !== key.name),
+                                  prev.filter((k) => k.id !== credentialId && k.name !== key.name)
                                 );
                               } catch (err) {
                                 setRevokeError(
-                                  err instanceof Error ? err.message : "Could not remove key",
+                                  err instanceof Error ? err.message : "Could not remove key"
                                 );
                               } finally {
                                 setRevokeBusyId(null);
@@ -425,26 +372,12 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Where you&apos;re signed in</h2>
             <ul className="mt-3 space-y-2 text-sm" data-testid="profile-sessions">
-              {(sessions.length > 0
-                ? sessions
-                : [
-                    {
-                      id: "fixture-1",
-                      device: "MacBook Pro, Chrome",
-                      path: "/home",
-                      ended: false,
-                      current: true,
-                      lastActiveAt: new Date().toISOString(),
-                    },
-                    {
-                      id: "fixture-2",
-                      device: "iPhone, ClawQL app",
-                      path: "/review",
-                      ended: false,
-                      lastActiveAt: new Date(Date.now() - 3_600_000).toISOString(),
-                    },
-                  ]
-              ).map((s) => {
+              {sessions.length === 0 ? (
+                <li className="text-slate-500" data-testid="profile-sessions-empty">
+                  No signed-in devices yet.
+                </li>
+              ) : null}
+              {sessions.map((s) => {
                 const isCurrent = Boolean(s.current);
                 return (
                   <li
@@ -475,8 +408,8 @@ export function ProfilePage() {
               })}
             </ul>
             <p className="mt-3 text-xs text-slate-500">
-              Our identity provider cannot revoke a single device session. Signing out other
-              devices ends every session except this one.
+              Our identity provider cannot revoke a single device session. Signing out other devices
+              ends every session except this one.
             </p>
             <Button
               type="button"

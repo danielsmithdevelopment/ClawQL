@@ -12,6 +12,8 @@ describe("auth-paths", () => {
     expect(isAuthPublicPath("/auth/callback")).toBe(true);
     expect(isAuthPublicPath("/auth/confirm")).toBe(true);
     expect(isAuthPublicPath("/api/auth/login")).toBe(true);
+    expect(isAuthPublicPath("/v1/chat/completions")).toBe(true);
+    expect(isAuthPublicPath("/events/inbound/stripe")).toBe(true);
     expect(isAuthPublicPath("/profile")).toBe(false);
   });
 

@@ -50,6 +50,7 @@ describe("prod-shaped-route", () => {
       "mcp-session-id": "sess-1",
       "mcp-protocol-version": "2024-11-05",
       "last-event-id": "42",
+      "stripe-signature": "t=1,v1=abc",
       cookie: "session=secret",
       "x-forwarded-for": "1.2.3.4",
       "x-forwarded-host": "evil.example",
@@ -60,6 +61,7 @@ describe("prod-shaped-route", () => {
     expect([...picked.keys()].sort()).toEqual([...GATEWAY_PROXY_REQUEST_HEADER_ALLOWLIST].sort());
     expect(picked.get("authorization")).toBe("Bearer t");
     expect(picked.get("mcp-protocol-version")).toBe("2024-11-05");
+    expect(picked.get("stripe-signature")).toBe("t=1,v1=abc");
     expect(picked.get("cookie")).toBeNull();
     expect(picked.get("x-forwarded-for")).toBeNull();
     expect(picked.get("x-forwarded-host")).toBeNull();

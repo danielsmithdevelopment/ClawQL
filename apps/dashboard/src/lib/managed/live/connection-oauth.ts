@@ -23,10 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import {
-  accessTokenAuthTimeSec,
-  recentAuthSatisfied,
-} from "@/lib/managed/approve-webauthn";
+import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
 import {
   CONNECTION_FRESH_SIGN_IN_SECONDS,
   ConnectionAccountsError,
@@ -64,7 +61,7 @@ function consoleOrigin(env: NodeJS.ProcessEnv): string {
   throw new ConnectionAccountsError(
     "CLAWQL_CONSOLE_ORIGIN required to start OAuth",
     500,
-    "console_origin_required",
+    "console_origin_required"
   );
 }
 
@@ -82,7 +79,7 @@ function sessionFingerprint(session: ManagedSession): string {
 
 function oauthClientConfig(
   providerId: string,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv
 ): {
   authEndpoint: string;
   tokenEndpoint: string;
@@ -95,8 +92,8 @@ function oauthClientConfig(
     const clientId = env.CLAWQL_OAUTH_GOOGLE_CLIENT_ID?.trim();
     if (!clientId) return null;
     return {
-      authEndpoint: GOOGLE_OAUTH_CONFIG.authEndpoint,
-      tokenEndpoint: GOOGLE_OAUTH_CONFIG.tokenEndpoint,
+      authEndpoint: env.CLAWQL_OAUTH_GOOGLE_AUTH_URL?.trim() || GOOGLE_OAUTH_CONFIG.authEndpoint,
+      tokenEndpoint: env.CLAWQL_OAUTH_GOOGLE_TOKEN_URL?.trim() || GOOGLE_OAUTH_CONFIG.tokenEndpoint,
       clientId,
       clientSecret: env.CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET?.trim() || undefined,
       scope: GOOGLE_OAUTH_CONFIG.scopes.drive_read ?? [
@@ -108,8 +105,10 @@ function oauthClientConfig(
     const clientId = env.CLAWQL_OAUTH_MICROSOFT_CLIENT_ID?.trim();
     if (!clientId) return null;
     return {
-      authEndpoint: MICROSOFT_OAUTH_CONFIG.authEndpoint,
-      tokenEndpoint: MICROSOFT_OAUTH_CONFIG.tokenEndpoint,
+      authEndpoint:
+        env.CLAWQL_OAUTH_MICROSOFT_AUTH_URL?.trim() || MICROSOFT_OAUTH_CONFIG.authEndpoint,
+      tokenEndpoint:
+        env.CLAWQL_OAUTH_MICROSOFT_TOKEN_URL?.trim() || MICROSOFT_OAUTH_CONFIG.tokenEndpoint,
       clientId,
       clientSecret: env.CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET?.trim() || undefined,
       scope: MICROSOFT_OAUTH_CONFIG.scopes.mail_read ?? ["Mail.Read"],
@@ -119,8 +118,8 @@ function oauthClientConfig(
     const clientId = env.CLAWQL_OAUTH_SLACK_CLIENT_ID?.trim();
     if (!clientId) return null;
     return {
-      authEndpoint: SLACK_CONFIG.oauth.authEndpoint,
-      tokenEndpoint: SLACK_CONFIG.oauth.tokenEndpoint,
+      authEndpoint: env.CLAWQL_OAUTH_SLACK_AUTH_URL?.trim() || SLACK_CONFIG.oauth.authEndpoint,
+      tokenEndpoint: env.CLAWQL_OAUTH_SLACK_TOKEN_URL?.trim() || SLACK_CONFIG.oauth.tokenEndpoint,
       clientId,
       clientSecret: env.CLAWQL_OAUTH_SLACK_CLIENT_SECRET?.trim() || undefined,
       scope: SLACK_CONFIG.oauth.scopes.read_messages ?? ["channels:history"],
@@ -154,7 +153,8 @@ function createFileAuthFlowPersistence(home: string): AuthFlowPersistence {
                 ...data,
                 orgId: (data as { orgId?: string }).orgId ?? "",
                 userId: (data as { userId?: string }).userId ?? "",
-                sessionFingerprint: (data as { sessionFingerprint?: string }).sessionFingerprint ?? "",
+                sessionFingerprint:
+                  (data as { sessionFingerprint?: string }).sessionFingerprint ?? "",
                 ownership: (data as { ownership?: "org" | "personal" }).ownership ?? "org",
                 handle: (data as { handle?: string }).handle,
                 accountId: (data as { accountId?: string }).accountId,
@@ -209,13 +209,8 @@ export const startConnectionOAuthEffect = (input: {
       env,
     }).pipe(
       Effect.mapError(
-        () =>
-          new ConnectionAccountsError(
-            "Billing admin role required",
-            403,
-            "not_billing_admin",
-          ),
-      ),
+        () => new ConnectionAccountsError("Billing admin role required", 403, "not_billing_admin")
+      )
     );
 
     const authTime =
@@ -231,8 +226,8 @@ export const startConnectionOAuthEffect = (input: {
         new ConnectionAccountsError(
           "sign in again before starting OAuth",
           401,
-          "reauthentication_required",
-        ),
+          "reauthentication_required"
+        )
       );
     }
 
@@ -243,8 +238,8 @@ export const startConnectionOAuthEffect = (input: {
         new ConnectionAccountsError(
           `OAuth is not available for ${providerId}`,
           400,
-          "oauth_unsupported",
-        ),
+          "oauth_unsupported"
+        )
       );
     }
     const oauthCfg = oauthClientConfig(providerId, env);
@@ -253,8 +248,8 @@ export const startConnectionOAuthEffect = (input: {
         new ConnectionAccountsError(
           `OAuth client is not configured for ${providerId}`,
           503,
-          "oauth_not_configured",
-        ),
+          "oauth_not_configured"
+        )
       );
     }
 
@@ -262,10 +257,7 @@ export const startConnectionOAuthEffect = (input: {
       orgId: input.session.orgId,
       env,
     }).pipe(
-      Effect.mapError(
-        (e) =>
-          new ConnectionAccountsError(e.detail ?? e.reason, 400, "org_invalid"),
-      ),
+      Effect.mapError((e) => new ConnectionAccountsError(e.detail ?? e.reason, 400, "org_invalid"))
     );
 
     const redirectUri = connectionOAuthRedirectUri(env);
@@ -304,9 +296,9 @@ export const startConnectionOAuthEffect = (input: {
             new ConnectionAccountsError(
               e instanceof Error ? e.message : "OAuth start failed",
               500,
-              "oauth_start_failed",
-            ),
-        ),
+              "oauth_start_failed"
+            )
+        )
       );
 
     return started;
@@ -317,17 +309,17 @@ export const completeConnectionOAuthEffect = (input: {
   readonly code: string;
   readonly state: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ readonly accountId: string; readonly lastFour: string }, ConnectionAccountsError> =>
+}): Effect.Effect<
+  { readonly accountId: string; readonly lastFour: string },
+  ConnectionAccountsError
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const home = yield* resolveDashboardManagedHomeEffect({
       orgId: input.session.orgId,
       env,
     }).pipe(
-      Effect.mapError(
-        (e) =>
-          new ConnectionAccountsError(e.detail ?? e.reason, 400, "org_invalid"),
-      ),
+      Effect.mapError((e) => new ConnectionAccountsError(e.detail ?? e.reason, 400, "org_invalid"))
     );
 
     const pending = yield* Effect.tryPromise({
@@ -336,18 +328,22 @@ export const completeConnectionOAuthEffect = (input: {
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
           500,
-          "oauth_pending_read_failed",
+          "oauth_pending_read_failed"
         ),
     });
     const flowState = pending.flows[input.state];
     if (!flowState) {
       return yield* Effect.fail(
-        new ConnectionAccountsError("Invalid or expired OAuth state", 400, "invalid_state"),
+        new ConnectionAccountsError("Invalid or expired OAuth state", 400, "invalid_state")
       );
     }
     if (flowState.orgId !== input.session.orgId || flowState.userId !== input.session.userId) {
       return yield* Effect.fail(
-        new ConnectionAccountsError("OAuth state does not match this session", 403, "state_session_mismatch"),
+        new ConnectionAccountsError(
+          "OAuth state does not match this session",
+          403,
+          "state_session_mismatch"
+        )
       );
     }
     if (flowState.sessionFingerprint !== sessionFingerprint(input.session)) {
@@ -355,8 +351,8 @@ export const completeConnectionOAuthEffect = (input: {
         new ConnectionAccountsError(
           "OAuth state does not match this session",
           403,
-          "state_session_mismatch",
-        ),
+          "state_session_mismatch"
+        )
       );
     }
 
@@ -365,7 +361,7 @@ export const completeConnectionOAuthEffect = (input: {
       const persistenceEarly = createFileAuthFlowPersistence(home);
       yield* persistenceEarly.deleteFlowState(input.state).pipe(Effect.catch(() => Effect.void));
       return yield* Effect.fail(
-        new ConnectionAccountsError("Invalid or expired OAuth state", 400, "invalid_state"),
+        new ConnectionAccountsError("Invalid or expired OAuth state", 400, "invalid_state")
       );
     }
 
@@ -395,9 +391,9 @@ export const completeConnectionOAuthEffect = (input: {
             new ConnectionAccountsError(
               e instanceof Error ? e.message : "OAuth callback failed",
               400,
-              "oauth_exchange_failed",
-            ),
-        ),
+              "oauth_exchange_failed"
+            )
+        )
       );
 
     const result = yield* upsertOAuthConnectionAccountEffect({

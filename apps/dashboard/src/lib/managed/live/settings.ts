@@ -30,7 +30,7 @@ export type ManagedSettingsBundle = {
   readonly retention: readonly ManagedSettingsRetentionRow[];
 };
 
-function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
+export function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
   const fromEnv =
     env.NEXT_PUBLIC_CLAWQL_CONSOLE_HOST?.trim() ||
     env.CLAWQL_CONSOLE_HOST?.trim() ||

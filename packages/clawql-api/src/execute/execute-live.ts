@@ -62,6 +62,7 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
               where: input.where,
               approvedExecutionId: input.approvedExecutionId,
               sessionId: input.sessionId,
+              tenantId: input.tenantId,
             },
             loadSpecFn
           );

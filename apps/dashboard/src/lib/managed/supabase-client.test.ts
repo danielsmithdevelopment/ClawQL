@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildSsoAuthorizeUrl,
   listSsoProviders,
+  requestMagicLinkEffect,
   signInWithPasswordEffect,
   signOutAccessTokenEffect,
+  updatePasswordEffect,
   signOutSessionEffect,
   ssoProviderLabel,
 } from "./supabase-client";
@@ -85,10 +87,44 @@ describe("supabase-client", () => {
     );
   });
 
+  it("requestMagicLinkEffect posts /otp with redirect", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    globalThis.fetch = vi.fn(async () => Response.json({})) as unknown as typeof fetch;
+    await Effect.runPromise(
+      requestMagicLinkEffect({
+        email: "a@example.com",
+        redirectTo: "https://cloud.example/auth/callback",
+      })
+    );
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "https://proj.supabase.co/auth/v1/otp",
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+
+  it("updatePasswordEffect PUTs /auth/v1/user with the session token", async () => {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+    globalThis.fetch = vi.fn(async () => Response.json({ id: "usr_1" })) as unknown as typeof fetch;
+    await Effect.runPromise(
+      updatePasswordEffect({ accessToken: "access-xyz", password: "new-password" })
+    );
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "https://proj.supabase.co/auth/v1/user",
+      expect.objectContaining({
+        method: "PUT",
+        headers: expect.objectContaining({ Authorization: "Bearer access-xyz" }),
+      })
+    );
+  });
+
   it("signOutAccessTokenEffect POSTs /auth/v1/logout?scope=global with Bearer token", async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
-    globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+    globalThis.fetch = vi.fn(
+      async () => new Response(null, { status: 204 })
+    ) as unknown as typeof fetch;
 
     await Effect.runPromise(signOutAccessTokenEffect({ accessToken: "access-xyz" }));
 
@@ -107,7 +143,9 @@ describe("supabase-client", () => {
   it("signOutAccessTokenEffect supports scope=others for Profile end-others", async () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
-    globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+    globalThis.fetch = vi.fn(
+      async () => new Response(null, { status: 204 })
+    ) as unknown as typeof fetch;
 
     await Effect.runPromise(
       signOutAccessTokenEffect({ accessToken: "access-xyz", scope: "others" })

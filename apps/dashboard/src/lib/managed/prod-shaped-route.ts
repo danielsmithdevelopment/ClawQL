@@ -22,6 +22,7 @@ export const GATEWAY_PROXY_REQUEST_HEADER_ALLOWLIST = [
   "mcp-session-id",
   "mcp-protocol-version",
   "last-event-id",
+  "stripe-signature",
 ] as const;
 
 /** Upstream response headers passed back to the client (case-insensitive match). */

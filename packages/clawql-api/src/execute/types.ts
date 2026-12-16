@@ -20,6 +20,12 @@ export type ExecuteClawqlOperationParams = {
    * `CLAWQL_SESSION_ID` / API key id.
    */
   sessionId?: string;
+  /**
+   * Managed org / tenant id from verified MCP claims. Hosts inject this so
+   * execute can restore request ALS when Effect fibers drop AsyncLocalStorage.
+   * Never decoded from agent-supplied MCP `execute` arguments.
+   */
+  tenantId?: string;
   /** Pending-execution home override (non-default CLAWQL_HOME stores). */
   home?: string;
 };

@@ -119,6 +119,16 @@ async function tryRefreshSessionCookies(
 export async function middleware(request: NextRequest) {
   const { pathname, searchParams, search } = request.nextUrl;
 
+  // Gateway-shaped console routes authenticate in the handler (API key / Stripe
+  // signature). They are not document navigations and must not 404 as pages.
+  if (
+    pathname.startsWith("/v1/") ||
+    pathname.startsWith("/events/") ||
+    pathname.startsWith("/mcp/")
+  ) {
+    return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
+  }
+
   if (pathname.startsWith("/api/")) {
     // E2E harness routes gate themselves with CLAWQL_E2E_HARNESS=1.
     if (pathname.startsWith("/api/e2e/")) {

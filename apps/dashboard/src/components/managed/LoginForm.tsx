@@ -22,6 +22,7 @@ export function LoginForm({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(urlError);
+  const [magicMessage, setMagicMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
   async function onSubmit(e: FormEvent) {
@@ -146,6 +147,48 @@ export function LoginForm({
             {pending ? "Signing in…" : "Sign in"}
           </Button>
         </form>
+
+        {magicMessage ? (
+          <p className="mt-3 text-sm text-emerald-700" data-testid="login-magic-sent">
+            {magicMessage}
+          </p>
+        ) : null}
+
+        <button
+          type="button"
+          className="mt-3 w-full text-sm text-sky-700 hover:underline disabled:opacity-50"
+          data-testid="login-magic"
+          disabled={!supabaseConfigured || pending || !email}
+          onClick={async () => {
+            setError(null);
+            setMagicMessage(null);
+            setPending(true);
+            try {
+              const res = await managedFetch("/api/auth/magic", {
+                method: "POST",
+                redirectOn401: false,
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email, next }),
+              });
+              const body = (await res.json().catch(() => ({}))) as {
+                error?: string;
+                message?: string;
+              };
+              if (!res.ok) {
+                throw new Error(body.error || `Could not send sign-in link (${res.status})`);
+              }
+              setMagicMessage(
+                body.message || "If that email is registered, we sent a sign-in link."
+              );
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Could not send sign-in link");
+            } finally {
+              setPending(false);
+            }
+          }}
+        >
+          Email me a sign-in link
+        </button>
 
         <p className="mt-4 text-center text-sm text-slate-600">
           <Link

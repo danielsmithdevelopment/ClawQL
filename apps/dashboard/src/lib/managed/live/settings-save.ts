@@ -4,7 +4,7 @@
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
-import { SETTINGS_ORG } from "@/lib/managed/fixtures-ops";
+import { liveConsoleAddress } from "@/lib/managed/live/settings";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -124,16 +124,20 @@ export const saveManagedSettingsEffect = (input: {
     const existing = yield* loadStoredSettingsEffect({ orgId: input.session.orgId, env });
     const next: StoredSettings = {
       version: 1,
-      name: (input.patch.name ?? existing?.name ?? SETTINGS_ORG.name).trim() || SETTINGS_ORG.name,
-      timeZone:
-        (input.patch.timeZone ?? existing?.timeZone ?? SETTINGS_ORG.timeZone).trim() ||
-        SETTINGS_ORG.timeZone,
-      securityContact:
+      name:
         (
-          input.patch.securityContact ??
-          existing?.securityContact ??
-          SETTINGS_ORG.securityContact
-        ).trim() || SETTINGS_ORG.securityContact,
+          input.patch.name ??
+          existing?.name ??
+          input.session.orgName ??
+          "Your organization"
+        ).trim() || "Your organization",
+      timeZone: (input.patch.timeZone ?? existing?.timeZone ?? "UTC").trim() || "UTC",
+      securityContact: (
+        input.patch.securityContact ??
+        existing?.securityContact ??
+        input.session.email ??
+        ""
+      ).trim(),
       idleTimeoutMinutes: input.patch.idleTimeoutMinutes ?? existing?.idleTimeoutMinutes,
       maxSessionMinutes: input.patch.maxSessionMinutes ?? existing?.maxSessionMinutes,
       updatedAt: new Date().toISOString(),
@@ -152,8 +156,8 @@ export const saveManagedSettingsEffect = (input: {
     return {
       org: {
         name: next.name,
-        consoleAddress: SETTINGS_ORG.consoleAddress,
-        dataRegion: SETTINGS_ORG.dataRegion,
+        consoleAddress: liveConsoleAddress(env),
+        dataRegion: "—",
         timeZone: next.timeZone,
         securityContact: next.securityContact,
       },

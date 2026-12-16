@@ -124,6 +124,84 @@ export const signInWithPasswordEffect = (input: {
     return yield* tokensFromBody(body, input.email.trim());
   });
 
+export const requestMagicLinkEffect = (input: {
+  readonly email: string;
+  readonly redirectTo: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    yield* authRest({
+      cfg,
+      path: "/otp",
+      body: {
+        email: input.email.trim(),
+        create_user: false,
+        options: { email_redirect_to: input.redirectTo },
+      },
+    });
+  });
+
+export const updatePasswordEffect = (input: {
+  readonly accessToken: string;
+  readonly password: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, SupabaseClientError> =>
+  Effect.gen(function* () {
+    const cfg = loadSupabasePublicConfig(input.env);
+    if (!cfg) {
+      return yield* Effect.fail(
+        new SupabaseClientError({
+          reason: "Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)",
+        })
+      );
+    }
+    const token = input.accessToken.trim();
+    const password = input.password;
+    if (!token) {
+      return yield* Effect.fail(new SupabaseClientError({ reason: "accessToken is required" }));
+    }
+    if (!password || password.length < 8) {
+      return yield* Effect.fail(
+        new SupabaseClientError({ reason: "Password must be at least 8 characters" })
+      );
+    }
+    yield* Effect.tryPromise({
+      try: async () => {
+        const res = await fetch(`${cfg.url}/auth/v1/user`, {
+          method: "PUT",
+          headers: {
+            apikey: cfg.anonKey,
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ password }),
+        });
+        const json = (await res.json().catch(() => ({}))) as AuthRestBody;
+        if (!res.ok) {
+          throw new Error(
+            json.error_description ||
+              json.msg ||
+              json.message ||
+              json.error ||
+              `Supabase password update failed (${res.status})`
+          );
+        }
+      },
+      catch: (cause) =>
+        new SupabaseClientError({
+          reason: cause instanceof Error ? cause.message : "Supabase password update failed",
+        }),
+    });
+  });
+
 export const requestPasswordResetEffect = (input: {
   readonly email: string;
   readonly redirectTo: string;
@@ -440,6 +518,14 @@ export async function signInWithPassword(input: {
   env?: NodeJS.ProcessEnv;
 }): Promise<SupabaseAuthTokens> {
   return Effect.runPromise(signInWithPasswordEffect(input));
+}
+
+export async function requestMagicLink(input: {
+  email: string;
+  redirectTo: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  return Effect.runPromise(requestMagicLinkEffect(input));
 }
 
 export async function requestPasswordReset(input: {

@@ -57,7 +57,10 @@
     "ws": "8.23.1",
     "ws@7": "7.5.14",
     "tar": "8.0.5",
-    "terser": "5.51.4"
+    "terser": "5.51.4",
+    "semver": "7.8.6",
+    "semver@6": "6.3.2",
+    "semver@7": "7.8.6"
   },
   "scripts": {
     "start": "EXPO_PUBLIC_CLAWQL_FIXTURE=1 expo start",
