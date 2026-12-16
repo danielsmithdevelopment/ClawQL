@@ -13,6 +13,7 @@ afterEach(() => {
   delete process.env.CLAWQL_ENABLE_SESSION_IFC;
   delete process.env.CLAWQL_OPERATION_RISK_ENFORCE;
   delete process.env.CLAWQL_SESSION_ID;
+  delete process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL;
 });
 
 describe("native tool policy", () => {
@@ -57,6 +58,20 @@ describe("native tool gate", () => {
       expect(typeof body.executionId).toBe("string");
       expect(body.executionId.length).toBeGreaterThan(0);
     }
+  });
+
+  it("parks memory_ingest when org policy requires memory approval", async () => {
+    process.env.CLAWQL_OPERATION_RISK_ENFORCE = "1";
+    process.env.CLAWQL_ENABLE_SESSION_IFC = "1";
+    process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL = "1";
+    process.env.CLAWQL_SESSION_ID = "gate-memory-approval";
+    const decision = await gateNativeToolBeforeInvoke({
+      toolName: "memory_ingest",
+      args: { title: "x", insights: "y" },
+      sessionId: "gate-memory-approval",
+    });
+    expect(decision.blocked).toBe(true);
+    delete process.env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL;
   });
 
   it("does not park memory_ingest when risk enforce is on (not a C19 rule rewrite)", async () => {

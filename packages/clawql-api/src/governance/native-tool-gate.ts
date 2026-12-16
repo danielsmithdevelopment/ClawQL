@@ -178,9 +178,13 @@ export async function gateNativeToolBeforeInvoke(opts: {
   // Park destructive always; park write only when requireMandatePark (CC1 / C19).
   const enforce = await Effect.runPromise(operationRiskEnforceEnabledEffect(env));
   if (!enforce) return allow();
+  const memoryApproval = /^(1|true|yes|on)$/i.test(
+    (env.CLAWQL_MEMORY_INGEST_REQUIRES_APPROVAL ?? "").trim(),
+  );
   const shouldPark =
     policy.kind === "destructive" ||
-    (policy.kind === "write" && policy.requireMandatePark === true);
+    (policy.kind === "write" && policy.requireMandatePark === true) ||
+    (memoryApproval && (toolName === "memory_ingest" || toolName === "memory_edit"));
   if (!shouldPark) return allow();
 
   const rawArgs = readArgsRecord(opts.args);

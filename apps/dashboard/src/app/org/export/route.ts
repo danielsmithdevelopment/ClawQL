@@ -83,23 +83,17 @@ function extractOrgExportError(exit: { readonly _tag: "Failure"; readonly cause:
   status: number;
   code: string;
 } {
-  const walk = (c: unknown): OrgExportError | null => {
+  const walk = (c: unknown, seen = new Set<unknown>()): OrgExportError | null => {
+    if (!c || typeof c !== "object") return null;
+    if (seen.has(c)) return null;
+    seen.add(c);
     if (c instanceof OrgExportError) return c;
-    if (c && typeof c === "object") {
-      if ("error" in c) return walk((c as { error: unknown }).error);
-      if ("_tag" in c && (c as { _tag: string })._tag === "Fail" && "error" in c) {
-        return walk((c as { error: unknown }).error);
-      }
-      if ("failures" in c && Array.isArray((c as { failures: unknown[] }).failures)) {
-        for (const f of (c as { failures: unknown[] }).failures) {
-          const hit = walk(f);
-          if (hit) return hit;
-          if (f && typeof f === "object" && "error" in f) {
-            const nested = walk((f as { error: unknown }).error);
-            if (nested) return nested;
-          }
-        }
-      }
+    if ((c as { name?: string }).name === "OrgExportError" && typeof (c as { status?: unknown }).status === "number") {
+      return c as OrgExportError;
+    }
+    for (const value of Object.values(c as Record<string, unknown>)) {
+      const hit = walk(value, seen);
+      if (hit) return hit;
     }
     return null;
   };
@@ -108,6 +102,10 @@ function extractOrgExportError(exit: { readonly _tag: "Failure"; readonly cause:
   const message = effectExitFailureMessage(exit, "Export failed") || "Export failed";
   if (/sign in again/i.test(message) || /reauthentication_required/i.test(message)) {
     return { message, status: 401, code: "reauthentication_required" };
+  }
+  if (/exceeds the .* file limit/i.test(message) || /exceeds the .* MiB/i.test(message) || /export_too_large/i.test(message)) {
+    const cleaned = message.replace(/^.*?OrgExportError:\s*/s, "").replace(/\)+\]*$/s, "").trim();
+    return { message: cleaned || message, status: 413, code: "export_too_large" };
   }
   return {
     message,

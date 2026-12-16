@@ -6,7 +6,12 @@ import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime"
 import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
 import { applySessionCookies, DEFAULT_ACCESS_MAX_AGE_SEC } from "@/lib/managed/auth-cookies";
 import { safeNextPath } from "@/lib/managed/auth-paths";
+import {
+  applyDeviceSessionCookie,
+  loadOrInitConsoleSessionsEffect,
+} from "@/lib/managed/live/console-sessions";
 import { signInWithPasswordEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
+import { requireManagedOrgSession } from "@/lib/api-auth";
 
 export const runtime = "nodejs";
 
@@ -56,5 +61,17 @@ export async function POST(req: Request) {
     email: tokens.email,
   });
   applySessionCookies(res.cookies, tokens, { maxAgeSec });
+  // Bind this sign-in to its own device session so Profile can end one other device.
+  const sessionHeaders = new Headers(req.headers);
+  sessionHeaders.set("cookie", `clawql-supabase-access-token=${tokens.accessToken}`);
+  if (!sessionHeaders.get("user-agent")) sessionHeaders.set("user-agent", "Browser session");
+  const sessionReq = new Request(req.url, { headers: sessionHeaders });
+  const auth = await requireManagedOrgSession(sessionReq);
+  if (auth.ok) {
+    const loaded = await Effect.runPromise(
+      loadOrInitConsoleSessionsEffect({ session: auth.session, req: sessionReq }),
+    );
+    applyDeviceSessionCookie(res.cookies, loaded.currentId);
+  }
   return res;
 }

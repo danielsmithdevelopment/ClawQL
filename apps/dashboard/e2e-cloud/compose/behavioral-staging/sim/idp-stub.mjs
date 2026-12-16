@@ -28,7 +28,7 @@ function mintJwt(user, tokenId) {
     exp: now + 3600,
     auth_time: now,
     token_id: tokenId,
-    session_id: `sess_${tokenId}_${now}`,
+    session_id: `sess_${tokenId}_${now}_${randomBytes(4).toString("hex")}`,
   };
   const jwt = `${b64url({ alg: "none", typ: "JWT" })}.${b64url(payload)}.sig`;
   tokenIndex.set(jwt, user);
@@ -294,8 +294,16 @@ createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/auth/v1/logout") {
-    if (bearer) revoked.add(bearer);
     const scope = url.searchParams.get("scope") || "global";
+    if (scope !== "others" && bearer) revoked.add(bearer);
+    if (scope === "others" && bearer) {
+      const user = userFromBearer(bearer);
+      if (user) {
+        for (const [token, row] of tokenIndex.entries()) {
+          if (token.split(".").length >= 2 && row?.id === user.id && token !== bearer) revoked.add(token);
+        }
+      }
+    }
     if (scope === "global" && bearer) {
       const user = userFromBearer(bearer) || (() => {
         try {
