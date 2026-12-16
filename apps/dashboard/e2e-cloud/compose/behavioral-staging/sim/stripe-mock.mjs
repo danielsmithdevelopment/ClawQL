@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 
 const port = Number(process.env.CLAWQL_STRIPE_MOCK_PORT ?? "12111");
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() || "whsec_throwaway";
-const customers = new Map();
+const customers = new Map([["cus_test_org_a", { id: "cus_test_org_a", object: "customer" }]]);
 const checkouts = new Map();
 const events = new Map();
 const invoices = [];
@@ -222,6 +222,28 @@ createServer(async (req, res) => {
     const customer = { id, object: "customer" };
     customers.set(id, customer);
     json(res, 200, customer);
+    return;
+  }
+  if (req.method === "GET" && url.pathname === "/v1/customers") {
+    json(res, 200, { object: "list", data: [...customers.values()] });
+    return;
+  }
+  if (
+    (req.method === "GET" || req.method === "DELETE") &&
+    /^\/v1\/customers\/[^/]+$/.test(url.pathname)
+  ) {
+    const id = decodeURIComponent(url.pathname.split("/")[3] || "");
+    if (req.method === "GET") {
+      const customer = customers.get(id);
+      if (!customer) {
+        json(res, 404, { error: { code: "resource_missing", message: "No such customer" } });
+        return;
+      }
+      json(res, 200, customer);
+      return;
+    }
+    customers.delete(id);
+    json(res, 200, { id, object: "customer", deleted: true });
     return;
   }
   if (req.method === "POST" && url.pathname === "/v1/billing_portal/sessions") {

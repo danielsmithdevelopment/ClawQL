@@ -460,6 +460,7 @@ async function acceptTeamInviteImpl(
           {
             orgId: invite.orgId,
             actorTenantId: invite.invitedByTenantId,
+            actorEmail: invite.invitedByEmail,
             email: invite.email,
             memberTenantId: input.acceptorTenantId.trim(),
             allocationRoleId: invite.allocationRoleId,

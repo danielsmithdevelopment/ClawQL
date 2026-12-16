@@ -34,10 +34,12 @@ export async function POST(req: Request) {
     process.env.CLAWQL_CPC_DASHBOARD_RETURN_URL?.trim() ||
     `${requestUrl.origin}/usage`;
 
+  const multiTenant = process.env.CLAWQL_MANAGED_MULTI_TENANT?.trim() === "1";
   const result = await Effect.runPromise(
     createManagedPortalSessionEffect({
       returnUrl,
       customerId: org?.stripeCustomerId,
+      allowDeployCustomer: !multiTenant,
     }).pipe(
       Effect.map((value) => ({ ok: true as const, ...value })),
       Effect.catch((err: { readonly reason?: string }) =>

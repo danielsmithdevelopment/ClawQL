@@ -59,6 +59,7 @@ export {
   AccountDeletionIncompleteError,
   AccountDeletionService,
   accountDeletionLiveLayer,
+  resolveOrgDataRootEffect,
   type DeleteAccountInput,
   type DeleteAccountResult,
 } from "./account-deletion-service.js";

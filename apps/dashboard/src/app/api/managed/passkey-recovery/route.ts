@@ -142,11 +142,45 @@ export async function POST(req: Request) {
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 }
 
-function walkRecoveryError(cause: unknown): PasskeyRecoveryError | null {
+function asRecoveryError(cause: unknown): PasskeyRecoveryError | null {
   if (cause instanceof PasskeyRecoveryError) return cause;
+  if (!cause || typeof cause !== "object") return null;
+  const rec = cause as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
+  if (
+    rec.name === "PasskeyRecoveryError" &&
+    typeof rec.message === "string" &&
+    typeof rec.status === "number" &&
+    typeof rec.code === "string"
+  ) {
+    return new PasskeyRecoveryError(rec.message, rec.status, rec.code);
+  }
+  return null;
+}
+
+function walkRecoveryError(cause: unknown): PasskeyRecoveryError | null {
+  const direct = asRecoveryError(cause);
+  if (direct) return direct;
   if (cause && typeof cause === "object") {
-    if ("error" in cause) return walkRecoveryError((cause as { error: unknown }).error);
-    if ("failure" in cause) return walkRecoveryError((cause as { failure: unknown }).failure);
+    if ("error" in cause) {
+      const hit = walkRecoveryError((cause as { error: unknown }).error);
+      if (hit) return hit;
+    }
+    if ("failure" in cause) {
+      const hit = walkRecoveryError((cause as { failure: unknown }).failure);
+      if (hit) return hit;
+    }
+    if ("failures" in cause && Array.isArray((cause as { failures: unknown[] }).failures)) {
+      for (const failure of (cause as { failures: unknown[] }).failures) {
+        const hit = walkRecoveryError(failure);
+        if (hit) return hit;
+      }
+    }
+    if ("reasons" in cause && Array.isArray((cause as { reasons: unknown[] }).reasons)) {
+      for (const reason of (cause as { reasons: unknown[] }).reasons) {
+        const hit = walkRecoveryError(reason);
+        if (hit) return hit;
+      }
+    }
   }
   return null;
 }

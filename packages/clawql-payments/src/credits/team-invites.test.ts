@@ -154,6 +154,31 @@ describe("org team invites", () => {
     expect(ok.org.members.some((m) => m.email === "match@acme.com" && m.status === "active")).toBe(
       true
     );
+  });
+
+  it("accepts an invite when the checkout owner actor id is the Supabase subject", async () => {
+    const created = await createTeamInvite(
+      {
+        orgId: "acme",
+        actorTenantId: "user_checkout_owner",
+        actorEmail: "cfo@acme.com",
+        email: "owner-invite@acme.com",
+      },
+      process.env
+    );
+    const ok = await acceptTeamInvite(
+      {
+        token: created.token,
+        inviteId: created.invite.inviteId,
+        acceptorTenantId: "user_invitee",
+        acceptorEmail: "owner-invite@acme.com",
+      },
+      process.env
+    );
+    expect(ok.invite.status).toBe("accepted");
+    expect(
+      ok.org.members.some((m) => m.email === "owner-invite@acme.com" && m.status === "active")
+    ).toBe(true);
 
     await expect(
       acceptTeamInvite(

@@ -812,6 +812,8 @@ export type InviteOrgMemberInput = {
   displayName?: string;
   reportsToTenantId?: string;
   actorTenantId: string;
+  /** Checkout owners sign in with a Supabase subject; billing admin may be keyed by email. */
+  actorEmail?: string;
   bypassSeatCheck?: boolean;
 };
 
@@ -833,7 +835,13 @@ async function inviteOrgMemberImpl(
   const key = input.orgId.trim().toLowerCase();
   const org = file.orgs[key];
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
+  const { isOrgBillingAdmin } = await import("./team-invites.js");
+  if (
+    !isOrgBillingAdmin(org, { userId: input.actorTenantId, email: input.actorEmail }) &&
+    !org.billingAdminTenantIds.includes(input.actorTenantId.trim())
+  ) {
+    throw new Error(`Actor ${input.actorTenantId} is not a billing admin for org ${org.orgId}`);
+  }
   assertEmailMatchesOrgDomains(org, email);
 
   const now = new Date().toISOString();
