@@ -38,6 +38,8 @@
     "glob": "14.0.6",
     "terser": "5.51.4",
     "node-forge": "1.4.4",
-    "css-what": "8.1.0"
+    "css-what": "8.1.0",
+    "semver": "7.8.6",
+    "semver@7": "7.8.6"
   }
 }

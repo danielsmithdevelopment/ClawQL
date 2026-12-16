@@ -33,7 +33,8 @@ createServer(async (req, res) => {
     res.end(buf);
   } catch (err) {
     res.writeHead(502, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: String(err) }));
+    const message = err instanceof Error ? err.message : "upstream unavailable";
+    res.end(JSON.stringify({ error: message }));
   }
 }).listen(port, "127.0.0.1", () => {
   console.error(`[gateway-front] http://127.0.0.1:${port}`);
