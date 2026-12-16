@@ -111,10 +111,22 @@ Policies (seeded in `-dev`):
 2. Ensure the smoke / workflow step creates `evidence/<ID>/result.json` (and any screenshots under that directory).
 3. Prefer product witnesses over harness arrange. Catalog Nightly IDs (`SEC-07`, `AUD-03`, …) stay catalog-owned until the console/gateway profiles exercise them for real.
 
-## On-demand full matrix
+## Full matrix schedule
 
-The 200+ row behavioral matrix is saved for a deliberate rerun. It is not part of
-every pull-request check.
+The 200+ row behavioral matrix is not a pull-request merge gate. Pull requests
+still run the infra smoke only.
+
+The full matrix runs:
+
+- Nightly on `main`, through Environment `behavioral-staging`.
+- `workflow_dispatch` with `run_matrix`.
+- Before a release candidate: dispatch `.github/workflows/behavioral-matrix-rc.yml`.
+
+Each full-matrix job masks token-shaped values in the evidence, then writes the
+pass/fail diff against `matrix-run/baseline/run-results.json` to the Actions job
+summary and uploads the masked results.
+
+A deliberate local rerun uses the same scripts:
 
 Plan: [`cloud-behavioral-test-plan.md`](cloud-behavioral-test-plan.md)
 
@@ -151,9 +163,10 @@ CLAWQL_CONSOLE_ORIGIN=http://127.0.0.1:13040 \
 
 ## Triggers
 
-- `workflow_dispatch` (optional `build_console`)
-- `pull_request` path filter on staging compose / workflow / this doc
-- Nightly schedule (infra skeleton)
+- `workflow_dispatch` (optional `build_console`, optional `run_matrix`)
+- `workflow_call` from the release-candidate matrix workflow
+- `pull_request` path filter on staging compose / workflow / this doc / the behavioral plan
+- Nightly schedule on `main`: infra smoke, then the full matrix through `behavioral-staging`
 
 ## Related
 

@@ -5,7 +5,10 @@ Disposable **prod-shaped** stack for ClawQL Cloud behavioral Launch tests in Git
 Agents and developer VMs never receive live keys. PR infra smoke uses the
 throwaway defaults below (no GitHub Environment). Optional Stripe/provider
 tokens belong only in Environment `behavioral-staging` (required reviewer) for
-`workflow_dispatch` / `schedule` — never as repository secrets.
+`workflow_dispatch` / `schedule` — never as repository secrets. The full
+behavioral matrix uses that same environment on the nightly `main` run and
+before a release candidate. The baseline diff is on the Actions job summary.
+See [`docs/release/behavioral-staging-ci.md`](../../../../../docs/release/behavioral-staging-ci.md).
 
 ## What boots today (default)
 

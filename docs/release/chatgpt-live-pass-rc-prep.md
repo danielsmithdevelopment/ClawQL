@@ -22,6 +22,12 @@
 
 Work top-to-bottom. Tick only what you verified.
 
+### 0. Full behavioral matrix (before the RC digest)
+
+Dispatch **Behavioral matrix before release candidate** on `main`
+(`.github/workflows/behavioral-matrix-rc.yml`). Read the pass/fail diff against
+the saved baseline in that run's Actions summary before pinning the RC digest.
+
 ### 1. Pin the RC digest (required before ChatGPT attach)
 
 ```bash

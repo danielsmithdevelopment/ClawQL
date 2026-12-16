@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Boot the throwaway behavioral stack for an on-demand matrix run.
-# Does not run on pull-request CI. Leaves processes running.
+# Pull-request CI keeps the infra smoke. The full matrix job calls this script
+# on the nightly, dispatch, and release-candidate runs. Leaves processes running.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -70,12 +71,12 @@ CLAWQL_PAYMENTS_PORT=18086 \
 
 echo "== build console and packages if needed =="
 if [[ ! -f "$ROOT/apps/dashboard/.next/standalone/apps/dashboard/server.js" ]]; then
-  (cd "$ROOT" && npm run build -w clawql-dashboard)
+  (cd "$ROOT" && npm run build --prefix apps/dashboard)
 fi
 if [[ ! -f "$ROOT/packages/clawql-inference/dist/index.js" ]]; then
   (cd "$ROOT" && npm run build -w clawql-inference)
 fi
-if [[ ! -f "$ROOT/dist/server.js" && ! -f "$ROOT/bin/clawql-mcp-http.mjs" ]]; then
+if [[ ! -f "$ROOT/dist/server-http.js" ]]; then
   (cd "$ROOT" && npm run build)
 fi
 
@@ -88,6 +89,35 @@ export CLAWQL_HOME="$RUNTIME/clawql-home"
 start_bg inference node "$ROOT/packages/clawql-inference/bin/clawql-inference.mjs"
 start_bg console bash "$HERE/start-console.sh"
 start_bg gateway bash "$HERE/start-gateway.sh"
+
+wait_http() {
+  local name="$1"
+  local url="$2"
+  local code=""
+  for _ in $(seq 1 90); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' "$url" || true)"
+    if [[ "$code" =~ ^[2345] ]]; then
+      echo "$name ready ($code)"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "ERROR: $name not ready at $url (last $code)" >&2
+  return 1
+}
+
+echo "== wait for matrix services =="
+wait_http idp http://127.0.0.1:54321/healthz
+wait_http stripe http://127.0.0.1:12111/healthz
+wait_http oauth http://127.0.0.1:18084/healthz
+wait_http provider http://127.0.0.1:18083/healthz
+wait_http inference-mock http://127.0.0.1:18081/healthz
+wait_http payments http://127.0.0.1:18086/healthz
+wait_http inference http://127.0.0.1:18085/healthz
+wait_http gateway-front http://127.0.0.1:18082/
+wait_http oncall http://127.0.0.1:18087/oncall
+wait_http console http://127.0.0.1:13040/
+wait_http gateway http://127.0.0.1:18080/healthz
 
 echo "boot-matrix ready"
 echo "console http://127.0.0.1:13040"

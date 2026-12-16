@@ -45,6 +45,9 @@ run "$HERE/witnesses/deferred/witness-followup.mjs"
 run "$HERE/witnesses/deferred/witness-vlt20.mjs"
 
 echo "matrix scripts finished"
+node "$HERE/mask-results.mjs" "$CLAWQL_BEHAVIORAL_EVIDENCE"
 echo "results $CLAWQL_BEHAVIORAL_EVIDENCE/_staging/run-results.json"
+node "$HERE/diff-baseline.mjs" "$HERE/baseline/run-results.json" "$CLAWQL_BEHAVIORAL_EVIDENCE/_staging/run-results.json" \
+  | tee "$CLAWQL_BEHAVIORAL_EVIDENCE/_staging/baseline-diff.md"
 echo "Last saved baseline: $HERE/baseline/run-results.json"
 echo "VLT-21, VLT-22, and VLT-23 are in the plan and are not covered by these scripts yet."

@@ -1,8 +1,11 @@
 # On-demand behavioral matrix
 
 This directory is the saved runner for the ClawQL Cloud behavioral test plan.
-It is not a pull-request merge gate. The GitHub workflow still runs only the
-infra smoke in `scripts/smoke.sh`.
+Pull-request CI stays on the infra smoke. The full matrix runs nightly on
+`main`, on workflow dispatch with `run_matrix`, and from
+`.github/workflows/behavioral-matrix-rc.yml` before a release candidate.
+Those runs use the `behavioral-staging` environment and write the baseline
+diff to the Actions job summary.
 
 The plan is [`docs/release/cloud-behavioral-test-plan.md`](../../../../../../docs/release/cloud-behavioral-test-plan.md).
 
@@ -33,12 +36,16 @@ and runtime databases are not committed.
 
 Results land in `.behavioral-staging-evidence/_staging/run-results.json`.
 Override the evidence directory with `CLAWQL_BEHAVIORAL_EVIDENCE`.
+Before those files are kept, `run-matrix.sh` masks `cookies=`, `Bearer …`,
+and JWT-shaped `eyJ…` values, then writes `baseline-diff.md` against
+`baseline/run-results.json`.
 
 ## Last saved baseline
 
 `baseline/run-results.json` is the December 16, 2026 recount: 198 pass, 6 fail,
-6 blocked, 1 deferred, of 211 rows. That baseline predates VLT-21, VLT-22, and
-VLT-23, and it counted VLT-05 before the Google Workspace MCP requirement.
+6 blocked, 1 deferred, of 211 rows. Cookie and token values in the notes are
+masked. That baseline predates VLT-21, VLT-22, and VLT-23, and it counted
+VLT-05 before the Google Workspace MCP requirement.
 
 ## What is not in this pack
 
