@@ -109,6 +109,7 @@ ENV PORT=3040
 COPY --from=builder /app/dashboard/package*.json ./
 COPY --from=builder /app/dashboard/node_modules ./node_modules
 COPY --from=builder /app/dashboard/.next ./.next
+COPY --from=builder /app/dashboard/public ./public
 COPY --from=builder /app/dashboard/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/packages /packages
 COPY --from=builder /app/node_modules /node_modules

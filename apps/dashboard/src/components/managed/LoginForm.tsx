@@ -4,7 +4,13 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+import { LoginLogoAnimation } from "@/components/managed/LoginLogoAnimation";
 import { Button } from "@/components/ui/button";
+import {
+  isManagedHomePath,
+  prefetchManagedHome,
+  waitForManagedHomePrefetch,
+} from "@/lib/managed/home-prefetch";
 import { managedFetch } from "@/lib/managed/managed-fetch";
 
 export function LoginForm({
@@ -24,6 +30,7 @@ export function LoginForm({
   const [error, setError] = useState<string | null>(urlError);
   const [magicMessage, setMagicMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [leavingTo, setLeavingTo] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -41,11 +48,12 @@ export function LoginForm({
         throw new Error(body.error || `Sign-in failed (${res.status})`);
       }
       // Prefer server-sanitized `next` only (never the raw query param).
-      router.replace(body.next || "/");
-      router.refresh();
+      const dest = body.next || "/";
+      if (isManagedHomePath(dest)) prefetchManagedHome();
+      router.prefetch(dest);
+      setLeavingTo(dest);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
-    } finally {
       setPending(false);
     }
   }
@@ -55,6 +63,17 @@ export function LoginForm({
       className="flex min-h-dvh flex-col items-center justify-center bg-[var(--cloud-canvas)] px-4"
       data-testid="login-page"
     >
+      {leavingTo ? (
+        <LoginLogoAnimation
+          onDone={() => {
+            void (async () => {
+              if (isManagedHomePath(leavingTo)) await waitForManagedHomePrefetch();
+              router.replace(leavingTo);
+              router.refresh();
+            })();
+          }}
+        />
+      ) : null}
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex items-center gap-2">
           <img

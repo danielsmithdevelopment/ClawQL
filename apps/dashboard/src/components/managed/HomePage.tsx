@@ -6,13 +6,13 @@ import { useEffect, useState } from 'react'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
+import { type ManagedAuditApiChain } from '@/lib/managed/client'
 import {
-  fetchManagedAudit,
-  fetchManagedGateway,
-  fetchManagedReview,
-  fetchManagedUsage,
-  type ManagedAuditApiChain,
-} from '@/lib/managed/client'
+  loadManagedHome,
+  peekManagedHomePrefetch,
+  readResolvedManagedHome,
+  type ManagedHomeBundle,
+} from '@/lib/managed/home-prefetch'
 import {
   auditChainStatusCopy,
   buildNeedsYouItems,
@@ -36,105 +36,105 @@ const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
   detail: 'Chain verification has not run yet.',
 }
 
+function homeViewFromBundle(bundle: ManagedHomeBundle, orgName: string) {
+  const usage = bundle.usage?.usage
+  const reviewItems = Array.isArray(bundle.review?.items) ? bundle.review.items : []
+  const auditEntries = Array.isArray(bundle.audit?.entries) ? bundle.audit.entries : []
+  const nextNeedsYou = [...buildNeedsYouItems(reviewItems)]
+  const nextSpend = usage ? spendVsForecastFromUsage(usage) : null
+  const nextChain = bundle.audit?.chain ?? UNVERIFIED_CHAIN
+  const chainCopy = auditChainStatusCopy(nextChain)
+  const cards: HomeStatusCard[] = [
+    { id: 'inference', label: 'Inference', value: 'Healthy', tone: 'ok' },
+    {
+      id: 'review',
+      label: 'Needs you',
+      value: nextNeedsYou.length === 0 ? 'Nothing waiting' : `${nextNeedsYou.length} pending`,
+      tone: nextNeedsYou.length === 0 ? 'ok' : 'warn',
+      href: '/review',
+      linkLabel: nextNeedsYou.length > 0 ? 'Open Review' : undefined,
+    },
+    {
+      id: 'budget',
+      label: 'Spend vs forecast',
+      value: nextSpend?.summaryLabel ?? 'No spend yet',
+      tone:
+        nextSpend && nextSpend.monthBudget > 0 && nextSpend.monthSpent / nextSpend.monthBudget > 0.8
+          ? 'warn'
+          : 'ok',
+      progress:
+        nextSpend && nextSpend.monthBudget > 0
+          ? { value: nextSpend.monthSpent, max: nextSpend.monthBudget }
+          : undefined,
+      href: '/usage',
+      linkLabel: 'Usage & billing',
+    },
+    {
+      id: 'audit',
+      label: 'Audit chain',
+      value: chainCopy.showVerified
+        ? 'Verified'
+        : nextChain.status === 'failed'
+          ? 'Verification failed'
+          : 'Not verified',
+      tone: chainCopy.tone === 'neutral' ? 'ok' : chainCopy.tone,
+      href: '/audit',
+      linkLabel: 'Open audit log',
+    },
+    {
+      id: 'connections',
+      label: 'Org',
+      value: orgName || 'Your organization',
+      tone: 'ok',
+      href: '/connections',
+      linkLabel: 'Connections & keys',
+    },
+  ]
+  return {
+    status: cards,
+    needsYou: nextNeedsYou,
+    spend: nextSpend,
+    chain: nextChain,
+    activity: auditEntries.slice(0, 8).map((e) => ({
+      id: e.id,
+      kind: e.action,
+      summary: `${e.actor} · ${e.outcome}`,
+    })),
+    gatewayBase: bundle.gateway?.base?.trim() || 'https://cloud.clawql.com',
+    endpoints: Array.isArray(bundle.gateway?.endpoints) ? bundle.gateway.endpoints : [],
+  }
+}
+
 export function HomePage() {
   const session = useManagedSession()
-  const [status, setStatus] = useState<HomeStatusCard[]>([])
-  const [needsYou, setNeedsYou] = useState<NeedsYouItem[]>([])
-  const [spend, setSpend] = useState<SpendVsForecast | null>(null)
-  const [activity, setActivity] = useState<HomeActivityItem[]>([])
-  const [chain, setChain] = useState<ManagedAuditApiChain>(UNVERIFIED_CHAIN)
-  const [gatewayBase, setGatewayBase] = useState('https://cloud.clawql.com')
-  const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>([])
-  const [loading, setLoading] = useState(true)
+  const prefetched = readResolvedManagedHome()
+  const initial = prefetched ? homeViewFromBundle(prefetched, session.orgName) : null
+  const [status, setStatus] = useState<HomeStatusCard[]>(initial?.status ?? [])
+  const [needsYou, setNeedsYou] = useState<NeedsYouItem[]>(initial?.needsYou ?? [])
+  const [spend, setSpend] = useState<SpendVsForecast | null>(initial?.spend ?? null)
+  const [activity, setActivity] = useState<HomeActivityItem[]>(initial?.activity ?? [])
+  const [chain, setChain] = useState<ManagedAuditApiChain>(initial?.chain ?? UNVERIFIED_CHAIN)
+  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? 'https://cloud.clawql.com')
+  const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>(
+    initial?.endpoints ?? [],
+  )
+  const [loading, setLoading] = useState(!initial)
 
   useEffect(() => {
+    if (readResolvedManagedHome()) return
     let cancelled = false
-    void Promise.all([
-      fetchManagedReview().catch(() => ({ items: [], policies: [], source: 'live' as const })),
-      fetchManagedUsage().catch(() => null),
-      fetchManagedAudit().catch(() => ({
-        entries: [],
-        incident: null,
-        chain: UNVERIFIED_CHAIN,
-        source: 'live' as const,
-      })),
-      fetchManagedGateway().catch(() => null),
-    ]).then(([review, usageRes, audit, gateway]) => {
+    void (peekManagedHomePrefetch() ?? loadManagedHome()).then((bundle) => {
       if (cancelled) return
-      const usage = usageRes?.usage
-      const reviewItems = Array.isArray(review?.items) ? review.items : []
-      const auditEntries = Array.isArray(audit?.entries) ? audit.entries : []
-      const nextNeedsYou = [...buildNeedsYouItems(reviewItems)]
-      const nextSpend = usage ? spendVsForecastFromUsage(usage) : null
-      const nextChain = audit?.chain ?? UNVERIFIED_CHAIN
-      const chainCopy = auditChainStatusCopy(nextChain)
-
-      const cards: HomeStatusCard[] = [
-        { id: 'inference', label: 'Inference', value: 'Healthy', tone: 'ok' },
-        {
-          id: 'review',
-          label: 'Needs you',
-          value:
-            nextNeedsYou.length === 0
-              ? 'Nothing waiting'
-              : `${nextNeedsYou.length} pending`,
-          tone: nextNeedsYou.length === 0 ? 'ok' : 'warn',
-          href: '/review',
-          linkLabel: nextNeedsYou.length > 0 ? 'Open Review' : undefined,
-        },
-        {
-          id: 'budget',
-          label: 'Spend vs forecast',
-          value: nextSpend?.summaryLabel ?? 'No spend yet',
-          tone:
-            nextSpend &&
-            nextSpend.monthBudget > 0 &&
-            nextSpend.monthSpent / nextSpend.monthBudget > 0.8
-              ? 'warn'
-              : 'ok',
-          progress:
-            nextSpend && nextSpend.monthBudget > 0
-              ? { value: nextSpend.monthSpent, max: nextSpend.monthBudget }
-              : undefined,
-          href: '/usage',
-          linkLabel: 'Usage & billing',
-        },
-        {
-          id: 'audit',
-          label: 'Audit chain',
-          value: chainCopy.showVerified
-            ? 'Verified'
-            : nextChain.status === 'failed'
-              ? 'Verification failed'
-              : 'Not verified',
-          tone: chainCopy.tone === 'neutral' ? 'ok' : chainCopy.tone,
-          href: '/audit',
-          linkLabel: 'Open audit log',
-        },
-        {
-          id: 'connections',
-          label: 'Org',
-          value: session.orgName || 'Your organization',
-          tone: 'ok',
-          href: '/connections',
-          linkLabel: 'Connections & keys',
-        },
-      ]
-      setStatus(cards)
-      setNeedsYou(nextNeedsYou)
-      setSpend(nextSpend)
-      setChain(nextChain)
-      setActivity(
-        auditEntries.slice(0, 8).map((e) => ({
-          id: e.id,
-          kind: e.action,
-          summary: `${e.actor} · ${e.outcome}`,
-        })),
-      )
-      if (gateway) {
-        setGatewayBase(gateway.base?.trim() || 'https://cloud.clawql.com')
+      const view = homeViewFromBundle(bundle, session.orgName)
+      setStatus(view.status)
+      setNeedsYou(view.needsYou)
+      setSpend(view.spend)
+      setChain(view.chain)
+      setActivity(view.activity)
+      if (bundle.gateway) {
+        setGatewayBase(view.gatewayBase)
         // Live empty + anti-demo mocks must not leave endpoints undefined (`.map` crash).
-        setEndpoints(Array.isArray(gateway.endpoints) ? gateway.endpoints : [])
+        setEndpoints(view.endpoints)
       }
       setLoading(false)
     })
