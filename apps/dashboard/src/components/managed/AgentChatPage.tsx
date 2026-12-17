@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangleIcon,
   BrainIcon,
   CheckIcon,
   ChevronDownIcon,
@@ -16,6 +17,13 @@ import {
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  auditEntryHref,
+  governanceSummaryFromSession,
+  policyBadgeLabel,
+  ruleHref,
+  taintSourceLabel,
+} from "@/lib/managed/agent-chat-governance-view";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -366,6 +374,7 @@ export function AgentChatPage() {
                     Workspace {selected.workspaceLabel}
                   </p>
                 ) : null}
+                <GovernanceSummary session={selected} />
                 <MessageScrollerProvider autoScroll defaultScrollPosition="end">
                   <MessageScroller className="min-h-0 flex-1">
                     <MessageScrollerViewport className="px-4 py-4">
@@ -693,6 +702,23 @@ function CopyReply({ text }: { text: string }) {
   );
 }
 
+function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
+  const summary = governanceSummaryFromSession(session);
+  const total = summary.parked + summary.blocked + summary.flagged + summary.allowed;
+  if (total === 0 && !session.pendingPermission) return null;
+  return (
+    <div
+      className="flex flex-wrap gap-3 border-b px-4 py-2 text-xs text-muted-foreground"
+      data-testid="agent-chat-governance-summary"
+    >
+      <span>Parked {summary.parked}</span>
+      <span>Blocked {summary.blocked}</span>
+      <span>Flagged {summary.flagged}</span>
+      <span>Allowed {summary.allowed}</span>
+    </div>
+  );
+}
+
 function WorkLog({
   activity,
   running,
@@ -738,6 +764,52 @@ function groupActivity(activity: readonly ManagedAgentChatActivity[]): ManagedAg
   return grouped;
 }
 
+function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
+  const badge = policyBadgeLabel(row.policyDecision);
+  const source = taintSourceLabel(row.taintLabels);
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-testid="agent-chat-row-gov">
+      {badge && row.policyDecision ? (
+        <Link
+          href={ruleHref(row.policyDecision.ruleId)}
+          className={cn(
+            "rounded border px-1.5 py-0.5 font-medium",
+            row.policyDecision.outcome === "allowed" && "border-emerald-300 text-emerald-800",
+            row.policyDecision.outcome === "parked" && "border-amber-300 text-amber-900",
+            row.policyDecision.outcome === "blocked" && "border-rose-300 text-rose-800"
+          )}
+          data-testid={`agent-chat-policy-${row.policyDecision.outcome}`}
+        >
+          {badge}
+          {row.policyDecision.ruleId ? ` · ${row.policyDecision.ruleId}` : ""}
+        </Link>
+      ) : row.kind === "tool" || row.kind === "status" ? (
+        <span className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 text-slate-500">
+          Decision pending
+        </span>
+      ) : null}
+      {row.wormEntryId ? (
+        <Link
+          href={auditEntryHref(row.wormEntryId)}
+          className="text-sky-700 hover:underline"
+          data-testid="agent-chat-audit-link"
+        >
+          Audit
+        </Link>
+      ) : null}
+      {source ? (
+        <span
+          className="inline-flex items-center gap-1 text-amber-800"
+          data-testid="agent-chat-injection-alert"
+        >
+          <AlertTriangleIcon className="size-3.5" />
+          Untrusted content tried to instruct the agent ({source})
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; running: boolean }) {
   const status = running ? "running" : undefined;
   const icon =
@@ -747,31 +819,39 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
       <WrenchIcon />
     ) : running ? (
       <Loader2Icon className="animate-spin" />
-    ) : null;
+    ) : (
+      <ShieldIcon />
+    );
   const detail = row.detail && row.detail !== row.title ? row.detail : "";
   const [open, setOpen] = useState(row.kind === "thought");
 
   if (!detail) {
     return (
-      <TraceLine status={status}>
-        {icon ? <TraceIcon>{icon}</TraceIcon> : null}
-        <TraceTitle>{row.title}</TraceTitle>
-      </TraceLine>
-    );
-  }
-
-  return (
-    <TraceCollapsible open={open} onOpenChange={setOpen}>
-      <TraceCollapsibleTrigger>
+      <div>
         <TraceLine status={status}>
           {icon ? <TraceIcon>{icon}</TraceIcon> : null}
           <TraceTitle>{row.title}</TraceTitle>
         </TraceLine>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
-        <p className="whitespace-pre-wrap text-sm">{detail}</p>
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+        <ActivityGovernance row={row} />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <TraceCollapsible open={open} onOpenChange={setOpen}>
+        <TraceCollapsibleTrigger>
+          <TraceLine status={status}>
+            {icon ? <TraceIcon>{icon}</TraceIcon> : null}
+            <TraceTitle>{row.title}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          <p className="whitespace-pre-wrap text-sm">{detail}</p>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+      <ActivityGovernance row={row} />
+    </div>
   );
 }
 

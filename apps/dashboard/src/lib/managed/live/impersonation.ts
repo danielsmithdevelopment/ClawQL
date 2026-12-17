@@ -89,9 +89,9 @@ export const appendManagedAuditRuntimeEffect = (
     readonly time?: string;
   },
   env: NodeJS.ProcessEnv = process.env,
-): Effect.Effect<void> => {
+): Effect.Effect<string> => {
   const orgId = entry.orgId.trim();
-  if (!orgId) return Effect.void;
+  if (!orgId) return Effect.succeed("");
   const id = entry.id ?? newId("aud");
   const time = entry.time ?? clockTime();
   const sealed = {
@@ -119,6 +119,7 @@ export const appendManagedAuditRuntimeEffect = (
         }),
       ),
     );
+    return id;
   });
 };
 
