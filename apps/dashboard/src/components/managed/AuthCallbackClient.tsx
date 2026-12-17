@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
+import { LoginLogoAnimation } from "@/components/managed/LoginLogoAnimation";
+
 /**
  * When Supabase redirects with `#access_token=…` (implicit) or bare `/auth/callback`,
  * persist tokens via `/api/auth/session` then continue to `next`.
@@ -11,6 +13,7 @@ export function AuthCallbackClient() {
   const router = useRouter();
   const params = useSearchParams();
   const [error, setError] = useState<string | null>(null);
+  const [leavingTo, setLeavingTo] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -45,7 +48,7 @@ export function AuthCallbackClient() {
         if (!cancelled) {
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
           // Prefer server-sanitized `next` only (never the raw query / hash param).
-          router.replace(body.next || "/");
+          setLeavingTo(body.next || "/");
         }
       } catch (err) {
         if (!cancelled) {
@@ -57,6 +60,16 @@ export function AuthCallbackClient() {
       cancelled = true;
     };
   }, [params, router]);
+
+  if (leavingTo) {
+    return (
+      <LoginLogoAnimation
+        onDone={() => {
+          router.replace(leavingTo);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-dvh items-center justify-center bg-[var(--cloud-canvas)] px-4">

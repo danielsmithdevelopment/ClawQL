@@ -25,6 +25,7 @@ export function LoginForm({
   const [error, setError] = useState<string | null>(urlError);
   const [magicMessage, setMagicMessage] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [leavingTo, setLeavingTo] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -42,11 +43,9 @@ export function LoginForm({
         throw new Error(body.error || `Sign-in failed (${res.status})`);
       }
       // Prefer server-sanitized `next` only (never the raw query param).
-      router.replace(body.next || "/");
-      router.refresh();
+      setLeavingTo(body.next || "/");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
-    } finally {
       setPending(false);
     }
   }
@@ -56,9 +55,27 @@ export function LoginForm({
       className="flex min-h-dvh flex-col items-center justify-center bg-[var(--cloud-canvas)] px-4"
       data-testid="login-page"
     >
+      {leavingTo ? (
+        <LoginLogoAnimation
+          onDone={() => {
+            router.replace(leavingTo);
+            router.refresh();
+          }}
+        />
+      ) : null}
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <LoginLogoAnimation />
-        <h1 className="text-xl font-semibold text-slate-900">Sign in</h1>
+        <div className="flex items-center gap-2">
+          <img
+            src="/brand/clawql-wordmark-light.png"
+            srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
+            alt="ClawQL"
+            width={117}
+            height={40}
+            className="h-7 w-auto"
+          />
+          <span className="text-sm text-slate-500">Cloud</span>
+        </div>
+        <h1 className="mt-1 text-xl font-semibold text-slate-900">Sign in</h1>
         <p className="mt-1 text-sm text-slate-600">
           Use your work email or company single sign-on.
         </p>
