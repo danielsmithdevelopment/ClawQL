@@ -280,7 +280,7 @@ export const sendAgentChatTurnEffect = (input: {
     if (
       !input.resume &&
       existing &&
-      (existing.status === "running" || existing.status === "waiting_approval")
+      (existing.status === "working" || existing.status === "waiting_approval")
     ) {
       const queued = {
         ...existing,
@@ -349,7 +349,7 @@ export const sendAgentChatTurnEffect = (input: {
     if (input.detach) {
       const running = {
         ...session,
-        status: "running" as const,
+        status: "working" as const,
         reason: null,
         updatedAt: new Date().toISOString(),
       };
@@ -372,7 +372,7 @@ export const sendAgentChatTurnEffect = (input: {
     if (provider.kind === "local") {
       session = {
         ...session,
-        status: "running",
+        status: "working",
         reason: null,
         updatedAt: new Date().toISOString(),
       };
@@ -433,7 +433,7 @@ export const sendAgentChatTurnEffect = (input: {
 
     session = {
       ...session,
-      status: "running",
+      status: "working",
       reason: null,
       codingAgent: provider.label,
       pendingPermission: null,
@@ -539,6 +539,8 @@ export const sendAgentChatTurnEffect = (input: {
                 id: permissionId,
                 prompt: permissionPrompt(request.params),
                 createdAt: new Date().toISOString(),
+                argumentDigest: null,
+                wormEntryId: null,
               },
               updatedAt: new Date().toISOString(),
             });
@@ -561,7 +563,7 @@ export const sendAgentChatTurnEffect = (input: {
           if (after?.pendingPermission?.id === permissionId) {
             await saveSession(input.orgId, env, {
               ...after,
-              status: "running",
+              status: "working",
               pendingPermission: null,
               updatedAt: new Date().toISOString(),
             });
@@ -717,7 +719,7 @@ function drainQueuedPrompt(
   }
 ): Effect.Effect<AgentChatSession, Error> {
   const next = session.queued?.[0];
-  if (!next || session.status === "running" || session.status === "waiting_approval") {
+  if (!next || session.status === "working" || session.status === "waiting_approval") {
     return Effect.succeed(session);
   }
   return Effect.gen(function* () {
@@ -771,7 +773,7 @@ export const stopAgentChatTurnEffect = (input: {
       env,
     });
     if (!session) return yield* Effect.fail(new Error("Session not found"));
-    if (!stopped && session.status !== "running" && session.status !== "waiting_approval") {
+    if (!stopped && session.status !== "working" && session.status !== "waiting_approval") {
       return session;
     }
     const next = {
@@ -810,7 +812,7 @@ export const decideAgentChatPermissionEffect = (input: {
         if (!current || !current.pendingPermission) {
           throw new Error("No parked permission with that id");
         }
-        const nextStatus = resumed ? "running" : current.codingAgent ? "idle" : "blocked";
+        const nextStatus = resumed ? "working" : current.codingAgent ? "idle" : "blocked";
         const decided = appendAgentChatMessage(
           {
             ...current,

@@ -152,7 +152,14 @@ describe("cloud agent chat journal", () => {
                 id: "perm_acs_parked_1",
                 prompt: "Write src/app.ts",
                 createdAt: "2026-12-17T08:01:00.000Z",
+                argumentDigest: null,
+                wormEntryId: null,
               },
+              activity: [],
+              changes: [],
+              queued: [],
+              checkpointRef: null,
+              workspaceLabel: null,
             },
           ],
           result: true,
@@ -284,7 +291,7 @@ describe("cloud agent chat journal", () => {
         detach: true,
       })
     );
-    expect(first.status).toBe("running");
+    expect(first.status).toBe("working");
 
     const deadline = Date.now() + 4_000;
     let latest = first;
@@ -292,7 +299,7 @@ describe("cloud agent chat journal", () => {
       const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
       latest = rows.find((row) => row.id === first.id) ?? latest;
       if (
-        latest.status === "running" &&
+        latest.status === "working" &&
         latest.modelId === "fake/model" &&
         latest.activity?.some(
           (row) => row.kind === "thought" && row.detail.includes("live-thought")
@@ -302,7 +309,7 @@ describe("cloud agent chat journal", () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    expect(latest.status).toBe("running");
+    expect(latest.status).toBe("working");
     expect(latest.modelId).toBe("fake/model");
     expect(
       latest.activity?.some((row) => row.kind === "thought" && row.detail.includes("live-thought"))
@@ -328,7 +335,7 @@ describe("cloud agent chat journal", () => {
         detach: true,
       })
     );
-    expect(first.status).toBe("running");
+    expect(first.status).toBe("working");
     const queued = await Effect.runPromise(
       sendAgentChatTurnEffect({
         prompt: "second",
