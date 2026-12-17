@@ -195,7 +195,7 @@ export const makeAgentClientProtocolDuplexLayer = (
 function descendantPids(root: number): number[] {
   const found: number[] = [];
   const walk = (pid: number): void => {
-    let output = "";
+    let output: string;
     try {
       output = execFileSync("ps", ["-o", "pid=", "--ppid", String(pid)], {
         encoding: "utf8",
