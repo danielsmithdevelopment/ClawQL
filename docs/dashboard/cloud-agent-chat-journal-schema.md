@@ -4,32 +4,32 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 
 ## Versioning
 
-| Version | Notes |
-| ------- | ----- |
-| 1 | Harvest slice. Session status used `running` / `ended`. Activity rows had id, kind, title, detail, at only. |
-| 2 | Shared fields for governance, audit, checkpoints, and attention. Status enum is `working` \| `waiting_approval` \| `blocked` \| `done` \| `idle`. On load, `running` → `working` and `ended` → `done`. Writers always persist version 2. |
+| Version | Notes                                                                                                                                                                                                                                    |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1       | Harvest slice. Session status used `running` / `ended`. Activity rows had id, kind, title, detail, at only.                                                                                                                              |
+| 2       | Shared fields for governance, audit, checkpoints, and attention. Status enum is `working` \| `waiting_approval` \| `blocked` \| `done` \| `idle`. On load, `running` → `working` and `ended` → `done`. Writers always persist version 2. |
 
 ## Session
 
-| Field | Type | Owner track |
-| ----- | ---- | ----------- |
-| `status` | enum above | E (labels / sort); others set lifecycle |
-| `pendingPermission` | object or null | B |
-| `pendingPermission.argumentDigest` | string \| null | B2 |
-| `pendingPermission.wormEntryId` | string \| null | B4 |
-| `checkpointRef` | string \| null | C1 (session tip) |
-| `activity[]` | work-log events | A / C |
+| Field                              | Type            | Owner track                             |
+| ---------------------------------- | --------------- | --------------------------------------- |
+| `status`                           | enum above      | E (labels / sort); others set lifecycle |
+| `pendingPermission`                | object or null  | B                                       |
+| `pendingPermission.argumentDigest` | string \| null  | B2                                      |
+| `pendingPermission.wormEntryId`    | string \| null  | B4                                      |
+| `checkpointRef`                    | string \| null  | C1 (session tip)                        |
+| `activity[]`                       | work-log events | A / C                                   |
 
 ## Activity event (work-log row)
 
 Nullable fields default to `null` so tracks write only their own keys.
 
-| Field | Type | Owner track |
-| ----- | ---- | ----------- |
-| `policyDecision` | `{ outcome: allowed \| parked \| blocked, ruleId: string \| null }` \| null | A1 |
-| `taintLabels` | `string[]` \| null | A3 |
-| `wormEntryId` | string \| null | A2 / B4 |
-| `checkpointRef` | string \| null | C1 |
+| Field            | Type                                                                        | Owner track |
+| ---------------- | --------------------------------------------------------------------------- | ----------- |
+| `policyDecision` | `{ outcome: allowed \| parked \| blocked, ruleId: string \| null }` \| null | A1          |
+| `taintLabels`    | `string[]` \| null                                                          | A3          |
+| `wormEntryId`    | string \| null                                                              | A2 / B4     |
+| `checkpointRef`  | string \| null                                                              | C1          |
 
 ## Migration
 
