@@ -20,7 +20,7 @@ export function AppHeader({ className }: { className?: string }) {
       )}
     >
       <div className="flex min-w-0 items-center gap-3">
-        <Logo className="[&_span]:text-orange-500 [&_span]:font-semibold" />
+        <Logo />
         {desktopMode ? (
           <span className="hidden rounded-full border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-orange-400 sm:inline">
             Desktop

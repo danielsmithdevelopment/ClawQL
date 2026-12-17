@@ -192,7 +192,7 @@ function getAgentCard(origin, version) {
       url: origin,
     },
     documentationUrl: `${origin}/agent-setup`,
-    iconUrl: `${origin}/ClawQL-logo.jpeg`,
+    iconUrl: `${origin}/brand/clawql-mark.png`,
     defaultInputModes: ["text/plain", "application/json"],
     defaultOutputModes: ["text/plain", "application/json"],
     supported_interfaces: baseInterfaces,

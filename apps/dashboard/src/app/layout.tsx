@@ -15,16 +15,26 @@ const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
 
 const managed = isManagedConsole();
 
+const brandIcons: Metadata["icons"] = {
+  icon: [
+    { url: "/favicon.ico", sizes: "any" },
+    { url: "/brand/clawql-mark.png", type: "image/png", sizes: "512x512" },
+  ],
+  apple: [{ url: "/apple-touch-icon.png", type: "image/png", sizes: "180x180" }],
+};
+
 export const metadata: Metadata = managed
   ? {
       title: "ClawQL Cloud",
       description:
         "Managed ClawQL console — gateway, keys, billing, review, and audit for your organization.",
+      icons: brandIcons,
     }
   : {
       title: "ClawQL — Dashboard",
       description:
         "Agent chat, fleet status, and Vault-backed cluster configuration for ClawQL MCP.",
+      icons: brandIcons,
     };
 
 export const viewport: Viewport = {

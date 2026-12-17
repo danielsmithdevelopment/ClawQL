@@ -8,8 +8,8 @@
   "theme_color": "#0e7490",
   "icons": [
     {
-      "src": "/ClawQL-logo.jpeg",
-      "type": "image/jpeg",
+      "src": "/brand/clawql-mark.png",
+      "type": "image/png",
       "sizes": "512x512",
       "purpose": "any"
     }

@@ -56,7 +56,17 @@ export function LoginForm({
       data-testid="login-page"
     >
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <p className="text-xs font-semibold tracking-wide text-slate-500">ClawQL Cloud</p>
+        <div className="flex items-center gap-2">
+          <img
+            src="/brand/clawql-wordmark-light.png"
+            srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
+            alt="ClawQL"
+            width={117}
+            height={40}
+            className="h-7 w-auto"
+          />
+          <span className="text-sm text-slate-500">Cloud</span>
+        </div>
         <h1 className="mt-1 text-xl font-semibold text-slate-900">Sign in</h1>
         <p className="mt-1 text-sm text-slate-600">
           Use your work email or company single sign-on.

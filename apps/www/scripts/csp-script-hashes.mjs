@@ -30,7 +30,7 @@ export function cspSha256Token(body) {
  */
 export function wwwJsonLdScriptBodies(origin) {
   const base = origin.replace(/\/$/, '')
-  const LOGO = '/ClawQL-logo.jpeg'
+  const LOGO = '/brand/clawql-wordmark-light.png'
   const site = {
     name: 'ClawQL',
     description:
