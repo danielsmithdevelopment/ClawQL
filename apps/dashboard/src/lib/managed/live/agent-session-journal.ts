@@ -190,12 +190,12 @@ function normalizePendingPermission(raw: unknown): AgentChatPendingPermission | 
 
 export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const messages = Array.isArray(row.messages)
+  const messages: AgentChatMessage[] = Array.isArray(row.messages)
     ? row.messages
         .filter((message) => message && typeof message === "object")
         .map((message) => {
           const item = message as Record<string, unknown>;
-          const role =
+          const role: AgentChatMessageRole =
             item.role === "operator" || item.role === "agent" || item.role === "system"
               ? item.role
               : "system";
@@ -207,15 +207,15 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
           };
         })
     : [];
-  const activity = Array.isArray(row.activity)
+  const activity: AgentChatActivity[] = Array.isArray(row.activity)
     ? row.activity.map((item) => normalizeAgentChatActivity(item))
     : [];
-  const changes = Array.isArray(row.changes)
+  const changes: AgentChatChange[] = Array.isArray(row.changes)
     ? row.changes
         .filter((change) => change && typeof change === "object")
         .map((change) => {
           const item = change as Record<string, unknown>;
-          const status =
+          const status: AgentChatChange["status"] =
             item.status === "added" || item.status === "removed" || item.status === "changed"
               ? item.status
               : "changed";
@@ -226,7 +226,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
           };
         })
     : [];
-  const queued = Array.isArray(row.queued)
+  const queued: AgentChatQueuedPrompt[] = Array.isArray(row.queued)
     ? row.queued
         .filter((prompt) => prompt && typeof prompt === "object")
         .map((prompt) => {
