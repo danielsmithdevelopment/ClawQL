@@ -144,7 +144,15 @@ async function saveSession(
           !replaceQueue && (session.queued?.length ?? 0) === 0 && (current?.queued?.length ?? 0) > 0
             ? (current?.queued ?? [])
             : (session.queued ?? []);
-        const next = current ? { ...session, messages, queued } : session;
+        const activity =
+          (session.activity?.length ?? 0) >= (current?.activity?.length ?? 0)
+            ? (session.activity ?? current?.activity ?? [])
+            : (current?.activity ?? []);
+        const changes =
+          (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
+            ? (session.changes ?? current?.changes ?? [])
+            : (current?.changes ?? []);
+        const next = current ? { ...session, messages, queued, activity, changes } : session;
         return {
           sessions: replaceAgentChatSession(sessions, next),
           result: next,
@@ -558,7 +566,21 @@ export const sendAgentChatTurnEffect = (input: {
                 }
                 if (reportedModel) {
                   session = { ...session, modelId: reportedModel };
-                  yield* Effect.promise(() => saveSession(input.orgId, env, session));
+                  yield* Effect.promise(async () => {
+                    const current =
+                      (await Effect.runPromise(
+                        getAgentChatSessionEffect({
+                          id: session.id,
+                          orgId: input.orgId,
+                          env,
+                        })
+                      )) ?? session;
+                    await saveSession(input.orgId, env, {
+                      ...current,
+                      modelId: reportedModel,
+                      updatedAt: new Date().toISOString(),
+                    });
+                  });
                 }
                 return yield* acp.prompt({
                   sessionId: created.sessionId,

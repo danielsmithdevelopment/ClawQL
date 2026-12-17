@@ -367,7 +367,7 @@ export function AgentChatPage() {
                             <ThreadMessage message={message} agentLabel={sessionLabel(selected)} />
                           </MessageScrollerItem>
                         ))}
-                        {activity.length > 0 ? (
+                        {activity.length > 0 || selectedRunning ? (
                           <MessageScrollerItem messageId={`${selected.id}-work-log`}>
                             <WorkLog activity={activity} running={selectedRunning} />
                           </MessageScrollerItem>
@@ -540,9 +540,16 @@ export function AgentChatPage() {
                     variant="default"
                     size="sm"
                     disabled={draft.trim().length === 0 || !canSend}
+                    className="max-w-full"
                     data-testid="agent-chat-send"
                   >
-                    {selectedRunning ? "Queue" : canSend ? "Send" : "Choose a model"}
+                    <span className="truncate">
+                      {selectedRunning
+                        ? "Queue"
+                        : canSend
+                          ? `Send to ${providerName} · ${modelName}`
+                          : "Choose a model"}
+                    </span>
                   </InputGroupButton>
                 </div>
               </InputGroupAddon>
@@ -683,6 +690,14 @@ function WorkLog({
         <TraceLine status={running ? "running" : undefined}>
           <TraceTitle>Work log</TraceTitle>
         </TraceLine>
+        {activity.length === 0 && running ? (
+          <TraceLine status="running">
+            <TraceIcon>
+              <Loader2Icon className="animate-spin" />
+            </TraceIcon>
+            <TraceTitle>Working</TraceTitle>
+          </TraceLine>
+        ) : null}
         {groupActivity(activity).map((row, index, rows) => (
           <ActivityTrace key={row.id} row={row} running={running && index === rows.length - 1} />
         ))}
@@ -718,6 +733,7 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
       <Loader2Icon className="animate-spin" />
     ) : null;
   const detail = row.detail && row.detail !== row.title ? row.detail : "";
+  const [open, setOpen] = useState(row.kind === "thought");
 
   if (!detail) {
     return (
@@ -729,7 +745,7 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
   }
 
   return (
-    <TraceCollapsible defaultOpen={row.kind === "thought" && running}>
+    <TraceCollapsible open={open} onOpenChange={setOpen}>
       <TraceCollapsibleTrigger>
         <TraceLine status={status}>
           {icon ? <TraceIcon>{icon}</TraceIcon> : null}

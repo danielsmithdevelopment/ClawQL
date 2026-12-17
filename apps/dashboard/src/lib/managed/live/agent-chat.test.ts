@@ -254,6 +254,54 @@ describe("cloud agent chat journal", () => {
     expect(session.workspaceLabel).toMatch(/agent-workspaces\//);
   });
 
+  it("keeps live work-log rows after the agent reports its model", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({ reply: "live-log-ok", thought: "live-thought", promptDelayMs: 1500 }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("running");
+
+    const deadline = Date.now() + 4_000;
+    let latest = first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((row) => row.id === first.id) ?? latest;
+      if (
+        latest.status === "running" &&
+        latest.modelId === "fake/model" &&
+        latest.activity?.some(
+          (row) => row.kind === "thought" && row.detail.includes("live-thought")
+        )
+      ) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(latest.status).toBe("running");
+    expect(latest.modelId).toBe("fake/model");
+    expect(
+      latest.activity?.some((row) => row.kind === "thought" && row.detail.includes("live-thought"))
+    ).toBe(true);
+  });
+
   it("keeps a follow-up on the thread provider and records a queued send", async () => {
     const home = await tempHome();
     const bin = join(home, "bin");
@@ -410,12 +458,14 @@ function fakeAcpAgent(input: {
   readonly thought?: string;
   readonly failReason?: string;
   readonly requirePiDir?: boolean;
+  readonly promptDelayMs?: number;
 }): string {
   return `#!/usr/bin/env node
 const reply = ${JSON.stringify(input.reply ?? "ok")};
 const thought = ${JSON.stringify(input.thought ?? "")};
 const failReason = ${JSON.stringify(input.failReason ?? "")};
 const requirePiDir = ${JSON.stringify(Boolean(input.requirePiDir))};
+const promptDelayMs = ${JSON.stringify(input.promptDelayMs ?? 0)};
 let buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -440,10 +490,14 @@ process.stdin.on("data", (chunk) => {
       if (thought) {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought } } } }) + "\\n");
       }
-      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Write file", content: { type: "text", text: "wrote changed.txt" } } } }) + "\\n");
-      require("node:fs").writeFileSync("changed.txt", "from fake agent\\n");
-      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } }) + "\\n");
-      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+      const finish = () => {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Write file", content: { type: "text", text: "wrote changed.txt" } } } }) + "\\n");
+        require("node:fs").writeFileSync("changed.txt", "from fake agent\\n");
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } }) + "\\n");
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+      };
+      if (promptDelayMs > 0) setTimeout(finish, promptDelayMs);
+      else finish();
     }
   }
 });
