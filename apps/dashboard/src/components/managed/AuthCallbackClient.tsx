@@ -4,6 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { LoginLogoAnimation } from "@/components/managed/LoginLogoAnimation";
+import {
+  isManagedHomePath,
+  prefetchManagedHome,
+  waitForManagedHomePrefetch,
+} from "@/lib/managed/home-prefetch";
 
 /**
  * When Supabase redirects with `#access_token=…` (implicit) or bare `/auth/callback`,
@@ -48,7 +53,10 @@ export function AuthCallbackClient() {
         if (!cancelled) {
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
           // Prefer server-sanitized `next` only (never the raw query / hash param).
-          setLeavingTo(body.next || "/");
+          const dest = body.next || "/";
+          if (isManagedHomePath(dest)) prefetchManagedHome();
+          router.prefetch(dest);
+          setLeavingTo(dest);
         }
       } catch (err) {
         if (!cancelled) {
@@ -65,7 +73,10 @@ export function AuthCallbackClient() {
     return (
       <LoginLogoAnimation
         onDone={() => {
-          router.replace(leavingTo);
+          void (async () => {
+            if (isManagedHomePath(leavingTo)) await waitForManagedHomePrefetch();
+            router.replace(leavingTo);
+          })();
         }}
       />
     );

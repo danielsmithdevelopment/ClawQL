@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
 import { fetchManagedReview } from '@/lib/managed/client'
+import { peekManagedHomePrefetch } from '@/lib/managed/home-prefetch'
 import {
   isManagedNavActive,
   MANAGED_PRIMARY_NAV,
@@ -52,7 +53,8 @@ export function ManagedSidebar() {
 
   useEffect(() => {
     let cancelled = false
-    void fetchManagedReview()
+    const prefetched = peekManagedHomePrefetch()
+    void (prefetched ? prefetched.then((bundle) => bundle.review) : fetchManagedReview())
       .then((res) => {
         if (cancelled) return
         setReviewPending(Array.isArray(res.items) ? res.items.length : 0)

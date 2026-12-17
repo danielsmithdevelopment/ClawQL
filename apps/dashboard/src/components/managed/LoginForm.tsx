@@ -6,6 +6,11 @@ import { useState, type FormEvent } from "react";
 
 import { LoginLogoAnimation } from "@/components/managed/LoginLogoAnimation";
 import { Button } from "@/components/ui/button";
+import {
+  isManagedHomePath,
+  prefetchManagedHome,
+  waitForManagedHomePrefetch,
+} from "@/lib/managed/home-prefetch";
 import { managedFetch } from "@/lib/managed/managed-fetch";
 
 export function LoginForm({
@@ -43,7 +48,10 @@ export function LoginForm({
         throw new Error(body.error || `Sign-in failed (${res.status})`);
       }
       // Prefer server-sanitized `next` only (never the raw query param).
-      setLeavingTo(body.next || "/");
+      const dest = body.next || "/";
+      if (isManagedHomePath(dest)) prefetchManagedHome();
+      router.prefetch(dest);
+      setLeavingTo(dest);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
       setPending(false);
@@ -58,8 +66,11 @@ export function LoginForm({
       {leavingTo ? (
         <LoginLogoAnimation
           onDone={() => {
-            router.replace(leavingTo);
-            router.refresh();
+            void (async () => {
+              if (isManagedHomePath(leavingTo)) await waitForManagedHomePrefetch();
+              router.replace(leavingTo);
+              router.refresh();
+            })();
           }}
         />
       ) : null}

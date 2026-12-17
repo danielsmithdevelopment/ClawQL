@@ -6,13 +6,8 @@ import { useEffect, useState } from 'react'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
-import {
-  fetchManagedAudit,
-  fetchManagedGateway,
-  fetchManagedReview,
-  fetchManagedUsage,
-  type ManagedAuditApiChain,
-} from '@/lib/managed/client'
+import { type ManagedAuditApiChain } from '@/lib/managed/client'
+import { loadManagedHome, peekManagedHomePrefetch } from '@/lib/managed/home-prefetch'
 import {
   auditChainStatusCopy,
   buildNeedsYouItems,
@@ -49,17 +44,7 @@ export function HomePage() {
 
   useEffect(() => {
     let cancelled = false
-    void Promise.all([
-      fetchManagedReview().catch(() => ({ items: [], policies: [], source: 'live' as const })),
-      fetchManagedUsage().catch(() => null),
-      fetchManagedAudit().catch(() => ({
-        entries: [],
-        incident: null,
-        chain: UNVERIFIED_CHAIN,
-        source: 'live' as const,
-      })),
-      fetchManagedGateway().catch(() => null),
-    ]).then(([review, usageRes, audit, gateway]) => {
+    void (peekManagedHomePrefetch() ?? loadManagedHome()).then(({ review, usage: usageRes, audit, gateway }) => {
       if (cancelled) return
       const usage = usageRes?.usage
       const reviewItems = Array.isArray(review?.items) ? review.items : []
