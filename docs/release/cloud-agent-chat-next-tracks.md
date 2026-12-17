@@ -1,0 +1,173 @@
+# Agent Chat: next tracks
+
+The cockpit exists. The governance sits behind it rather than in it, so nothing on screen yet shows what only this product can do. One schema change lands first; five tracks then run in parallel.
+
+If only one track ships, make it **A**. The gateway already records every policy decision and every taint label; none of it reaches the thread. Surfacing it is the cheapest work on this page and the only part competitors cannot copy.
+
+## Milestone 0 — the shared schema, first and alone
+
+Every track below writes to the session journal. If they land in parallel against an unversioned schema they will collide on the same files all week. One agent lands this first, and nothing else starts until it merges.
+
+#### M0 Version the session journal event schema
+
+Add nullable fields that the five tracks all need: `policyDecision` (outcome plus the rule id that decided it), `taintLabels`, `wormEntryId`, `checkpointRef`, and a real `status` enum replacing the single idle state. Write the migration for journals already on disk.
+
+**Done when:** an existing org journal loads unchanged under the new version, every field above round-trips, and each track can write its own field without touching another's.
+
+Schema detail: [`../dashboard/cloud-agent-chat-journal-schema.md`](../dashboard/cloud-agent-chat-journal-schema.md).
+
+## Track A — Governance you can see
+
+The highest-value work and the cheapest. Owns the thread view and the work log rows.
+
+#### A1 A policy badge on every tool call
+
+Each work-log row shows allowed, parked or blocked, and names the rule that decided it. The badge opens the rule.
+
+**Done when:** a thread that parks and a thread that is allowed are visually distinct at a glance, and no row renders without a decision.
+
+#### A2 An audit link per action
+
+Every recorded action carries its WORM entry id and deep-links into Audit filtered to that entry.
+
+**Done when:** any tool call in any thread reaches its own audit row in one click, and the link survives a page reload.
+
+#### A3 Injection alerts in the thread
+
+When a file, issue or page the agent read carries an untrusted label, the thread says so and names the source: this content tried to instruct the agent. The taint machinery already exists; this is wiring it onto the agent-chat path and rendering it.
+
+**Done when:** a repository seeded with an instruction inside a README produces a visible alert naming that file, and a clean repository produces none.
+
+#### A4 A per-thread governance summary
+
+Counts of parked, blocked and flagged content for the session, at the top of the thread.
+
+**Done when:** the summary matches a count of the rows beneath it, computed from the journal rather than the view.
+
+## Track B — Approvals that hold
+
+Governance that drops on restart is not governance. Owns the permission path and Review.
+
+#### B1 Move parked waiters out of process
+
+Back them with the journal rather than a process map, so a pending approval survives a restart and can be resolved from any instance. Today a restart resolves it as a rejection; that is safe but it kills the turn.
+
+**Done when:** park a turn, restart the server, approve from a second instance, and the original turn continues.
+
+#### B2 Bind approval to the exact arguments
+
+Record a digest of the arguments or diff at park time and re-check it at approve time. A changed request refuses and re-parks rather than proceeding.
+
+**Done when:** mutating the pending arguments between park and approve produces a refusal naming the mismatch.
+
+#### B3 Passkey for the high tier
+
+The follow-on named in ADR 0020. Consequential agent-chat approvals take the same passkey challenge as mandate changes.
+
+**Done when:** a high-tier action cannot be approved without the challenge, on desktop and phone.
+
+#### B4 Write the decision, with the approver
+
+Approve and reject both write to WORM and the journal, carrying who decided and against which digest.
+
+**Done when:** every approval in a session is reconstructable from the audit chain alone.
+
+## Track C — The review loop
+
+Table stakes rather than differentiator, but it is what people judge the product by. Owns the Changes pane.
+
+#### C1 Per-turn checkpoints
+
+Snapshot the workspace at each turn boundary, hanging off the work log that already exists, so review and undo work turn by turn.
+
+**Done when:** the diff for one turn shows exactly what that turn changed, on a thread with several turns.
+
+#### C2 Diff panel modes
+
+Per turn, whole branch and unstaged; split and unified; hide whitespace; and a view of edits the person made themselves.
+
+**Done when:** each mode is reachable without a reload and a binary or renamed file renders without breaking the pane.
+
+#### C3 Revert to any message
+
+Roll a conversation back, optionally restoring files. Record the revert in the journal and the audit chain, so undoing is as traceable as doing.
+
+**Done when:** revert then re-run leaves no orphaned files, and the revert itself appears in Audit.
+
+#### C4 Commit, push, open a pull request
+
+One action, with a generated description, plus a view of the pull request's comments and reviewers.
+
+**Done when:** a finished thread reaches an open pull request without leaving the console, and the push itself passes through the approval path.
+
+## Track D — The runner contract
+
+The guard against the expensive mistake: rebuilding the runner inside the console. Owns the boundary, not the console UI.
+
+#### D1 Publish the session protocol boundary
+
+One typed event stream the console speaks to a runner, schema defined once and generated for both sides, so the console and the runner cannot drift.
+
+**Done when:** the console compiles against the generated schema and a conformance suite runs in both repositories.
+
+#### D2 Prefer the runner, label the fallback
+
+When a runner is reachable, the console is a view over it. Starting a local CLI stays as a fallback and says so in the interface.
+
+**Done when:** a thread shows which host it is running on, and no console code path duplicates a runner responsibility.
+
+#### D3 Assert the worktree invariant through the runner
+
+Verify before start, fail closed when a workspace cannot be confirmed, re-verify before each turn, reconcile against git after a restart. Assert it; do not reimplement it.
+
+**Done when:** a property test driving random start, interrupt, restart and close sequences never lets an agent run outside its own workspace.
+
+#### D4 Sessions outlive the client
+
+Closing the browser or restarting the console must not kill a running thread. Reopening shows the same live session.
+
+**Done when:** close the tab mid-turn, reopen, and the turn is still running with its output intact.
+
+## Track E — Attention and reach
+
+Independent of the others; safe to run alongside everything.
+
+#### E1 Real statuses, ordered by who needs a person
+
+Working, waiting on approval, blocked, done, idle — on every thread row, with the list sorted so what needs attention is first.
+
+**Done when:** with several threads running, the one waiting on a person is always at the top without filtering.
+
+#### E2 A parked approval reaches the phone
+
+Push on park, opening the exact thread, with approve and reject available there.
+
+**Done when:** parking a turn produces a notification that deep-links to that thread, and approving from the phone continues it.
+
+#### E3 Mobile thread view
+
+Work log, diff review, approve, reject and cancel. The existing app extends; no second app.
+
+**Done when:** a thread can be followed and resolved end to end from the phone.
+
+#### E4 The privacy suite as a release gate
+
+Network-namespace capture across install, launch, a multi-agent session and quit; decoy credential files proving no reads with agents disabled; binary scanning for baked-in endpoints. This turns the never-build list from an intention into a test.
+
+**Done when:** a release cannot be tagged while the suite is red, and results publish beside the release notes.
+
+## Running these in parallel
+
+- **M0 is serial.** One agent, merged before anything else starts. It is the only contended file set.
+- **A and B both touch the turn path.** Give them to the same agent in sequence, or land A1 and A2 before B starts writing decisions.
+- **C, D and E are independent** of each other and of A and B after M0. Three agents can run them without coordination.
+- **D1 blocks D2 to D4** and nothing else. Start it early so the rest of D is not waiting.
+- **E4 can start immediately** and run the whole time; it gates releases rather than features.
+
+## Standing rules for this work
+
+- **Do not rebuild the runner in the console.** If a task seems to need process supervision, worktree management or terminal ownership inside the web app, it belongs in Track D instead.
+- **No third-party source without a new ADR** naming the files, the commit and the notices, per ADR 0020. The static guard stays green.
+- **The launch-honesty document needs human sign-off** recorded in the pull request. It is the one file whose job is to refuse the thing being built, so the builder does not get to edit it.
+- **No claim without a test.** Anything that would appear in product copy ships with the check that proves it, and quarantined numbers are never cited as current.
+- **Document decisions as you go,** with the reasoning, so a morning review can follow why rather than only what.

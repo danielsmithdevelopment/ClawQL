@@ -338,6 +338,13 @@ export type ManagedAgentChatActivity = {
   readonly title: string;
   readonly detail: string;
   readonly at: string;
+  readonly policyDecision?: {
+    readonly outcome: "allowed" | "parked" | "blocked";
+    readonly ruleId: string | null;
+  } | null;
+  readonly taintLabels?: readonly string[] | null;
+  readonly wormEntryId?: string | null;
+  readonly checkpointRef?: string | null;
 };
 
 export type ManagedAgentChatChange = {
@@ -355,7 +362,7 @@ export type ManagedAgentChatQueuedPrompt = {
 export type ManagedAgentChatSession = {
   readonly id: string;
   readonly title: string;
-  readonly status: "blocked" | "waiting_approval" | "running" | "idle" | "ended";
+  readonly status: "blocked" | "waiting_approval" | "working" | "idle" | "done";
   readonly permissionPolicy: "approval-required";
   readonly codingAgent: string | null;
   readonly providerId: string | null;
@@ -369,11 +376,14 @@ export type ManagedAgentChatSession = {
     readonly id: string;
     readonly prompt: string;
     readonly createdAt: string;
+    readonly argumentDigest?: string | null;
+    readonly wormEntryId?: string | null;
   } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
   readonly changes?: readonly ManagedAgentChatChange[];
   readonly queued?: readonly ManagedAgentChatQueuedPrompt[];
+  readonly checkpointRef?: string | null;
 };
 
 export type ManagedAgentChatProvider = {

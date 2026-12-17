@@ -152,9 +152,9 @@ export function AgentChatPage() {
     };
   }, []);
 
-  const selectedRunning = selected?.status === "running" || selected?.status === "waiting_approval";
+  const selectedRunning = selected?.status === "working" || selected?.status === "waiting_approval";
   const anyRunning = sessions.some(
-    (session) => session.status === "running" || session.status === "waiting_approval"
+    (session) => session.status === "working" || session.status === "waiting_approval"
   );
 
   useEffect(() => {
@@ -930,7 +930,7 @@ function sessionLabel(session: ManagedAgentChatSession): string {
 function statusLabel(status: ManagedAgentChatSession["status"]): string {
   if (status === "waiting_approval") return "Waiting on a person";
   if (status === "blocked") return "Blocked";
-  if (status === "running") return "Running";
-  if (status === "ended") return "Ended";
+  if (status === "working") return "Working";
+  if (status === "done") return "Done";
   return "Idle";
 }

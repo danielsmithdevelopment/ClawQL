@@ -1,6 +1,7 @@
 /**
  * Org-scoped Cloud Agent Chat journal.
  * Durable under Dashboard/agent-sessions.json. Multi-tenant paths stay partitioned.
+ * Schema version 2: nullable governance / audit / checkpoint fields for parallel tracks.
  */
 import { randomBytes } from "node:crypto";
 
@@ -8,6 +9,8 @@ import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+export const AGENT_CHAT_JOURNAL_VERSION = 2 as const;
 
 export type AgentChatMessageRole = "operator" | "agent" | "system";
 
@@ -20,12 +23,23 @@ export type AgentChatMessage = {
 
 export type AgentChatActivityKind = "thought" | "tool" | "status" | "reply";
 
+export type AgentChatPolicyOutcome = "allowed" | "parked" | "blocked";
+
+export type AgentChatPolicyDecision = {
+  readonly outcome: AgentChatPolicyOutcome;
+  readonly ruleId: string | null;
+};
+
 export type AgentChatActivity = {
   readonly id: string;
   readonly kind: AgentChatActivityKind;
   readonly title: string;
   readonly detail: string;
   readonly at: string;
+  readonly policyDecision: AgentChatPolicyDecision | null;
+  readonly taintLabels: readonly string[] | null;
+  readonly wormEntryId: string | null;
+  readonly checkpointRef: string | null;
 };
 
 export type AgentChatChange = {
@@ -40,12 +54,20 @@ export type AgentChatQueuedPrompt = {
   readonly at: string;
 };
 
-export type AgentChatSessionStatus = "blocked" | "waiting_approval" | "running" | "idle" | "ended";
+/** Canonical session lifecycle for attention sorting (Track E). */
+export type AgentChatSessionStatus =
+  | "working"
+  | "waiting_approval"
+  | "blocked"
+  | "done"
+  | "idle";
 
 export type AgentChatPendingPermission = {
   readonly id: string;
   readonly prompt: string;
   readonly createdAt: string;
+  readonly argumentDigest: string | null;
+  readonly wormEntryId: string | null;
 };
 
 export type AgentChatSession = {
@@ -66,10 +88,11 @@ export type AgentChatSession = {
   readonly activity: readonly AgentChatActivity[];
   readonly changes: readonly AgentChatChange[];
   readonly queued: readonly AgentChatQueuedPrompt[];
+  readonly checkpointRef: string | null;
 };
 
 type JournalFile = {
-  version: 1;
+  version: typeof AGENT_CHAT_JOURNAL_VERSION;
   sessions: AgentChatSession[];
 };
 
@@ -102,19 +125,148 @@ async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+export function normalizeAgentChatSessionStatus(raw: unknown): AgentChatSessionStatus {
+  if (raw === "waiting_approval" || raw === "blocked" || raw === "idle") return raw;
+  if (raw === "working" || raw === "running") return "working";
+  if (raw === "done" || raw === "ended") return "done";
+  return "idle";
+}
+
+function normalizePolicyDecision(raw: unknown): AgentChatPolicyDecision | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as { outcome?: unknown; ruleId?: unknown };
+  if (row.outcome !== "allowed" && row.outcome !== "parked" && row.outcome !== "blocked") {
+    return null;
+  }
+  return {
+    outcome: row.outcome,
+    ruleId: typeof row.ruleId === "string" && row.ruleId.trim() ? row.ruleId.trim() : null,
+  };
+}
+
+function normalizeStringList(raw: unknown): readonly string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const labels = raw
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter((item) => item.length > 0);
+  return labels.length > 0 ? labels : null;
+}
+
+function normalizeOptionalString(raw: unknown): string | null {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+export function normalizeAgentChatActivity(raw: unknown): AgentChatActivity {
+  const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const kind =
+    row.kind === "thought" || row.kind === "tool" || row.kind === "status" || row.kind === "reply"
+      ? row.kind
+      : "status";
+  return {
+    id: typeof row.id === "string" && row.id ? row.id : newId("act"),
+    kind,
+    title: typeof row.title === "string" ? row.title : "",
+    detail: typeof row.detail === "string" ? row.detail : "",
+    at: typeof row.at === "string" && row.at ? row.at : nowIso(),
+    policyDecision: normalizePolicyDecision(row.policyDecision),
+    taintLabels: normalizeStringList(row.taintLabels),
+    wormEntryId: normalizeOptionalString(row.wormEntryId),
+    checkpointRef: normalizeOptionalString(row.checkpointRef),
+  };
+}
+
+function normalizePendingPermission(raw: unknown): AgentChatPendingPermission | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.id !== "string" || !row.id) return null;
+  return {
+    id: row.id,
+    prompt: typeof row.prompt === "string" ? row.prompt : "",
+    createdAt: typeof row.createdAt === "string" && row.createdAt ? row.createdAt : nowIso(),
+    argumentDigest: normalizeOptionalString(row.argumentDigest),
+    wormEntryId: normalizeOptionalString(row.wormEntryId),
+  };
+}
+
+export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
+  const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const messages = Array.isArray(row.messages)
+    ? row.messages
+        .filter((message) => message && typeof message === "object")
+        .map((message) => {
+          const item = message as Record<string, unknown>;
+          const role =
+            item.role === "operator" || item.role === "agent" || item.role === "system"
+              ? item.role
+              : "system";
+          return {
+            id: typeof item.id === "string" && item.id ? item.id : newId("msg"),
+            role,
+            text: typeof item.text === "string" ? item.text : "",
+            at: typeof item.at === "string" && item.at ? item.at : nowIso(),
+          };
+        })
+    : [];
+  const activity = Array.isArray(row.activity)
+    ? row.activity.map((item) => normalizeAgentChatActivity(item))
+    : [];
+  const changes = Array.isArray(row.changes)
+    ? row.changes
+        .filter((change) => change && typeof change === "object")
+        .map((change) => {
+          const item = change as Record<string, unknown>;
+          const status =
+            item.status === "added" || item.status === "removed" || item.status === "changed"
+              ? item.status
+              : "changed";
+          return {
+            path: typeof item.path === "string" ? item.path : "",
+            status,
+            diff: typeof item.diff === "string" ? item.diff : "",
+          };
+        })
+    : [];
+  const queued = Array.isArray(row.queued)
+    ? row.queued
+        .filter((prompt) => prompt && typeof prompt === "object")
+        .map((prompt) => {
+          const item = prompt as Record<string, unknown>;
+          return {
+            id: typeof item.id === "string" && item.id ? item.id : newId("q"),
+            text: typeof item.text === "string" ? item.text : "",
+            at: typeof item.at === "string" && item.at ? item.at : nowIso(),
+          };
+        })
+    : [];
+  return {
+    id: typeof row.id === "string" && row.id ? row.id : newId("acs"),
+    title: typeof row.title === "string" ? row.title : "Agent Chat session",
+    status: normalizeAgentChatSessionStatus(row.status),
+    permissionPolicy: "approval-required",
+    codingAgent: normalizeOptionalString(row.codingAgent),
+    providerId: normalizeOptionalString(row.providerId),
+    providerLabel: normalizeOptionalString(row.providerLabel),
+    modelId: normalizeOptionalString(row.modelId),
+    reason: normalizeOptionalString(row.reason),
+    createdAt: typeof row.createdAt === "string" && row.createdAt ? row.createdAt : nowIso(),
+    updatedAt: typeof row.updatedAt === "string" && row.updatedAt ? row.updatedAt : nowIso(),
+    messages,
+    pendingPermission: normalizePendingPermission(row.pendingPermission),
+    workspaceLabel: normalizeOptionalString(row.workspaceLabel),
+    activity,
+    changes,
+    queued,
+    checkpointRef: normalizeOptionalString(row.checkpointRef),
+  };
+}
+
 function parseJournal(path: string, parsed: Record<string, unknown>): JournalFile {
-  if (parsed.version !== 1 || !Array.isArray(parsed.sessions)) {
+  if ((parsed.version !== 1 && parsed.version !== 2) || !Array.isArray(parsed.sessions)) {
     throw new Error(`corrupt agent session journal: ${path}`);
   }
   return {
-    version: 1,
-    sessions: (parsed.sessions as AgentChatSession[]).map((session) => ({
-      ...session,
-      workspaceLabel: session.workspaceLabel ?? null,
-      activity: session.activity ?? [],
-      changes: session.changes ?? [],
-      queued: session.queued ?? [],
-    })),
+    version: AGENT_CHAT_JOURNAL_VERSION,
+    sessions: parsed.sessions.map((session) => normalizeAgentChatSession(session)),
   };
 }
 
@@ -130,12 +282,15 @@ export const resolveAgentSessionJournalPathEffect = (input: {
 
 async function readJournal(path: string): Promise<JournalFile> {
   const parsed = await readJsonObjectFile(path);
-  if (!parsed) return { version: 1, sessions: [] };
+  if (!parsed) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
   return parseJournal(path, parsed);
 }
 
 async function writeJournal(path: string, journal: JournalFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, journal);
+  await writeJsonObjectFileAtomic(path, {
+    version: AGENT_CHAT_JOURNAL_VERSION,
+    sessions: journal.sessions,
+  });
 }
 
 export const listAgentChatSessionsEffect = (input: {
@@ -175,7 +330,10 @@ export const mutateAgentChatJournalEffect = <A>(input: {
         withLock(path, async () => {
           const journal = await readJournal(path);
           const next = input.mutate([...journal.sessions]);
-          await writeJournal(path, { version: 1, sessions: next.sessions });
+          await writeJournal(path, {
+            version: AGENT_CHAT_JOURNAL_VERSION,
+            sessions: next.sessions.map((session) => normalizeAgentChatSession(session)),
+          });
           return next.result;
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -208,6 +366,7 @@ export function createAgentChatSession(input: {
     activity: [],
     changes: [],
     queued: [],
+    checkpointRef: null,
   };
 }
 
@@ -215,14 +374,33 @@ export function appendAgentChatActivity(
   session: AgentChatSession,
   kind: AgentChatActivityKind,
   title: string,
-  detail: string
+  detail: string,
+  fields: {
+    readonly policyDecision?: AgentChatPolicyDecision | null;
+    readonly taintLabels?: readonly string[] | null;
+    readonly wormEntryId?: string | null;
+    readonly checkpointRef?: string | null;
+  } = {}
 ): AgentChatSession {
   const at = nowIso();
   const activity = session.activity ?? [];
   return {
     ...session,
     updatedAt: at,
-    activity: [...activity, { id: newId("act"), kind, title, detail: detail.slice(0, 4_000), at }],
+    activity: [
+      ...activity,
+      {
+        id: newId("act"),
+        kind,
+        title,
+        detail: detail.slice(0, 4_000),
+        at,
+        policyDecision: fields.policyDecision ?? null,
+        taintLabels: fields.taintLabels ?? null,
+        wormEntryId: fields.wormEntryId ?? null,
+        checkpointRef: fields.checkpointRef ?? null,
+      },
+    ],
   };
 }
 
@@ -261,11 +439,11 @@ export function sessionRowStatus(session: AgentChatSession): {
   if (session.status === "blocked") {
     return { status: "Blocked call", tone: "danger", active: false };
   }
-  if (session.status === "running") {
-    return { status: "Running", tone: "ok", active: true };
+  if (session.status === "working") {
+    return { status: "Working", tone: "ok", active: true };
   }
-  if (session.status === "ended") {
-    return { status: "Ended", tone: "neutral", active: false };
+  if (session.status === "done") {
+    return { status: "Done", tone: "neutral", active: false };
   }
   return { status: "Idle", tone: "neutral", active: false };
 }

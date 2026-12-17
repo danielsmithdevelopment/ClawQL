@@ -1,0 +1,36 @@
+# Cloud Agent Chat journal schema
+
+Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`).
+
+## Versioning
+
+| Version | Notes |
+| ------- | ----- |
+| 1 | Harvest slice. Session status used `running` / `ended`. Activity rows had id, kind, title, detail, at only. |
+| 2 | Shared fields for governance, audit, checkpoints, and attention. Status enum is `working` \| `waiting_approval` \| `blocked` \| `done` \| `idle`. On load, `running` → `working` and `ended` → `done`. Writers always persist version 2. |
+
+## Session
+
+| Field | Type | Owner track |
+| ----- | ---- | ----------- |
+| `status` | enum above | E (labels / sort); others set lifecycle |
+| `pendingPermission` | object or null | B |
+| `pendingPermission.argumentDigest` | string \| null | B2 |
+| `pendingPermission.wormEntryId` | string \| null | B4 |
+| `checkpointRef` | string \| null | C1 (session tip) |
+| `activity[]` | work-log events | A / C |
+
+## Activity event (work-log row)
+
+Nullable fields default to `null` so tracks write only their own keys.
+
+| Field | Type | Owner track |
+| ----- | ---- | ----------- |
+| `policyDecision` | `{ outcome: allowed \| parked \| blocked, ruleId: string \| null }` \| null | A1 |
+| `taintLabels` | `string[]` \| null | A3 |
+| `wormEntryId` | string \| null | A2 / B4 |
+| `checkpointRef` | string \| null | C1 |
+
+## Migration
+
+Load accepts version 1 or 2. Version 1 files are normalized in memory and rewritten as version 2 on the next mutate. Empty / missing files start as version 2.

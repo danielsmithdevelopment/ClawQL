@@ -2,6 +2,8 @@
 
 Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surface. It is not the self-hosted OpenClaw chat panel.
 
+Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-journal-schema.md`](./cloud-agent-chat-journal-schema.md). Next work tracks: [`../release/cloud-agent-chat-next-tracks.md`](../release/cloud-agent-chat-next-tracks.md).
+
 ## What a person sees
 
 - A thread workspace: thread list, transcript with a work log, and a changes panel for files the turn wrote in that thread's workspace.
