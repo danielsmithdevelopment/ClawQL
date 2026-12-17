@@ -4,19 +4,22 @@ import type { ComponentProps } from 'react'
 
 export function ClawQLHeroLogo({ className, ...props }: ComponentProps<'div'>) {
   return (
-    <div
-      className={clsx(
-        'relative mx-auto aspect-square w-full max-w-xs sm:max-w-sm lg:max-w-md',
-        className,
-      )}
-      {...props}
-    >
+    <div className={clsx('flex w-full max-w-xl items-center justify-center px-2', className)} {...props}>
       <Image
-        src="/ClawQL-logo.jpeg"
+        src="/brand/clawql-wordmark-light.png"
         alt="ClawQL"
-        fill
-        className="object-contain"
-        sizes="(max-width: 640px) 320px, (max-width: 1024px) 384px, 448px"
+        width={1005}
+        height={342}
+        className="h-auto w-full dark:hidden"
+        priority
+      />
+      <Image
+        src="/brand/clawql-wordmark-dark.png"
+        alt=""
+        width={1005}
+        height={342}
+        className="hidden h-auto w-full dark:block"
+        aria-hidden="true"
         priority
       />
     </div>

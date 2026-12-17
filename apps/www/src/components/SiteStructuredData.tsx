@@ -1,7 +1,7 @@
 import { site } from '@/lib/site'
 import { getSiteOriginString } from '@/lib/site-url'
 
-const LOGO = '/ClawQL-logo.jpeg'
+const LOGO = '/brand/clawql-wordmark-light.png'
 
 export function SiteStructuredData() {
   const origin = getSiteOriginString()
@@ -68,18 +68,9 @@ export function SiteStructuredData() {
 
   return (
     <>
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(organization) }}
-      />
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(website) }}
-      />
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(software) }}
-      />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(organization) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(website) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(software) }} />
     </>
   )
 }

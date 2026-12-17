@@ -41,7 +41,14 @@ export function AcceptInvitePage() {
   return (
     <div className="mx-auto flex min-h-dvh max-w-lg flex-col justify-center gap-6 px-4 py-12">
       <div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">ClawQL</p>
+        <img
+          src="/brand/clawql-wordmark-light.png"
+          srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
+          alt="ClawQL"
+          width={117}
+          height={40}
+          className="h-7 w-auto"
+        />
         <h1 className="mt-1 text-2xl font-semibold text-slate-900">Accept team invite</h1>
         <p className="mt-2 text-sm text-slate-600">
           Sign in with the email address that received the invite, then accept. Invites expire

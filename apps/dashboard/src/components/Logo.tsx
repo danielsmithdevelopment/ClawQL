@@ -1,32 +1,23 @@
-import clsx from 'clsx'
-import Image from 'next/image'
-import type { ComponentPropsWithoutRef } from 'react'
+import clsx from "clsx";
+import type { ComponentPropsWithoutRef } from "react";
 
 /**
- * Brand photo (`public/ClawQL-logo.jpeg`) cropped to the upper area, with **ClawQL** title beside it.
+ * Wordmark for dark dashboard chrome: cream letters and the orange Q.
  */
 export function Logo({
   className,
   ...rest
-}: ComponentPropsWithoutRef<'div'>) {
+}: ComponentPropsWithoutRef<"div">) {
   return (
-    <div
-      className={clsx('flex shrink-0 items-center gap-2.5 sm:gap-3', className)}
-      {...rest}
-    >
-      <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md ring-1 ring-black/10 sm:h-10 sm:w-10 dark:ring-white/15">
-        <Image
-          src="/ClawQL-logo.jpeg"
-          alt=""
-          fill
-          className="object-cover object-top"
-          sizes="40px"
-          priority
-        />
-      </div>
-      <span className="text-base font-semibold tracking-tight text-zinc-900 dark:text-white">
-        ClawQL
-      </span>
+    <div className={clsx("flex shrink-0 items-center", className)} {...rest}>
+      <img
+        src="/brand/clawql-wordmark-dark.png"
+        srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
+        alt="ClawQL"
+        width={146}
+        height={50}
+        className="h-8 w-auto"
+      />
     </div>
-  )
+  );
 }

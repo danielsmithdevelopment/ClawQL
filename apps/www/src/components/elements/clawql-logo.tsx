@@ -2,26 +2,31 @@ import { clsx } from 'clsx/lite'
 import Image from 'next/image'
 import type { ComponentProps } from 'react'
 
-export function ClawQLLogo({
-  className,
-  showWordmark = true,
-  ...props
-}: { showWordmark?: boolean } & ComponentProps<'div'>) {
+const WORDMARK = {
+  width: 146,
+  height: 50,
+} as const
+
+export function ClawQLLogo({ className, ...props }: ComponentProps<'span'>) {
   return (
-    <div className={clsx('flex shrink-0 items-center gap-2.5', className)} {...props}>
-      <div className="relative h-7 w-7 shrink-0 overflow-hidden rounded-md ring-1 ring-black/10 dark:ring-white/15">
-        <Image
-          src="/ClawQL-logo.jpeg"
-          alt="ClawQL logo"
-          fill
-          className="object-cover object-top"
-          sizes="28px"
-          priority
-        />
-      </div>
-      {showWordmark && (
-        <span className="text-base font-semibold tracking-tight text-mist-950 dark:text-white">ClawQL</span>
-      )}
-    </div>
+    <span className={clsx('inline-flex shrink-0 items-center', className)} {...props}>
+      <Image
+        src="/brand/clawql-wordmark-light.png"
+        alt="ClawQL"
+        width={WORDMARK.width}
+        height={WORDMARK.height}
+        className="h-8 w-auto dark:hidden"
+        priority
+      />
+      <Image
+        src="/brand/clawql-wordmark-dark.png"
+        alt=""
+        width={WORDMARK.width}
+        height={WORDMARK.height}
+        className="hidden h-8 w-auto dark:block"
+        aria-hidden="true"
+        priority
+      />
+    </span>
   )
 }

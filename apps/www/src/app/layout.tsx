@@ -19,8 +19,8 @@ import {
 } from '@/components/sections/navbar-with-logo-actions-and-left-aligned-links'
 import { SiteStructuredData } from '@/components/SiteStructuredData'
 import { WebMcpRegister } from '@/components/WebMcpRegister'
-import { DEFAULT_OG_IMAGE_ALT, DEFAULT_OG_IMAGE_HEIGHT, DEFAULT_OG_IMAGE_PATH, DEFAULT_OG_IMAGE_WIDTH } from '@/lib/seo'
 import { managedConsoleLoginUrl } from '@/lib/managed-console'
+import { DEFAULT_OG_IMAGE_ALT, DEFAULT_OG_IMAGE_HEIGHT, DEFAULT_OG_IMAGE_PATH, DEFAULT_OG_IMAGE_WIDTH } from '@/lib/seo'
 import { site } from '@/lib/site'
 import { getSiteOrigin } from '@/lib/site-url'
 import type { Metadata, Viewport } from 'next'
@@ -73,9 +73,9 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       { url: '/favicon.ico', sizes: 'any' },
-      { url: '/ClawQL-logo.jpeg', type: 'image/jpeg' },
+      { url: '/brand/clawql-mark.png', type: 'image/png', sizes: '512x512' },
     ],
-    apple: [{ url: '/ClawQL-logo.jpeg', type: 'image/jpeg' }],
+    apple: [{ url: '/apple-touch-icon.png', type: 'image/png', sizes: '180x180' }],
   },
   alternates: {
     types: {
