@@ -52,14 +52,14 @@ export function LoginLogoAnimation({ onDone }: { onDone: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#071433]"
+      className="fixed inset-0 z-50 bg-[#03091f]"
       data-testid="login-transition"
       role="status"
       aria-label="Opening ClawQL Cloud"
     >
       <video
         ref={videoRef}
-        className="h-full w-full object-contain"
+        className="h-full w-full object-cover"
         playsInline
         preload="auto"
         poster="/brand/clawql-login-poster.jpg"
