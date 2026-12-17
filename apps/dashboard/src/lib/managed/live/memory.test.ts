@@ -80,7 +80,12 @@ describe("managed memory/sessions/skills", () => {
   });
 
   it("returns empty sessions/skills for live empty orgs", async () => {
-    const env = { ...process.env, CLAWQL_MANAGED_DATA_SOURCE: "live" };
+    const home = await mkdtemp(join(tmpdir(), "clawql-sess-empty-"));
+    const env = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+    };
     const sessions = await Effect.runPromise(listManagedSessionsEffect({ env }));
     expect(sessions.source).toBe("live");
     expect(sessions.sessions).toEqual([]);

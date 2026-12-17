@@ -16,30 +16,25 @@ describe("managed nav", () => {
     expect(all.find((i) => i.href === "/review")?.badge).toBeUndefined();
   });
 
-  it("hides Gateway, Automations, Sessions, and Skills; Memory is in launch nav", () => {
+  it("shows Agent Chat and Sessions; hides Gateway, Automations, and Skills", () => {
     const hrefs = MANAGED_PRIMARY_NAV.map((i) => i.href);
     expect(hrefs).toContain("/memory");
+    expect(hrefs).toContain("/agent-chat");
+    expect(hrefs).toContain("/sessions");
     expect(hrefs).not.toContain("/gateway");
     expect(hrefs).not.toContain("/automations");
-    expect(hrefs).not.toContain("/sessions");
     expect(hrefs).not.toContain("/skills");
     expect(MANAGED_SECONDARY_NAV.map((i) => i.href)).toContain("/settings");
-    expect(MANAGED_NAV_HIDDEN_UNTIL_READY).toEqual([
-      "/gateway",
-      "/automations",
-      "/sessions",
-      "/skills",
-    ]);
+    expect(MANAGED_NAV_HIDDEN_UNTIL_READY).toEqual(["/gateway", "/automations", "/skills"]);
     expect(MANAGED_NAV_HIDDEN_UNTIL_READY).not.toContain("/memory");
+    expect(MANAGED_NAV_HIDDEN_UNTIL_READY).not.toContain("/sessions");
   });
 
   it("Usage plan Included copy only lists launch-ready surfaces", () => {
     expect(MANAGED_LAUNCH_INCLUDED_SURFACES).toBe(
-      "Review, Memory, Audit, Connections, Team, Settings, Usage",
+      "Agent Chat, Sessions, Review, Memory, Audit, Connections, Team, Settings, Usage",
     );
-    expect(MANAGED_LAUNCH_INCLUDED_SURFACES).not.toMatch(
-      /Gateway|Skills|Automations|Sessions/,
-    );
+    expect(MANAGED_LAUNCH_INCLUDED_SURFACES).not.toMatch(/Gateway|Skills|Automations/);
   });
 
   it("applies a live review pending badge only when count > 0", () => {

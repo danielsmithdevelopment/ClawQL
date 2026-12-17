@@ -1,0 +1,45 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+
+const FILES = [
+  "lib/managed/live/agent-chat-inventory.ts",
+  "lib/managed/live/agent-chat-permissions.ts",
+  "lib/managed/live/agent-chat-turn.ts",
+  "lib/managed/live/agent-session-journal.ts",
+  "lib/managed/live/sessions.ts",
+  "components/managed/AgentChatPage.tsx",
+  "app/agent-chat/page.tsx",
+  "app/api/managed/agent-chat/route.ts",
+];
+
+const FORBIDDEN = [
+  /\.credentials\.json/,
+  /\.claude\/\.credentials/,
+  /t3code/i,
+  /pingdotgg/i,
+  /Full access/,
+  /allow-always/,
+];
+
+describe("cloud agent chat privacy guard", () => {
+  it("does not mention credential files, third-party cockpit imports, or Full access", () => {
+    for (const rel of FILES) {
+      const text = readFileSync(join(root, rel), "utf8");
+      for (const pattern of FORBIDDEN) {
+        expect(text, `${rel} matched ${pattern}`).not.toMatch(pattern);
+      }
+    }
+  });
+
+  it("defaults Cloud sessions to approval required", () => {
+    const journal = readFileSync(
+      join(root, "lib/managed/live/agent-session-journal.ts"),
+      "utf8",
+    );
+    expect(journal).toContain('permissionPolicy: "approval-required"');
+  });
+});

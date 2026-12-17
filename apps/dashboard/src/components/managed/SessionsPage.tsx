@@ -61,7 +61,7 @@ export function SessionsPage() {
     <PageChrome
       crumbs={["Sessions"]}
       title="Sessions"
-      description="Every agent session through your gateway: what it called, what it cost, and what the gates decided."
+      description="Agent Chat sessions for this organization: status, approval waits, and the messages stored in the session journal."
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="sessions-data-source">
         Sessions source:{" "}
@@ -94,7 +94,7 @@ export function SessionsPage() {
           className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
           data-testid="sessions-empty"
         >
-          No sessions yet for this org. Sessions appear when agents call your gateway.
+          No sessions yet for this org. Sessions appear when someone starts Agent Chat.
         </p>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[minmax(16rem,22rem)_1fr]">
@@ -142,8 +142,14 @@ export function SessionsPage() {
                     End session
                   </DisabledAction>
                   <Link
-                    href="/review"
+                    href="/agent-chat"
                     className="inline-flex h-7 items-center rounded-lg bg-slate-900 px-2.5 text-[0.8rem] font-medium text-white hover:bg-slate-800"
+                  >
+                    Open in Agent Chat
+                  </Link>
+                  <Link
+                    href="/review"
+                    className="inline-flex h-7 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[0.8rem] font-medium text-slate-800 hover:bg-slate-50"
                   >
                     Open in Review
                   </Link>
@@ -167,8 +173,7 @@ export function SessionsPage() {
                 <section className="mt-5">
                   <h3 className="text-sm font-semibold text-slate-900">Timeline</h3>
                   <p className="mt-2 text-sm text-slate-500">
-                    Detailed step timelines will appear here once session transcripts are connected
-                    for this org.
+                    Open Agent Chat to read the stored messages for this session.
                   </p>
                 </section>
               )}

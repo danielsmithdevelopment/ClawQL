@@ -3,12 +3,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 
+import { notifyManagedReviewChanged } from '@/components/managed/ManagedSidebar'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { TabBar } from '@/components/managed/TabBar'
 import { DisabledAction } from '@/components/managed/DisabledAction'
 import { Button } from '@/components/ui/button'
-import { decideManagedReview, fetchManagedReview } from '@/lib/managed/client'
+import {
+  decideManagedAgentPermission,
+  decideManagedReview,
+  fetchManagedReview,
+} from '@/lib/managed/client'
 import {
   APPROVAL_POLICY_DETAIL,
   type ApprovalPolicyRow,
@@ -61,7 +66,7 @@ export function ReviewPage() {
   }, [deepLinkItem])
 
   const counts = useMemo(() => {
-    const byKind = { change: 0, source: 0, decision: 0, skill: 0 }
+    const byKind = { change: 0, source: 0, decision: 0, skill: 0, permission: 0 }
     for (const i of items) byKind[i.kind] += 1
     return byKind
   }, [items])
@@ -75,7 +80,33 @@ export function ReviewPage() {
   const decide = async (
     decision: 'approve' | 'decline' | 'mark_applied' | 'mark_not_applied' | 'retry_with_key',
   ) => {
-    if (!selected || (selected.kind !== 'change' && selected.kind !== 'source')) {
+    if (!selected) return
+    if (selected.kind === 'permission') {
+      if (decision !== 'approve' && decision !== 'decline') {
+        setActionError('Permission requests support allow once or reject.')
+        return
+      }
+      setBusyId(selected.id)
+      setActionError(null)
+      setActionNote(null)
+      try {
+        await decideManagedAgentPermission({
+          permissionId: selected.id,
+          decision: decision === 'approve' ? 'allow-once' : 'reject-once',
+        })
+        setActionNote(decision === 'approve' ? 'Allowed once' : 'Rejected')
+        const refreshed = await fetchManagedReview()
+        setItems(refreshed.items)
+        setSelectedId(refreshed.items[0]?.id ?? null)
+        notifyManagedReviewChanged()
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : 'Decision failed')
+      } finally {
+        setBusyId(null)
+      }
+      return
+    }
+    if (selected.kind !== 'change' && selected.kind !== 'source') {
       setActionError('This review action is coming soon.')
       return
     }
@@ -100,6 +131,7 @@ export function ReviewPage() {
         retry_with_key: 'Keyed retry authorized',
       }
       setActionNote(`${labels[decision]} · ${res.status}`)
+      notifyManagedReviewChanged()
     } catch (e: unknown) {
       setActionError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -162,6 +194,7 @@ export function ReviewPage() {
           { id: 'source', label: 'New sources', count: counts.source },
           { id: 'decision', label: 'Decisions', count: counts.decision },
           { id: 'skill', label: 'Skills', count: counts.skill },
+          { id: 'permission', label: 'Permissions', count: counts.permission },
         ]}
       />
 
@@ -424,6 +457,38 @@ function ReviewDetail({
     decision: 'approve' | 'decline' | 'mark_applied' | 'mark_not_applied' | 'retry_with_key',
   ) => void
 }) {
+  if (item.kind === 'permission') {
+    return (
+      <>
+        <p className="text-xs font-medium text-slate-500">Coding-agent permission</p>
+        <h2 className="text-lg font-semibold text-slate-900">{item.title}</h2>
+        <p className="mt-2 text-sm text-slate-600">
+          The coding agent is waiting. Allow once lets this action run. Reject refuses it. Approval
+          is required for every session.
+        </p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() => onDecide('approve')}
+            data-testid="review-allow-once"
+          >
+            {busy ? 'Working…' : 'Allow once'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onDecide('decline')}
+            data-testid="review-reject-permission"
+          >
+            Reject
+          </Button>
+        </div>
+      </>
+    )
+  }
+
   if (item.kind === 'skill') {
     return (
       <>

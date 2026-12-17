@@ -24,7 +24,9 @@ describe("managed usage empty org", () => {
     expect(result.usage.plan.creditBalance).toBe("$0.00");
     expect(result.usage.plan.included).toBe(MANAGED_LAUNCH_INCLUDED_SURFACES);
     expect(result.usage.plan.included).toMatch(/Memory/);
-    expect(result.usage.plan.included).not.toMatch(/Gateway|Skills|Automations|Sessions/);
+    expect(result.usage.plan.included).toMatch(/Agent Chat/);
+    expect(result.usage.plan.included).toMatch(/Sessions/);
+    expect(result.usage.plan.included).not.toMatch(/Gateway|Skills|Automations/);
     expect(result.usage.payment.card).not.toMatch(/4242/);
     expect(result.usage.payment.invoiceEmail).not.toMatch(/acme\.example/i);
   });

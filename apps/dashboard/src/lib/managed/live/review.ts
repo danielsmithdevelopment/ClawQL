@@ -24,6 +24,7 @@ import {
   type ReviewItem,
 } from "@/lib/managed/fixtures-ops";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
+import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
 function relativeTime(iso: string): string {
@@ -175,6 +176,26 @@ export const listManagedReviewEffect = (
             listMeta: `${record.proposedBy ?? "unknown"}, ${relativeTime(record.createdAt)}`,
             statusLine: expiresLine(record.expiresAt),
             statusTone: "neutral",
+          });
+        }
+
+        const chatSessions = yield* listAgentChatSessionsEffect({
+          orgId: input.orgId,
+          env,
+        }).pipe(Effect.catch(() => Effect.succeed([])));
+        for (const session of chatSessions) {
+          const pending = session.pendingPermission;
+          if (!pending) continue;
+          items.push({
+            id: pending.id,
+            kind: "permission",
+            kindLabel: "PERMISSION",
+            title: pending.prompt,
+            badge: "Approval required",
+            badgeTone: "warn",
+            listMeta: `${session.title}, ${relativeTime(pending.createdAt)}`,
+            statusLine: "Waiting on a person",
+            statusTone: "warn",
           });
         }
 

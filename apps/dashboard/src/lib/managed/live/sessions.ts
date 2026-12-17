@@ -5,8 +5,25 @@ import {
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
 import { SESSIONS } from "@/lib/managed/fixtures-ops";
+import {
+  listAgentChatSessionsEffect,
+  sessionRowStatus,
+} from "@/lib/managed/live/agent-session-journal";
 
-export type ManagedSessionRow = (typeof SESSIONS)[number];
+export type ManagedSessionRow = {
+  readonly id: string;
+  readonly name: string;
+  readonly meta: string;
+  readonly stats: string;
+  readonly status: string;
+  readonly tone: "ok" | "warn" | "danger" | "neutral";
+  readonly active: boolean;
+};
+
+function relativeMeta(iso: string, codingAgent: string | null): string {
+  const agent = codingAgent ?? "No coding agent started";
+  return `${agent}, updated ${iso}`;
+}
 
 export const listManagedSessionsEffect = (
   input: {
@@ -24,7 +41,22 @@ export const listManagedSessionsEffect = (
     empty: [],
     env,
     isLiveUseful: (rows) => rows.length > 0,
-    // Fixtures removed — empty state until a session transcript store exists (never Acme).
-    live: Effect.succeed([] as ManagedSessionRow[]),
+    live: listAgentChatSessionsEffect({ orgId: input.orgId, env }).pipe(
+      Effect.map((rows) =>
+        rows.map((session) => {
+          const view = sessionRowStatus(session);
+          return {
+            id: session.id,
+            name: session.title,
+            meta: relativeMeta(session.updatedAt, session.codingAgent),
+            stats: `${session.messages.length} messages · approval required`,
+            status: view.status,
+            tone: view.tone,
+            active: view.active,
+            };
+        }),
+      ),
+      Effect.catch(() => Effect.succeed([] as ManagedSessionRow[])),
+    ),
   }).pipe(Effect.map(({ data, source }) => ({ sessions: data, source })));
 };

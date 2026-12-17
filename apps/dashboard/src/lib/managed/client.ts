@@ -325,6 +325,86 @@ export async function fetchManagedSessions(): Promise<{
   return getJson("/api/managed/sessions");
 }
 
+export type ManagedAgentChatMessage = {
+  readonly id: string;
+  readonly role: "operator" | "agent" | "system";
+  readonly text: string;
+  readonly at: string;
+};
+
+export type ManagedAgentChatSession = {
+  readonly id: string;
+  readonly title: string;
+  readonly status: "blocked" | "waiting_approval" | "running" | "idle" | "ended";
+  readonly permissionPolicy: "approval-required";
+  readonly codingAgent: string | null;
+  readonly reason: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messages: readonly ManagedAgentChatMessage[];
+  readonly pendingPermission: {
+    readonly id: string;
+    readonly prompt: string;
+    readonly createdAt: string;
+  } | null;
+};
+
+export type ManagedAgentChatAgent = {
+  readonly id: string;
+  readonly label: string;
+  readonly present: boolean;
+  readonly launchReady: boolean;
+};
+
+export async function fetchManagedAgentChat(sessionId?: string): Promise<{
+  sessions?: ManagedAgentChatSession[];
+  session?: ManagedAgentChatSession;
+  agents: ManagedAgentChatAgent[];
+  source: "live";
+}> {
+  const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+  return getJson(`/api/managed/agent-chat${qs}`);
+}
+
+export async function sendManagedAgentChat(input: {
+  prompt: string;
+  sessionId?: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    source?: "live";
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Send failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function decideManagedAgentPermission(input: {
+  permissionId: string;
+  decision: "allow-once" | "reject-once";
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "decide_permission", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Decision failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
 export async function fetchManagedSkills(): Promise<
   ManagedSkillsBundle & { source: "live" | "fixture" }
 > {
