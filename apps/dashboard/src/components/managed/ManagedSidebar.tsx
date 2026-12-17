@@ -16,6 +16,14 @@ import {
 } from '@/lib/managed/nav'
 import { cn } from '@/lib/utils'
 
+export const MANAGED_REVIEW_CHANGED = 'clawql-managed-review-changed'
+
+export function notifyManagedReviewChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(MANAGED_REVIEW_CHANGED))
+  }
+}
+
 function NavLink({ item }: { item: ManagedNavItem }) {
   const pathname = usePathname()
   const active = isManagedNavActive(pathname, item.href)
@@ -49,24 +57,31 @@ function NavLink({ item }: { item: ManagedNavItem }) {
 
 export function ManagedSidebar() {
   const session = useManagedSession()
+  const pathname = usePathname()
   const [reviewPending, setReviewPending] = useState(0)
 
   useEffect(() => {
     let cancelled = false
-    const prefetched = peekManagedHomePrefetch()
-    void (prefetched ? prefetched.then((bundle) => bundle.review) : fetchManagedReview())
-      .then((res) => {
-        if (cancelled) return
-        setReviewPending(Array.isArray(res.items) ? res.items.length : 0)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setReviewPending(0)
-      })
+    const load = (usePrefetch: boolean) => {
+      const prefetched = usePrefetch ? peekManagedHomePrefetch() : null
+      void (prefetched ? prefetched.then((bundle) => bundle.review) : fetchManagedReview())
+        .then((res) => {
+          if (cancelled) return
+          setReviewPending(Array.isArray(res.items) ? res.items.length : 0)
+        })
+        .catch(() => {
+          if (cancelled) return
+          setReviewPending(0)
+        })
+    }
+    load(true)
+    const onChanged = () => load(false)
+    window.addEventListener(MANAGED_REVIEW_CHANGED, onChanged)
     return () => {
       cancelled = true
+      window.removeEventListener(MANAGED_REVIEW_CHANGED, onChanged)
     }
-  }, [])
+  }, [pathname])
 
   const primary = withReviewBadge(MANAGED_PRIMARY_NAV, reviewPending)
 

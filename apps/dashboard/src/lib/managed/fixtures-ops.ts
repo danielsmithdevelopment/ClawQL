@@ -2,7 +2,7 @@
 
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 
-export type ReviewKind = "change" | "source" | "decision" | "skill";
+export type ReviewKind = "change" | "source" | "decision" | "skill" | "permission";
 
 export type ReviewItem = {
   readonly id: string;

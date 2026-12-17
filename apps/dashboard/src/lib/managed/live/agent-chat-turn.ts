@@ -1,0 +1,814 @@
+/**
+ * Cloud Agent Chat turn.
+ * Starts the chosen coding agent over its official ACP command when it can be launched.
+ * Missing CLIs and failed turns stay blocked with the agent's reason. No made-up reply.
+ */
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+
+import {
+  AgentClientProtocol,
+  makeAgentClientProtocolLayer,
+  type AcpPermissionOutcome,
+} from "clawql-agents";
+import { Effect } from "effect";
+
+import { listOfficialCodingAgentsEffect } from "@/lib/managed/live/agent-chat-inventory";
+import {
+  modelsFromConfig,
+  readProviderModels,
+  rememberProviderModels,
+} from "@/lib/managed/live/agent-chat-models";
+import {
+  attachLiveCancel,
+  beginLiveTurn,
+  endLiveTurn,
+  liveTurnStopped,
+  requestLiveStop,
+} from "@/lib/managed/live/agent-chat-runtime";
+import { diffWorkspaceSnapshots, snapshotWorkspace } from "@/lib/managed/live/agent-chat-workspace";
+import {
+  completeLocalChat,
+  probeLocalModelProviderEffect,
+  type AgentChatProvider,
+} from "@/lib/managed/live/agent-chat-local";
+import { piChatModels, piLaunchEnv } from "@/lib/managed/live/agent-chat-pi";
+import {
+  permissionTimeoutMs,
+  resolveAgentPermission,
+  waitForAgentPermission,
+} from "@/lib/managed/live/agent-chat-permissions";
+import {
+  appendAgentChatActivity,
+  appendAgentChatMessage,
+  createAgentChatSession,
+  getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+  type AgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
+import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+const PROMPT_LIMIT = 8_000;
+
+export function agentErrorMessage(error: unknown): string {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const reason = (current as { reason?: unknown }).reason;
+    if (typeof reason === "string" && reason.trim()) return reason.trim();
+    const message = (current as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message.trim();
+    current =
+      (current as { cause?: unknown }).cause ?? (current as { error?: unknown }).error ?? null;
+  }
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return "The coding agent stopped without an error message.";
+}
+
+function envKeyPresent(env: NodeJS.ProcessEnv, names: readonly string[]): boolean {
+  return names.some((name) => Boolean(env[name]?.trim()));
+}
+
+function apiKeyAuthMethod(
+  methods: readonly { readonly id?: string }[],
+  env: NodeJS.ProcessEnv
+): string | null {
+  const ids = new Set(methods.map((method) => method.id).filter((id): id is string => Boolean(id)));
+  if (ids.has("api-key") && envKeyPresent(env, ["CODEX_API_KEY", "OPENAI_API_KEY"])) {
+    return "api-key";
+  }
+  if (ids.has("gemini-api-key") && envKeyPresent(env, ["GEMINI_API_KEY", "GOOGLE_API_KEY"])) {
+    return "gemini-api-key";
+  }
+  if (ids.has("cursor_login")) return "cursor_login";
+  return null;
+}
+
+function modelFromConfig(configOptions: unknown): string | null {
+  if (!Array.isArray(configOptions)) return null;
+  for (const option of configOptions) {
+    if (!option || typeof option !== "object") continue;
+    const row = option as { id?: unknown; category?: unknown; currentValue?: unknown };
+    if (row.id === "model" || row.category === "model") {
+      return typeof row.currentValue === "string" && row.currentValue.trim()
+        ? row.currentValue.trim()
+        : null;
+    }
+  }
+  return null;
+}
+
+export function visibleAgentReply(text: string, providerId: string): string {
+  const trimmed = text.trim();
+  if (providerId !== "pi") return trimmed;
+  return trimmed.replace(/^pi v\d+(?:\.\d+)*\s*\n---\s*\n?/, "").trim();
+}
+
+function titleFromPrompt(prompt: string): string {
+  const line = prompt.trim().split(/\s+/).slice(0, 8).join(" ");
+  return line.length > 0 ? line : "Agent Chat session";
+}
+
+function permissionPrompt(params: Record<string, unknown> | undefined): string {
+  if (!params) return "The coding agent asked for permission.";
+  const tool = params.toolCall ?? params.tool ?? params.title ?? params.reason;
+  if (typeof tool === "string" && tool.trim()) return tool.trim();
+  if (tool && typeof tool === "object" && "title" in tool) {
+    const title = (tool as { title?: unknown }).title;
+    if (typeof title === "string" && title.trim()) return title.trim();
+  }
+  return "The coding agent asked for permission.";
+}
+
+async function saveSession(
+  orgId: string | null | undefined,
+  env: NodeJS.ProcessEnv,
+  session: AgentChatSession,
+  replaceQueue = false
+): Promise<AgentChatSession> {
+  return Effect.runPromise(
+    mutateAgentChatJournalEffect({
+      orgId,
+      env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === session.id);
+        const seen = new Set((current?.messages ?? []).map((message) => message.id));
+        const messages = [
+          ...(current?.messages ?? []),
+          ...session.messages.filter((message) => !seen.has(message.id)),
+        ];
+        const queued =
+          !replaceQueue && (session.queued?.length ?? 0) === 0 && (current?.queued?.length ?? 0) > 0
+            ? (current?.queued ?? [])
+            : (session.queued ?? []);
+        const activity =
+          (session.activity?.length ?? 0) >= (current?.activity?.length ?? 0)
+            ? (session.activity ?? current?.activity ?? [])
+            : (current?.activity ?? []);
+        const changes =
+          (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
+            ? (session.changes ?? current?.changes ?? [])
+            : (current?.changes ?? []);
+        const next = current ? { ...session, messages, queued, activity, changes } : session;
+        return {
+          sessions: replaceAgentChatSession(sessions, next),
+          result: next,
+        };
+      },
+    })
+  );
+}
+
+async function audit(
+  orgId: string,
+  actor: string,
+  action: string,
+  outcome: string,
+  tone: "ok" | "warn" | "danger"
+): Promise<void> {
+  await Effect.runPromise(
+    appendManagedAuditRuntimeEffect({
+      orgId,
+      actor,
+      action,
+      outcome,
+      tone,
+    })
+  ).catch(() => undefined);
+}
+
+export const listAgentChatProvidersEffect = (
+  env: NodeJS.ProcessEnv = process.env,
+  orgId?: string | null
+): Effect.Effect<readonly AgentChatProvider[]> =>
+  Effect.gen(function* () {
+    const local = yield* probeLocalModelProviderEffect(env);
+    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const coding: AgentChatProvider[] = [];
+    for (const agent of agents) {
+      const ready = agent.launch !== null;
+      let models: readonly string[] = ready ? ["Agent default"] : [];
+      if (agent.id === "pi" && ready) {
+        models = yield* Effect.promise(() => piChatModels({ env, local }));
+      } else if (ready && orgId) {
+        const remembered = yield* Effect.promise(() => readProviderModels(orgId, agent.id, env));
+        if (remembered.length > 0) {
+          models = ["Agent default", ...remembered.filter((model) => model !== "Agent default")];
+        }
+      }
+      coding.push({
+        id: agent.id,
+        label: agent.label,
+        kind: "coding-agent",
+        available: ready,
+        models,
+        reason: ready ? null : `${agent.label} is not installed on this server.`,
+      });
+    }
+    return [local, ...coding];
+  });
+
+function historyForLocal(
+  session: AgentChatSession
+): { role: "user" | "assistant"; content: string }[] {
+  return session.messages
+    .filter((message) => message.role === "operator" || message.role === "agent")
+    .map((message) => ({
+      role: message.role === "operator" ? ("user" as const) : ("assistant" as const),
+      content: message.text,
+    }));
+}
+
+export const sendAgentChatTurnEffect = (input: {
+  readonly prompt: string;
+  readonly sessionId?: string | null;
+  readonly providerId?: string | null;
+  readonly modelId?: string | null;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly detach?: boolean;
+  readonly changeAgent?: boolean;
+  readonly resume?: boolean;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const prompt = input.prompt.trim();
+    if (!prompt) {
+      return yield* Effect.fail(new Error("Message is required"));
+    }
+    if (prompt.length > PROMPT_LIMIT) {
+      return yield* Effect.fail(new Error("Message is too long"));
+    }
+    const providerId = input.providerId?.trim() || "";
+    const modelId = input.modelId?.trim() || "";
+    if (!providerId || !modelId) {
+      return yield* Effect.fail(
+        new Error("Choose who you are talking to and which model before sending.")
+      );
+    }
+    const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
+    const provider = providers.find((row) => row.id === providerId);
+    if (!provider) {
+      return yield* Effect.fail(new Error("Unknown provider"));
+    }
+
+    const existing = input.sessionId
+      ? yield* getAgentChatSessionEffect({
+          id: input.sessionId,
+          orgId: input.orgId,
+          env,
+        })
+      : null;
+    if (input.sessionId && !existing) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (existing?.providerId && existing.providerId !== providerId && input.changeAgent !== true) {
+      return yield* Effect.fail(
+        new Error("This thread stays with its provider. Choose Change agent to switch.")
+      );
+    }
+    const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
+    if (!provider.available || !modelAllowed) {
+      return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
+    }
+    if (
+      !input.resume &&
+      existing &&
+      (existing.status === "running" || existing.status === "waiting_approval")
+    ) {
+      const queued = {
+        ...existing,
+        queued: [
+          ...(existing.queued ?? []),
+          {
+            id: `q_${Date.now().toString(16)}`,
+            text: prompt,
+            at: new Date().toISOString(),
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, queued),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    let session =
+      existing ??
+      createAgentChatSession({
+        title: titleFromPrompt(prompt),
+        codingAgent: provider.kind === "coding-agent" ? provider.label : null,
+        providerId: provider.id,
+        providerLabel: provider.label,
+        modelId,
+      });
+    session = {
+      ...session,
+      providerId: provider.id,
+      providerLabel: provider.label,
+      modelId,
+      codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
+    };
+    if (!input.resume) {
+      session = appendAgentChatMessage(session, "operator", prompt);
+    }
+    session = {
+      ...session,
+      workspaceLabel: session.workspaceLabel ?? `agent-workspaces/${session.id}`,
+      activity: session.activity ?? [],
+      changes: session.changes ?? [],
+      queued: session.queued ?? [],
+    };
+
+    if (input.detach) {
+      const running = {
+        ...session,
+        status: "running" as const,
+        reason: null,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, running),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      void Effect.runPromise(
+        sendAgentChatTurnEffect({
+          ...input,
+          detach: false,
+          resume: true,
+          sessionId: running.id,
+          prompt,
+        })
+      ).catch(() => undefined);
+      return running;
+    }
+
+    if (provider.kind === "local") {
+      session = {
+        ...session,
+        status: "running",
+        reason: null,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, session),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const reply = yield* Effect.tryPromise({
+        try: () =>
+          completeLocalChat({
+            model: modelId,
+            messages: historyForLocal(session),
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const finished = {
+        ...appendAgentChatMessage(session, "agent", reply),
+        status: "idle" as const,
+        reason: null,
+        pendingPermission: null,
+      };
+      yield* Effect.promise(() =>
+        audit(
+          input.orgId,
+          input.actor,
+          "agent_chat.local_turn",
+          `${provider.label} · ${modelId}`,
+          "ok"
+        )
+      );
+      const saved = yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, finished),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return yield* drainQueuedPrompt(saved, input);
+    }
+
+    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const launch = agents.find((agent) => agent.id === provider.id)?.launch;
+    if (!launch) {
+      return yield* Effect.fail(new Error(`${provider.label} is not installed on this server.`));
+    }
+
+    session = {
+      ...session,
+      status: "running",
+      reason: null,
+      codingAgent: provider.label,
+      pendingPermission: null,
+      updatedAt: new Date().toISOString(),
+    };
+    yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const workspace = yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      segments: ["Dashboard", "agent-workspaces", session.id],
+      env,
+    }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+    yield* Effect.tryPromise({
+      try: () => mkdir(workspace, { recursive: true }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const before = yield* Effect.promise(() => snapshotWorkspace(workspace));
+    beginLiveTurn(session.id);
+
+    const chunks: string[] = [];
+    const sessionIdForPermission = session.id;
+    let activityWrite = Promise.resolve();
+    const recordUpdate = (update: {
+      sessionUpdate?: string;
+      content?: { text?: string };
+      title?: unknown;
+      kind?: unknown;
+    }) => {
+      const kindName = update.sessionUpdate ?? "";
+      const text = typeof update.content?.text === "string" ? update.content.text : "";
+      if (kindName === "agent_message_chunk") {
+        if (text) chunks.push(text);
+        return;
+      }
+      const title =
+        kindName === "agent_thought_chunk"
+          ? "Thinking"
+          : typeof update.title === "string" && update.title.trim()
+            ? update.title.trim()
+            : kindName || "Agent activity";
+      const kind = kindName === "agent_thought_chunk" ? ("thought" as const) : ("tool" as const);
+      if (
+        !text &&
+        kindName !== "tool_call" &&
+        kindName !== "tool_call_update" &&
+        kindName !== "plan"
+      ) {
+        return;
+      }
+      activityWrite = activityWrite.then(async () => {
+        const current = await Effect.runPromise(
+          getAgentChatSessionEffect({ id: sessionIdForPermission, orgId: input.orgId, env })
+        );
+        if (!current) return;
+        await saveSession(
+          input.orgId,
+          env,
+          appendAgentChatActivity(current, kind, title, text || title)
+        );
+      });
+    };
+
+    const local = yield* probeLocalModelProviderEffect(env);
+    const launchEnv =
+      provider.id === "pi"
+        ? yield* Effect.promise(() =>
+            piLaunchEnv({
+              orgId: input.orgId,
+              modelId,
+              env,
+              local,
+            })
+          )
+        : { NODE_ENV: env.NODE_ENV };
+
+    const layer = makeAgentClientProtocolLayer({
+      command: launch.command,
+      args: launch.args,
+      cwd: workspace,
+      env: launchEnv,
+      clientInfo: { name: "clawql-cloud-agent-chat", version: "0.1.0" },
+      handlers: {
+        onUpdate: (update) => {
+          recordUpdate(update);
+        },
+        onPermission: async (request) => {
+          const permissionId = `perm_${sessionIdForPermission}_${String(request.id)}`;
+          const parked = await Effect.runPromise(
+            getAgentChatSessionEffect({
+              id: sessionIdForPermission,
+              orgId: input.orgId,
+              env,
+            })
+          );
+          if (parked) {
+            await saveSession(input.orgId, env, {
+              ...parked,
+              status: "waiting_approval",
+              pendingPermission: {
+                id: permissionId,
+                prompt: permissionPrompt(request.params),
+                createdAt: new Date().toISOString(),
+              },
+              updatedAt: new Date().toISOString(),
+            });
+            await audit(
+              input.orgId,
+              input.actor,
+              "agent_chat.permission_parked",
+              permissionId,
+              "warn"
+            );
+          }
+          const outcome = await waitForAgentPermission(permissionId, permissionTimeoutMs(env));
+          const after = await Effect.runPromise(
+            getAgentChatSessionEffect({
+              id: sessionIdForPermission,
+              orgId: input.orgId,
+              env,
+            })
+          );
+          if (after?.pendingPermission?.id === permissionId) {
+            await saveSession(input.orgId, env, {
+              ...after,
+              status: "running",
+              pendingPermission: null,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          return outcome;
+        },
+      },
+    });
+
+    const turn = yield* Effect.tryPromise({
+      try: async () => {
+        const result = await Effect.runPromise(
+          Effect.gen(function* () {
+            const acp = yield* AgentClientProtocol;
+            return yield* Effect.ensuring(
+              Effect.gen(function* () {
+                const init = yield* acp.initialize();
+                const method = apiKeyAuthMethod(init.authMethods ?? [], env);
+                if (method) {
+                  yield* acp.authenticate(method);
+                }
+                const created = yield* acp.newSession({ cwd: workspace });
+                attachLiveCancel(session.id, async () => {
+                  await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
+                  await Effect.runPromise(acp.close()).catch(() => undefined);
+                });
+                if (liveTurnStopped(session.id)) {
+                  yield* acp.cancel(created.sessionId);
+                  return { stopReason: "cancelled" };
+                }
+                const reportedModels = modelsFromConfig(created.configOptions);
+                const reportedModel = modelFromConfig(created.configOptions);
+                if (reportedModels.length > 0) {
+                  yield* Effect.promise(() =>
+                    rememberProviderModels(input.orgId, provider.id, reportedModels, env)
+                  );
+                }
+                if (reportedModel) {
+                  session = { ...session, modelId: reportedModel };
+                  yield* Effect.promise(async () => {
+                    const current =
+                      (await Effect.runPromise(
+                        getAgentChatSessionEffect({
+                          id: session.id,
+                          orgId: input.orgId,
+                          env,
+                        })
+                      )) ?? session;
+                    await saveSession(input.orgId, env, {
+                      ...current,
+                      modelId: reportedModel,
+                      updatedAt: new Date().toISOString(),
+                    });
+                  });
+                }
+                return yield* acp.prompt({
+                  sessionId: created.sessionId,
+                  prompt: [{ type: "text", text: prompt }],
+                });
+              }),
+              acp.close()
+            );
+          }).pipe(Effect.provide(layer), Effect.timeout("90 seconds"))
+        );
+        return result;
+      },
+      catch: (cause) => cause,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.succeed({ failed: true as const, message: agentErrorMessage(error) })
+      )
+    );
+
+    yield* Effect.promise(() => activityWrite.catch(() => undefined));
+    const after = yield* Effect.promise(() => snapshotWorkspace(workspace));
+    const changes = diffWorkspaceSnapshots(before, after);
+    const stopped = liveTurnStopped(session.id);
+    endLiveTurn(session.id);
+
+    const latest =
+      (yield* getAgentChatSessionEffect({
+        id: session.id,
+        orgId: input.orgId,
+        env,
+      })) ?? session;
+    const queued = latest.queued ?? [];
+
+    if (stopped) {
+      const stopped = {
+        ...appendAgentChatMessage(latest, "system", "A person stopped this turn."),
+        status: "idle" as const,
+        reason: null,
+        pendingPermission: null,
+        changes,
+        queued,
+      };
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, stopped),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    if ("failed" in turn) {
+      const reason = `The coding agent did not finish: ${turn.message}`;
+      const blocked = {
+        ...appendAgentChatMessage(latest, "system", reason),
+        status: "blocked" as const,
+        reason,
+        pendingPermission: null,
+        changes,
+        queued,
+      };
+      yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
+      );
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, blocked),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const reply = visibleAgentReply(chunks.join(""), provider.id);
+    const finished = {
+      ...appendAgentChatMessage(
+        latest,
+        reply ? "agent" : "system",
+        reply || "The coding agent finished without a text reply."
+      ),
+      status: "idle" as const,
+      reason: null,
+      pendingPermission: null,
+      changes,
+      queued,
+    };
+    yield* Effect.promise(() =>
+      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
+    );
+    const saved = yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, finished),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return yield* drainQueuedPrompt(saved, input);
+  });
+
+function drainQueuedPrompt(
+  session: AgentChatSession,
+  input: {
+    readonly orgId: string;
+    readonly actor: string;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly providerId?: string | null;
+    readonly modelId?: string | null;
+  }
+): Effect.Effect<AgentChatSession, Error> {
+  const next = session.queued?.[0];
+  if (!next || session.status === "running" || session.status === "waiting_approval") {
+    return Effect.succeed(session);
+  }
+  return Effect.gen(function* () {
+    const cleared = { ...session, queued: session.queued.slice(1) };
+    yield* Effect.promise(() => saveSession(input.orgId, input.env ?? process.env, cleared, true));
+    return yield* sendAgentChatTurnEffect({
+      prompt: next.text,
+      sessionId: session.id,
+      providerId: session.providerId ?? input.providerId,
+      modelId: session.modelId ?? input.modelId,
+      orgId: input.orgId,
+      actor: input.actor,
+      env: input.env,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.promise(async () => {
+          const current =
+            (await Effect.runPromise(
+              getAgentChatSessionEffect({
+                id: session.id,
+                orgId: input.orgId,
+                env: input.env,
+              })
+            )) ?? cleared;
+          return saveSession(
+            input.orgId,
+            input.env ?? process.env,
+            appendAgentChatMessage(
+              current,
+              "system",
+              `Queued message did not start: ${error.message}`
+            )
+          );
+        })
+      )
+    );
+  });
+}
+
+export const stopAgentChatTurnEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const stopped = yield* Effect.promise(() => requestLiveStop(input.sessionId));
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session) return yield* Effect.fail(new Error("Session not found"));
+    if (!stopped && session.status !== "running" && session.status !== "waiting_approval") {
+      return session;
+    }
+    const next = {
+      ...appendAgentChatMessage(session, "system", "Stop requested."),
+      status:
+        session.status === "waiting_approval" ? ("waiting_approval" as const) : session.status,
+      updatedAt: new Date().toISOString(),
+    };
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, next),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+export const decideAgentChatPermissionEffect = (input: {
+  readonly permissionId: string;
+  readonly decision: "allow-once" | "reject-once";
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const outcome: AcpPermissionOutcome = {
+      outcome: "selected",
+      optionId: input.decision,
+    };
+
+    const resumed = resolveAgentPermission(input.permissionId, outcome);
+
+    const updated = yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (rows) => {
+        const current = rows.find((row) => row.pendingPermission?.id === input.permissionId);
+        if (!current || !current.pendingPermission) {
+          throw new Error("No parked permission with that id");
+        }
+        const nextStatus = resumed ? "running" : current.codingAgent ? "idle" : "blocked";
+        const decided = appendAgentChatMessage(
+          {
+            ...current,
+            status: nextStatus,
+            reason: resumed
+              ? null
+              : (current.reason ?? "The coding agent is no longer waiting on this permission."),
+            pendingPermission: null,
+            updatedAt: new Date().toISOString(),
+          },
+          "system",
+          input.decision === "allow-once"
+            ? "A person allowed this action once."
+            : "A person rejected this action."
+        );
+        return {
+          sessions: replaceAgentChatSession(rows, decided),
+          result: decided,
+        };
+      },
+    });
+    yield* Effect.promise(() =>
+      audit(
+        input.orgId,
+        input.actor,
+        "agent_chat.permission_decided",
+        `${input.permissionId}:${input.decision}`,
+        input.decision === "allow-once" ? "ok" : "warn"
+      )
+    );
+    return updated;
+  });
+
+export function agentWorkspaceHint(home: string, sessionId: string): string {
+  return join(home, "Dashboard", "agent-workspaces", sessionId);
+}

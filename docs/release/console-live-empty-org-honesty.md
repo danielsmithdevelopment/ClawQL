@@ -4,7 +4,9 @@
 
 ## Launch lock (do not reopen)
 
-**Sessions and Skills stay nav-hidden for launch** until org-scoped inventory backends exist. Do **not** re-show them in the managed sidebar, and do **not** restore Home / Review primary CTAs that deep-link into those empty pages as if they were ready. Direct URL routes (`/sessions`, `/skills`) remain for harness/debug only. Prefer hide over always-empty launch surfaces.
+**Skills stay nav-hidden for launch** until an org-scoped inventory backend exists. Do **not** re-show Skills in the managed sidebar, and do **not** restore Home / Review primary CTAs that deep-link into that empty page as if it were ready. Direct URL `/skills` remains for harness/debug only. Prefer hide over an always-empty launch surface.
+
+**Agent Chat** (`/agent-chat`) and **Sessions** (`/sessions`) are in launch nav. Both read the org session journal under `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). A new org shows an honest empty state. Agent Chat does not make up an answer when the chosen coding agent cannot start or cannot finish a turn. See [`cloud-agent-chat.md`](../dashboard/cloud-agent-chat.md) and [`cloud-agent-chat-overnight-decisions.md`](./cloud-agent-chat-overnight-decisions.md).
 
 **Memory** is back in managed launch nav with list + search over org-scoped vault notes under `$CLAWQL_HOME/…/Memory/` (multi-tenant: `orgs/<orgId>/Memory/`), plus console **Upload** (PDF/Markdown/text → `Memory/uploads/`) and **Erase** (crypto-shred + certificate). Entity-index / field explorer BFFs remain deferred. No Acme/Northwind fixtures on `live`.
 
@@ -15,12 +17,13 @@
 - Production/`live` paths **remove demo fixtures** and show **empty states** for a new org on Home, Sessions, Memory (no notes yet), Skills, Team, Gateway, Automations, Settings, Usage/Billing, Review, and Connections.
 - Real live backends today: keys, usage/spend summary, review, connections, billing Customer Portal, **Memory vault note list/search + upload + erase** (org-scoped `Memory/`).
 - Usage **Payment** tab: when the live payload has no Stripe payment-method digits, billed/Stripe-linked orgs show **Managed in Stripe** with a Customer Portal link — never invented card last4, and never “No payment method on file” for paying customers just because Stripe PM data was not loaded.
-- Usage **Plan** “Included” copy (`MANAGED_LAUNCH_INCLUDED_SURFACES`): launch-nav surfaces — Review, Memory, Audit, Connections, Team, Settings, Usage. Never claim Gateway, Skills, Automations, or Sessions (nav-hidden empty shells).
-- **Sessions** and **Skills** load via `fetchManaged*` → `/api/managed/*` and show honest empty UI for a new org (no Acme fixtures on `live` / production). They are **nav-hidden for launch** (same list as Gateway/Automations); empty pages are not launch destinations.
+- Usage **Plan** “Included” copy (`MANAGED_LAUNCH_INCLUDED_SURFACES`): launch-nav surfaces — Agent Chat, Sessions, Review, Memory, Audit, Connections, Team, Settings, Usage. Never claim Gateway, Skills, or Automations (nav-hidden empty shells).
+- **Sessions** loads the org session journal and shows an honest empty state for a new org (no Acme fixtures on `live` / production). It is in launch nav because that journal is the backend.
+- **Skills** loads via `fetchManaged*` → `/api/managed/skills` and shows honest empty UI for a new org. It stays **nav-hidden for launch**; the empty page is not a launch destination.
 - **Memory** loads via `fetchManagedMemory` → `/api/managed/memory` from org vault notes; empty org → empty explorer (not fixtures). In launch primary nav.
 - **Settings** stays in managed launch nav (org name / console host empty shell; saved general fields round-trip via `Dashboard/settings.json` when present). Network (hosts / egress) and retention CTAs use `DisabledAction` with clear titles — no fake allowlist/retention store. General **Save changes** stays live. Sign-in SSO copy is **sales-assisted** (no self-serve console SSO wizard).
 - **Team** invite CTA is live for billing admins (email invite → hashed token, accept at `/invite`). Empty roster copy must not claim identity-provider/SCIM sync; it may describe email invites and plan seat caps honestly.
-- **Gateway**, **Automations**, **Sessions**, and **Skills** are **hidden from managed launch nav** (and e2e sidebar catalog) until inventory backends exist. Direct URL routes remain for harness/debug; prefer hide over always-empty sidebar entries.
+- **Gateway**, **Automations**, and **Skills** are **hidden from managed launch nav** (and e2e sidebar catalog) until inventory backends exist. Direct URL routes remain for harness/debug; prefer hide over always-empty sidebar entries. Agent Chat and Sessions are launch nav.
 - **Home → Your gateway** still shows the public gateway base + static endpoint paths for copy (default `https://cloud.clawql.com`). That is not Acme fixture host bleed, and it is not the nav-hidden Gateway inventory page.
 - **Anti-demo** (`ANTI_DEMO_DEEP_LINK_ROUTES`, derived from `MANAGED_NAV_HIDDEN_UNTIL_READY`): Playwright crawls nav-hidden routes for fixture-string leaks **without** putting those routes back in launch `SIDEBAR_ROUTES`. Memory is launch-nav (not deep-link-only).
 
@@ -30,9 +33,8 @@ These surfaces still hard-code empty live Effects (`Effect.succeed(empty)`). Say
 
 1. Automations (nav-hidden)
 2. Gateway (nav-hidden; Home still shows public gateway base + static endpoint paths for copy)
-3. Sessions (nav-hidden for launch — do not re-show until org-scoped backend exists)
-4. Skills (nav-hidden for launch — do not re-show until org-scoped backend exists)
-5. Settings Network hosts / egress + retention (stays in nav; General Save → `settings.json`; hosts/retention CTAs disabled until a fuller settings store)
-6. Memory **entity fields / field index** (list+search, upload, and erase are live; field explorer stays deferred)
+3. Skills (nav-hidden for launch — do not re-show until org-scoped backend exists)
+4. Settings Network hosts / egress + retention (stays in nav; General Save → `settings.json`; hosts/retention CTAs disabled until a fuller settings store)
+5. Memory **entity fields / field index** (list+search, upload, and erase are live; field explorer stays deferred)
 
 Do not fake live session/skills registry backends in the W1 honesty pass.

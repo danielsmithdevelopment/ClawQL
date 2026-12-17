@@ -1,0 +1,505 @@
+import { createServer } from "node:http";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { describe, expect, it } from "vitest";
+
+import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
+import { sendAgentChatTurnEffect } from "./agent-chat-turn";
+import { listAgentChatSessionsEffect } from "./agent-session-journal";
+import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
+import { listManagedReviewEffect } from "./review";
+import { listManagedSessionsEffect } from "./sessions";
+import { mutateAgentChatJournalEffect } from "./agent-session-journal";
+
+async function tempHome(): Promise<string> {
+  return mkdtemp(join(tmpdir(), "clawql-agent-chat-"));
+}
+
+function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    CLAWQL_HOME: home,
+    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_DATA_SOURCE: "live",
+    PATH: pathEnv,
+  };
+}
+
+describe("cloud agent chat journal", () => {
+  it("refuses a send that does not name a provider and model", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, join(home, "empty-bin"));
+    await mkdir(join(home, "empty-bin"), { recursive: true });
+
+    const agents = await Effect.runPromise(listOfficialCodingAgentsEffect(env));
+    expect(agents.every((row) => !row.present)).toBe(true);
+    expect(launchBlockReason(agents)).toMatch(/No coding-agent CLI/);
+
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Summarize the failing test",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      )
+    ).rejects.toThrow(/Choose who you are talking to/);
+
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Summarize the failing test",
+          providerId: "cursor",
+          modelId: "Agent default",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      )
+    ).rejects.toThrow(/not installed/);
+
+    const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+    expect(listed).toEqual([]);
+  });
+
+  it("answers from a local model and labels the session", async () => {
+    const home = await tempHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      );
+      expect(session.status).toBe("idle");
+      expect(session.providerLabel).toBe("Local model");
+      expect(session.modelId).toBe("qwen2.5:0.5b");
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "pong from local model"
+        )
+      ).toBe(true);
+
+      const rows = await Effect.runPromise(listManagedSessionsEffect({ orgId: "org_live", env }));
+      expect(rows.sessions[0]?.meta).toMatch(/Local model · qwen2.5:0.5b/);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("lists a parked permission on Review and keeps orgs apart", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "");
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: () => ({
+          sessions: [
+            {
+              id: "acs_parked",
+              title: "Parked turn",
+              status: "waiting_approval",
+              permissionPolicy: "approval-required",
+              codingAgent: "Cursor",
+              providerId: "cursor",
+              providerLabel: "Cursor",
+              modelId: "Agent default",
+              reason: null,
+              createdAt: "2026-12-17T08:00:00.000Z",
+              updatedAt: "2026-12-17T08:01:00.000Z",
+              messages: [],
+              pendingPermission: {
+                id: "perm_acs_parked_1",
+                prompt: "Write src/app.ts",
+                createdAt: "2026-12-17T08:01:00.000Z",
+              },
+            },
+          ],
+          result: true,
+        }),
+      })
+    );
+
+    const review = await Effect.runPromise(listManagedReviewEffect({ orgId: "org_live", env }));
+    expect(review.source).toBe("live");
+    expect(review.items.some((item) => item.id === "perm_acs_parked_1")).toBe(true);
+    expect(review.items.find((item) => item.id === "perm_acs_parked_1")?.kind).toBe("permission");
+
+    const other = await Effect.runPromise(listManagedReviewEffect({ orgId: "org_other", env }));
+    expect(other.items.some((item) => item.id === "perm_acs_parked_1")).toBe(false);
+
+    const sessions = await Effect.runPromise(listManagedSessionsEffect({ orgId: "org_live", env }));
+    expect(sessions.sessions[0]?.status).toBe("Waiting on a person");
+
+    const decided = await Effect.runPromise(
+      decideAgentChatPermissionEffect({
+        permissionId: "perm_acs_parked_1",
+        decision: "reject-once",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    expect(decided.pendingPermission).toBeNull();
+    expect(decided.status).toBe("idle");
+  });
+
+  it("detects an executable named agent without reading credential files", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const agentPath = join(bin, "agent");
+    await writeFile(agentPath, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(agentPath, 0o755);
+    const env = liveEnv(home, bin);
+    const agents = await Effect.runPromise(listOfficialCodingAgentsEffect(env));
+    const cursor = agents.find((row) => row.id === "cursor");
+    expect(cursor?.present).toBe(true);
+    expect(cursor?.resolvedPath).toBe(agentPath);
+    expect(launchBlockReason(agents)).toBeNull();
+  });
+
+  it("marks OpenCode available when its ACP binary is on PATH", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(opencodePath, 0o755);
+    const agents = await Effect.runPromise(listOfficialCodingAgentsEffect(liveEnv(home, bin)));
+    const opencode = agents.find((row) => row.id === "opencode");
+    expect(opencode?.launch).toEqual({ command: opencodePath, args: ["acp"] });
+    expect(agents.map((row) => row.id)).toEqual([
+      "claude",
+      "codex",
+      "cursor",
+      "opencode",
+      "pi",
+      "grok",
+      "antigravity",
+      "gemini",
+    ]);
+  });
+
+  it("stores only the assistant reply and keeps the agent's model label", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({ reply: "visible-ok", thought: "hidden-thought" }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const session = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env: liveEnv(home, bin),
+      })
+    );
+    expect(session.status).toBe("idle");
+    expect(session.modelId).toBe("fake/model");
+    const reply = session.messages.find((message) => message.role === "agent")?.text ?? "";
+    expect(reply).toBe("visible-ok");
+    expect(reply).not.toMatch(/hidden-thought/);
+    expect(
+      session.activity?.some(
+        (row) => row.kind === "thought" && row.detail.includes("hidden-thought")
+      )
+    ).toBe(true);
+    expect(session.activity?.some((row) => row.kind === "tool" && row.title === "Write file")).toBe(
+      true
+    );
+    expect(
+      session.changes?.some((change) => change.path === "changed.txt" && change.status === "added")
+    ).toBe(true);
+    expect(session.workspaceLabel).toMatch(/agent-workspaces\//);
+  });
+
+  it("keeps live work-log rows after the agent reports its model", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({ reply: "live-log-ok", thought: "live-thought", promptDelayMs: 1500 }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("running");
+
+    const deadline = Date.now() + 4_000;
+    let latest = first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((row) => row.id === first.id) ?? latest;
+      if (
+        latest.status === "running" &&
+        latest.modelId === "fake/model" &&
+        latest.activity?.some(
+          (row) => row.kind === "thought" && row.detail.includes("live-thought")
+        )
+      ) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(latest.status).toBe("running");
+    expect(latest.modelId).toBe("fake/model");
+    expect(
+      latest.activity?.some((row) => row.kind === "thought" && row.detail.includes("live-thought"))
+    ).toBe(true);
+  });
+
+  it("keeps a follow-up on the thread provider and records a queued send", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "queued-ok" }), "utf8");
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "first",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("running");
+    const queued = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "second",
+        sessionId: first.id,
+        providerId: "opencode",
+        modelId: first.modelId ?? "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    expect(
+      queued.queued?.some((item) => item.text === "second") ||
+        queued.messages.some((message) => message.text === "second")
+    ).toBe(true);
+
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "switch",
+          sessionId: first.id,
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      )
+    ).rejects.toThrow(/stays with its provider/);
+
+    const deadline = Date.now() + 8_000;
+    let latest = first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((row) => row.id === first.id) ?? latest;
+      if (latest.status === "idle" && latest.messages.some((message) => message.text === "second"))
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(
+      latest.messages.some((message) => message.role === "operator" && message.text === "first")
+    ).toBe(true);
+    expect(
+      latest.messages.some((message) => message.role === "operator" && message.text === "second")
+    ).toBe(true);
+  });
+
+  it("records the coding agent's authentication reason", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const claudePath = join(bin, "claude-agent-acp");
+    await writeFile(claudePath, fakeAcpAgent({ failReason: "Authentication required" }), "utf8");
+    await chmod(claudePath, 0o755);
+    const session = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env: liveEnv(home, bin),
+      })
+    );
+    expect(session.status).toBe("blocked");
+    expect(session.reason).toMatch(/Authentication required/);
+    expect(session.messages.some((message) => message.role === "agent")).toBe(false);
+  });
+
+  it("starts Pi against the loopback local model when Pi has no model of its own", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const piPath = join(bin, "pi");
+    await writeFile(
+      piPath,
+      "#!/bin/sh\necho 'No models available. Use /login to log into a provider.'\n",
+      "utf8"
+    );
+    await chmod(piPath, 0o755);
+    const piAcpPath = join(bin, "pi-acp");
+    await writeFile(
+      piAcpPath,
+      fakeAcpAgent({ reply: "pi v1.10.0\n---\npi-local-ok", requirePiDir: true }),
+      "utf8"
+    );
+    await chmod(piAcpPath, 0o755);
+
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, bin),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "pi",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      );
+      expect(session.status).toBe("idle");
+      expect(session.providerLabel).toBe("Pi");
+      expect(session.modelId).toBe("fake/model");
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "pi-local-ok"
+        )
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+});
+
+function fakeAcpAgent(input: {
+  readonly reply?: string;
+  readonly thought?: string;
+  readonly failReason?: string;
+  readonly requirePiDir?: boolean;
+  readonly promptDelayMs?: number;
+}): string {
+  return `#!/usr/bin/env node
+const reply = ${JSON.stringify(input.reply ?? "ok")};
+const thought = ${JSON.stringify(input.thought ?? "")};
+const failReason = ${JSON.stringify(input.failReason ?? "")};
+const requirePiDir = ${JSON.stringify(Boolean(input.requirePiDir))};
+const promptDelayMs = ${JSON.stringify(input.promptDelayMs ?? 0)};
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      if (failReason || (requirePiDir && !process.env.PI_CODING_AGENT_DIR)) {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: failReason || "Authentication required: Configure an API key or log in with an OAuth provider." } }) + "\\n");
+      } else {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake", configOptions: [{ id: "model", category: "model", currentValue: "fake/model" }] } }) + "\\n");
+      }
+    } else if (msg.method === "session/cancel") {
+      return;
+    } else if (msg.method === "session/prompt") {
+      if (thought) {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought } } } }) + "\\n");
+      }
+      const finish = () => {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Write file", content: { type: "text", text: "wrote changed.txt" } } } }) + "\\n");
+        require("node:fs").writeFileSync("changed.txt", "from fake agent\\n");
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } }) + "\\n");
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+      };
+      if (promptDelayMs > 0) setTimeout(finish, promptDelayMs);
+      else finish();
+    }
+  }
+});
+`;
+}

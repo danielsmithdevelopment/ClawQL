@@ -1,0 +1,920 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import {
+  BrainIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  FileIcon,
+  FolderIcon,
+  Loader2Icon,
+  ShieldIcon,
+  WrenchIcon,
+} from "lucide-react";
+
+import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
+import { PageChrome } from "@/components/managed/PageChrome";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  CodeBlock,
+  CodeBlockActions,
+  CodeBlockContent,
+  CodeBlockCopyButton,
+  CodeBlockHeader,
+  CodeBlockLine,
+  CodeBlockTitle,
+} from "@/components/ui/code-block";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item";
+import {
+  Message,
+  MessageAvatar,
+  MessageContent,
+  MessageFooter,
+  MessageGroup,
+  MessageHeader,
+} from "@/components/ui/message";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace";
+import {
+  decideManagedAgentPermission,
+  fetchManagedAgentChat,
+  sendManagedAgentChat,
+  stopManagedAgentChat,
+  type ManagedAgentChatActivity,
+  type ManagedAgentChatChange,
+  type ManagedAgentChatProvider,
+  type ManagedAgentChatSession,
+} from "@/lib/managed/client";
+import { cn } from "@/lib/utils";
+
+export function AgentChatPage() {
+  const [sessions, setSessions] = useState<ManagedAgentChatSession[]>([]);
+  const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
+  const [providerId, setProviderId] = useState("");
+  const [modelId, setModelId] = useState("");
+  const [changeAgent, setChangeAgent] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [composingNew, setComposingNew] = useState(false);
+  const [openChange, setOpenChange] = useState<string | null>(null);
+
+  const selected = composingNew
+    ? null
+    : (sessions.find((session) => session.id === selectedId) ?? null);
+
+  const reload = useCallback(async (sessionId?: string | null) => {
+    const res = await fetchManagedAgentChat(sessionId ?? undefined);
+    setProviders(res.providers ?? []);
+    if (res.session) {
+      setSessions((prev) => {
+        const rest = prev.filter((session) => session.id !== res.session?.id);
+        return res.session ? [res.session, ...rest] : rest;
+      });
+      setSelectedId(res.session.id);
+      return res.session;
+    }
+    const next = res.sessions ?? [];
+    setSessions(next);
+    setSelectedId((current) => current ?? next[0]?.id ?? null);
+    return next[0] ?? null;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchManagedAgentChat()
+      .then((res) => {
+        if (cancelled) return;
+        setSessions(res.sessions ?? []);
+        setProviders(res.providers ?? []);
+        const ready = (res.providers ?? []).find(
+          (provider) => provider.available && provider.models[0]
+        );
+        setProviderId(ready?.id ?? "");
+        setModelId(ready?.models[0] ?? "");
+        setSelectedId(res.sessions?.[0]?.id ?? null);
+        setComposingNew((res.sessions?.length ?? 0) === 0);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSessions([]);
+        setLoading(false);
+        setError("Could not load Agent Chat.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectedRunning = selected?.status === "running" || selected?.status === "waiting_approval";
+  const anyRunning = sessions.some(
+    (session) => session.status === "running" || session.status === "waiting_approval"
+  );
+
+  useEffect(() => {
+    if (!selectedId || (!selectedRunning && !anyRunning && !busy)) return;
+    const timer = window.setInterval(() => {
+      void reload(selectedId).catch(() => undefined);
+      void fetchManagedAgentChat()
+        .then((res) => setSessions(res.sessions ?? []))
+        .catch(() => undefined);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [anyRunning, busy, reload, selectedId, selectedRunning]);
+
+  const boundProviderId =
+    selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
+  const boundModelId =
+    selected?.modelId && !composingNew && !changeAgent ? selected.modelId : modelId;
+  const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
+  const modelChoices = selectedProvider?.models.includes(boundModelId)
+    ? selectedProvider.models
+    : boundModelId
+      ? [...(selectedProvider?.models ?? []), boundModelId]
+      : (selectedProvider?.models ?? []);
+  const canSend = Boolean(boundProviderId && boundModelId && selectedProvider?.available);
+  const threadLocked = Boolean(selected?.providerId) && !composingNew && !changeAgent;
+
+  async function onSend() {
+    const prompt = draft.trim();
+    if (!prompt || !canSend) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await sendManagedAgentChat({
+        prompt,
+        sessionId: composingNew ? undefined : selected?.id,
+        providerId: boundProviderId,
+        modelId: boundModelId,
+        changeAgent,
+      });
+      setDraft("");
+      setComposingNew(false);
+      setChangeAgent(false);
+      setSessions((prev) => [
+        res.session,
+        ...prev.filter((session) => session.id !== res.session.id),
+      ]);
+      setSelectedId(res.session.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send message");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onStop() {
+    if (!selected?.id || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await stopManagedAgentChat(selected.id);
+      setSessions((prev) => [
+        res.session,
+        ...prev.filter((session) => session.id !== res.session.id),
+      ]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not stop the turn");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDecide(decision: "allow-once" | "reject-once") {
+    const permissionId = selected?.pendingPermission?.id;
+    if (!permissionId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await decideManagedAgentPermission({ permissionId, decision });
+      setSessions((prev) => [
+        res.session,
+        ...prev.filter((session) => session.id !== res.session.id),
+      ]);
+      setSelectedId(res.session.id);
+      notifyManagedReviewChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not record the decision");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const changes = selected?.changes ?? [];
+  const activity = selected?.activity ?? [];
+  const queued = selected?.queued ?? [];
+  const openDiff = changes.find((change) => change.path === openChange) ?? changes[0] ?? null;
+  const providerName = selectedProvider?.label ?? "Choose a provider";
+  const modelName = boundModelId || "Choose a model";
+
+  return (
+    <PageChrome
+      crumbs={["Agent Chat"]}
+      title="Agent Chat"
+      description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs. The work log and file changes stay with the thread."
+    >
+      <p className="mb-3 text-xs text-muted-foreground" data-testid="agent-chat-source">
+        Agent Chat source: Org session journal
+      </p>
+
+      <div className="grid min-h-[36rem] gap-3 xl:h-[min(74vh,52rem)] xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
+        <aside className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
+          <div className="flex items-center justify-between px-3 py-2.5">
+            <h2 className="text-sm font-medium">Threads</h2>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="agent-chat-new"
+              onClick={() => {
+                setComposingNew(true);
+                setSelectedId(null);
+                setDraft("");
+                setChangeAgent(false);
+              }}
+            >
+              New
+            </Button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+            {loading ? (
+              <p className="px-2 py-6 text-sm text-muted-foreground">Loading threads</p>
+            ) : sessions.length === 0 ? (
+              <Empty className="border-0 p-4" data-testid="agent-chat-empty">
+                <EmptyHeader>
+                  <EmptyTitle>No threads yet</EmptyTitle>
+                  <EmptyDescription>Send a message to start one.</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <ul className="flex flex-col gap-1">
+                {sessions.map((session) => (
+                  <li key={session.id}>
+                    <button
+                      type="button"
+                      data-testid={`agent-chat-session-${session.id}`}
+                      onClick={() => {
+                        setComposingNew(false);
+                        setChangeAgent(false);
+                        setSelectedId(session.id);
+                      }}
+                      className={cn(
+                        "w-full rounded-lg px-2.5 py-2 text-left",
+                        selected?.id === session.id ? "bg-muted" : "hover:bg-muted/60"
+                      )}
+                    >
+                      <p className="truncate text-sm font-medium">{session.title}</p>
+                      <p
+                        className="mt-0.5 truncate text-xs text-muted-foreground"
+                        data-testid={`agent-chat-session-label-${session.id}`}
+                      >
+                        {sessionLabel(session)}
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {statusLabel(session.status)}
+                        {session.workspaceLabel ? ` · ${session.workspaceLabel}` : ""}
+                      </p>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+
+        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
+          <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
+            {!selected ? (
+              <Empty className="flex-1 border-0">
+                <EmptyHeader>
+                  <EmptyTitle>Start a thread</EmptyTitle>
+                  <EmptyDescription>
+                    Choose a provider and model in the composer, then send. The thread keeps that
+                    choice.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
+                  <p className="truncate text-sm font-medium" data-testid="agent-chat-thread-label">
+                    {sessionLabel(selected)}
+                  </p>
+                  <Badge variant="outline">{statusLabel(selected.status)}</Badge>
+                </div>
+                {selected.workspaceLabel ? (
+                  <p
+                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+                    data-testid="agent-chat-workspace"
+                  >
+                    Workspace {selected.workspaceLabel}
+                  </p>
+                ) : null}
+                <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+                  <MessageScroller className="min-h-0 flex-1">
+                    <MessageScrollerViewport className="px-4 py-4">
+                      <MessageScrollerContent className="gap-5">
+                        {selected.messages.map((message) => (
+                          <MessageScrollerItem
+                            key={message.id}
+                            messageId={message.id}
+                            scrollAnchor={message.role === "operator"}
+                          >
+                            <ThreadMessage message={message} agentLabel={sessionLabel(selected)} />
+                          </MessageScrollerItem>
+                        ))}
+                        {activity.length > 0 || selectedRunning ? (
+                          <MessageScrollerItem messageId={`${selected.id}-work-log`}>
+                            <WorkLog activity={activity} running={selectedRunning} />
+                          </MessageScrollerItem>
+                        ) : null}
+                        {queued.length > 0 ? (
+                          <MessageScrollerItem messageId={`${selected.id}-queue`}>
+                            <QueueTrace queued={queued} />
+                          </MessageScrollerItem>
+                        ) : null}
+                      </MessageScrollerContent>
+                    </MessageScrollerViewport>
+                    <MessageScrollerButton />
+                  </MessageScroller>
+                </MessageScrollerProvider>
+              </>
+            )}
+          </div>
+
+          {selected?.pendingPermission ? (
+            <Item variant="outline" className="mx-3 mb-2" data-testid="agent-chat-permission">
+              <ItemMedia>
+                <ShieldIcon />
+              </ItemMedia>
+              <ItemContent>
+                <ItemTitle>Permission requested</ItemTitle>
+                <ItemDescription>{selected.pendingPermission.prompt}</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy}
+                  data-testid="agent-chat-allow-once"
+                  onClick={() => void onDecide("allow-once")}
+                >
+                  Allow once
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  data-testid="agent-chat-reject"
+                  onClick={() => void onDecide("reject-once")}
+                >
+                  Reject
+                </Button>
+                <Link href="/review" className="text-sm text-sky-700 hover:underline">
+                  Open Review
+                </Link>
+              </ItemActions>
+            </Item>
+          ) : null}
+
+          {error ? (
+            <p className="px-4 pb-2 text-sm text-destructive" data-testid="agent-chat-error">
+              {error}
+            </p>
+          ) : null}
+
+          <form
+            className="border-t p-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void onSend();
+            }}
+          >
+            <InputGroup className="h-auto" data-testid="agent-chat-target">
+              <InputGroupAddon align="block-start" className="justify-between">
+                <p
+                  className="text-sm font-medium text-foreground"
+                  data-testid="agent-chat-talking-to"
+                >
+                  {canSend
+                    ? `Talking to ${providerName} · ${modelName}`
+                    : "Choose a provider and model before sending."}
+                </p>
+                {selected?.providerId && !composingNew ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="agent-chat-change-agent"
+                    onClick={() => setChangeAgent((value) => !value)}
+                  >
+                    {changeAgent ? "Keep this agent" : "Change agent"}
+                  </Button>
+                ) : null}
+              </InputGroupAddon>
+              <label className="sr-only" htmlFor="agent-chat-composer">
+                Message
+              </label>
+              <InputGroupTextarea
+                id="agent-chat-composer"
+                data-testid="agent-chat-composer"
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    void onSend();
+                  }
+                }}
+                rows={3}
+                placeholder="Describe the change you want"
+              />
+              <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      data-testid="agent-chat-provider"
+                      disabled={threadLocked}
+                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-52")}
+                    >
+                      <span className="truncate">{providerName}</span>
+                      <ChevronDownIcon />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top" className="w-64">
+                      {providers.map((provider) => (
+                        <DropdownMenuItem
+                          key={provider.id}
+                          disabled={!provider.available}
+                          data-testid={`agent-chat-provider-option-${provider.id}`}
+                          onClick={() => {
+                            setProviderId(provider.id);
+                            setModelId(provider.models[0] ?? "");
+                          }}
+                        >
+                          {provider.available ? provider.label : `${provider.label} — unavailable`}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      data-testid="agent-chat-model"
+                      disabled={!selectedProvider?.available}
+                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-56")}
+                    >
+                      <span className="truncate">{modelName}</span>
+                      <ChevronDownIcon />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top" className="w-64">
+                      {modelChoices.map((model) => (
+                        <DropdownMenuItem
+                          key={model}
+                          data-testid={`agent-chat-model-option-${model}`}
+                          onClick={() => setModelId(model)}
+                        >
+                          {model}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {selectedRunning ? (
+                    <InputGroupButton
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      data-testid="agent-chat-stop"
+                      onClick={() => void onStop()}
+                    >
+                      Stop
+                    </InputGroupButton>
+                  ) : null}
+                  <InputGroupButton
+                    type="submit"
+                    variant="default"
+                    size="sm"
+                    disabled={draft.trim().length === 0 || !canSend}
+                    className="max-w-full"
+                    data-testid="agent-chat-send"
+                  >
+                    <span className="truncate">
+                      {selectedRunning
+                        ? "Queue"
+                        : canSend
+                          ? `Send to ${providerName} · ${modelName}`
+                          : "Choose a model"}
+                    </span>
+                  </InputGroupButton>
+                </div>
+              </InputGroupAddon>
+            </InputGroup>
+            {selectedProvider && !selectedProvider.available && selectedProvider.reason ? (
+              <p className="mt-2 text-sm text-muted-foreground">{selectedProvider.reason}</p>
+            ) : null}
+            {selectedProvider?.available && selectedProvider.kind === "coding-agent" ? (
+              <p className="mt-2 text-xs text-muted-foreground">
+                This agent uses its own login on this server. Sign in with that agent login if a
+                turn asks for authentication.
+              </p>
+            ) : null}
+          </form>
+        </section>
+
+        <aside
+          className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0"
+          data-testid="agent-chat-changes"
+        >
+          <div className="border-b px-3 py-2.5">
+            <h2 className="text-sm font-medium">Changes</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Files this thread changed in its workspace.
+            </p>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            {changes.length === 0 ? (
+              <p className="px-2 py-4 text-sm text-muted-foreground">
+                No file changes recorded for this thread yet.
+              </p>
+            ) : (
+              <ChangeTree
+                changes={changes}
+                openPath={openDiff?.path ?? null}
+                onOpen={setOpenChange}
+              />
+            )}
+            {openDiff ? <ChangeDiff change={openDiff} /> : null}
+          </div>
+        </aside>
+      </div>
+    </PageChrome>
+  );
+}
+
+function ThreadMessage({
+  message,
+  agentLabel,
+}: {
+  message: ManagedAgentChatSession["messages"][number];
+  agentLabel: string;
+}) {
+  if (message.role === "operator") {
+    return (
+      <Message align="end" className="ms-auto max-w-[min(100%,40rem)]">
+        <MessageContent>
+          <Bubble align="end" variant="secondary">
+            <BubbleContent className="whitespace-pre-wrap">{message.text}</BubbleContent>
+          </Bubble>
+        </MessageContent>
+      </Message>
+    );
+  }
+
+  if (message.role === "system") {
+    return (
+      <Message align="start">
+        <MessageContent>
+          <Bubble variant="outline">
+            <BubbleContent className="whitespace-pre-wrap text-muted-foreground">
+              {message.text}
+            </BubbleContent>
+          </Bubble>
+        </MessageContent>
+      </Message>
+    );
+  }
+
+  return (
+    <Message align="start" className="max-w-[min(100%,42rem)]">
+      <MessageAvatar>
+        <Avatar size="sm">
+          <AvatarFallback>{agentLabel.slice(0, 1)}</AvatarFallback>
+        </Avatar>
+      </MessageAvatar>
+      <MessageContent>
+        <MessageHeader className="px-0">{agentLabel}</MessageHeader>
+        <Bubble variant="ghost" className="max-w-full">
+          <BubbleContent className="whitespace-pre-wrap px-0">{message.text}</BubbleContent>
+        </Bubble>
+        <MessageFooter className="px-0">
+          <CopyReply text={message.text} />
+        </MessageFooter>
+      </MessageContent>
+    </Message>
+  );
+}
+
+function CopyReply({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      aria-label={copied ? "Copied" : "Copy reply"}
+      onClick={() => {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => setCopied(true))
+          .catch(() => undefined);
+      }}
+    >
+      {copied ? <CheckIcon /> : <CopyIcon />}
+      {copied ? "Copied" : "Copy"}
+    </Button>
+  );
+}
+
+function WorkLog({
+  activity,
+  running,
+}: {
+  activity: readonly ManagedAgentChatActivity[];
+  running: boolean;
+}) {
+  return (
+    <div data-testid="agent-chat-work-log">
+      <Trace>
+        <TraceLine status={running ? "running" : undefined}>
+          <TraceTitle>Work log</TraceTitle>
+        </TraceLine>
+        {activity.length === 0 && running ? (
+          <TraceLine status="running">
+            <TraceIcon>
+              <Loader2Icon className="animate-spin" />
+            </TraceIcon>
+            <TraceTitle>Working</TraceTitle>
+          </TraceLine>
+        ) : null}
+        {groupActivity(activity).map((row, index, rows) => (
+          <ActivityTrace key={row.id} row={row} running={running && index === rows.length - 1} />
+        ))}
+      </Trace>
+    </div>
+  );
+}
+
+function groupActivity(activity: readonly ManagedAgentChatActivity[]): ManagedAgentChatActivity[] {
+  const grouped: ManagedAgentChatActivity[] = [];
+  for (const row of activity) {
+    const previous = grouped[grouped.length - 1];
+    if (row.kind === "thought" && previous?.kind === "thought") {
+      grouped[grouped.length - 1] = {
+        ...previous,
+        detail: `${previous.detail}${row.detail}`,
+      };
+      continue;
+    }
+    grouped.push({ ...row });
+  }
+  return grouped;
+}
+
+function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; running: boolean }) {
+  const status = running ? "running" : undefined;
+  const icon =
+    row.kind === "thought" ? (
+      <BrainIcon />
+    ) : row.kind === "tool" ? (
+      <WrenchIcon />
+    ) : running ? (
+      <Loader2Icon className="animate-spin" />
+    ) : null;
+  const detail = row.detail && row.detail !== row.title ? row.detail : "";
+  const [open, setOpen] = useState(row.kind === "thought");
+
+  if (!detail) {
+    return (
+      <TraceLine status={status}>
+        {icon ? <TraceIcon>{icon}</TraceIcon> : null}
+        <TraceTitle>{row.title}</TraceTitle>
+      </TraceLine>
+    );
+  }
+
+  return (
+    <TraceCollapsible open={open} onOpenChange={setOpen}>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={status}>
+          {icon ? <TraceIcon>{icon}</TraceIcon> : null}
+          <TraceTitle>{row.title}</TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent>
+        <p className="whitespace-pre-wrap text-sm">{detail}</p>
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+function QueueTrace({ queued }: { queued: NonNullable<ManagedAgentChatSession["queued"]> }) {
+  return (
+    <div data-testid="agent-chat-queue">
+      <Trace>
+        <TraceLine status="pending">
+          <TraceTitle>Up next</TraceTitle>
+        </TraceLine>
+        {queued.map((item, index) => (
+          <TraceLine key={item.id} status="pending">
+            <TraceTitle>
+              {index + 1}. {item.text}
+            </TraceTitle>
+          </TraceLine>
+        ))}
+      </Trace>
+    </div>
+  );
+}
+
+function ChangeTree({
+  changes,
+  openPath,
+  onOpen,
+}: {
+  changes: readonly ManagedAgentChatChange[];
+  openPath: string | null;
+  onOpen: (path: string) => void;
+}) {
+  const groups = groupChanges(changes);
+  return (
+    <div className="flex flex-col gap-1">
+      {groups.map((group) =>
+        group.folder ? (
+          <Collapsible key={group.folder} defaultOpen>
+            <CollapsibleTrigger className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs hover:bg-muted">
+              <FolderIcon className="size-3.5" />
+              <span className="truncate">{group.folder}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="ps-3">
+              {group.files.map((change) => (
+                <FileRow
+                  key={change.path}
+                  change={change}
+                  active={openPath === change.path}
+                  onOpen={onOpen}
+                />
+              ))}
+            </CollapsibleContent>
+          </Collapsible>
+        ) : (
+          group.files.map((change) => (
+            <FileRow
+              key={change.path}
+              change={change}
+              active={openPath === change.path}
+              onOpen={onOpen}
+            />
+          ))
+        )
+      )}
+    </div>
+  );
+}
+
+function FileRow({
+  change,
+  active,
+  onOpen,
+}: {
+  change: ManagedAgentChatChange;
+  active: boolean;
+  onOpen: (path: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs",
+        active ? "bg-muted" : "hover:bg-muted/60"
+      )}
+      onClick={() => onOpen(change.path)}
+    >
+      <FileIcon className="size-3.5 shrink-0" />
+      <span className="truncate">
+        {change.status} · {fileName(change.path)}
+      </span>
+    </button>
+  );
+}
+
+function ChangeDiff({ change }: { change: ManagedAgentChatChange }) {
+  const lines = change.diff.replace(/\n$/, "").split("\n");
+  return (
+    <CodeBlock size="sm" className="mt-3 max-h-80">
+      <CodeBlockHeader>
+        <CodeBlockTitle>
+          {change.status} · {change.path}
+        </CodeBlockTitle>
+        <CodeBlockActions>
+          <CodeBlockCopyButton value={change.diff} />
+        </CodeBlockActions>
+      </CodeBlockHeader>
+      <CodeBlockContent lineNumbers>
+        {lines.map((line, index) => (
+          <CodeBlockLine key={index} variant={diffVariant(line)}>
+            {line}
+          </CodeBlockLine>
+        ))}
+      </CodeBlockContent>
+    </CodeBlock>
+  );
+}
+
+function groupChanges(changes: readonly ManagedAgentChatChange[]) {
+  const folders = new Map<string, ManagedAgentChatChange[]>();
+  const root: ManagedAgentChatChange[] = [];
+  for (const change of changes) {
+    const slash = change.path.indexOf("/");
+    if (slash === -1) {
+      root.push(change);
+      continue;
+    }
+    const folder = change.path.slice(0, slash);
+    const list = folders.get(folder) ?? [];
+    list.push(change);
+    folders.set(folder, list);
+  }
+  return [
+    ...(root.length ? [{ folder: "", files: root }] : []),
+    ...[...folders.entries()].map(([folder, files]) => ({ folder, files })),
+  ];
+}
+
+function fileName(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? path : path.slice(slash + 1);
+}
+
+function diffVariant(line: string): "added" | "removed" | "default" {
+  if (line.startsWith("+") && !line.startsWith("+++")) return "added";
+  if (line.startsWith("-") && !line.startsWith("---")) return "removed";
+  return "default";
+}
+
+function sessionLabel(session: ManagedAgentChatSession): string {
+  const provider = session.providerLabel ?? session.codingAgent;
+  const model = session.modelId;
+  if (provider && model) return `${provider} · ${model}`;
+  if (provider) return provider;
+  return "Provider not recorded";
+}
+
+function statusLabel(status: ManagedAgentChatSession["status"]): string {
+  if (status === "waiting_approval") return "Waiting on a person";
+  if (status === "blocked") return "Blocked";
+  if (status === "running") return "Running";
+  if (status === "ended") return "Ended";
+  return "Idle";
+}

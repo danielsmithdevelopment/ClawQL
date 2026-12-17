@@ -1,0 +1,226 @@
+/**
+ * Local-model provider for Cloud Agent Chat.
+ * Talks to a loopback Ollama or OpenAI-compatible server.
+ * Does not read credential files.
+ */
+import { Effect } from "effect";
+
+export type AgentChatProvider = {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: "local" | "coding-agent";
+  readonly available: boolean;
+  readonly models: readonly string[];
+  readonly reason: string | null;
+};
+
+const PROBE_MS = 1_500;
+const TURN_MS = 90_000;
+
+export function localModelBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.CLAWQL_AGENT_CHAT_LOCAL_BASE_URL?.trim() || "http://127.0.0.1:11434";
+  return raw.replace(/\/$/, "");
+}
+
+function assertLocalHttpUrl(base: string): URL {
+  const url = new URL(base);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Local model URL must be http or https");
+  }
+  const host = url.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new Error("Local model URL must stay on this machine");
+  }
+  return url;
+}
+
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    const body = (await res.json().catch(() => null)) as unknown;
+    if (!res.ok) {
+      throw new Error(`Local model request failed (${res.status})`);
+    }
+    return body;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function ollamaModels(body: unknown): string[] {
+  if (!body || typeof body !== "object" || !("models" in body)) return [];
+  const models = (body as { models?: unknown }).models;
+  if (!Array.isArray(models)) return [];
+  return models
+    .map((row) => {
+      if (!row || typeof row !== "object") return "";
+      const name = (row as { name?: unknown; model?: unknown }).name;
+      const model = (row as { model?: unknown }).model;
+      if (typeof name === "string" && name.trim()) return name.trim();
+      if (typeof model === "string" && model.trim()) return model.trim();
+      return "";
+    })
+    .filter((name) => name.length > 0);
+}
+
+function openAiModels(body: unknown): string[] {
+  if (!body || typeof body !== "object" || !("data" in body)) return [];
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data)) return [];
+  return data
+    .map((row) => {
+      if (!row || typeof row !== "object") return "";
+      const id = (row as { id?: unknown }).id;
+      return typeof id === "string" ? id.trim() : "";
+    })
+    .filter((id) => id.length > 0);
+}
+
+export const probeLocalModelProviderEffect = (
+  env: NodeJS.ProcessEnv = process.env,
+): Effect.Effect<AgentChatProvider> =>
+  Effect.tryPromise({
+    try: async () => {
+      const base = localModelBaseUrl(env);
+      try {
+        assertLocalHttpUrl(base);
+      } catch (error) {
+        return {
+          id: "local",
+          label: "Local model",
+          kind: "local" as const,
+          available: false,
+          models: [],
+          reason: error instanceof Error ? error.message : "Local model URL is not usable",
+        };
+      }
+
+      try {
+        const tags = await fetchJson(`${base}/api/tags`, { method: "GET" }, PROBE_MS);
+        const models = ollamaModels(tags);
+        if (models.length > 0) {
+          return {
+            id: "local",
+            label: "Local model",
+            kind: "local" as const,
+            available: true,
+            models,
+            reason: null,
+          };
+        }
+      } catch {
+        // Try the OpenAI-compatible list next.
+      }
+
+      try {
+        const listed = await fetchJson(`${base}/v1/models`, { method: "GET" }, PROBE_MS);
+        const models = openAiModels(listed);
+        if (models.length > 0) {
+          return {
+            id: "local",
+            label: "Local model",
+            kind: "local" as const,
+            available: true,
+            models,
+            reason: null,
+          };
+        }
+      } catch {
+        // No local server answered.
+      }
+
+      return {
+        id: "local",
+        label: "Local model",
+        kind: "local" as const,
+        available: false,
+        models: [],
+        reason: "No local model server is running on this machine.",
+      };
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed({
+        id: "local",
+        label: "Local model",
+        kind: "local" as const,
+        available: false,
+        models: [],
+        reason: error.message,
+      }),
+    ),
+  );
+
+function replyFromOllama(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const message = (body as { message?: { content?: unknown } }).message;
+  if (typeof message?.content === "string" && message.content.trim()) {
+    return message.content.trim();
+  }
+  return null;
+}
+
+function replyFromOpenAi(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const choices = (body as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return null;
+  const first = choices[0];
+  if (!first || typeof first !== "object") return null;
+  const content = (first as { message?: { content?: unknown } }).message?.content;
+  return typeof content === "string" && content.trim() ? content.trim() : null;
+}
+
+export async function completeLocalChat(input: {
+  readonly model: string;
+  readonly messages: readonly { readonly role: "user" | "assistant"; readonly content: string }[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<string> {
+  const env = input.env ?? process.env;
+  const base = localModelBaseUrl(env);
+  assertLocalHttpUrl(base);
+
+  try {
+    const body = await fetchJson(
+      `${base}/api/chat`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: input.model,
+          messages: input.messages,
+          stream: false,
+        }),
+      },
+      TURN_MS,
+    );
+    const reply = replyFromOllama(body);
+    if (reply) return reply;
+  } catch {
+    // Fall through to the OpenAI-compatible path.
+  }
+
+  const body = await fetchJson(
+    `${base}/v1/chat/completions`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: input.model,
+        messages: input.messages,
+      }),
+    },
+    TURN_MS,
+  );
+  const reply = replyFromOpenAi(body);
+  if (!reply) {
+    throw new Error("The local model returned no text");
+  }
+  return reply;
+}
