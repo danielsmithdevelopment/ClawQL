@@ -48,21 +48,28 @@ describe("cloud agent chat journal", () => {
       )
     ).rejects.toThrow(/Choose who you are talking to/);
 
-    await expect(
-      Effect.runPromise(
-        sendAgentChatTurnEffect({
-          prompt: "Summarize the failing test",
-          providerId: "cursor",
-          modelId: "Agent default",
-          orgId: "org_live",
-          actor: "dana@example.test",
-          env,
-        })
-      )
-    ).rejects.toThrow(/not installed/);
+    const blocked = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "Summarize the failing test",
+        providerId: "cursor",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env: {
+          ...env,
+          CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: "http://127.0.0.1:9",
+        },
+      })
+    );
+    expect(blocked.status).toBe("blocked");
+    expect(blocked.reason).toMatch(/not installed/);
+    expect(blocked.messages.some((message) => message.role === "operator")).toBe(true);
+    expect(blocked.messages.some((message) => message.role === "agent")).toBe(false);
+    expect(blocked.messages.some((message) => /not installed/i.test(message.text))).toBe(true);
 
     const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
-    expect(listed).toEqual([]);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.status).toBe("blocked");
   });
 
   it("answers from a local model and labels the session", async () => {

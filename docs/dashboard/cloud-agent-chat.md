@@ -29,7 +29,7 @@ Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surfac
    - Grok Build: `grok agent stdio`, or `npx -y @xai-official/grok agent stdio`
    - Antigravity: `agy acp`
    - Gemini CLI: `gemini --acp`
-4. If the chosen agent cannot start a session, the thread stores that agent's reason, including an authentication or missing API key message. It does not make up an answer.
+4. If the chosen agent is not installed, or cannot start a session, the thread is recorded as blocked with that agent's reason (missing CLI, authentication, or missing API key). It does not make up an answer.
 5. If Local model is chosen and a loopback model server is up, the console sends the thread there and stores the model's reply.
 6. After a coding-agent session starts, the thread label uses the model the agent reports.
 7. Stores assistant message text only. Reasoning chunks stay out of the reply. A Pi version banner that the adapter prints before the answer is not stored as the reply.
@@ -37,6 +37,16 @@ Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surfac
 9. Each coding agent keeps its own login. When that agent's API key is already in the server environment, Cloud Agent Chat passes the documented key through and asks the agent to use it. The console does not read another application's credential files.
 
 Sessions (`/sessions`) reads the same journal.
+
+## Known limitation — parked permissions
+
+Permission waiters live in the process that started the turn. That is a documentation and operations gap, not a safety gap: the failure mode is a parked turn that dies rather than one that slips through.
+
+- A pending approval does not survive a server restart or a handoff to another Cloud instance.
+- When the waiter is gone, the turn resolves as a rejection (`reject-once`), not as a hang waiting for an answer that can never arrive.
+- The org session journal keeps the parked permission record, so history stays intact even though that turn cannot resume.
+
+Timeout without a person decision follows the same reject path. An explicit Allow once or Reject from Agent Chat or Review still works while the waiter is alive on that process.
 
 ## Not claimed
 

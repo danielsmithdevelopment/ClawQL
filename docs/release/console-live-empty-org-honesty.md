@@ -2,11 +2,15 @@
 
 **Scope:** W1 go-live slice that stops Acme/Northwind/4242 fixture bleed on managed console pages (`cursor/console-live-data-f7e8` / [#1702](https://github.com/danielsmithdevelopment/ClawQL/pull/1702)), launch-nav honesty (`cursor/console-wire-hide-empty-f7e8`, lock `cursor/console-leave-hidden-lock-f7e8` / [#1710](https://github.com/danielsmithdevelopment/ClawQL/pull/1710)), Usage Plan **Included** honesty ([#1712](https://github.com/danielsmithdevelopment/ClawQL/pull/1712)), anti-demo deep-link crawl ([#1715](https://github.com/danielsmithdevelopment/ClawQL/pull/1715)), and Memory read-only vault viewer (`cursor/memory-readonly-viewer-f7e8`).
 
+## Editing this document
+
+This file's job is to say **no** to shipping empty or fixture-backed launch surfaces. Changes to this document require **human sign-off recorded in the pull request** (review approval or an explicit owner comment). Agents may propose edits; they must not treat their own PR description as that sign-off.
+
 ## Launch lock (do not reopen)
 
 **Skills stay nav-hidden for launch** until an org-scoped inventory backend exists. Do **not** re-show Skills in the managed sidebar, and do **not** restore Home / Review primary CTAs that deep-link into that empty page as if it were ready. Direct URL `/skills` remains for harness/debug only. Prefer hide over an always-empty launch surface.
 
-**Agent Chat** (`/agent-chat`) and **Sessions** (`/sessions`) are in launch nav. Both read the org session journal under `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). A new org shows an honest empty state. Agent Chat does not make up an answer when the chosen coding agent cannot start or cannot finish a turn. See [`cloud-agent-chat.md`](../dashboard/cloud-agent-chat.md) and [`cloud-agent-chat-overnight-decisions.md`](./cloud-agent-chat-overnight-decisions.md).
+**Agent Chat** (`/agent-chat`) and **Sessions** (`/sessions`) are in launch nav. Both read the org session journal under `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). A new org shows an honest empty state. Agent Chat does not make up an answer when the chosen coding agent cannot start or cannot finish a turn — a send with no reachable agent records a blocked thread with the reason. See [`cloud-agent-chat.md`](../dashboard/cloud-agent-chat.md) and [`cloud-agent-chat-overnight-decisions.md`](./cloud-agent-chat-overnight-decisions.md).
 
 **Memory** is back in managed launch nav with list + search over org-scoped vault notes under `$CLAWQL_HOME/…/Memory/` (multi-tenant: `orgs/<orgId>/Memory/`), plus console **Upload** (PDF/Markdown/text → `Memory/uploads/`) and **Erase** (crypto-shred + certificate). Entity-index / field explorer BFFs remain deferred. No Acme/Northwind fixtures on `live`.
 
