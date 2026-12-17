@@ -22,13 +22,24 @@ on:
         description: "Also build production dashboard image and run harness-off against it"
         type: boolean
         default: false
+      run_matrix:
+        description: "Run the full behavioral matrix and post the baseline diff"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      run_matrix:
+        description: "Run the full behavioral matrix before a release candidate"
+        type: boolean
+        default: true
   pull_request:
     paths:
       - "apps/dashboard/e2e-cloud/compose/behavioral-staging/**"
       - ".github/workflows/behavioral-staging.yml"
       - "docs/release/behavioral-staging-ci.md"
+      - "docs/release/cloud-behavioral-test-plan.md"
   schedule:
-    # Optional nightly skeleton (infra only unless secrets + console build are ready)
+    # Nightly on main: infra smoke, then the full matrix through behavioral-staging.
     - cron: "17 7 * * *"
 
 permissions:
@@ -192,4 +203,95 @@ jobs:
         run: |
           docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
             --profile console --profile gateway --profile supabase \
+            down -v --remove-orphans || true
+
+  full-matrix:
+    name: Full behavioral matrix
+    # Nightly on main, manual dispatch, and release-candidate calls.
+    # Pull requests keep the infra smoke; the full matrix is not a merge gate.
+    if: >-
+      (github.event_name == 'schedule' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_call' && inputs.run_matrix) ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_matrix)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    environment: behavioral-staging
+    env:
+      CLAWQL_BEHAVIORAL_EVIDENCE: ${{ github.workspace }}/behavioral-matrix-evidence
+      CLAWQL_BEHAVIORAL_RUNTIME: ${{ github.workspace }}/behavioral-matrix-runtime
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install dashboard dependencies
+        run: npm install --prefix apps/dashboard
+
+      - name: Build workspace packages for the console
+        run: |
+          npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network \
+            -w clawql-supabase -w clawql-memory -w clawql-payments -w clawql-inference
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium --with-deps
+        working-directory: apps/dashboard
+
+      - name: Boot throwaway matrix stack
+        run: bash apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/boot-matrix.sh
+
+      - name: Run matrix, mask tokens, diff baseline
+        run: bash apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/run-matrix.sh
+
+      - name: Mask tokens if the matrix stopped early
+        if: always()
+        run: |
+          set -euo pipefail
+          if [[ -d "${CLAWQL_BEHAVIORAL_EVIDENCE}" ]]; then
+            node apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/mask-results.mjs \
+              "${CLAWQL_BEHAVIORAL_EVIDENCE}"
+          fi
+
+      - name: Publish baseline diff
+        if: always()
+        run: |
+          set -euo pipefail
+          DIFF="${CLAWQL_BEHAVIORAL_EVIDENCE}/_staging/baseline-diff.md"
+          RESULTS="${CLAWQL_BEHAVIORAL_EVIDENCE}/_staging/run-results.json"
+          BASELINE="apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/baseline/run-results.json"
+          {
+            echo "## Behavioral matrix"
+            echo
+            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f "$DIFF" ]]; then
+            cat "$DIFF" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -f "$RESULTS" ]]; then
+            node apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run/diff-baseline.mjs \
+              "$BASELINE" "$RESULTS" | tee "$DIFF" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No matrix results were written, so there is no baseline diff." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload masked matrix results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: behavioral-matrix-results-${{ github.run_id }}
+          path: |
+            behavioral-matrix-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Tear down matrix infra
+        if: always()
+        run: |
+          docker compose -f apps/dashboard/e2e-cloud/compose/behavioral-staging/docker-compose.yml \
             down -v --remove-orphans || true

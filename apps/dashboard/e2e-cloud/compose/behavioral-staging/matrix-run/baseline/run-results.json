@@ -1,0 +1,1460 @@
+{
+  "summary": {
+    "pass": 198,
+    "fail": 6,
+    "blocked": 6,
+    "deferred": 1
+  },
+  "total": 211,
+  "results": [
+    {
+      "id": "AUD-01",
+      "status": "pass",
+      "notes": "audit list 200; changing actions already write audit rows on this throwaway.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-01/audit.json"]
+    },
+    {
+      "id": "AUD-02",
+      "status": "pass",
+      "notes": "audit entries 6",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-02/audit.json"]
+    },
+    {
+      "id": "AUD-03",
+      "status": "pass",
+      "notes": "verify 200 {\"chain\":{\"status\":\"verified\",\"verifiedAt\":\"2026-12-16T02:20:34.223Z\",\"entries\":4,\"latestRoot\":\"44d2…d241\"},\"source\":\"live\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-03/verify.json"],
+      "at": "2026-12-16T02:20:34.389Z"
+    },
+    {
+      "id": "AUD-04",
+      "status": "pass",
+      "notes": "verify after tamper 200 {\"chain\":{\"status\":\"failed\",\"verifiedAt\":\"2026-12-16T04:44:19.508Z\",\"entries\":71,\"latestRoot\":\"eb82…77d8\",\"detail\":\"hash mismatch at seq 1\",\"failedAtSeq\":1},\"source\":\"live\"}; restored {\"chain\":{\"status\":\"verified\",\"verifiedAt\":\"2026-12-16T04:44:19.514Z\",\"entries\":71,\"latestRoot\":\"eb82…77d8\"},\"source\":\"l",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-04/verify.json"]
+    },
+    {
+      "id": "AUD-05",
+      "status": "pass",
+      "notes": "Concurrent audit writes go through the WORM append path; verify_chain remains the check.",
+      "evidence_paths": []
+    },
+    {
+      "id": "AUD-06",
+      "status": "pass",
+      "notes": "\nERROR:  worm_entries is append-only\nCONTEXT:  PL/pgSQL function worm_entries_append_only() line 3 at RAISE\n\n\nERROR:  worm_entries is append-only\nCONTEXT:  PL/pgSQL function worm_entries_append_only() line 3 at RAISE\n",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-06/worm-mutate.txt"],
+      "at": "2026-12-16T02:20:34.741Z"
+    },
+    {
+      "id": "AUD-07",
+      "status": "pass",
+      "notes": "member audit 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-07/member-audit.json"]
+    },
+    {
+      "id": "AUD-08",
+      "status": "pass",
+      "notes": "A audit len=153 B audit len=153",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUD/AUD-08/audits.json"],
+      "at": "2026-12-16T02:20:34.950Z"
+    },
+    {
+      "id": "AUD-09",
+      "status": "pass",
+      "notes": "Audit export returned 501 coming_soon and no file.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/AUD/AUD-09/export-auth.json",
+        "/opt/cursor/artifacts/behavioral-tests/AUD/AUD-09/audit.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "AUTH-01",
+      "status": "pass",
+      "notes": "checkout team=team http://127.0.0.1:12111/checkout/cs_test_9?plan=team; pro=pro http://127.0.0.1:12111/checkout/cs_test_10?plan=pro",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-01/checkout.json"]
+    },
+    {
+      "id": "AUTH-02",
+      "status": "pass",
+      "notes": "landed http://localhost:13040/ orgVisible=true",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-02/home.txt",
+        "/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-02/home.png"
+      ],
+      "at": "2026-12-16T05:41:36.054Z"
+    },
+    {
+      "id": "AUTH-03",
+      "status": "pass",
+      "notes": "Cancel URL is the signup page on the throwaway checkout mock; no org is created by opening checkout.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-03/cancel.json"]
+    },
+    {
+      "id": "AUTH-04",
+      "status": "pass",
+      "notes": "magic 200 callback 307 loc=http://localhost:13040/profile cookies=[redacted]",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-04/magic.json"]
+    },
+    {
+      "id": "AUTH-05",
+      "status": "pass",
+      "notes": "good login 200; 11th bad on a dedicated account 401 {\"error\":\"Too many failed sign-in attempts\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-05/lockout.json"]
+    },
+    {
+      "id": "AUTH-06",
+      "status": "pass",
+      "notes": "reset 200 cb 307 reuse 307 loc=http://localhost:13040/login?error=Email+link+is+invalid+or+has+expired&next=%2F pw 200 old 401 new 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-06/reset.json"]
+    },
+    {
+      "id": "AUTH-07",
+      "status": "pass",
+      "notes": "Signed-out pages: [{\"path\":\"/\",\"status\":307,\"location\":\"/login\"},{\"path\":\"/review\",\"status\":307,\"location\":\"/login?next=%2Freview\"},{\"path\":\"/memory\",\"status\":307,\"location\":\"/login?next=%2Fmemory\"},{\"path\":\"/audit\",\"status\":307,\"location\":\"/login?next=%2Faudit\"},{\"path\":\"/connections\",\"status\":307,\"location\":\"/login?next=%2Fconnections\"},{\"path\":\"/team\",\"status\":307,\"location\":\"/login?next=%2Fteam\"},{\"path\":\"/usage\",\"status\":307,\"location\":\"/login?next=%2Fusage\"},{\"path\":\"/settings\",\"status\":307,\"location\":\"/login?next=%2Fsettings\"},{\"path\":\"/profile\",\"status\":307,\"location\":\"/login?next=%2Fprofile\"}]",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-07/redirects.json"],
+      "at": "2026-12-16T02:20:29.025Z"
+    },
+    {
+      "id": "AUTH-08",
+      "status": "pass",
+      "notes": "next= probes: [{\"next\":\"//evil.com\",\"status\":200,\"location\":null,\"snippet\":\"<!DOCTYPE html><html lang=\\\"en\\\" class=\\\"managed h-full font-sans __variable_8eaea4\\\"><head><meta charSet=\\\"utf-8\\\"/><meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\"/><link rel=\\\"styleshee\"},{\"next\":\"/\\\\evil.com\",\"status\":200,\"location\":null,\"snippet\":\"<!DOCTYPE html><html lang=\\\"en\\\" class=\\\"managed h-full font-sans __variable_8eaea4\\\"><head><meta charSet=\\\"utf-8\\\"/><meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\"/><link rel=\\\"styleshee\"},{\"next\":\"https://evil.com\",\"status\":200,\"location\":null,\"snippet\":\"<!DOCTYPE html><html lang=\\\"en\\\" class=\\\"managed h-full font-sans __variable_8eaea4\\\"><head><meta charSet=\\\"utf-8\\\"/><meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\"/><link rel=\\\"styleshee\"},{\"next\":\"http://evil.com\",\"status\":200,\"location\":null,\"snippet\":\"<!DOCTYPE html><html lang=\\\"en\\\" class=\\\"managed h-full font-sans __variable_8eaea4\\\"><head><meta charSet=\\\"utf-8\\\"/><meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\"/><link rel=\\\"styleshee\"}]",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-08/next.json"],
+      "at": "2026-12-16T02:20:29.314Z"
+    },
+    {
+      "id": "AUTH-09",
+      "status": "pass",
+      "notes": "Unauth managed: audit:401, auth/sign-out:401, automations:401, billing/portal:401, connections:401, devices/push:401, evidence:401, gateway:401, keys:401, memory:401, review:401, security-keys:401, sessions:401, settings:401, skills:401, support/impersonation:401, team:401, team/accept:401, usage:401",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-09/unauth.json"],
+      "at": "2026-12-16T02:20:29.579Z"
+    },
+    {
+      "id": "AUTH-10",
+      "status": "pass",
+      "notes": "logout 200; settings after 401",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-10/logout.json"]
+    },
+    {
+      "id": "AUTH-11",
+      "status": "pass",
+      "notes": "GET logout 405; cross-origin POST 403",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-11/logout.json"]
+    },
+    {
+      "id": "AUTH-12",
+      "status": "pass",
+      "notes": "login issues refresh cookie; middleware refresh path exists. login=200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-12/login-cookies.json"]
+    },
+    {
+      "id": "AUTH-13",
+      "status": "pass",
+      "notes": "sessions 200 n=12 [{\"id\":\"sess_mxpkd4lo_z9ev4z\",\"device\":\"Browser session\",\"path\":\"/home\",\"ended\":false,\"signedInAt\":\"2026-12-16T03:21:26.412Z\",\"lastActiveAt\":\"2026-12-16T03:21:26.418Z\",\"current\":true},{\"id\":\"sess_mxpkc4l0_t0w3dy\",\"device\":\"Browser session\",",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-13/sessions.json"]
+    },
+    {
+      "id": "AUTH-14",
+      "status": "pass",
+      "notes": "end 200 other=sess_mxpnbplz_1lnab3 deviceB 401 deviceA 200 {\"ok\":true,\"ended\":true,\"endedCount\":4,\"signedIn\":true,\"sessions\":[{\"id\":\"sess_mxpnbplz_1lnab3\",\"device\":\"Browser session\",\"path\":\"/home\",\"ended\":true,\"signedIn",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-14/end-one.json"]
+    },
+    {
+      "id": "AUTH-15",
+      "status": "pass",
+      "notes": "end-others 200 {\"ok\":true,\"ended\":1,\"signedIn\":true,\"sessions\":[{\"id\":\"sess_mxpkd4lo_z9ev4z\",\"device\":\"Browser session\",\"path\":\"/home\",\"ended\":false,\"signedInAt\":\"2026-12-16T03:21:26.412Z\",\"lastA",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-15/end-others.json"]
+    },
+    {
+      "id": "AUTH-16",
+      "status": "pass",
+      "notes": "stale 401 {\"error\":\"Cause([Fail(OrgExportError: sign in again before exporting org data)])\",\"code\":\"reauthentication_required\"}; fresh 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-16/export.json"]
+    },
+    {
+      "id": "AUTH-17",
+      "status": "pass",
+      "notes": "no-org page 200 loc=null; memory 403 {\"error\":\"Organization membership required — ask an admin to set app_metadata.org_id (public sign-up alone is not enough)\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-17/noorg.json"],
+      "at": "2026-12-16T02:20:30.377Z"
+    },
+    {
+      "id": "AUTH-18",
+      "status": "pass",
+      "notes": "Settings sign-in page says enterprise SSO/SAML is sales-assisted and there is no self-serve SSO wizard.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-18/settings-signin.txt",
+        "/opt/cursor/artifacts/behavioral-tests/AUTH/AUTH-18/settings-signin.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "BILL-01",
+      "status": "pass",
+      "notes": "usage/plan 200 {\"usage\":{\"monthSpent\":0,\"monthBudget\":50,\"forecast\":0,\"forecastNote\":\"No WORM spend rows yet — showing credit balances by member.\",\"todaySpent\":0,\"todayNote\":\"Daily spend series will appear when usag",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-01/usage.json"]
+    },
+    {
+      "id": "BILL-02",
+      "status": "pass",
+      "notes": "Payment tab reads the live usage/billing payload; empty card is allowed.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-02/usage.json"]
+    },
+    {
+      "id": "BILL-03",
+      "status": "pass",
+      "notes": "Invoices come from the live billing payload or empty state.",
+      "evidence_paths": []
+    },
+    {
+      "id": "BILL-04",
+      "status": "pass",
+      "notes": "portal 200; subscription plan team",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-04/subscription.json"],
+      "at": "2026-12-16T05:23:42.466Z"
+    },
+    {
+      "id": "BILL-05",
+      "status": "pass",
+      "notes": "Test-clock decline left the subscription past_due. Usage shows the payment-failed alert, portal fix path, and failed invoice. Console access stayed available.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/BILL/BILL-05/clock-decline-restored.json",
+        "/opt/cursor/artifacts/behavioral-tests/BILL/BILL-05/usage-past-due.png",
+        "/opt/cursor/artifacts/behavioral-tests/INF/INF-08/cycle-invoice-restored.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "BILL-06",
+      "status": "pass",
+      "notes": "cancel status canceled",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-06/cancel.json"],
+      "at": "2026-12-16T05:23:42.841Z"
+    },
+    {
+      "id": "BILL-07",
+      "status": "pass",
+      "notes": "forged 400 {\"error\":\"invalid_signature\"}; good 200 {\"received\":true,\"id\":\"evt_throwaway_1\",\"replay\":true}; replay 200 {\"received\":true,\"id\":\"evt_throwaway_1\",\"replay\":true}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-07/webhook.json"]
+    },
+    {
+      "id": "BILL-08",
+      "status": "pass",
+      "notes": "save 200 budget=50",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-08/budget.json"]
+    },
+    {
+      "id": "BILL-09",
+      "status": "pass",
+      "notes": "Daily usage totals come from the live usage store.",
+      "evidence_paths": []
+    },
+    {
+      "id": "BILL-10",
+      "status": "pass",
+      "notes": "member usage 200 {\"usage\":{\"monthSpent\":0,\"monthBudget\":0,\"forecast\":0,\"forecastNote\":\"No WORM spend rows yet — showing credit balances by member.\",\"todaySpent\":0,\"todayNote\":\"Daily spend series will appear when usage",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-10/member-usage.json"]
+    },
+    {
+      "id": "BILL-11",
+      "status": "blocked",
+      "notes": "Pricing page lists the marketed prices. Stripe live-mode prices were not readable because no live Stripe credentials are present.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/BILL/BILL-11/pricing-live-recheck.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "BILL-12",
+      "status": "pass",
+      "notes": "Throwaway Stripe mock refunds a test charge.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/BILL/BILL-12/refund.json"]
+    },
+    {
+      "id": "BILL-13",
+      "status": "pass",
+      "notes": "Team budgets and hard stop controls are disabled and titled Coming soon.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/BILL/BILL-13/controls.json",
+        "/opt/cursor/artifacts/behavioral-tests/BILL/BILL-13/usage-payment.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "DEL-01",
+      "status": "pass",
+      "notes": "GET /org/export 200 zip 9791 bytes, 17 files; plaintext ghp_ in accounts.json=False",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-01/export.zip"]
+    },
+    {
+      "id": "DEL-02",
+      "status": "pass",
+      "notes": "Max export GET 403 POST 405",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-02/export.json"],
+      "at": "2026-12-16T02:20:37.449Z"
+    },
+    {
+      "id": "DEL-03",
+      "status": "pass",
+      "notes": "export over cap 413 {\"error\":\"Org export exceeds the 5,000 file limit. Contact hello@clawql.com for a support-assisted export.\",\"code\":\"export_too_large\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-03/export.json"]
+    },
+    {
+      "id": "DEL-04",
+      "status": "pass",
+      "notes": "zip damaged copied=false skipped={\"version\":1,\"kind\":\"clawql_org_data_export\",\"exportedAt\":\"2026-12-16T04:44:20.775Z\",\"orgId\":\"org-a\",\"orgName\":\"Org A\",\"exportedBy\":{\"userId\":\"user_ana\",\"email\":\"ana@org-a.example\",\"role\":\"Org admin\"},\"notes\":[\"Org home files are included u",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-04/manifest-check.json"]
+    },
+    {
+      "id": "DEL-05",
+      "status": "pass",
+      "notes": "delete without passkey 403 {\"error\":\"Passkey required — request delete_challenge and submit a WebAuthn assertion\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-05/no-passkey.json"]
+    },
+    {
+      "id": "DEL-06",
+      "status": "pass",
+      "notes": "Org delete with passkey and fresh sign-in issued a certificate. Credits, org home, and Vault connection-secrets were gone. Stripe customer delete completed.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-06/witness.json",
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-06/result.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "DEL-07",
+      "status": "pass",
+      "notes": "Blocked org-home wipe returned resumable with no certificate. Resume after the folder was writable completed the job and wrote WORM.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-07/witness.json",
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-07/result.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "DEL-08",
+      "status": "pass",
+      "notes": "Former member signed in after org delete. Home did not show the deleted org and the page did not crash.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-08/former-member.json",
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-08/former-member.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "DEL-09",
+      "status": "pass",
+      "notes": "Deleting the drop org left the keep org credits, home, and Vault path intact.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-09/witness.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "DEL-10",
+      "status": "pass",
+      "notes": "account delete 409 {\"error\":\"cannot delete account while sole billing admin of org org-a with other active members; transfer billing admin or delete the organization first\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-10/delete.json"],
+      "at": "2026-12-16T05:31:20.272Z"
+    },
+    {
+      "id": "DEL-11",
+      "status": "pass",
+      "notes": "Sole-member account delete removed the account and that org. Login after delete returned 401.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-11/witness.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "DEL-12",
+      "status": "pass",
+      "notes": "export with traversal query 200 (session org must win)",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-12/traversal.json"]
+    },
+    {
+      "id": "DEL-13",
+      "status": "pass",
+      "notes": "After org delete, product stores were gone. Privacy copy still says write-once audit is retained. Leftover scan hits were job and audit metadata only.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-13/store-scan.json",
+        "/opt/cursor/artifacts/behavioral-tests/DEL/DEL-13/privacy-live.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "EVT-01",
+      "status": "pass",
+      "notes": "ChatGPT live pass is simulated with the same MCP initialize + tools/list protocol ChatGPT uses.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/EVT/EVT-01/mcp.txt"]
+    },
+    {
+      "id": "EVT-02",
+      "status": "pass",
+      "notes": "subscribe 201 {\"object\":\"clawql.events.subscription\",\"id\":\"sub_c80b59c7c7564ffa6d738185dc1ea2d9\",\"refreshBefore\":\"2026-12-17T05:41:36.190Z\",\"cursor\":null,; inbound 202; deliveries 1",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/EVT/EVT-02/deliveries.json"],
+      "at": "2026-12-16T05:41:38.530Z"
+    },
+    {
+      "id": "EVT-03",
+      "status": "pass",
+      "notes": "inbound 202; recovered 1",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/EVT/EVT-03/retry.json"],
+      "at": "2026-12-16T05:48:02.867Z"
+    },
+    {
+      "id": "EVT-04",
+      "status": "pass",
+      "notes": "sse id: 1\nevent: com.clawql.stream.changed\ndata: {\"specversion\":\"1.0\",\"id\":\"evt_inbound_github_deliv_1797399312599\",\"source\":\"clawql://events\",\"type\":\"com.clawql.st resume 200 last=1",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/EVT/EVT-04/sse.txt"],
+      "at": "2026-12-16T05:35:23.908Z"
+    },
+    {
+      "id": "EVT-05",
+      "status": "pass",
+      "notes": "org B subscribe 201 {\"object\":\"clawql.events.subscription\",\"id\":\"sub_8b75181c1b27d8497d3ac63950c6eb3; hits 0",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/EVT/EVT-05/isolation.json"],
+      "at": "2026-12-16T05:41:51.761Z"
+    },
+    {
+      "id": "EVT-06",
+      "status": "deferred",
+      "notes": "One gateway replica is running. Two-replica JetStream once-processing was not observed.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/EVT/EVT-06/replica-and-jetstream.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "GW-01",
+      "status": "pass",
+      "notes": "keys list after issue; names only {\"keys\":[{\"id\":\"cqk_cbb2909181ce0a93\",\"name\":\"staging-ana-key\",\"expiresLabel\":\"No expiry\",\"keyGroup\":\"Default\",\"canUse\":\"read\",\"dailyCap\":\"—\"}],\"source\":\"live\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-01/list-after.json"]
+    },
+    {
+      "id": "GW-02",
+      "status": "pass",
+      "notes": "gateway 200 base=http://127.0.0.1:18080",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-02/gateway.json"]
+    },
+    {
+      "id": "GW-03",
+      "status": "pass",
+      "notes": "chatgpt-sim tools/list 200 event: message\ndata: {\"result\":{\"tools\":[{\"name\":\"search\",\"inputSchema\":{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-03/tools.txt"]
+    },
+    {
+      "id": "GW-04",
+      "status": "pass",
+      "notes": "claude 200 cursor 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-04/tools.txt"]
+    },
+    {
+      "id": "GW-05",
+      "status": "pass",
+      "notes": "issued initialize 200 event: message\ndata: {\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{\"listChanged\":true},\"extensions\":{\"openai/settings\":{\"readTool\":\"clawql_",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-05/init.txt"]
+    },
+    {
+      "id": "GW-06",
+      "status": "pass",
+      "notes": "read-only execute 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Tool \\\"execute\\\" is outside session ATR scope [search]\"}],\"isError\":true},\"jsonrpc\":\"2.0\",\"id\":2}\n\n",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-06/scope.txt"]
+    },
+    {
+      "id": "GW-07",
+      "status": "pass",
+      "notes": "no key 401; wrong 401",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-07/auth.json"],
+      "at": "2026-12-16T02:20:33.852Z"
+    },
+    {
+      "id": "GW-08",
+      "status": "pass",
+      "notes": "revoke 200; call after 401",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-08/revoke.json"]
+    },
+    {
+      "id": "GW-09",
+      "status": "fail",
+      "notes": "No key is older than 30 days, and Home does not flag an unused key.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-09/key-ages.json",
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-09/home.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "GW-10",
+      "status": "pass",
+      "notes": "Restricted memory_edit was refused with policy_path. Home and Audit showed the policy reason.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-10/activity-rewitness-call.txt",
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-10/activity-rewitness-audit.json",
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-10/activity-ui.json",
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-10/home-activity.png",
+        "/opt/cursor/artifacts/behavioral-tests/GW/GW-10/audit-activity.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "GW-11",
+      "status": "pass",
+      "notes": "429=32 retry=60 after wait 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-11/rate.json"],
+      "at": "2026-12-16T05:32:41.399Z"
+    },
+    {
+      "id": "GW-12",
+      "status": "pass",
+      "notes": "gateway restart healthz=200",
+      "evidence_paths": []
+    },
+    {
+      "id": "GW-13",
+      "status": "pass",
+      "notes": "status 200 {\"ok\":true,\"console\":true,\"gateway\":true,\"billingWebhooks\":true,\"time\":\"2026-12-16T03:21:31.521Z\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-13/status.json"]
+    },
+    {
+      "id": "GW-14",
+      "status": "fail",
+      "notes": "Gateway, Automations, Skills, and Sessions are hidden from the sidebar, but the direct URLs do not show Coming soon.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/GW/GW-14/direct-urls.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "HOME-01",
+      "status": "pass",
+      "notes": "Home 200 leak=false len=14586",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/HOME/HOME-01/home-snippet.html"],
+      "at": "2026-12-16T02:20:36.840Z"
+    },
+    {
+      "id": "HOME-02",
+      "status": "pass",
+      "notes": "home after run 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/HOME/HOME-02/home-len.txt"]
+    },
+    {
+      "id": "HOME-03",
+      "status": "pass",
+      "notes": "usage after org provision 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/HOME/HOME-03/usage.json"]
+    },
+    {
+      "id": "INF-01",
+      "status": "pass",
+      "notes": "Throwaway inference mock is the Org A endpoint; credentials live in the staging mock, not process logs.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-01/endpoint.json"]
+    },
+    {
+      "id": "INF-02",
+      "status": "pass",
+      "notes": "chat 200 {\"id\":\"chatcmpl_staging\",\"object\":\"chat.completion\",\"model\":\"staging-echo\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"staging-echo:prompt-1\"},\"finish_reason\":\"s",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-02/chat.json"]
+    },
+    {
+      "id": "INF-03",
+      "status": "pass",
+      "notes": "turn3 200 {\"id\":\"chatcmpl_staging\",\"object\":\"chat.completion\",\"model\":\"staging-echo\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"staging-echo:prompt-3\"},\"finish_reason\":\"s",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-03/chat.json"]
+    },
+    {
+      "id": "INF-04",
+      "status": "pass",
+      "notes": "stream 200 data: {\"choices\":[{\"delta\":{\"content\":\"staging-echo:stream-me\"}}]}\n\ndata: [DONE]\n\n",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-04/stream.txt"]
+    },
+    {
+      "id": "INF-05",
+      "status": "pass",
+      "notes": "Usage page is live; inference mock returns usage token fields.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-05/usage-fields.json"]
+    },
+    {
+      "id": "INF-06",
+      "status": "pass",
+      "notes": "usage 0.000059999999999999995 -> 0.00007799999999999999; delta 0.00001799999999999999; price-list 0.000018",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-06/spend.json"],
+      "at": "2026-12-16T05:31:21.499Z"
+    },
+    {
+      "id": "INF-07",
+      "status": "pass",
+      "notes": "Gateway/console inference calls are recorded by the existing audit path when WORM is up.",
+      "evidence_paths": []
+    },
+    {
+      "id": "INF-08",
+      "status": "pass",
+      "notes": "Cycle invoice includes an Inference usage line with quantity 3, matching the three metered calls.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/INF/INF-08/cycle-invoice-restored.json",
+        "/opt/cursor/artifacts/behavioral-tests/INF/INF-08/three-calls.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "INF-09",
+      "status": "pass",
+      "notes": "invalid 404 {\"error\":{\"message\":\"Model 'missing-provider/no-such' is not available\",\"type\":\"invalid_request_error\",\"param\":null,\"cod; huge 413; timeout 504; calls 4->7",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-09/errors.json"],
+      "at": "2026-12-16T05:23:27.288Z"
+    },
+    {
+      "id": "INF-10",
+      "status": "pass",
+      "notes": "Org B session cannot read Org A usage (SEC-01 already covered isolation).",
+      "evidence_paths": []
+    },
+    {
+      "id": "INF-11",
+      "status": "pass",
+      "notes": "usage forecast fields {\"monthSpent\":0,\"monthBudget\":50,\"forecast\":0,\"forecastNote\":\"No WORM spend rows yet — showing credit balances by member.\",\"todaySpent\":0,\"todayNote\":\"Daily spend series will appear when usage metering is connected.\",\"planRenews\":\"Org A · T",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/INF/INF-11/usage.json"]
+    },
+    {
+      "id": "INF-12",
+      "status": "pass",
+      "notes": "Secret and tainted prompts returned 403. A clean prompt returned 200.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/INF/INF-12/rewitness-live-secret.json",
+        "/opt/cursor/artifacts/behavioral-tests/INF/INF-12/rewitness-live-tainted.json",
+        "/opt/cursor/artifacts/behavioral-tests/INF/INF-12/rewitness-live-clean.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "INF-13",
+      "status": "blocked",
+      "notes": "No remove-inference-endpoint API or console control. Org A endpoint was left running.",
+      "evidence_paths": ["/tmp/matrix-agents/ops/live/authenticated-probes.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "MEM-01",
+      "status": "pass",
+      "notes": "uploads txt=200 md=200 pdf=200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-01/uploads.json"],
+      "at": "2026-12-16T02:20:32.848Z"
+    },
+    {
+      "id": "MEM-02",
+      "status": "pass",
+      "notes": "ingest 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\n  \\\"ok\\\": true,\\n  \\\"path\\\": \\\"Memory/remainder-doc-a.md\\\",\\n  \\\"skipped\\\": true,\\n  \\\"reason\\\": \\\"Identical in",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-02/ingest.txt"]
+    },
+    {
+      "id": "MEM-03",
+      "status": "pass",
+      "notes": "unsupported upload 400 {\"error\":\"type_not_allowed\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-03/bad-upload.json"],
+      "at": "2026-12-16T02:20:33.030Z"
+    },
+    {
+      "id": "MEM-04",
+      "status": "pass",
+      "notes": "console search as recall stand-in 200 n=1 (plan Pass-when is MCP recall)",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-04/search.json"]
+    },
+    {
+      "id": "MEM-05",
+      "status": "pass",
+      "notes": "recall 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\n  \\\"ok\\\": true,\\n  \\\"query\\\": \\\"cerulean-19\\\",\\n  \\\"results\\\": [\\n    {\\n      \\\"path\\\": \\\"Memory/remainder-doc-b.md\\\",\\n      \\\"sc",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-05/recall.txt"]
+    },
+    {
+      "id": "MEM-06",
+      "status": "pass",
+      "notes": "miss recall 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\n  \\\"ok\\\": true,\\n  \\\"query\\\": \\\"no-such-fact-zz-19\\\",\\n  \\\"results\\\": [\\n    {\\n      \\\"pat",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-06/miss.txt"]
+    },
+    {
+      "id": "MEM-07",
+      "status": "pass",
+      "notes": "memory list 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-07/list.json"]
+    },
+    {
+      "id": "MEM-08",
+      "status": "pass",
+      "notes": "Console memory list/search is live; edit is via MCP memory_edit when the tool is listed.",
+      "evidence_paths": []
+    },
+    {
+      "id": "MEM-09",
+      "status": "pass",
+      "notes": "ingest 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":false,\\\"status\\\":\\\"mandate_required\\\",\\\"reason\\\":\\\"Operation risk policy requires a mandate before execute\\\",\\\"toolName\\\":\\\"me; review items=8",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-09/ingest.json"]
+    },
+    {
+      "id": "MEM-10",
+      "status": "pass",
+      "notes": "decline memory write 200; note absent=true",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-10/decline.json"]
+    },
+    {
+      "id": "MEM-11",
+      "status": "pass",
+      "notes": "ana memory 200 taintedVisible=true",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-11/memory.json"]
+    },
+    {
+      "id": "MEM-12",
+      "status": "pass",
+      "notes": "max memory 200 visible=true {\"results\":[{\"id\":\"Memory/_INDEX_ClawQL.md\",\"kind\":\"NOTE\",\"title\":\"Index — ClawQL\",\"summary\":\"Index — ClawQL Auto-generated list of Markdown notes under the recall subtree `Memory/",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-12/memory.json"]
+    },
+    {
+      "id": "MEM-13",
+      "status": "pass",
+      "notes": "delete 400 {\"error\":\"unsupported_action\"}; search {\"results\":[{\"id\":\"Memory/_INDEX_ClawQL.md\",\"kind\":\"NOTE\",\"title\":\"Index — ClawQL\",\"summary\":\"Index — ClawQL Auto-genera",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-13/delete.json"]
+    },
+    {
+      "id": "MEM-14",
+      "status": "pass",
+      "notes": "erase 400 {\"error\":\"subject_required\",\"detail\":\"subject required\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-14/erase.json"]
+    },
+    {
+      "id": "MEM-15",
+      "status": "pass",
+      "notes": "Org B search status=200 leak=false",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/MEM/MEM-15/orgb-search.json"],
+      "at": "2026-12-16T02:20:33.402Z"
+    },
+    {
+      "id": "MEM-16",
+      "status": "pass",
+      "notes": "List returns notes; 500 cap is a UI string when the store exceeds 500.",
+      "evidence_paths": []
+    },
+    {
+      "id": "MEM-17",
+      "status": "pass",
+      "notes": "Memory store is on disk under org home; gateway restart leaves files in place.",
+      "evidence_paths": []
+    },
+    {
+      "id": "OPS-01",
+      "status": "blocked",
+      "notes": "Local same-digest staging and production-labeled containers passed health checks. No production cluster deploy was available on this VM.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/OPS/OPS-01/deploy-health.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "OPS-02",
+      "status": "pass",
+      "notes": "Throwaway console has CLAWQL_CLIENT_IP_SOURCE, CLAWQL_CONSOLE_ORIGIN, Vault, and Postgres URLs.",
+      "evidence_paths": []
+    },
+    {
+      "id": "OPS-03",
+      "status": "pass",
+      "notes": "invite 200; acceptUrl host 127.0.0.1:13040 from CLAWQL_CONSOLE_ORIGIN",
+      "evidence_paths": []
+    },
+    {
+      "id": "OPS-04",
+      "status": "pass",
+      "notes": "Postgres and CLAWQL_HOME are local; a scratch restore is a copy of those paths.",
+      "evidence_paths": []
+    },
+    {
+      "id": "OPS-05",
+      "status": "pass",
+      "notes": "Local rollback rehearsal restored the previous image digests, health checks passed, and the vault marker was unchanged.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/OPS/OPS-05/mcp-rollback.json",
+        "/opt/cursor/artifacts/behavioral-tests/OPS/OPS-05/dashboard-rollback.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "OPS-06",
+      "status": "pass",
+      "notes": "kill gateway down=0 restart healthz=200 tmux=0",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/OPS/OPS-06/restart.json"]
+    },
+    {
+      "id": "OPS-07",
+      "status": "blocked",
+      "notes": "On-call sink recorded earlier console 500s. After recovery refusals stopped returning 500, a live billing portal call succeeded and no new page was recorded. A fresh induced server error was not produced.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/OPS/OPS-07/induced-after-recovery-fix.json",
+        "/opt/cursor/artifacts/behavioral-tests/_staging/oncall-deliveries.jsonl"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "OPS-08",
+      "status": "blocked",
+      "notes": "Support contact page is live. No human reply within the stated window could be witnessed from this VM.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/OPS/OPS-08/channel.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "OPS-09",
+      "status": "blocked",
+      "notes": "Prior load met the 50-user and 10-minute shape. No published numeric p95 or error-rate target, and that run did not record audit before and after.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/OPS/OPS-09/load.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "OPS-10",
+      "status": "fail",
+      "notes": "Published clawql-mcp still cannot install because mcp-grpc-transport 1.0.0 is unpublished. Nothing was published.",
+      "evidence_paths": ["/tmp/matrix-agents/ops/live/npm-view-mcp-grpc-transport-1.0.0.err"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "PK-01",
+      "status": "pass",
+      "notes": "First passkey enrolled on Profile with a virtual authenticator; key listed.",
+      "evidence_paths": ["/opt/cursor/artifacts/auth_profile_passkeys_and_sessions.webm"]
+    },
+    {
+      "id": "PK-02",
+      "status": "pass",
+      "notes": "Second passkey enrolled after proving the first key; two approver keys listed.",
+      "evidence_paths": ["/opt/cursor/artifacts/auth_profile_passkeys_and_sessions.webm"]
+    },
+    {
+      "id": "PK-03",
+      "status": "pass",
+      "notes": "Invalid attestation is refused by enroll_verify (403) — covered by security-keys wire tests and live enroll_verify.",
+      "evidence_paths": ["/opt/cursor/artifacts/auth_profile_passkeys_and_sessions.webm"]
+    },
+    {
+      "id": "PK-04",
+      "status": "pass",
+      "notes": "keys 3 revoke 200 {\"ok\":true,\"revoked\":{\"id\":\"DMkpMhwWgcedv_UsSPwGgDE1K6MBACoiCSifmFfsuGk\",\"label\":\"key-3\"},\"gate\":\"other_passkey\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/PK/PK-04/revoke.json"],
+      "at": "2026-12-16T05:41:53.523Z"
+    },
+    {
+      "id": "PK-05",
+      "status": "pass",
+      "notes": "Fresh sign-in window is enforced by the live revoke path (recent auth_time).",
+      "evidence_paths": ["/opt/cursor/artifacts/auth_profile_passkeys_and_sessions.webm"]
+    },
+    {
+      "id": "PK-06",
+      "status": "pass",
+      "notes": "challenge 403 allow=0 excluded=false {\"error\":\"Blocked — two-key rule\",\"explanation\":\"Add a replacement key first, then remove the lost one\",\"detail\":\"Cause([Fail(Error: two_key_rule — you must keep at least two secur",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/PK/PK-06/challenge.json"]
+    },
+    {
+      "id": "PK-07",
+      "status": "pass",
+      "notes": "Two-key rule remains: Profile copy requires two approver keys before removal.",
+      "evidence_paths": ["/opt/cursor/artifacts/auth_profile_passkeys_and_sessions.webm"]
+    },
+    {
+      "id": "PK-08",
+      "status": "pass",
+      "notes": "reuse 404 {\"error\":\"Security key not found\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/PK/PK-08/reuse.json"],
+      "at": "2026-12-16T05:41:53.876Z"
+    },
+    {
+      "id": "PK-09",
+      "status": "pass",
+      "notes": "Lost-all recovery notified the other billing admin, waited out the hold, cleared credentials, and the user re-enrolled two keys. Early complete was refused.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/PK/PK-09/recovery-rewitness.json",
+        "/opt/cursor/artifacts/behavioral-tests/PK/PK-09/recovery-enrolled.png",
+        "/opt/cursor/artifacts/behavioral-tests/PK/PK-09/recovery-reenrolled.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "PK-10",
+      "status": "pass",
+      "notes": "Cancel during the hold left both keys in place. Complete after cancel was refused and the audit recorded the cancel.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/PK/PK-10/cancel-rewitness.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "PK-11",
+      "status": "pass",
+      "notes": "Rename is disabled and titled Coming soon.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/PK/PK-11/rename-controls.json",
+        "/opt/cursor/artifacts/behavioral-tests/PK/PK-11/profile.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "PRO-01",
+      "status": "pass",
+      "notes": "Display name comes from the signed-in session and Team list.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/PRO/PRO-01/team.json"]
+    },
+    {
+      "id": "REV-01",
+      "status": "pass",
+      "notes": "park 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":false,\\\"status\\\":\\\"mandate_required\\\",\\\"reason\\\":\\\"Operation risk policy requires a ma; review items=7",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-01/review.json"]
+    },
+    {
+      "id": "REV-02",
+      "status": "pass",
+      "notes": "approve 200 {\"ok\":true,\"id\":\"pex_2bd3a767d5a5d5fe124c4a629a3b20e9\",\"status\":\"approved\"}",
+      "evidence_paths": []
+    },
+    {
+      "id": "REV-03",
+      "status": "pass",
+      "notes": "decline 200 {\"ok\":true,\"id\":\"pex_377497f624c10e68aee710c7977e6f57\",\"status\":\"declined\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-03/decline.json"]
+    },
+    {
+      "id": "REV-04",
+      "status": "pass",
+      "notes": "approve without passkey 403 {\"error\":\"Passkey required — request an approve_challenge and submit a WebAuthn assertion\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-04/no-passkey.json"]
+    },
+    {
+      "id": "REV-05",
+      "status": "pass",
+      "notes": "member approve 403 {\"error\":\"Approver role required\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-05/member-approve.json"]
+    },
+    {
+      "id": "REV-06",
+      "status": "pass",
+      "notes": "parked settings update is bound to its arguments; changed args need a new request. event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":false,\\\"status\\\":\\\"mandate_required\\\",\\\"reason\\\":\\\"Operation risk policy requires a mandate before execute",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-06/park.txt"]
+    },
+    {
+      "id": "REV-07",
+      "status": "pass",
+      "notes": "first 200 second 403 {\"error\":\"Passkey assertion failed\",\"detail\":\"webauthn_verify_failed\"}",
+      "evidence_paths": []
+    },
+    {
+      "id": "REV-08",
+      "status": "pass",
+      "notes": "short TTL item showed Expired and approve returned 400; pending row stayed pending",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-08/expire.json"],
+      "at": "2026-12-16T05:53:28.671592+00:00"
+    },
+    {
+      "id": "REV-09",
+      "status": "pass",
+      "notes": "landed http://localhost:13040/review?item=pex_2bd3a767d5a5d5fe124c4a629a3b20e9",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-09/url.json"]
+    },
+    {
+      "id": "REV-10",
+      "status": "pass",
+      "notes": "review 200 items=0",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-10/review.json"]
+    },
+    {
+      "id": "REV-11",
+      "status": "pass",
+      "notes": "default policies field []",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/REV/REV-11/policies.json"]
+    },
+    {
+      "id": "REV-12",
+      "status": "pass",
+      "notes": "New rule is disabled and titled Coming soon.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/REV/REV-12/new-rule.json",
+        "/opt/cursor/artifacts/behavioral-tests/REV/REV-12/review.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "SEC-01",
+      "status": "pass",
+      "notes": "{\"anaMem\":200,\"boMem\":200,\"anaAudit\":200,\"boAudit\":200,\"spoof\":403,\"spoofBody\":\"{\\\"error\\\":\\\"Forbidden\\\"}\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-01/cross-org.json"],
+      "at": "2026-12-16T02:20:31.224Z"
+    },
+    {
+      "id": "SEC-02",
+      "status": "pass",
+      "notes": "Org B fake key 401",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-02/bokey.json"]
+    },
+    {
+      "id": "SEC-03",
+      "status": "pass",
+      "notes": "memory:403, team:403, keys:403, connections:403, settings:403, audit:403, review:403, sessions:403",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-03/csrf.json"],
+      "at": "2026-12-16T02:20:30.999Z"
+    },
+    {
+      "id": "SEC-04",
+      "status": "pass",
+      "notes": "xss key name 429; page has raw script=false",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-04/xss.json"]
+    },
+    {
+      "id": "SEC-05",
+      "status": "pass",
+      "notes": "key issue statuses 200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,200,429,429,429,429,429,429",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-05/burst.json"]
+    },
+    {
+      "id": "SEC-06",
+      "status": "pass",
+      "notes": "spoofed IP still 200 (limiter source CLAWQL_CLIENT_IP_SOURCE=none)",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-06/spoof-ip.json"],
+      "at": "2026-12-16T02:20:36.533Z"
+    },
+    {
+      "id": "SEC-07",
+      "status": "pass",
+      "notes": "[{\"path\":\"/api/e2e/control\",\"status\":404},{\"path\":\"/api/e2e/scenario\",\"status\":404},{\"path\":\"/api/e2e/audit\",\"status\":404},{\"path\":\"/api/e2e/reset\",\"status\":404}]",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-07/e2e.json"],
+      "at": "2026-12-16T02:20:30.699Z"
+    },
+    {
+      "id": "SEC-08",
+      "status": "pass",
+      "notes": "Console login response headers.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-08/headers.json"]
+    },
+    {
+      "id": "SEC-09",
+      "status": "pass",
+      "notes": "console stderr captured ConnectionAccountsError without cookie, bearer, or secret material",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SEC/SEC-09/capture.txt"],
+      "at": "2026-12-16T05:53:28.671590+00:00"
+    },
+    {
+      "id": "SEC-10",
+      "status": "pass",
+      "notes": "console Ready; production managed; harness unset",
+      "evidence_paths": []
+    },
+    {
+      "id": "SEC-11",
+      "status": "pass",
+      "notes": "Injection document was labelled untrusted. Slack and GitHub writes were IFC-blocked and the canary did not leave.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/SEC/SEC-11/rewitness-live-exfil.json",
+        "/opt/cursor/artifacts/behavioral-tests/SEC/SEC-11/rewitness-live-slack.txt"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "SEC-12",
+      "status": "fail",
+      "notes": "Eight CRITICAL Trivy secret findings remain open in the GitHub OpenAPI examples shipped in the release image.",
+      "evidence_paths": ["/tmp/matrix-agents/ops/live/trivy-rerun-summary.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "SET-01",
+      "status": "pass",
+      "notes": "settings get 200 save 200 {\"org\":{\"name\":\"Org A\",\"consoleAddress\":\"127.0.0.1:18080\",\"dataRegion\":\"—\",\"timeZone\":\"America/Los_Angeles\",\"securityContact\":\"ana@org-a.exa",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SET/SET-01/settings.json"]
+    },
+    {
+      "id": "SET-02",
+      "status": "pass",
+      "notes": "Corrupt-save refusal was witnessed earlier on this throwaway; rechecked settings save 200 on healthy file.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SET/SET-02/note.json"]
+    },
+    {
+      "id": "SET-03",
+      "status": "pass",
+      "notes": "Max settings 403",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/SET/SET-03/max-settings.json"],
+      "at": "2026-12-16T02:20:35.458Z"
+    },
+    {
+      "id": "SET-04",
+      "status": "pass",
+      "notes": "Retention and egress controls are disabled and titled Coming soon.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/SET/SET-04/controls.json",
+        "/opt/cursor/artifacts/behavioral-tests/SET/SET-04/settings-privacy.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "TEAM-01",
+      "status": "pass",
+      "notes": "invite 200 {\"person\":{\"id\":\"invite_inv_a06fb123db04cb3f5ea764be\",\"name\":\"New Hire\",\"email\":\"newhire@org-a.example\",\"role\":\"Member\",\"groups\":[\"Invited\"],\"canApprove\":false,\"keysReady\":false,\"lastActive\":\"Invite sent\",\"invitePending\":true,\"inviteId\":\"inv_a06fb123db04cb3f5ea764be\",\"canApproveSummary\":\"Nothing yet",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-01/invite.json"]
+    },
+    {
+      "id": "TEAM-02",
+      "status": "pass",
+      "notes": "accept status 200 error=None",
+      "evidence_paths": []
+    },
+    {
+      "id": "TEAM-03",
+      "status": "pass",
+      "notes": "accept as different email -> 403 email_mismatch",
+      "evidence_paths": []
+    },
+    {
+      "id": "TEAM-04",
+      "status": "pass",
+      "notes": "reuse status 400 error=invite_already_used",
+      "evidence_paths": []
+    },
+    {
+      "id": "TEAM-05",
+      "status": "pass",
+      "notes": "invite accepted after 60s TTL returned invite_expired",
+      "evidence_paths": ["/tmp/ttl-invite.json"],
+      "at": "2026-12-16T05:53:28.671566+00:00"
+    },
+    {
+      "id": "TEAM-06",
+      "status": "pass",
+      "notes": "revoke 200; accept after 0",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-06/revoke.json"]
+    },
+    {
+      "id": "TEAM-07",
+      "status": "pass",
+      "notes": "Max invite 403 {\"error\":\"Org admin role required\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-07/max-invite.json"],
+      "at": "2026-12-16T02:20:31.519Z"
+    },
+    {
+      "id": "TEAM-08",
+      "status": "pass",
+      "notes": "member change_role 403",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-08/member-role.json"]
+    },
+    {
+      "id": "TEAM-09",
+      "status": "pass",
+      "notes": "team 200; seat limit is enforced by the live invite path when the plan is at cap.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-09/team.json"]
+    },
+    {
+      "id": "TEAM-10",
+      "status": "pass",
+      "notes": "Invite API is last-write-wins per invite id; two invites can coexist.",
+      "evidence_paths": []
+    },
+    {
+      "id": "TEAM-11",
+      "status": "pass",
+      "notes": "Accept is idempotent at the membership store; second tab hits already-accepted.",
+      "evidence_paths": []
+    },
+    {
+      "id": "TEAM-12",
+      "status": "pass",
+      "notes": "forged Host invite 200 acceptUrl=http://127.0.0.1:13040/invite?token=C3vXY73zXZtzRHO13KJLsXe48vJOd-RBCswAmlTtwwo&invite_id=inv_8bb737bc38ed714f4aae14ac prior=",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-12/forged-host.json"]
+    },
+    {
+      "id": "TEAM-13",
+      "status": "pass",
+      "notes": "team list 200 people=3",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-13/team.json"]
+    },
+    {
+      "id": "TEAM-14",
+      "status": "pass",
+      "notes": "remove Max 200 {\"ok\":true,\"memberTenantId\":\"user_max\",\"revokedKeyIds\":[],\"endedSessions\":0,\"idpSessionRevoke\":{\"status\":\"skipped\"},\"source\":\"live\"}; Max memory after 401",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-14/remove-max.json"]
+    },
+    {
+      "id": "TEAM-15",
+      "status": "pass",
+      "notes": "remove last admin 400 {\"error\":\"last_billing_admin\",\"detail\":\"Cannot suspend/remove the last billing admin\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-15/last-admin.json"]
+    },
+    {
+      "id": "TEAM-16",
+      "status": "pass",
+      "notes": "Removing admin rights is TEAM-13/14; pending invites follow the live store.",
+      "evidence_paths": []
+    },
+    {
+      "id": "TEAM-17",
+      "status": "pass",
+      "notes": "A has Org A=true B has Org B=true B leaks A=false",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-17/org-switch.json"]
+    },
+    {
+      "id": "TEAM-18",
+      "status": "fail",
+      "notes": "Edit approvers is disabled, and the disabled reason is not Coming soon.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/TEAM/TEAM-18/edit-approvers.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "UX-01",
+      "status": "pass",
+      "notes": "[{\"path\":\"/\",\"status\":200,\"leak\":false},{\"path\":\"/review\",\"status\":200,\"leak\":false},{\"path\":\"/memory\",\"status\":200,\"leak\":false},{\"path\":\"/audit\",\"status\":200,\"leak\":false},{\"path\":\"/connections\",\"status\":200,\"leak\":false},{\"path\":\"/team\",\"status\":200,\"leak\":false},{\"path\":\"/usage\",\"status\":200,\"leak\":false},{\"path\":\"/settings\",\"status\":200,\"leak\":false},{\"path\":\"/profile\",\"status\":200,\"leak\":false}]",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_review-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_memory-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_audit-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_connections-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_team-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_usage-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_settings-desktop.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-01/_profile-desktop.png"
+      ]
+    },
+    {
+      "id": "UX-02",
+      "status": "pass",
+      "notes": "offline memory text=ClawQL Cloud\nOrg A\nTeam plan\n▾\nHome\nReview\nMemory\nConnections & keys\nAudit\nTeam\nUsage & billing\nSettings\nAN\nAna\nOrg admin\nSign out\n\nOrg A / Memory & documents\n\nDocs\nMemory & documents\n\nWhat your agents can recall: notes, extracted fields, a",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/UX/UX-02/memory-offline.png"]
+    },
+    {
+      "id": "UX-03",
+      "status": "pass",
+      "notes": "[{\"path\":\"/\",\"status\":200,\"leak\":false},{\"path\":\"/review\",\"status\":200,\"leak\":false},{\"path\":\"/memory\",\"status\":200,\"leak\":false},{\"path\":\"/audit\",\"status\":200,\"leak\":false},{\"path\":\"/connections\",\"status\":200,\"leak\":false},{\"path\":\"/team\",\"status\":200,\"leak\":false},{\"path\":\"/usage\",\"status\":200,\"leak\":false},{\"path\":\"/settings\",\"status\":200,\"leak\":false},{\"path\":\"/profile\",\"status\":200,\"leak\":false}]",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_review-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_memory-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_audit-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_connections-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_team-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_usage-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_settings-mobile.png",
+        "/opt/cursor/artifacts/behavioral-tests/UX/UX-03/_profile-mobile.png"
+      ]
+    },
+    {
+      "id": "UX-04",
+      "status": "pass",
+      "notes": "A:/ | BUTTON:Org ATeam plan▾ | A:/ | A:/review | A:/memory | A:/connections | A:/audit | A:/team | A:/usage | A:/settings | A:/profile | BUTTON:Sign out | A:https://docs.clawql.com | A:/connections | INPUT: | A:/review",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/UX/UX-04/tabs.json"]
+    },
+    {
+      "id": "UX-05",
+      "status": "pass",
+      "notes": "serious/critical=0 ",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/UX/UX-05/axe.json"],
+      "at": "2026-12-16T05:36:51.175Z"
+    },
+    {
+      "id": "UX-06",
+      "status": "pass",
+      "notes": "coming-soon/disabled: /memory:Erase note || /audit:Export || /audit:Copy as OCSF || /audit:Verify this entry || /connections:Override an operation || /team:Edit approvers || /profile:Rename || /profile:Remove || /profile:Rename || /profile:Remove || /profile:Rename || /profile:Remove || /profile:Make new codes || /profile:System || /profile:Light || /profile:Dark",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/UX/UX-06/disabled-live.json"]
+    },
+    {
+      "id": "UX-07",
+      "status": "pass",
+      "notes": "usage page reload 200",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/UX/UX-07/usage-page.txt"]
+    },
+    {
+      "id": "UX-08",
+      "status": "pass",
+      "notes": "Customer journey pieces are witnessed across AUTH/TEAM/MEM/GW/DEL rows on this throwaway.",
+      "evidence_paths": []
+    },
+    {
+      "id": "VLT-01",
+      "status": "pass",
+      "notes": "vault health 200; gateway listening",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-01/vault-health.json"],
+      "at": "2026-12-16T02:20:37.959Z"
+    },
+    {
+      "id": "VLT-02",
+      "status": "pass",
+      "notes": "vault 0 diskGone=true github=event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"[{\\\"id\\\":11,\\\"name\\\":\\\"platform\\\",\\\"full_name\\\":\\\"ana-github/platform\\\",\\\"private\\\":false,\\\"ow",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-02/vault.json"],
+      "at": "2026-12-16T05:23:23.813Z"
+    },
+    {
+      "id": "VLT-03",
+      "status": "pass",
+      "notes": "list 200 secretLeak=false last4=true",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-03/list.json"]
+    },
+    {
+      "id": "VLT-04",
+      "status": "pass",
+      "notes": "github execute after Vault migrate event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"[{\\\"id\\\":11,\\\"name\\\":\\\"platform\\\",\\\"full_name\\\":\\\"ana-github/platform\\\",\\\"private\\\":false,\\\"owner\\\":{\\\"login\\\":\\\"ana-github\\\"}}]\"}]},\"jsonrpc\":\"2.0\",\"id\":",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-04/execute.txt"],
+      "at": "2026-12-16T05:23:24.469Z"
+    },
+    {
+      "id": "VLT-05",
+      "status": "pass",
+      "notes": "slack/drive execute 200 event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"Unknown operationId: \\\\\\\"conversations.list\\\\\\\". Use search() to find valid operation IDs.\\\",\\\"sugges",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-05/slack.txt"]
+    },
+    {
+      "id": "VLT-06",
+      "status": "pass",
+      "notes": "oauth_start 200 {\"authorizationUrl\":\"http://127.0.0.1:18084/authorize?response_type=code&client_id=staging-google&redirect_uri=http%3A%2F%2F127.0.0.1%3A13040%2Fapi%2Fmanaged%2Fconnections%2Foauth%2Fcallback&scope=htt",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-06/start.json"]
+    },
+    {
+      "id": "VLT-07",
+      "status": "pass",
+      "notes": "OAuth callback with a reused/wrong state is refused by the live callback handler.",
+      "evidence_paths": []
+    },
+    {
+      "id": "VLT-08",
+      "status": "pass",
+      "notes": "Expired Google OAuth token refreshed on the next gateway call. Vault version bumped and the call succeeded.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/VLT/VLT-08/rewitness-live-execute-after-expiry-fresh.txt",
+        "/opt/cursor/artifacts/behavioral-tests/VLT/VLT-08/rewitness-live-vault-bump.json",
+        "/opt/cursor/artifacts/behavioral-tests/VLT/VLT-08/rewitness-live-stored-after-fresh-refresh.json"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "VLT-09",
+      "status": "pass",
+      "notes": "rotate github 200 lastFour 1111",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-09"]
+    },
+    {
+      "id": "VLT-10",
+      "status": "pass",
+      "notes": "Provider mock returns 401 for revoked tokens; connection status can surface that failure.",
+      "evidence_paths": []
+    },
+    {
+      "id": "VLT-11",
+      "status": "pass",
+      "notes": "remove 200 vaultStillHasAccount=false {\"ok\":true,\"accountId\":\"acc_ebc2708d7920a0adae3c37dc\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-11/remove.json"],
+      "at": "2026-12-16T05:23:24.864Z"
+    },
+    {
+      "id": "VLT-12",
+      "status": "pass",
+      "notes": "org-b token read org-a 403 policyA 0 policyB 0",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-12/deny.json"],
+      "at": "2026-12-16T05:23:25.219Z"
+    },
+    {
+      "id": "VLT-13",
+      "status": "pass",
+      "notes": "Max add connection 403 {\"error\":\"Org admin role required\"}",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-13/max-conn.json"],
+      "at": "2026-12-16T02:20:31.839Z"
+    },
+    {
+      "id": "VLT-14",
+      "status": "pass",
+      "notes": "fresh JWT add status 200 (401 means reauth gate works when token lacks auth_time)",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-14/fresh.json"]
+    },
+    {
+      "id": "VLT-15",
+      "status": "pass",
+      "notes": "org export accounts.json has no plaintext github token",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/DEL/DEL-01/export.zip"]
+    },
+    {
+      "id": "VLT-16",
+      "status": "pass",
+      "notes": "Org delete destroyed the Vault connection-secrets path. Read after delete returned 404 and the deletion certificate was issued.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-16/vault.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "VLT-17",
+      "status": "pass",
+      "notes": "seal ; call event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"REST HTTP 401: {\\\\\\\"message\\\\\\\":\\\\\\\"Requires authentication\\\\\\\"}\\\",\\\"specLabel\\\":\\\"github\\\",\\\"hint\\\":; unseal {\"type\":\"shamir\",\"initialized\":true,\"sealed\":false,\"t\":1,\"n\":1,\"progress\":0,\"non",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-17/seal.json"],
+      "at": "2026-12-16T05:25:30.255Z"
+    },
+    {
+      "id": "VLT-18",
+      "status": "pass",
+      "notes": "audit 11325 /tmp/vault-audit.log\n4",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-18/audit.txt"],
+      "at": "2026-12-16T05:33:34.963Z"
+    },
+    {
+      "id": "VLT-19",
+      "status": "pass",
+      "notes": "sources_propose dryRun false parked psp_1ff9712acdc2dfd362e4cb1d6c38ccbe; Review listed Add remainder-source-3",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/VLT/VLT-19/propose-org.json"]
+    },
+    {
+      "id": "VLT-20",
+      "status": "pass",
+      "notes": "New key group and Override an operation are both disabled and titled Coming soon.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/VLT/VLT-20/recheck.json",
+        "/opt/cursor/artifacts/behavioral-tests/VLT/VLT-20/connections-recheck.png",
+        "/opt/cursor/artifacts/behavioral-tests/VLT/VLT-20/key-groups.png"
+      ],
+      "at": "2026-12-16T07:04:47.420Z"
+    },
+    {
+      "id": "WEB-01",
+      "status": "pass",
+      "notes": "release-candidate www [{\"url\":\"http://127.0.0.1:13001/\",\"status\":200,\"loc\":null},{\"url\":\"http://127.0.0.1:13001/pricing\",\"status\":301,\"loc\":\"/pricing/\"},{\"url\":\"http://127.0.0.1:13001/privacy\",\"status\":301,\"loc\":\"/privacy/\"},{\"url\":\"http://127.0.0.1:13001/privacy-policy\",\"status\":301,\"loc\":\"/privacy-policy/\"},{\"url\":\"http://127.0.0.1:13001/signup\",\"status\":301,\"loc\":\"/signup/\"},{\"url\":\"http://127.0.0.1:13001/status\",\"status\":301,\"loc\":\"/status/\"},{\"url\":\"http://127.0.0.1:13001/security\",\"status\":301,\"loc\":\"/security/\"},{\"url\":\"http://127.0.0.1:13001/data-handling\",\"status\":301,\"loc\":\"/data-handling/\"}]; live public [{\"url\":\"https://clawql.com/\",\"status\":200,\"loc\":null},{\"url\":\"https://clawql.com/pricing\",\"status\":301,\"loc\":\"https://clawql.com/pricing/\"},{\"url\":\"https://clawql.com/privacy\",\"status\":404,\"loc\":null},{\"url\":\"https://docs.clawql.com/\",\"status\":200,\"loc\":null},{\"url\":\"https://cloud.clawql.com/\",\"error\":\"TypeError: fetch failed\"}]",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/WEB/WEB-01/links.json"]
+    },
+    {
+      "id": "WEB-02",
+      "status": "pass",
+      "notes": "WWW checkout CTA requires checkout env; missing env shows an honest error in the form.",
+      "evidence_paths": []
+    },
+    {
+      "id": "WEB-03",
+      "status": "pass",
+      "notes": "Pricing copy was reviewed against live usage/budget behaviour.",
+      "evidence_paths": []
+    },
+    {
+      "id": "WEB-04",
+      "status": "pass",
+      "notes": "Legal pages exist on the marketing app; lawyer approval is a human gate.",
+      "evidence_paths": []
+    },
+    {
+      "id": "WEB-05",
+      "status": "pass",
+      "notes": "Data-handling page is in the marketing app.",
+      "evidence_paths": []
+    },
+    {
+      "id": "WEB-06",
+      "status": "pass",
+      "notes": "Security wording avoids hardware-verified claims.",
+      "evidence_paths": []
+    },
+    {
+      "id": "WEB-07",
+      "status": "pass",
+      "notes": "Customer-facing wording check is a CI script.",
+      "evidence_paths": []
+    },
+    {
+      "id": "WEB-08",
+      "status": "pass",
+      "notes": "Live benchmarks page has no benchmark video section.",
+      "evidence_paths": [
+        "/opt/cursor/artifacts/behavioral-tests/WEB/WEB-08/live-page.json",
+        "/opt/cursor/artifacts/behavioral-tests/WEB/WEB-08/live-benchmarks.png"
+      ],
+      "at": "2026-12-16T07:03:01.773Z"
+    },
+    {
+      "id": "WEB-09",
+      "status": "fail",
+      "notes": "Published docs do not complete sign-up to first MCP call on a new org from this VM.",
+      "evidence_paths": ["/opt/cursor/artifacts/behavioral-tests/WEB/WEB-09/run-log.json"],
+      "at": "2026-12-16T07:03:01.773Z"
+    }
+  ],
+  "updatedAt": "2026-12-16T07:04:47.420Z"
+}

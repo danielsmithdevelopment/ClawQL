@@ -1,0 +1,15 @@
+# Run the full behavioral matrix before cutting a release candidate.
+# The pass/fail diff against the saved baseline is written to the Actions job summary.
+name: Behavioral matrix before release candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    uses: ./.github/workflows/behavioral-staging.yml
+    with:
+      run_matrix: true

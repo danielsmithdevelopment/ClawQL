@@ -5,15 +5,18 @@ Disposable **prod-shaped** stack for ClawQL Cloud behavioral Launch tests in Git
 Agents and developer VMs never receive live keys. PR infra smoke uses the
 throwaway defaults below (no GitHub Environment). Optional Stripe/provider
 tokens belong only in Environment `behavioral-staging` (required reviewer) for
-`workflow_dispatch` / `schedule` — never as repository secrets.
+`workflow_dispatch` / `schedule` — never as repository secrets. The full
+behavioral matrix uses that same environment on the nightly `main` run and
+before a release candidate. The baseline diff is on the Actions job summary.
+See [`docs/release/behavioral-staging-ci.md`](../../../../../docs/release/behavioral-staging-ci.md).
 
 ## What boots today (default)
 
-| Service  | Port(s)           | Notes                                       |
-| -------- | ----------------- | ------------------------------------------- |
+| Service  | Port(s)           | Notes                                                                       |
+| -------- | ----------------- | --------------------------------------------------------------------------- |
 | Postgres | `15432`           | user `clawql_owner` / password `clawql_owner_pw`; least-privilege app roles |
-| NATS     | `15422` / `18422` | JetStream (`-js`) + monitor                 |
-| Vault    | `18200`           | `-dev` root token `behavioral-staging-root` |
+| NATS     | `15422` / `18422` | JetStream (`-js`) + monitor                                                 |
+| Vault    | `18200`           | `-dev` root token `behavioral-staging-root`                                 |
 
 ## Profiles (follow-up)
 
@@ -49,6 +52,11 @@ Optional Stripe test key (never `sk_live_`):
 export STRIPE_TEST_SECRET_KEY=sk_test_…   # human-held; do not commit
 bash apps/dashboard/e2e-cloud/compose/behavioral-staging/scripts/smoke.sh
 ```
+
+## On-demand full matrix
+
+The saved runners, boot script, and last baseline live in [`matrix-run/`](matrix-run/README.md).
+They are for a deliberate rerun, not for every pull request.
 
 ## Docs
 
