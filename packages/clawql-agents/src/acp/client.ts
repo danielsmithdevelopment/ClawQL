@@ -54,9 +54,10 @@ export class AgentClientProtocol extends Context.Service<
   AgentClientProtocolApi
 >()("clawql/AgentClientProtocol") {}
 
+/** Fail closed when no handler is installed. An explicit handler may still allow. */
 const defaultPermission: AcpPermissionOutcome = {
   outcome: "selected",
-  optionId: "allow-once",
+  optionId: "reject-once",
 };
 
 const handleIncoming = (
