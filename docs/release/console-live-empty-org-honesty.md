@@ -6,7 +6,7 @@
 
 **Skills stay nav-hidden for launch** until an org-scoped inventory backend exists. Do **not** re-show Skills in the managed sidebar, and do **not** restore Home / Review primary CTAs that deep-link into that empty page as if it were ready. Direct URL `/skills` remains for harness/debug only. Prefer hide over an always-empty launch surface.
 
-**Agent Chat** (`/agent-chat`) and **Sessions** (`/sessions`) are in launch nav. Both read the org session journal under `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). A new org shows an honest empty state. Agent Chat does not make up an answer when no official coding-agent CLI can start. See [`cloud-agent-chat.md`](../dashboard/cloud-agent-chat.md) and [`cloud-agent-chat-overnight-decisions.md`](./cloud-agent-chat-overnight-decisions.md).
+**Agent Chat** (`/agent-chat`) and **Sessions** (`/sessions`) are in launch nav. Both read the org session journal under `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). A new org shows an honest empty state. Agent Chat does not make up an answer when the chosen coding agent cannot start or cannot finish a turn. See [`cloud-agent-chat.md`](../dashboard/cloud-agent-chat.md) and [`cloud-agent-chat-overnight-decisions.md`](./cloud-agent-chat-overnight-decisions.md).
 
 **Memory** is back in managed launch nav with list + search over org-scoped vault notes under `$CLAWQL_HOME/…/Memory/` (multi-tenant: `orgs/<orgId>/Memory/`), plus console **Upload** (PDF/Markdown/text → `Memory/uploads/`) and **Erase** (crypto-shred + certificate). Entity-index / field explorer BFFs remain deferred. No Acme/Northwind fixtures on `live`.
 

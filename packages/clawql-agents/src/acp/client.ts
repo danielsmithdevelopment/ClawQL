@@ -4,7 +4,7 @@
  * Prefer this over new native clawql-agents adapters when the coding agent
  * speaks ACP (ADR 0017). Not payments ACP.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { Context, Deferred, Effect, Layer, Ref } from "effect";
 import { filterAcpChildEnv } from "./child-env.js";
@@ -192,6 +192,73 @@ export const makeAgentClientProtocolDuplexLayer = (
     })
   );
 
+function descendantPids(root: number): number[] {
+  const found: number[] = [];
+  const walk = (pid: number): void => {
+    let output = "";
+    try {
+      output = execFileSync("ps", ["-o", "pid=", "--ppid", String(pid)], {
+        encoding: "utf8",
+      });
+    } catch {
+      return;
+    }
+    for (const line of output.split("\n")) {
+      const childPid = Number(line.trim());
+      if (!Number.isInteger(childPid) || childPid <= 1) continue;
+      found.push(childPid);
+      walk(childPid);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // The process already exited.
+  }
+}
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Stop the ACP child and any process it started. Some CLIs ignore SIGTERM. */
+function stopAcpChild(child: ChildProcess, stopReader: () => void): Effect.Effect<void> {
+  return Effect.sync(() => {
+    stopReader();
+    const pid = child.pid;
+    const tree = pid ? [pid, ...descendantPids(pid)] : [];
+    for (const id of tree) signalPid(id, "SIGTERM");
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* ignore */
+    }
+    return tree;
+  }).pipe(
+    Effect.flatMap((tree) =>
+      Effect.sleep("400 millis").pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            for (const id of tree) {
+              if (pidAlive(id)) signalPid(id, "SIGKILL");
+            }
+          })
+        )
+      )
+    )
+  );
+}
+
 /** Spawn `command args` (default: `agent acp`) and speak ACP over stdio. */
 export const makeAgentClientProtocolLayer = (
   config: AcpSpawnConfig
@@ -234,14 +301,7 @@ export const makeAgentClientProtocolLayer = (
       };
       return AgentClientProtocol.of(
         makeApi(transport, stateRef, clientInfo, config.clientCapabilities, () =>
-          Effect.sync(() => {
-            reader.stop();
-            try {
-              child.kill();
-            } catch {
-              /* ignore */
-            }
-          })
+          stopAcpChild(child, () => reader.stop())
         )
       );
     })

@@ -1,7 +1,7 @@
 /**
  * Cloud Agent Chat turn.
- * Starts Cursor's official `agent acp` binary when it is installed.
- * Missing CLIs become a blocked session. No made-up agent reply.
+ * Starts the chosen coding agent over its official ACP command when it can be launched.
+ * Missing CLIs and failed turns stay blocked with the agent's reason. No made-up reply.
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,16 +13,13 @@ import {
 } from "clawql-agents";
 import { Effect } from "effect";
 
-import {
-  cursorAcpBinary,
-  launchBlockReason,
-  listOfficialCodingAgentsEffect,
-} from "@/lib/managed/live/agent-chat-inventory";
+import { listOfficialCodingAgentsEffect } from "@/lib/managed/live/agent-chat-inventory";
 import {
   completeLocalChat,
   probeLocalModelProviderEffect,
   type AgentChatProvider,
 } from "@/lib/managed/live/agent-chat-local";
+import { piChatModels, piLaunchEnv } from "@/lib/managed/live/agent-chat-pi";
 import {
   permissionTimeoutMs,
   resolveAgentPermission,
@@ -40,6 +37,61 @@ import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonatio
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 const PROMPT_LIMIT = 8_000;
+
+export function agentErrorMessage(error: unknown): string {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const reason = (current as { reason?: unknown }).reason;
+    if (typeof reason === "string" && reason.trim()) return reason.trim();
+    const message = (current as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message.trim();
+    current =
+      (current as { cause?: unknown }).cause ?? (current as { error?: unknown }).error ?? null;
+  }
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return "The coding agent stopped without an error message.";
+}
+
+function envKeyPresent(env: NodeJS.ProcessEnv, names: readonly string[]): boolean {
+  return names.some((name) => Boolean(env[name]?.trim()));
+}
+
+function apiKeyAuthMethod(
+  methods: readonly { readonly id?: string }[],
+  env: NodeJS.ProcessEnv
+): string | null {
+  const ids = new Set(methods.map((method) => method.id).filter((id): id is string => Boolean(id)));
+  if (ids.has("api-key") && envKeyPresent(env, ["CODEX_API_KEY", "OPENAI_API_KEY"])) {
+    return "api-key";
+  }
+  if (ids.has("gemini-api-key") && envKeyPresent(env, ["GEMINI_API_KEY", "GOOGLE_API_KEY"])) {
+    return "gemini-api-key";
+  }
+  if (ids.has("cursor_login")) return "cursor_login";
+  return null;
+}
+
+function modelFromConfig(configOptions: unknown): string | null {
+  if (!Array.isArray(configOptions)) return null;
+  for (const option of configOptions) {
+    if (!option || typeof option !== "object") continue;
+    const row = option as { id?: unknown; category?: unknown; currentValue?: unknown };
+    if (row.id === "model" || row.category === "model") {
+      return typeof row.currentValue === "string" && row.currentValue.trim()
+        ? row.currentValue.trim()
+        : null;
+    }
+  }
+  return null;
+}
+
+export function visibleAgentReply(text: string, providerId: string): string {
+  const trimmed = text.trim();
+  if (providerId !== "pi") return trimmed;
+  return trimmed.replace(/^pi v\d+(?:\.\d+)*\s*\n---\s*\n?/, "").trim();
+}
 
 function titleFromPrompt(prompt: string): string {
   const line = prompt.trim().split(/\s+/).slice(0, 8).join(" ");
@@ -60,7 +112,7 @@ function permissionPrompt(params: Record<string, unknown> | undefined): string {
 async function saveSession(
   orgId: string | null | undefined,
   env: NodeJS.ProcessEnv,
-  session: AgentChatSession,
+  session: AgentChatSession
 ): Promise<AgentChatSession> {
   return Effect.runPromise(
     mutateAgentChatJournalEffect({
@@ -70,7 +122,7 @@ async function saveSession(
         sessions: replaceAgentChatSession(sessions, session),
         result: session,
       }),
-    }),
+    })
   );
 }
 
@@ -79,7 +131,7 @@ async function audit(
   actor: string,
   action: string,
   outcome: string,
-  tone: "ok" | "warn" | "danger",
+  tone: "ok" | "warn" | "danger"
 ): Promise<void> {
   await Effect.runPromise(
     appendManagedAuditRuntimeEffect({
@@ -88,38 +140,37 @@ async function audit(
       action,
       outcome,
       tone,
-    }),
+    })
   ).catch(() => undefined);
 }
 
 export const listAgentChatProvidersEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly AgentChatProvider[]> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
     const agents = yield* listOfficialCodingAgentsEffect(env);
-    const coding = agents.map((agent) => {
-      const ready =
-        agent.id === "cursor" &&
-        Boolean(agent.resolvedPath?.endsWith("/agent") || agent.resolvedPath?.endsWith("\\agent"));
-      return {
+    const coding: AgentChatProvider[] = [];
+    for (const agent of agents) {
+      const ready = agent.launch !== null;
+      let models: readonly string[] = ready ? ["Agent default"] : [];
+      if (agent.id === "pi" && ready) {
+        models = yield* Effect.promise(() => piChatModels({ env, local }));
+      }
+      coding.push({
         id: agent.id,
         label: agent.label,
-        kind: "coding-agent" as const,
+        kind: "coding-agent",
         available: ready,
-        models: ready ? ["Cursor default"] : [],
-        reason: ready
-          ? null
-          : agent.present
-            ? `${agent.label} is installed, but this console cannot start it yet.`
-            : `${agent.label} is not installed on this server.`,
-      };
-    });
+        models,
+        reason: ready ? null : `${agent.label} is not installed on this server.`,
+      });
+    }
     return [local, ...coding];
   });
 
 function historyForLocal(
-  session: AgentChatSession,
+  session: AgentChatSession
 ): { role: "user" | "assistant"; content: string }[] {
   return session.messages
     .filter((message) => message.role === "operator" || message.role === "agent")
@@ -151,7 +202,7 @@ export const sendAgentChatTurnEffect = (input: {
     const modelId = input.modelId?.trim() || "";
     if (!providerId || !modelId) {
       return yield* Effect.fail(
-        new Error("Choose who you are talking to and which model before sending."),
+        new Error("Choose who you are talking to and which model before sending.")
       );
     }
     const providers = yield* listAgentChatProvidersEffect(env);
@@ -160,9 +211,7 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* Effect.fail(new Error("Unknown provider"));
     }
     if (!provider.available || !provider.models.includes(modelId)) {
-      return yield* Effect.fail(
-        new Error(provider.reason ?? "That model is not available."),
-      );
+      return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
     }
 
     const existing = input.sessionId
@@ -226,8 +275,8 @@ export const sendAgentChatTurnEffect = (input: {
           input.actor,
           "agent_chat.local_turn",
           `${provider.label} · ${modelId}`,
-          "ok",
-        ),
+          "ok"
+        )
       );
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, finished),
@@ -236,48 +285,16 @@ export const sendAgentChatTurnEffect = (input: {
     }
 
     const agents = yield* listOfficialCodingAgentsEffect(env);
-    const block = launchBlockReason(agents);
-
-    if (block) {
-      session = {
-        ...appendAgentChatMessage(session, "system", block),
-        status: "blocked",
-        reason: block,
-        codingAgent: null,
-        pendingPermission: null,
-      };
-      const saved = yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, session),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.blocked", block, "warn"),
-      );
-      return saved;
-    }
-
-    const binary = cursorAcpBinary(agents);
-    const command = binary?.resolvedPath;
-    if (!command || !(command.endsWith("/agent") || command.endsWith("\\agent"))) {
-      const reason =
-        "Cursor's official agent binary is not available. This console did not start another CLI.";
-      session = {
-        ...appendAgentChatMessage(session, "system", reason),
-        status: "blocked",
-        reason,
-        pendingPermission: null,
-      };
-      return yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, session),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
+    const launch = agents.find((agent) => agent.id === provider.id)?.launch;
+    if (!launch) {
+      return yield* Effect.fail(new Error(`${provider.label} is not installed on this server.`));
     }
 
     session = {
       ...session,
       status: "running",
       reason: null,
-      codingAgent: "Cursor",
+      codingAgent: provider.label,
       pendingPermission: null,
       updatedAt: new Date().toISOString(),
     };
@@ -299,13 +316,28 @@ export const sendAgentChatTurnEffect = (input: {
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
 
+    const local = yield* probeLocalModelProviderEffect(env);
+    const launchEnv =
+      provider.id === "pi"
+        ? yield* Effect.promise(() =>
+            piLaunchEnv({
+              orgId: input.orgId,
+              modelId,
+              env,
+              local,
+            })
+          )
+        : { NODE_ENV: env.NODE_ENV };
+
     const layer = makeAgentClientProtocolLayer({
-      command,
-      args: ["acp"],
+      command: launch.command,
+      args: launch.args,
       cwd: workspace,
+      env: launchEnv,
       clientInfo: { name: "clawql-cloud-agent-chat", version: "0.1.0" },
       handlers: {
         onUpdate: (update) => {
+          if (update.sessionUpdate && update.sessionUpdate !== "agent_message_chunk") return;
           const text = update.content?.text;
           if (typeof text === "string" && text.length > 0) chunks.push(text);
         },
@@ -316,7 +348,7 @@ export const sendAgentChatTurnEffect = (input: {
               id: sessionIdForPermission,
               orgId: input.orgId,
               env,
-            }),
+            })
           );
           if (parked) {
             await saveSession(input.orgId, env, {
@@ -334,19 +366,16 @@ export const sendAgentChatTurnEffect = (input: {
               input.actor,
               "agent_chat.permission_parked",
               permissionId,
-              "warn",
+              "warn"
             );
           }
-          const outcome = await waitForAgentPermission(
-            permissionId,
-            permissionTimeoutMs(env),
-          );
+          const outcome = await waitForAgentPermission(permissionId, permissionTimeoutMs(env));
           const after = await Effect.runPromise(
             getAgentChatSessionEffect({
               id: sessionIdForPermission,
               orgId: input.orgId,
               env,
-            }),
+            })
           );
           if (after?.pendingPermission?.id === permissionId) {
             await saveSession(input.orgId, env, {
@@ -366,30 +395,35 @@ export const sendAgentChatTurnEffect = (input: {
         const result = await Effect.runPromise(
           Effect.gen(function* () {
             const acp = yield* AgentClientProtocol;
-            const init = yield* acp.initialize();
-            const methods = init.authMethods ?? [];
-            if (methods.some((method) => method.id === "cursor_login")) {
-              yield* acp.authenticate("cursor_login");
-            }
-            const created = yield* acp.newSession({ cwd: workspace });
-            const prompted = yield* acp.prompt({
-              sessionId: created.sessionId,
-              prompt: [{ type: "text", text: prompt }],
-            });
-            yield* acp.close();
-            return prompted;
-          }).pipe(
-            Effect.provide(layer),
-            Effect.timeout("90 seconds"),
-          ),
+            return yield* Effect.ensuring(
+              Effect.gen(function* () {
+                const init = yield* acp.initialize();
+                const method = apiKeyAuthMethod(init.authMethods ?? [], env);
+                if (method) {
+                  yield* acp.authenticate(method);
+                }
+                const created = yield* acp.newSession({ cwd: workspace });
+                const reportedModel = modelFromConfig(created.configOptions);
+                if (reportedModel) {
+                  session = { ...session, modelId: reportedModel };
+                  yield* Effect.promise(() => saveSession(input.orgId, env, session));
+                }
+                return yield* acp.prompt({
+                  sessionId: created.sessionId,
+                  prompt: [{ type: "text", text: prompt }],
+                });
+              }),
+              acp.close()
+            );
+          }).pipe(Effect.provide(layer), Effect.timeout("90 seconds"))
         );
         return result;
       },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      catch: (cause) => cause,
     }).pipe(
       Effect.catch((error) =>
-        Effect.succeed({ failed: true as const, message: error.message }),
-      ),
+        Effect.succeed({ failed: true as const, message: agentErrorMessage(error) })
+      )
     );
 
     const latest =
@@ -408,7 +442,7 @@ export const sendAgentChatTurnEffect = (input: {
         pendingPermission: null,
       };
       yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger"),
+        audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
       );
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, blocked),
@@ -416,19 +450,19 @@ export const sendAgentChatTurnEffect = (input: {
       });
     }
 
-    const reply = chunks.join("").trim();
+    const reply = visibleAgentReply(chunks.join(""), provider.id);
     const finished = {
       ...appendAgentChatMessage(
         latest,
         reply ? "agent" : "system",
-        reply || "The coding agent finished without a text reply.",
+        reply || "The coding agent finished without a text reply."
       ),
       status: "idle" as const,
       reason: null,
       pendingPermission: null,
     };
     yield* Effect.promise(() =>
-      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok"),
+      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
     );
     return yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, finished),
@@ -460,26 +494,21 @@ export const decideAgentChatPermissionEffect = (input: {
         if (!current || !current.pendingPermission) {
           throw new Error("No parked permission with that id");
         }
-        const nextStatus = resumed
-          ? "running"
-          : current.codingAgent
-            ? "idle"
-            : "blocked";
+        const nextStatus = resumed ? "running" : current.codingAgent ? "idle" : "blocked";
         const decided = appendAgentChatMessage(
           {
             ...current,
             status: nextStatus,
             reason: resumed
               ? null
-              : (current.reason ??
-                "The coding agent is no longer waiting on this permission."),
+              : (current.reason ?? "The coding agent is no longer waiting on this permission."),
             pendingPermission: null,
             updatedAt: new Date().toISOString(),
           },
           "system",
           input.decision === "allow-once"
             ? "A person allowed this action once."
-            : "A person rejected this action.",
+            : "A person rejected this action."
         );
         return {
           sessions: replaceAgentChatSession(rows, decided),
@@ -493,8 +522,8 @@ export const decideAgentChatPermissionEffect = (input: {
         input.actor,
         "agent_chat.permission_decided",
         `${input.permissionId}:${input.decision}`,
-        input.decision === "allow-once" ? "ok" : "warn",
-      ),
+        input.decision === "allow-once" ? "ok" : "warn"
+      )
     );
     return updated;
   });

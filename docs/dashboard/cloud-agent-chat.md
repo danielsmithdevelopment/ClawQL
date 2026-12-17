@@ -10,20 +10,32 @@ Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surfac
 - Approval required on every coding-agent session. Tool permission requests wait for a person.
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
 - When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply.
+- Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, and Gemini CLI appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
 
 ## What the server does
 
 1. Stores the session in the org journal (`Dashboard/agent-sessions.json`, under `orgs/<orgId>/` in multi-tenant mode).
 2. Looks for official coding-agent CLIs on `PATH`. It does not read credential files.
-3. Starts `agent acp` only when that official binary exists and the person chose Cursor.
-4. If the chosen provider cannot run, the send is refused with the reason. It does not make up an answer.
+3. Starts the chosen coding agent over its official Agent Client Protocol command:
+   - Claude Code: `claude-agent-acp`, or `npx -y @agentclientprotocol/claude-agent-acp` when that adapter is not installed
+   - Codex: `codex-acp`, or `npx -y @agentclientprotocol/codex-acp`
+   - Cursor: `agent acp` or `cursor-agent acp`
+   - OpenCode: `opencode acp`
+   - Pi: `pi-acp`, which needs `pi` on `PATH`. When Pi reports no model and a loopback local model is running, Cloud Agent Chat writes a Pi `models.json` under the org home and points Pi at that local server. Pi's own login stays in Pi's agent directory when Pi already lists a model.
+   - Grok Build: `grok agent stdio`, or `npx -y @xai-official/grok agent stdio`
+   - Antigravity: `agy acp`
+   - Gemini CLI: `gemini --acp`
+4. If the chosen agent cannot start a session, the thread stores that agent's reason, including an authentication or missing API key message. It does not make up an answer.
 5. If Local model is chosen and a loopback model server is up, the console sends the thread there and stores the model's reply.
-6. Answers an unanswered permission request with reject.
+6. After a coding-agent session starts, the thread label uses the model the agent reports.
+7. Stores assistant message text only. Reasoning chunks stay out of the reply. A Pi version banner that the adapter prints before the answer is not stored as the reply.
+8. Answers an unanswered permission request with reject.
+9. Each coding agent keeps its own login. When that agent's API key is already in the server environment, Cloud Agent Chat passes the documented key through and asks the agent to use it. The console does not read another application's credential files.
 
 Sessions (`/sessions`) reads the same journal.
 
-## Not in this slice
+## Not claimed
 
-Claude, Codex, and OpenCode CLIs are detected when present. This console does not start them until their ACP launch arguments are confirmed in this repository.
-
-Self-hosted dashboard chat is documented in [`agent-chat.md`](./agent-chat.md).
+- Cursor and Antigravity stay unavailable until `agent` / `cursor-agent` or `agy` is installed.
+- Claude Code, Codex, Grok Build, and Gemini CLI can start here and still need that agent's own login or API key before a model answers.
+- Self-hosted dashboard chat is documented in [`agent-chat.md`](./agent-chat.md).

@@ -8,6 +8,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const FILES = [
   "lib/managed/live/agent-chat-inventory.ts",
   "lib/managed/live/agent-chat-local.ts",
+  "lib/managed/live/agent-chat-pi.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
   "lib/managed/live/agent-session-journal.ts",
@@ -37,10 +38,7 @@ describe("cloud agent chat privacy guard", () => {
   });
 
   it("defaults Cloud sessions to approval required", () => {
-    const journal = readFileSync(
-      join(root, "lib/managed/live/agent-session-journal.ts"),
-      "utf8",
-    );
+    const journal = readFileSync(join(root, "lib/managed/live/agent-session-journal.ts"), "utf8");
     expect(journal).toContain('permissionPolicy: "approval-required"');
   });
 });

@@ -40,7 +40,7 @@ Usage "Included" copy now names Agent Chat and Sessions because those surfaces a
 
 Official CLI inventory follows the existing onboarding binaries: `claude` / `claude-code`, `codex`, `cursor`, `opencode`. Cursor ACP spawn uses `agent` with argument `acp`, which is the spawn already defined for ADR 0017.
 
-This slice starts a turn only when `agent` is on `PATH`. Other installed CLIs are listed. They are not started, because this repository does not yet pin their ACP arguments. Starting them with a guessed command would be worse than a blocked session.
+The first overnight slice started a turn only when Cursor's `agent` binary was on `PATH`. Later the same day the picker and launch path were extended to the official ACP commands for Claude Code, Codex, OpenCode, Pi, Grok Build, Antigravity, and Gemini CLI. An agent is started only through that official command. A missing login stays a blocked session with the agent's own reason.
 
 The inventory checks executable names on `PATH`. It does not open credential files.
 

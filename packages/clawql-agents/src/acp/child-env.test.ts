@@ -18,6 +18,23 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
     expect(filtered.PATH).toBe("/usr/bin");
     expect(filtered.CLAWQL_HOME).toBe("/data/clawql");
     expect(filtered.OPENAI_API_KEY).toBe("sk-ok");
+    expect(
+      filterAcpChildEnv({
+        CODEX_API_KEY: "codex-ok",
+        GEMINI_API_KEY: "gemini-ok",
+        GOOGLE_API_KEY: "google-ok",
+        XAI_API_KEY: "xai-ok",
+        PI_CODING_AGENT_DIR: "/tmp/pi-agent",
+        OTHER_API_KEY: "drop-me",
+      })
+    ).toMatchObject({
+      CODEX_API_KEY: "codex-ok",
+      GEMINI_API_KEY: "gemini-ok",
+      GOOGLE_API_KEY: "google-ok",
+      XAI_API_KEY: "xai-ok",
+      PI_CODING_AGENT_DIR: "/tmp/pi-agent",
+    });
+    expect(filterAcpChildEnv({ OTHER_API_KEY: "drop-me" }).OTHER_API_KEY).toBeUndefined();
     expect(filtered.CLAWQL_ENABLE_MEMORY).toBe("1");
     expect(filtered.CLAWQL_OBSERVABILITY_API_KEY).toBeUndefined();
     expect(filtered.CLAWQL_NATS_TOKEN).toBeUndefined();

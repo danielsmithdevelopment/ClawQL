@@ -29,7 +29,7 @@ No third-party cockpit source is copied in this change. A later ADR is required 
 
 ## Consequences
 
-- Cursor's official ACP binary (`agent acp`) is the first launch path, because that spawn is already defined in `packages/clawql-agents`.
-- Claude, Codex, and OpenCode are inventoried when their CLIs are on `PATH`. This slice does not start them until an ACP argument contract is confirmed in this repository.
+- Cloud Agent Chat starts each supported coding agent over its official ACP command when that CLI or adapter is installed: Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, and Gemini CLI.
+- An agent that needs its own login fails with that agent's authentication reason. Pi can use the loopback local model when Pi itself lists no model. Cursor and Antigravity stay unavailable until their binaries are installed.
 - Parked permission approval in Agent Chat does not yet use the passkey challenge used for mandate changes. That is a follow-on.
 - Review parking does not collapse code-diff review into mandate Review.

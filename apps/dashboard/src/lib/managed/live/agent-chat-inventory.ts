@@ -1,5 +1,5 @@
 /**
- * Official coding-agent CLI inventory for Cloud Agent Chat.
+ * Official coding-agent launch catalog for Cloud Agent Chat.
  * Looks up executable names on PATH. Does not read credential files.
  */
 import { constants } from "node:fs";
@@ -8,39 +8,88 @@ import { delimiter, join } from "node:path";
 
 import { Effect } from "effect";
 
-export type OfficialCodingAgentId = "claude" | "codex" | "cursor" | "opencode";
+export type OfficialCodingAgentId =
+  "claude" | "codex" | "cursor" | "opencode" | "pi" | "grok" | "antigravity" | "gemini";
 
 export type OfficialCodingAgent = {
   readonly id: OfficialCodingAgentId;
   readonly label: string;
   readonly binaries: readonly string[];
-  /** True when this slice can start the CLI over Agent Client Protocol. */
-  readonly acpLaunch: boolean;
+  readonly args: readonly string[];
+  /** npm package used only when the ACP binary is not already installed. */
+  readonly npxPackage: string | null;
   readonly present: boolean;
   readonly resolvedPath: string | null;
+  readonly launch: AgentLaunch | null;
 };
 
-const OFFICIAL: readonly Omit<OfficialCodingAgent, "present" | "resolvedPath">[] = [
+export type AgentLaunch = {
+  readonly command: string;
+  readonly args: readonly string[];
+};
+
+type CatalogRow = Omit<OfficialCodingAgent, "present" | "resolvedPath" | "launch">;
+
+const OFFICIAL: readonly CatalogRow[] = [
   {
     id: "claude",
     label: "Claude Code",
-    binaries: ["claude", "claude-code"],
-    acpLaunch: false,
+    binaries: ["claude-agent-acp"],
+    args: [],
+    npxPackage: "@agentclientprotocol/claude-agent-acp",
   },
-  { id: "codex", label: "Codex", binaries: ["codex"], acpLaunch: false },
+  {
+    id: "codex",
+    label: "Codex",
+    binaries: ["codex-acp"],
+    args: [],
+    npxPackage: "@agentclientprotocol/codex-acp",
+  },
   {
     id: "cursor",
     label: "Cursor",
-    binaries: ["agent", "cursor-agent", "cursor"],
-    acpLaunch: true,
+    binaries: ["agent", "cursor-agent"],
+    args: ["acp"],
+    npxPackage: null,
   },
-  { id: "opencode", label: "OpenCode", binaries: ["opencode"], acpLaunch: false },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    binaries: ["opencode"],
+    args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "pi",
+    label: "Pi",
+    binaries: ["pi-acp"],
+    args: [],
+    npxPackage: "pi-acp",
+  },
+  {
+    id: "grok",
+    label: "Grok Build",
+    binaries: ["grok"],
+    args: ["agent", "stdio"],
+    npxPackage: "@xai-official/grok",
+  },
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    binaries: ["agy"],
+    args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "gemini",
+    label: "Gemini CLI",
+    binaries: ["gemini"],
+    args: ["--acp"],
+    npxPackage: null,
+  },
 ];
 
-async function findExecutable(
-  names: readonly string[],
-  pathEnv: string,
-): Promise<string | null> {
+async function findExecutable(names: readonly string[], pathEnv: string): Promise<string | null> {
   const dirs = pathEnv.split(delimiter).filter((dir) => dir.length > 0);
   for (const dir of dirs) {
     for (const name of names) {
@@ -56,20 +105,47 @@ async function findExecutable(
   return null;
 }
 
+async function resolveLaunch(
+  row: CatalogRow,
+  pathEnv: string
+): Promise<{ present: boolean; resolvedPath: string | null; launch: AgentLaunch | null }> {
+  if (row.id === "pi") {
+    const pi = await findExecutable(["pi"], pathEnv);
+    if (!pi) return { present: false, resolvedPath: null, launch: null };
+  }
+  const resolvedPath = await findExecutable(row.binaries, pathEnv);
+  if (resolvedPath) {
+    return {
+      present: true,
+      resolvedPath,
+      launch: { command: resolvedPath, args: row.args },
+    };
+  }
+  if (row.npxPackage) {
+    const npx = await findExecutable(["npx"], pathEnv);
+    if (npx) {
+      const args =
+        row.id === "grok" ? ["-y", row.npxPackage, "agent", "stdio"] : ["-y", row.npxPackage];
+      return {
+        present: true,
+        resolvedPath: npx,
+        launch: { command: npx, args },
+      };
+    }
+  }
+  return { present: false, resolvedPath: null, launch: null };
+}
+
 export const listOfficialCodingAgentsEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly OfficialCodingAgent[]> =>
   Effect.tryPromise({
     try: async () => {
       const pathEnv = env.PATH ?? "";
       const rows: OfficialCodingAgent[] = [];
       for (const row of OFFICIAL) {
-        const resolvedPath = await findExecutable(row.binaries, pathEnv);
-        rows.push({
-          ...row,
-          present: resolvedPath !== null,
-          resolvedPath,
-        });
+        const resolved = await resolveLaunch(row, pathEnv);
+        rows.push({ ...row, ...resolved });
       }
       return rows;
     },
@@ -77,22 +153,12 @@ export const listOfficialCodingAgentsEffect = (
   }).pipe(Effect.orDie);
 
 export function cursorAcpBinary(
-  agents: readonly OfficialCodingAgent[],
+  agents: readonly OfficialCodingAgent[]
 ): OfficialCodingAgent | undefined {
-  return agents.find((row) => row.id === "cursor" && row.present && row.resolvedPath);
+  return agents.find((row) => row.id === "cursor" && row.launch);
 }
 
 export function launchBlockReason(agents: readonly OfficialCodingAgent[]): string | null {
-  const cursor = cursorAcpBinary(agents);
-  if (cursor?.resolvedPath?.endsWith("/agent") || cursor?.resolvedPath?.endsWith("\\agent")) {
-    return null;
-  }
-  if (cursor) {
-    return "Cursor is installed, but this console starts only the official Agent Client Protocol binary named agent. Install that binary, or sign in to Cursor on this server, then try again.";
-  }
-  const others = agents.filter((row) => row.present).map((row) => row.label);
-  if (others.length > 0) {
-    return `${others.join(", ")} ${others.length === 1 ? "is" : "are"} installed. This console does not start ${others.length === 1 ? "that CLI" : "those CLIs"} yet. Cursor's official agent binary is the launch path in this release.`;
-  }
-  return "No official coding-agent CLI is installed on this server. Install Cursor's agent binary, sign in there, and send the message again. ClawQL does not make up a reply.";
+  if (agents.some((row) => row.launch)) return null;
+  return "No coding-agent CLI is installed on this server. Install one of the supported agents, sign in with that agent's own login, and send the message again.";
 }
