@@ -204,7 +204,9 @@ export const listAgentChatProvidersEffect = (
         label: agent.label,
         kind: "coding-agent",
         available: ready,
-        models,
+        // Keep Agent default selectable when the CLI is missing so a send can
+        // journal a blocked thread with the install reason (ADR 0020).
+        models: ready ? models : ["Agent default"],
         reason: ready ? null : `${agent.label} is not installed on this server.`,
       });
     }
@@ -272,7 +274,7 @@ export const sendAgentChatTurnEffect = (input: {
       );
     }
     const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
-    if (!provider.available || !modelAllowed) {
+    if (!modelAllowed) {
       return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
     }
     if (
@@ -324,6 +326,25 @@ export const sendAgentChatTurnEffect = (input: {
       changes: session.changes ?? [],
       queued: session.queued ?? [],
     };
+
+    if (!provider.available) {
+      const reason =
+        provider.reason ?? `${provider.label} is not available on this server.`;
+      const blocked = {
+        ...appendAgentChatMessage(session, "system", reason),
+        status: "blocked" as const,
+        reason,
+        pendingPermission: null,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+      );
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, blocked),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
 
     if (input.detach) {
       const running = {
@@ -393,7 +414,21 @@ export const sendAgentChatTurnEffect = (input: {
     const agents = yield* listOfficialCodingAgentsEffect(env);
     const launch = agents.find((agent) => agent.id === provider.id)?.launch;
     if (!launch) {
-      return yield* Effect.fail(new Error(`${provider.label} is not installed on this server.`));
+      const reason = `${provider.label} is not installed on this server.`;
+      const blocked = {
+        ...appendAgentChatMessage(session, "system", reason),
+        status: "blocked" as const,
+        reason,
+        pendingPermission: null,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+      );
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, blocked),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
     }
 
     session = {

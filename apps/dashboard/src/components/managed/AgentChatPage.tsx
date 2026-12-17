@@ -133,8 +133,10 @@ export function AgentChatPage() {
         const ready = (res.providers ?? []).find(
           (provider) => provider.available && provider.models[0]
         );
-        setProviderId(ready?.id ?? "");
-        setModelId(ready?.models[0] ?? "");
+        const fallback = (res.providers ?? []).find((provider) => provider.models[0]);
+        const initial = ready ?? fallback;
+        setProviderId(initial?.id ?? "");
+        setModelId(initial?.models[0] ?? "");
         setSelectedId(res.sessions?.[0]?.id ?? null);
         setComposingNew((res.sessions?.length ?? 0) === 0);
         setLoading(false);
@@ -176,7 +178,10 @@ export function AgentChatPage() {
     : boundModelId
       ? [...(selectedProvider?.models ?? []), boundModelId]
       : (selectedProvider?.models ?? []);
-  const canSend = Boolean(boundProviderId && boundModelId && selectedProvider?.available);
+  // Unavailable agents stay sendable so ADR 0020 can journal a blocked thread
+  // with the install reason instead of a silent disabled composer.
+  const canSend = Boolean(boundProviderId && boundModelId && selectedProvider);
+  const anyProviderAvailable = providers.some((provider) => provider.available);
   const threadLocked = Boolean(selected?.providerId) && !composingNew && !changeAgent;
 
   async function onSend() {
@@ -287,7 +292,11 @@ export function AgentChatPage() {
               <Empty className="border-0 p-4" data-testid="agent-chat-empty">
                 <EmptyHeader>
                   <EmptyTitle>No threads yet</EmptyTitle>
-                  <EmptyDescription>Send a message to start one.</EmptyDescription>
+                  <EmptyDescription>
+                    {anyProviderAvailable
+                      ? "Send a message to start one."
+                      : "No coding agent or local model is available on this server yet."}
+                  </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (
@@ -329,12 +338,15 @@ export function AgentChatPage() {
         <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
           <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
             {!selected ? (
-              <Empty className="flex-1 border-0">
+              <Empty className="flex-1 border-0" data-testid="agent-chat-start">
                 <EmptyHeader>
-                  <EmptyTitle>Start a thread</EmptyTitle>
+                  <EmptyTitle>
+                    {anyProviderAvailable ? "Start a thread" : "No agent available"}
+                  </EmptyTitle>
                   <EmptyDescription>
-                    Choose a provider and model in the composer, then send. The thread keeps that
-                    choice.
+                    {anyProviderAvailable
+                      ? "Choose a provider and model in the composer, then send. The thread keeps that choice."
+                      : "Install an official coding-agent CLI on this server, or run a local model on loopback. Sending with an unavailable agent records a blocked thread with the reason — it does not invent a reply."}
                   </EmptyDescription>
                 </EmptyHeader>
               </Empty>
@@ -442,7 +454,9 @@ export function AgentChatPage() {
                   data-testid="agent-chat-talking-to"
                 >
                   {canSend
-                    ? `Talking to ${providerName} · ${modelName}`
+                    ? selectedProvider?.available
+                      ? `Talking to ${providerName} · ${modelName}`
+                      : `${providerName} is unavailable — send to record why`
                     : "Choose a provider and model before sending."}
                 </p>
                 {selected?.providerId && !composingNew ? (
@@ -489,7 +503,7 @@ export function AgentChatPage() {
                       {providers.map((provider) => (
                         <DropdownMenuItem
                           key={provider.id}
-                          disabled={!provider.available}
+                          disabled={provider.models.length === 0}
                           data-testid={`agent-chat-provider-option-${provider.id}`}
                           onClick={() => {
                             setProviderId(provider.id);
@@ -504,7 +518,7 @@ export function AgentChatPage() {
                   <DropdownMenu>
                     <DropdownMenuTrigger
                       data-testid="agent-chat-model"
-                      disabled={!selectedProvider?.available}
+                      disabled={!selectedProvider || modelChoices.length === 0}
                       className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-56")}
                     >
                       <span className="truncate">{modelName}</span>
@@ -547,7 +561,9 @@ export function AgentChatPage() {
                       {selectedRunning
                         ? "Queue"
                         : canSend
-                          ? `Send to ${providerName} · ${modelName}`
+                          ? selectedProvider?.available
+                            ? `Send to ${providerName} · ${modelName}`
+                            : `Record blocked · ${providerName}`
                           : "Choose a model"}
                     </span>
                   </InputGroupButton>
