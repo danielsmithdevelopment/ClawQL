@@ -240,6 +240,85 @@ describe("cloud agent chat journal", () => {
     const reply = session.messages.find((message) => message.role === "agent")?.text ?? "";
     expect(reply).toBe("visible-ok");
     expect(reply).not.toMatch(/hidden-thought/);
+    expect(
+      session.activity?.some(
+        (row) => row.kind === "thought" && row.detail.includes("hidden-thought")
+      )
+    ).toBe(true);
+    expect(session.activity?.some((row) => row.kind === "tool" && row.title === "Write file")).toBe(
+      true
+    );
+    expect(
+      session.changes?.some((change) => change.path === "changed.txt" && change.status === "added")
+    ).toBe(true);
+    expect(session.workspaceLabel).toMatch(/agent-workspaces\//);
+  });
+
+  it("keeps a follow-up on the thread provider and records a queued send", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "queued-ok" }), "utf8");
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "first",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("running");
+    const queued = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "second",
+        sessionId: first.id,
+        providerId: "opencode",
+        modelId: first.modelId ?? "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    expect(
+      queued.queued?.some((item) => item.text === "second") ||
+        queued.messages.some((message) => message.text === "second")
+    ).toBe(true);
+
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "switch",
+          sessionId: first.id,
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      )
+    ).rejects.toThrow(/stays with its provider/);
+
+    const deadline = Date.now() + 8_000;
+    let latest = first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((row) => row.id === first.id) ?? latest;
+      if (latest.status === "idle" && latest.messages.some((message) => message.text === "second"))
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(
+      latest.messages.some((message) => message.role === "operator" && message.text === "first")
+    ).toBe(true);
+    expect(
+      latest.messages.some((message) => message.role === "operator" && message.text === "second")
+    ).toBe(true);
   });
 
   it("records the coding agent's authentication reason", async () => {
@@ -355,10 +434,14 @@ process.stdin.on("data", (chunk) => {
       } else {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake", configOptions: [{ id: "model", category: "model", currentValue: "fake/model" }] } }) + "\\n");
       }
+    } else if (msg.method === "session/cancel") {
+      return;
     } else if (msg.method === "session/prompt") {
       if (thought) {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought } } } }) + "\\n");
       }
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Write file", content: { type: "text", text: "wrote changed.txt" } } } }) + "\\n");
+      require("node:fs").writeFileSync("changed.txt", "from fake agent\\n");
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } }) + "\\n");
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
     }

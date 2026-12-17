@@ -18,12 +18,29 @@ export type AgentChatMessage = {
   readonly at: string;
 };
 
-export type AgentChatSessionStatus =
-  | "blocked"
-  | "waiting_approval"
-  | "running"
-  | "idle"
-  | "ended";
+export type AgentChatActivityKind = "thought" | "tool" | "status" | "reply";
+
+export type AgentChatActivity = {
+  readonly id: string;
+  readonly kind: AgentChatActivityKind;
+  readonly title: string;
+  readonly detail: string;
+  readonly at: string;
+};
+
+export type AgentChatChange = {
+  readonly path: string;
+  readonly status: "added" | "removed" | "changed";
+  readonly diff: string;
+};
+
+export type AgentChatQueuedPrompt = {
+  readonly id: string;
+  readonly text: string;
+  readonly at: string;
+};
+
+export type AgentChatSessionStatus = "blocked" | "waiting_approval" | "running" | "idle" | "ended";
 
 export type AgentChatPendingPermission = {
   readonly id: string;
@@ -45,6 +62,10 @@ export type AgentChatSession = {
   readonly updatedAt: string;
   readonly messages: readonly AgentChatMessage[];
   readonly pendingPermission: AgentChatPendingPermission | null;
+  readonly workspaceLabel: string | null;
+  readonly activity: readonly AgentChatActivity[];
+  readonly changes: readonly AgentChatChange[];
+  readonly queued: readonly AgentChatQueuedPrompt[];
 };
 
 type JournalFile = {
@@ -70,7 +91,7 @@ async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   });
   locks.set(
     key,
-    prev.then(() => next),
+    prev.then(() => next)
   );
   await prev;
   try {
@@ -85,7 +106,16 @@ function parseJournal(path: string, parsed: Record<string, unknown>): JournalFil
   if (parsed.version !== 1 || !Array.isArray(parsed.sessions)) {
     throw new Error(`corrupt agent session journal: ${path}`);
   }
-  return { version: 1, sessions: parsed.sessions as AgentChatSession[] };
+  return {
+    version: 1,
+    sessions: (parsed.sessions as AgentChatSession[]).map((session) => ({
+      ...session,
+      workspaceLabel: session.workspaceLabel ?? null,
+      activity: session.activity ?? [],
+      changes: session.changes ?? [],
+      queued: session.queued ?? [],
+    })),
+  };
 }
 
 export const resolveAgentSessionJournalPathEffect = (input: {
@@ -127,7 +157,7 @@ export const getAgentChatSessionEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession | null, Error> =>
   listAgentChatSessionsEffect(input).pipe(
-    Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null),
+    Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null)
   );
 
 export const mutateAgentChatJournalEffect = <A>(input: {
@@ -174,13 +204,32 @@ export function createAgentChatSession(input: {
     updatedAt: at,
     messages: [],
     pendingPermission: null,
+    workspaceLabel: null,
+    activity: [],
+    changes: [],
+    queued: [],
+  };
+}
+
+export function appendAgentChatActivity(
+  session: AgentChatSession,
+  kind: AgentChatActivityKind,
+  title: string,
+  detail: string
+): AgentChatSession {
+  const at = nowIso();
+  const activity = session.activity ?? [];
+  return {
+    ...session,
+    updatedAt: at,
+    activity: [...activity, { id: newId("act"), kind, title, detail: detail.slice(0, 4_000), at }],
   };
 }
 
 export function appendAgentChatMessage(
   session: AgentChatSession,
   role: AgentChatMessageRole,
-  text: string,
+  text: string
 ): AgentChatSession {
   const at = nowIso();
   return {
@@ -192,7 +241,7 @@ export function appendAgentChatMessage(
 
 export function replaceAgentChatSession(
   sessions: AgentChatSession[],
-  next: AgentChatSession,
+  next: AgentChatSession
 ): AgentChatSession[] {
   const index = sessions.findIndex((session) => session.id === next.id);
   if (index < 0) return [next, ...sessions];

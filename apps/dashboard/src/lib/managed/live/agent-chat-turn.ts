@@ -15,6 +15,19 @@ import { Effect } from "effect";
 
 import { listOfficialCodingAgentsEffect } from "@/lib/managed/live/agent-chat-inventory";
 import {
+  modelsFromConfig,
+  readProviderModels,
+  rememberProviderModels,
+} from "@/lib/managed/live/agent-chat-models";
+import {
+  attachLiveCancel,
+  beginLiveTurn,
+  endLiveTurn,
+  liveTurnStopped,
+  requestLiveStop,
+} from "@/lib/managed/live/agent-chat-runtime";
+import { diffWorkspaceSnapshots, snapshotWorkspace } from "@/lib/managed/live/agent-chat-workspace";
+import {
   completeLocalChat,
   probeLocalModelProviderEffect,
   type AgentChatProvider,
@@ -26,6 +39,7 @@ import {
   waitForAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
 import {
+  appendAgentChatActivity,
   appendAgentChatMessage,
   createAgentChatSession,
   getAgentChatSessionEffect,
@@ -112,16 +126,30 @@ function permissionPrompt(params: Record<string, unknown> | undefined): string {
 async function saveSession(
   orgId: string | null | undefined,
   env: NodeJS.ProcessEnv,
-  session: AgentChatSession
+  session: AgentChatSession,
+  replaceQueue = false
 ): Promise<AgentChatSession> {
   return Effect.runPromise(
     mutateAgentChatJournalEffect({
       orgId,
       env,
-      mutate: (sessions) => ({
-        sessions: replaceAgentChatSession(sessions, session),
-        result: session,
-      }),
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === session.id);
+        const seen = new Set((current?.messages ?? []).map((message) => message.id));
+        const messages = [
+          ...(current?.messages ?? []),
+          ...session.messages.filter((message) => !seen.has(message.id)),
+        ];
+        const queued =
+          !replaceQueue && (session.queued?.length ?? 0) === 0 && (current?.queued?.length ?? 0) > 0
+            ? (current?.queued ?? [])
+            : (session.queued ?? []);
+        const next = current ? { ...session, messages, queued } : session;
+        return {
+          sessions: replaceAgentChatSession(sessions, next),
+          result: next,
+        };
+      },
     })
   );
 }
@@ -145,7 +173,8 @@ async function audit(
 }
 
 export const listAgentChatProvidersEffect = (
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  orgId?: string | null
 ): Effect.Effect<readonly AgentChatProvider[]> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
@@ -156,6 +185,11 @@ export const listAgentChatProvidersEffect = (
       let models: readonly string[] = ready ? ["Agent default"] : [];
       if (agent.id === "pi" && ready) {
         models = yield* Effect.promise(() => piChatModels({ env, local }));
+      } else if (ready && orgId) {
+        const remembered = yield* Effect.promise(() => readProviderModels(orgId, agent.id, env));
+        if (remembered.length > 0) {
+          models = ["Agent default", ...remembered.filter((model) => model !== "Agent default")];
+        }
       }
       coding.push({
         id: agent.id,
@@ -188,6 +222,9 @@ export const sendAgentChatTurnEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly detach?: boolean;
+  readonly changeAgent?: boolean;
+  readonly resume?: boolean;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -205,13 +242,10 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("Choose who you are talking to and which model before sending.")
       );
     }
-    const providers = yield* listAgentChatProvidersEffect(env);
+    const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
       return yield* Effect.fail(new Error("Unknown provider"));
-    }
-    if (!provider.available || !provider.models.includes(modelId)) {
-      return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
     }
 
     const existing = input.sessionId
@@ -223,6 +257,37 @@ export const sendAgentChatTurnEffect = (input: {
       : null;
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (existing?.providerId && existing.providerId !== providerId && input.changeAgent !== true) {
+      return yield* Effect.fail(
+        new Error("This thread stays with its provider. Choose Change agent to switch.")
+      );
+    }
+    const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
+    if (!provider.available || !modelAllowed) {
+      return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
+    }
+    if (
+      !input.resume &&
+      existing &&
+      (existing.status === "running" || existing.status === "waiting_approval")
+    ) {
+      const queued = {
+        ...existing,
+        queued: [
+          ...(existing.queued ?? []),
+          {
+            id: `q_${Date.now().toString(16)}`,
+            text: prompt,
+            at: new Date().toISOString(),
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, queued),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
     }
 
     let session =
@@ -241,7 +306,39 @@ export const sendAgentChatTurnEffect = (input: {
       modelId,
       codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
     };
-    session = appendAgentChatMessage(session, "operator", prompt);
+    if (!input.resume) {
+      session = appendAgentChatMessage(session, "operator", prompt);
+    }
+    session = {
+      ...session,
+      workspaceLabel: session.workspaceLabel ?? `agent-workspaces/${session.id}`,
+      activity: session.activity ?? [],
+      changes: session.changes ?? [],
+      queued: session.queued ?? [],
+    };
+
+    if (input.detach) {
+      const running = {
+        ...session,
+        status: "running" as const,
+        reason: null,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, running),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      void Effect.runPromise(
+        sendAgentChatTurnEffect({
+          ...input,
+          detach: false,
+          resume: true,
+          sessionId: running.id,
+          prompt,
+        })
+      ).catch(() => undefined);
+      return running;
+    }
 
     if (provider.kind === "local") {
       session = {
@@ -278,10 +375,11 @@ export const sendAgentChatTurnEffect = (input: {
           "ok"
         )
       );
-      return yield* Effect.tryPromise({
+      const saved = yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, finished),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      return yield* drainQueuedPrompt(saved, input);
     }
 
     const agents = yield* listOfficialCodingAgentsEffect(env);
@@ -312,9 +410,51 @@ export const sendAgentChatTurnEffect = (input: {
       try: () => mkdir(workspace, { recursive: true }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const before = yield* Effect.promise(() => snapshotWorkspace(workspace));
+    beginLiveTurn(session.id);
 
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
+    let activityWrite = Promise.resolve();
+    const recordUpdate = (update: {
+      sessionUpdate?: string;
+      content?: { text?: string };
+      title?: unknown;
+      kind?: unknown;
+    }) => {
+      const kindName = update.sessionUpdate ?? "";
+      const text = typeof update.content?.text === "string" ? update.content.text : "";
+      if (kindName === "agent_message_chunk") {
+        if (text) chunks.push(text);
+        return;
+      }
+      const title =
+        kindName === "agent_thought_chunk"
+          ? "Thinking"
+          : typeof update.title === "string" && update.title.trim()
+            ? update.title.trim()
+            : kindName || "Agent activity";
+      const kind = kindName === "agent_thought_chunk" ? ("thought" as const) : ("tool" as const);
+      if (
+        !text &&
+        kindName !== "tool_call" &&
+        kindName !== "tool_call_update" &&
+        kindName !== "plan"
+      ) {
+        return;
+      }
+      activityWrite = activityWrite.then(async () => {
+        const current = await Effect.runPromise(
+          getAgentChatSessionEffect({ id: sessionIdForPermission, orgId: input.orgId, env })
+        );
+        if (!current) return;
+        await saveSession(
+          input.orgId,
+          env,
+          appendAgentChatActivity(current, kind, title, text || title)
+        );
+      });
+    };
 
     const local = yield* probeLocalModelProviderEffect(env);
     const launchEnv =
@@ -337,9 +477,7 @@ export const sendAgentChatTurnEffect = (input: {
       clientInfo: { name: "clawql-cloud-agent-chat", version: "0.1.0" },
       handlers: {
         onUpdate: (update) => {
-          if (update.sessionUpdate && update.sessionUpdate !== "agent_message_chunk") return;
-          const text = update.content?.text;
-          if (typeof text === "string" && text.length > 0) chunks.push(text);
+          recordUpdate(update);
         },
         onPermission: async (request) => {
           const permissionId = `perm_${sessionIdForPermission}_${String(request.id)}`;
@@ -403,7 +541,21 @@ export const sendAgentChatTurnEffect = (input: {
                   yield* acp.authenticate(method);
                 }
                 const created = yield* acp.newSession({ cwd: workspace });
+                attachLiveCancel(session.id, async () => {
+                  await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
+                  await Effect.runPromise(acp.close()).catch(() => undefined);
+                });
+                if (liveTurnStopped(session.id)) {
+                  yield* acp.cancel(created.sessionId);
+                  return { stopReason: "cancelled" };
+                }
+                const reportedModels = modelsFromConfig(created.configOptions);
                 const reportedModel = modelFromConfig(created.configOptions);
+                if (reportedModels.length > 0) {
+                  yield* Effect.promise(() =>
+                    rememberProviderModels(input.orgId, provider.id, reportedModels, env)
+                  );
+                }
                 if (reportedModel) {
                   session = { ...session, modelId: reportedModel };
                   yield* Effect.promise(() => saveSession(input.orgId, env, session));
@@ -426,12 +578,34 @@ export const sendAgentChatTurnEffect = (input: {
       )
     );
 
+    yield* Effect.promise(() => activityWrite.catch(() => undefined));
+    const after = yield* Effect.promise(() => snapshotWorkspace(workspace));
+    const changes = diffWorkspaceSnapshots(before, after);
+    const stopped = liveTurnStopped(session.id);
+    endLiveTurn(session.id);
+
     const latest =
       (yield* getAgentChatSessionEffect({
         id: session.id,
         orgId: input.orgId,
         env,
       })) ?? session;
+    const queued = latest.queued ?? [];
+
+    if (stopped) {
+      const stopped = {
+        ...appendAgentChatMessage(latest, "system", "A person stopped this turn."),
+        status: "idle" as const,
+        reason: null,
+        pendingPermission: null,
+        changes,
+        queued,
+      };
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, stopped),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
 
     if ("failed" in turn) {
       const reason = `The coding agent did not finish: ${turn.message}`;
@@ -440,6 +614,8 @@ export const sendAgentChatTurnEffect = (input: {
         status: "blocked" as const,
         reason,
         pendingPermission: null,
+        changes,
+        queued,
       };
       yield* Effect.promise(() =>
         audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
@@ -460,12 +636,95 @@ export const sendAgentChatTurnEffect = (input: {
       status: "idle" as const,
       reason: null,
       pendingPermission: null,
+      changes,
+      queued,
     };
     yield* Effect.promise(() =>
       audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
     );
-    return yield* Effect.tryPromise({
+    const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, finished),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return yield* drainQueuedPrompt(saved, input);
+  });
+
+function drainQueuedPrompt(
+  session: AgentChatSession,
+  input: {
+    readonly orgId: string;
+    readonly actor: string;
+    readonly env?: NodeJS.ProcessEnv;
+    readonly providerId?: string | null;
+    readonly modelId?: string | null;
+  }
+): Effect.Effect<AgentChatSession, Error> {
+  const next = session.queued?.[0];
+  if (!next || session.status === "running" || session.status === "waiting_approval") {
+    return Effect.succeed(session);
+  }
+  return Effect.gen(function* () {
+    const cleared = { ...session, queued: session.queued.slice(1) };
+    yield* Effect.promise(() => saveSession(input.orgId, input.env ?? process.env, cleared, true));
+    return yield* sendAgentChatTurnEffect({
+      prompt: next.text,
+      sessionId: session.id,
+      providerId: session.providerId ?? input.providerId,
+      modelId: session.modelId ?? input.modelId,
+      orgId: input.orgId,
+      actor: input.actor,
+      env: input.env,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.promise(async () => {
+          const current =
+            (await Effect.runPromise(
+              getAgentChatSessionEffect({
+                id: session.id,
+                orgId: input.orgId,
+                env: input.env,
+              })
+            )) ?? cleared;
+          return saveSession(
+            input.orgId,
+            input.env ?? process.env,
+            appendAgentChatMessage(
+              current,
+              "system",
+              `Queued message did not start: ${error.message}`
+            )
+          );
+        })
+      )
+    );
+  });
+}
+
+export const stopAgentChatTurnEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const stopped = yield* Effect.promise(() => requestLiveStop(input.sessionId));
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session) return yield* Effect.fail(new Error("Session not found"));
+    if (!stopped && session.status !== "running" && session.status !== "waiting_approval") {
+      return session;
+    }
+    const next = {
+      ...appendAgentChatMessage(session, "system", "Stop requested."),
+      status:
+        session.status === "waiting_approval" ? ("waiting_approval" as const) : session.status,
+      updatedAt: new Date().toISOString(),
+    };
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, next),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });

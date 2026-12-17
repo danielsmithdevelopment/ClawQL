@@ -8,6 +8,7 @@ import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
   sendAgentChatTurnEffect,
+  stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
 import {
   getAgentChatSessionEffect,
@@ -32,16 +33,18 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const sessionId = url.searchParams.get("sessionId")?.trim();
-  const providers = await Effect.runPromise(listAgentChatProvidersEffect());
+  const providers = await Effect.runPromise(
+    listAgentChatProvidersEffect(process.env, auth.session.orgId)
+  );
 
   if (sessionId) {
     const exit = await Effect.runPromiseExit(
-      getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId }),
+      getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: "Could not load session", detail: effectExitFailureMessage(exit) },
-        { status: 500 },
+        { status: 500 }
       );
     }
     if (!exit.value) {
@@ -51,12 +54,12 @@ export async function GET(req: Request) {
   }
 
   const exit = await Effect.runPromiseExit(
-    listAgentChatSessionsEffect({ orgId: auth.session.orgId }),
+    listAgentChatSessionsEffect({ orgId: auth.session.orgId })
   );
   if (exit._tag === "Failure") {
     return NextResponse.json(
       { error: "Could not load sessions", detail: effectExitFailureMessage(exit) },
-      { status: 500 },
+      { status: 500 }
     );
   }
   return NextResponse.json({ sessions: exit.value, providers, source: "live" });
@@ -83,16 +86,39 @@ export async function POST(req: Request) {
     modelId?: string;
     permissionId?: string;
     decision?: "allow-once" | "reject-once";
+    changeAgent?: boolean;
   };
+
+  if (body.action === "stop_turn") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      stopAgentChatTurnEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not stop the turn") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
 
   if (body.action === "decide_permission") {
     if (!sessionCanApprove(auth.session)) {
       return NextResponse.json({ error: "Approver role required" }, { status: 403 });
     }
-    if (!body.permissionId?.trim() || (body.decision !== "allow-once" && body.decision !== "reject-once")) {
+    if (
+      !body.permissionId?.trim() ||
+      (body.decision !== "allow-once" && body.decision !== "reject-once")
+    ) {
       return NextResponse.json(
         { error: "permissionId and decision are required" },
-        { status: 400 },
+        { status: 400 }
       );
     }
     const exit = await Effect.runPromiseExit(
@@ -101,12 +127,12 @@ export async function POST(req: Request) {
         decision: body.decision,
         orgId: auth.session.orgId,
         actor: auth.session.email || auth.session.userId,
-      }),
+      })
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Decision failed") },
-        { status: 400 },
+        { status: 400 }
       );
     }
     return NextResponse.json({ session: exit.value, source: "live" });
@@ -120,12 +146,14 @@ export async function POST(req: Request) {
       modelId: body.modelId,
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
-    }),
+      detach: true,
+      changeAgent: body.changeAgent === true,
+    })
   );
   if (exit._tag === "Failure") {
     return NextResponse.json(
       { error: effectExitFailureMessage(exit, "Could not send message") },
-      { status: 400 },
+      { status: 400 }
     );
   }
   return NextResponse.json({ session: exit.value, source: "live" });

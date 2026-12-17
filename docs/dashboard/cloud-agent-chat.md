@@ -4,9 +4,13 @@ Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surfac
 
 ## What a person sees
 
-- A provider and model picker before send. The thread, the session list, and each agent reply stay labeled with that choice.
-- A thread list for the current organization.
-- A composer that starts or continues a session.
+- A thread workspace: thread list, transcript with a work log, and a changes panel for files the turn wrote in that thread's workspace.
+- The transcript uses the dashboard chat pieces: message rows, a scrolling transcript, reasoning and tool traces, and a queue for follow-ups that wait while a turn is running.
+- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent.
+- Permission requests appear as a confirmation row with Allow once and Reject.
+- The changes panel lists the workspace files and opens each diff in a code block.
+- A send during a running turn queues the next message. Stop cancels the running turn.
+- The thread, the session list, and each agent reply stay labeled with the provider and model.
 - Approval required on every coding-agent session. Tool permission requests wait for a person.
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
 - When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply.

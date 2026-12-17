@@ -50,7 +50,7 @@ export type ConnectionCatalogEntry = {
 
 export async function fetchConnectionCatalog(): Promise<ConnectionCatalogEntry[]> {
   const res = await getJson<{ catalog: ConnectionCatalogEntry[] }>(
-    "/api/managed/connections?view=catalog",
+    "/api/managed/connections?view=catalog"
   );
   return Array.isArray(res.catalog) ? res.catalog : [];
 }
@@ -332,6 +332,26 @@ export type ManagedAgentChatMessage = {
   readonly at: string;
 };
 
+export type ManagedAgentChatActivity = {
+  readonly id: string;
+  readonly kind: "thought" | "tool" | "status" | "reply";
+  readonly title: string;
+  readonly detail: string;
+  readonly at: string;
+};
+
+export type ManagedAgentChatChange = {
+  readonly path: string;
+  readonly status: "added" | "removed" | "changed";
+  readonly diff: string;
+};
+
+export type ManagedAgentChatQueuedPrompt = {
+  readonly id: string;
+  readonly text: string;
+  readonly at: string;
+};
+
 export type ManagedAgentChatSession = {
   readonly id: string;
   readonly title: string;
@@ -350,6 +370,10 @@ export type ManagedAgentChatSession = {
     readonly prompt: string;
     readonly createdAt: string;
   } | null;
+  readonly workspaceLabel?: string | null;
+  readonly activity?: readonly ManagedAgentChatActivity[];
+  readonly changes?: readonly ManagedAgentChatChange[];
+  readonly queued?: readonly ManagedAgentChatQueuedPrompt[];
 };
 
 export type ManagedAgentChatProvider = {
@@ -376,6 +400,7 @@ export async function sendManagedAgentChat(input: {
   sessionId?: string;
   providerId: string;
   modelId: string;
+  changeAgent?: boolean;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",
@@ -389,6 +414,25 @@ export async function sendManagedAgentChat(input: {
   };
   if (!res.ok || !body.session) {
     throw new Error(body.error || `Send failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function stopManagedAgentChat(sessionId: string): Promise<{
+  session: ManagedAgentChatSession;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "stop_turn", sessionId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Stop failed (${res.status})`);
   }
   return { session: body.session, source: "live" };
 }
