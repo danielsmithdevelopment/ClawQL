@@ -37,6 +37,9 @@ export type AgentChatSession = {
   readonly status: AgentChatSessionStatus;
   readonly permissionPolicy: "approval-required";
   readonly codingAgent: string | null;
+  readonly providerId: string | null;
+  readonly providerLabel: string | null;
+  readonly modelId: string | null;
   readonly reason: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -152,6 +155,9 @@ export const mutateAgentChatJournalEffect = <A>(input: {
 export function createAgentChatSession(input: {
   readonly title: string;
   readonly codingAgent: string | null;
+  readonly providerId: string | null;
+  readonly providerLabel: string | null;
+  readonly modelId: string | null;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -160,6 +166,9 @@ export function createAgentChatSession(input: {
     status: "idle",
     permissionPolicy: "approval-required",
     codingAgent: input.codingAgent,
+    providerId: input.providerId,
+    providerLabel: input.providerLabel,
+    modelId: input.modelId,
     reason: null,
     createdAt: at,
     updatedAt: at,

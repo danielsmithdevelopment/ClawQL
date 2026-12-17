@@ -338,6 +338,9 @@ export type ManagedAgentChatSession = {
   readonly status: "blocked" | "waiting_approval" | "running" | "idle" | "ended";
   readonly permissionPolicy: "approval-required";
   readonly codingAgent: string | null;
+  readonly providerId: string | null;
+  readonly providerLabel: string | null;
+  readonly modelId: string | null;
   readonly reason: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -349,17 +352,19 @@ export type ManagedAgentChatSession = {
   } | null;
 };
 
-export type ManagedAgentChatAgent = {
+export type ManagedAgentChatProvider = {
   readonly id: string;
   readonly label: string;
-  readonly present: boolean;
-  readonly launchReady: boolean;
+  readonly kind: "local" | "coding-agent";
+  readonly available: boolean;
+  readonly models: readonly string[];
+  readonly reason: string | null;
 };
 
 export async function fetchManagedAgentChat(sessionId?: string): Promise<{
   sessions?: ManagedAgentChatSession[];
   session?: ManagedAgentChatSession;
-  agents: ManagedAgentChatAgent[];
+  providers: ManagedAgentChatProvider[];
   source: "live";
 }> {
   const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
@@ -369,6 +374,8 @@ export async function fetchManagedAgentChat(sessionId?: string): Promise<{
 export async function sendManagedAgentChat(input: {
   prompt: string;
   sessionId?: string;
+  providerId: string;
+  modelId: string;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",

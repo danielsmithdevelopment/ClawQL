@@ -20,9 +20,15 @@ export type ManagedSessionRow = {
   readonly active: boolean;
 };
 
-function relativeMeta(iso: string, codingAgent: string | null): string {
-  const agent = codingAgent ?? "No coding agent started";
-  return `${agent}, updated ${iso}`;
+function relativeMeta(
+  iso: string,
+  providerLabel: string | null | undefined,
+  modelId: string | null | undefined,
+  codingAgent: string | null,
+): string {
+  const who = providerLabel ?? codingAgent ?? "Provider not recorded";
+  const model = modelId ? ` · ${modelId}` : "";
+  return `${who}${model}, updated ${iso}`;
 }
 
 export const listManagedSessionsEffect = (
@@ -48,7 +54,12 @@ export const listManagedSessionsEffect = (
           return {
             id: session.id,
             name: session.title,
-            meta: relativeMeta(session.updatedAt, session.codingAgent),
+            meta: relativeMeta(
+              session.updatedAt,
+              session.providerLabel,
+              session.modelId,
+              session.codingAgent,
+            ),
             stats: `${session.messages.length} messages · approval required`,
             status: view.status,
             tone: view.tone,

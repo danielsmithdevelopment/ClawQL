@@ -10,14 +10,16 @@ import {
   decideManagedAgentPermission,
   fetchManagedAgentChat,
   sendManagedAgentChat,
-  type ManagedAgentChatAgent,
+  type ManagedAgentChatProvider,
   type ManagedAgentChatSession,
 } from '@/lib/managed/client'
 import { cn } from '@/lib/utils'
 
 export function AgentChatPage() {
   const [sessions, setSessions] = useState<ManagedAgentChatSession[]>([])
-  const [agents, setAgents] = useState<ManagedAgentChatAgent[]>([])
+  const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([])
+  const [providerId, setProviderId] = useState('')
+  const [modelId, setModelId] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
@@ -31,7 +33,7 @@ export function AgentChatPage() {
 
   const reload = useCallback(async (sessionId?: string | null) => {
     const res = await fetchManagedAgentChat(sessionId ?? undefined)
-    setAgents(res.agents ?? [])
+    setProviders(res.providers ?? [])
     if (res.session) {
       setSessions((prev) => {
         const rest = prev.filter((session) => session.id !== res.session?.id)
@@ -51,7 +53,10 @@ export function AgentChatPage() {
       .then((res) => {
         if (cancelled) return
         setSessions(res.sessions ?? [])
-        setAgents(res.agents ?? [])
+        setProviders(res.providers ?? [])
+        const ready = (res.providers ?? []).find((provider) => provider.available && provider.models[0])
+        setProviderId(ready?.id ?? '')
+        setModelId(ready?.models[0] ?? '')
         setSelectedId(res.sessions?.[0]?.id ?? null)
         setComposingNew((res.sessions?.length ?? 0) === 0)
         setLoading(false)
@@ -75,18 +80,20 @@ export function AgentChatPage() {
     return () => window.clearInterval(timer)
   }, [busy, reload, selectedId])
 
-  const launchReady = agents.some((agent) => agent.launchReady)
-  const installed = agents.filter((agent) => agent.present).map((agent) => agent.label)
+  const selectedProvider = providers.find((provider) => provider.id === providerId) ?? null
+  const canSend = Boolean(providerId && modelId && selectedProvider?.available)
 
   async function onSend() {
     const prompt = draft.trim()
-    if (!prompt || busy) return
+    if (!prompt || busy || !canSend) return
     setBusy(true)
     setError(null)
     try {
       const res = await sendManagedAgentChat({
         prompt,
         sessionId: composingNew ? undefined : selected?.id,
+        providerId,
+        modelId,
       })
       setDraft('')
       setComposingNew(false)
@@ -120,18 +127,58 @@ export function AgentChatPage() {
     <PageChrome
       crumbs={['Agent Chat']}
       title="Agent Chat"
-      description="Talk to an official coding agent for this organization. Every session asks before a tool runs. Cloud use does not require the desktop app."
+      description="Pick the provider and model before you send. Every coding-agent session asks before a tool runs. Cloud use does not require the desktop app."
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="agent-chat-source">
         Agent Chat source: Org session journal
       </p>
-      <p className="mb-4 text-sm text-slate-600" data-testid="agent-chat-launch-status">
-        {launchReady
-          ? 'Cursor agent is installed. Approval is required before a tool runs.'
-          : installed.length > 0
-            ? `${installed.join(', ')} found. This console starts Cursor’s agent binary when it is installed. It does not make up an answer.`
-            : 'No official coding-agent CLI is installed on this server. Sending a message records a blocked session. It does not make up an answer.'}
-      </p>
+      <div className="mb-4 flex flex-wrap items-end gap-3" data-testid="agent-chat-target">
+        <label className="text-sm text-slate-700">
+          Talking to
+          <select
+            data-testid="agent-chat-provider"
+            className="mt-1 block h-9 min-w-[12rem] rounded-lg border border-slate-200 bg-white px-2 text-sm"
+            value={providerId}
+            onChange={(event) => {
+              const next = providers.find((provider) => provider.id === event.target.value)
+              setProviderId(event.target.value)
+              setModelId(next?.models[0] ?? '')
+            }}
+          >
+            <option value="">Choose a provider</option>
+            {providers.map((provider) => (
+              <option key={provider.id} value={provider.id} disabled={!provider.available}>
+                {provider.available ? provider.label : `${provider.label} — unavailable`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm text-slate-700">
+          Model
+          <select
+            data-testid="agent-chat-model"
+            className="mt-1 block h-9 min-w-[12rem] rounded-lg border border-slate-200 bg-white px-2 text-sm"
+            value={modelId}
+            onChange={(event) => setModelId(event.target.value)}
+            disabled={!selectedProvider?.available}
+          >
+            <option value="">Choose a model</option>
+            {(selectedProvider?.models ?? []).map((model) => (
+              <option key={model} value={model}>
+                {model}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="pb-2 text-sm font-medium text-slate-900" data-testid="agent-chat-talking-to">
+          {canSend
+            ? `Talking to ${selectedProvider?.label} · ${modelId}`
+            : 'Choose a provider and model before sending.'}
+        </p>
+      </div>
+      {selectedProvider && !selectedProvider.available && selectedProvider.reason ? (
+        <p className="mb-4 text-sm text-slate-600">{selectedProvider.reason}</p>
+      ) : null}
 
       <div className="grid min-h-[28rem] gap-4 lg:grid-cols-[minmax(14rem,18rem)_1fr]">
         <aside className="rounded-xl border border-slate-200 bg-white p-3">
@@ -176,6 +223,9 @@ export function AgentChatPage() {
                     )}
                   >
                     <p className="text-sm font-medium text-slate-900">{session.title}</p>
+                    <p className="mt-0.5 text-xs font-medium text-slate-800" data-testid={`agent-chat-session-label-${session.id}`}>
+                      {sessionLabel(session)}
+                    </p>
                     <p className="mt-0.5 text-xs font-medium text-slate-700">{statusLabel(session.status)}</p>
                   </button>
                 </li>
@@ -188,11 +238,15 @@ export function AgentChatPage() {
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto" data-testid="agent-chat-transcript">
             {!selected ? (
               <p className="text-sm text-slate-500">
-                Start a session. If no official coding agent can run, the journal records that and
-                stops.
+                Choose a provider and model, then send a message. The thread stays labeled with that
+                choice.
               </p>
             ) : (
-              selected.messages.map((message) => (
+              <>
+              <p className="text-sm font-semibold text-slate-900" data-testid="agent-chat-thread-label">
+                {sessionLabel(selected)}
+              </p>
+              {selected.messages.map((message) => (
                 <article
                   key={message.id}
                   className={cn(
@@ -203,11 +257,16 @@ export function AgentChatPage() {
                   )}
                 >
                   <p className="text-[10px] font-semibold uppercase tracking-wide opacity-70">
-                    {message.role === 'operator' ? 'You' : message.role === 'agent' ? 'Agent' : 'Status'}
+                    {message.role === 'operator'
+                      ? 'You'
+                      : message.role === 'agent'
+                        ? sessionLabel(selected)
+                        : 'Status'}
                   </p>
                   <p className="mt-1 whitespace-pre-wrap">{message.text}</p>
                 </article>
-              ))
+              ))}
+              </>
             )}
           </div>
 
@@ -268,14 +327,26 @@ export function AgentChatPage() {
               placeholder="Describe the change you want"
               className="min-h-[4.5rem] flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
             />
-            <Button type="submit" disabled={busy || draft.trim().length === 0} data-testid="agent-chat-send">
-              {busy ? 'Sending…' : 'Send'}
+            <Button
+              type="submit"
+              disabled={busy || draft.trim().length === 0 || !canSend}
+              data-testid="agent-chat-send"
+            >
+              {busy ? 'Sending…' : canSend ? `Send to ${selectedProvider?.label} · ${modelId}` : 'Choose a model'}
             </Button>
           </form>
         </section>
       </div>
     </PageChrome>
   )
+}
+
+function sessionLabel(session: ManagedAgentChatSession): string {
+  const provider = session.providerLabel ?? session.codingAgent
+  const model = session.modelId
+  if (provider && model) return `${provider} · ${model}`
+  if (provider) return provider
+  return 'Provider not recorded'
 }
 
 function statusLabel(status: ManagedAgentChatSession['status']): string {

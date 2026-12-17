@@ -19,6 +19,11 @@ import {
   listOfficialCodingAgentsEffect,
 } from "@/lib/managed/live/agent-chat-inventory";
 import {
+  completeLocalChat,
+  probeLocalModelProviderEffect,
+  type AgentChatProvider,
+} from "@/lib/managed/live/agent-chat-local";
+import {
   permissionTimeoutMs,
   resolveAgentPermission,
   waitForAgentPermission,
@@ -87,9 +92,48 @@ async function audit(
   ).catch(() => undefined);
 }
 
+export const listAgentChatProvidersEffect = (
+  env: NodeJS.ProcessEnv = process.env,
+): Effect.Effect<readonly AgentChatProvider[]> =>
+  Effect.gen(function* () {
+    const local = yield* probeLocalModelProviderEffect(env);
+    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const coding = agents.map((agent) => {
+      const ready =
+        agent.id === "cursor" &&
+        Boolean(agent.resolvedPath?.endsWith("/agent") || agent.resolvedPath?.endsWith("\\agent"));
+      return {
+        id: agent.id,
+        label: agent.label,
+        kind: "coding-agent" as const,
+        available: ready,
+        models: ready ? ["Cursor default"] : [],
+        reason: ready
+          ? null
+          : agent.present
+            ? `${agent.label} is installed, but this console cannot start it yet.`
+            : `${agent.label} is not installed on this server.`,
+      };
+    });
+    return [local, ...coding];
+  });
+
+function historyForLocal(
+  session: AgentChatSession,
+): { role: "user" | "assistant"; content: string }[] {
+  return session.messages
+    .filter((message) => message.role === "operator" || message.role === "agent")
+    .map((message) => ({
+      role: message.role === "operator" ? ("user" as const) : ("assistant" as const),
+      content: message.text,
+    }));
+}
+
 export const sendAgentChatTurnEffect = (input: {
   readonly prompt: string;
   readonly sessionId?: string | null;
+  readonly providerId?: string | null;
+  readonly modelId?: string | null;
   readonly orgId: string;
   readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -103,6 +147,23 @@ export const sendAgentChatTurnEffect = (input: {
     if (prompt.length > PROMPT_LIMIT) {
       return yield* Effect.fail(new Error("Message is too long"));
     }
+    const providerId = input.providerId?.trim() || "";
+    const modelId = input.modelId?.trim() || "";
+    if (!providerId || !modelId) {
+      return yield* Effect.fail(
+        new Error("Choose who you are talking to and which model before sending."),
+      );
+    }
+    const providers = yield* listAgentChatProvidersEffect(env);
+    const provider = providers.find((row) => row.id === providerId);
+    if (!provider) {
+      return yield* Effect.fail(new Error("Unknown provider"));
+    }
+    if (!provider.available || !provider.models.includes(modelId)) {
+      return yield* Effect.fail(
+        new Error(provider.reason ?? "That model is not available."),
+      );
+    }
 
     const existing = input.sessionId
       ? yield* getAgentChatSessionEffect({
@@ -115,15 +176,67 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* Effect.fail(new Error("Session not found"));
     }
 
-    const agents = yield* listOfficialCodingAgentsEffect(env);
-    const block = launchBlockReason(agents);
     let session =
       existing ??
       createAgentChatSession({
         title: titleFromPrompt(prompt),
-        codingAgent: block ? null : "Cursor",
+        codingAgent: provider.kind === "coding-agent" ? provider.label : null,
+        providerId: provider.id,
+        providerLabel: provider.label,
+        modelId,
       });
+    session = {
+      ...session,
+      providerId: provider.id,
+      providerLabel: provider.label,
+      modelId,
+      codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
+    };
     session = appendAgentChatMessage(session, "operator", prompt);
+
+    if (provider.kind === "local") {
+      session = {
+        ...session,
+        status: "running",
+        reason: null,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, session),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const reply = yield* Effect.tryPromise({
+        try: () =>
+          completeLocalChat({
+            model: modelId,
+            messages: historyForLocal(session),
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const finished = {
+        ...appendAgentChatMessage(session, "agent", reply),
+        status: "idle" as const,
+        reason: null,
+        pendingPermission: null,
+      };
+      yield* Effect.promise(() =>
+        audit(
+          input.orgId,
+          input.actor,
+          "agent_chat.local_turn",
+          `${provider.label} · ${modelId}`,
+          "ok",
+        ),
+      );
+      return yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, finished),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const block = launchBlockReason(agents);
 
     if (block) {
       session = {

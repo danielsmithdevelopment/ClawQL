@@ -4,9 +4,9 @@ import { NextResponse } from "next/server";
 import { requireManagedOrgSession, sessionCanApprove } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
-import { listOfficialCodingAgentsEffect } from "@/lib/managed/live/agent-chat-inventory";
 import {
   decideAgentChatPermissionEffect,
+  listAgentChatProvidersEffect,
   sendAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
 import {
@@ -32,13 +32,7 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const sessionId = url.searchParams.get("sessionId")?.trim();
-  const agents = await Effect.runPromise(listOfficialCodingAgentsEffect());
-  const inventory = agents.map((row) => ({
-    id: row.id,
-    label: row.label,
-    present: row.present,
-    launchReady: row.id === "cursor" && Boolean(row.resolvedPath?.endsWith("/agent")),
-  }));
+  const providers = await Effect.runPromise(listAgentChatProvidersEffect());
 
   if (sessionId) {
     const exit = await Effect.runPromiseExit(
@@ -53,7 +47,7 @@ export async function GET(req: Request) {
     if (!exit.value) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
-    return NextResponse.json({ session: exit.value, agents: inventory, source: "live" });
+    return NextResponse.json({ session: exit.value, providers, source: "live" });
   }
 
   const exit = await Effect.runPromiseExit(
@@ -65,7 +59,7 @@ export async function GET(req: Request) {
       { status: 500 },
     );
   }
-  return NextResponse.json({ sessions: exit.value, agents: inventory, source: "live" });
+  return NextResponse.json({ sessions: exit.value, providers, source: "live" });
 }
 
 export async function POST(req: Request) {
@@ -85,6 +79,8 @@ export async function POST(req: Request) {
     action?: string;
     prompt?: string;
     sessionId?: string;
+    providerId?: string;
+    modelId?: string;
     permissionId?: string;
     decision?: "allow-once" | "reject-once";
   };
@@ -120,6 +116,8 @@ export async function POST(req: Request) {
     sendAgentChatTurnEffect({
       prompt: body.prompt ?? "",
       sessionId: body.sessionId,
+      providerId: body.providerId,
+      modelId: body.modelId,
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
     }),

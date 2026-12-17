@@ -4,18 +4,21 @@ Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surfac
 
 ## What a person sees
 
+- A provider and model picker before send. The thread, the session list, and each agent reply stay labeled with that choice.
 - A thread list for the current organization.
 - A composer that starts or continues a session.
-- Approval required on every session. Tool permission requests wait for a person.
+- Approval required on every coding-agent session. Tool permission requests wait for a person.
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
+- When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply.
 
 ## What the server does
 
 1. Stores the session in the org journal (`Dashboard/agent-sessions.json`, under `orgs/<orgId>/` in multi-tenant mode).
 2. Looks for official coding-agent CLIs on `PATH`. It does not read credential files.
-3. Starts `agent acp` only when that official binary exists.
-4. If the binary is missing, records a blocked session and says so. It does not make up an answer.
-5. Answers an unanswered permission request with reject.
+3. Starts `agent acp` only when that official binary exists and the person chose Cursor.
+4. If the chosen provider cannot run, the send is refused with the reason. It does not make up an answer.
+5. If Local model is chosen and a loopback model server is up, the console sends the thread there and stores the model's reply.
+6. Answers an unanswered permission request with reject.
 
 Sessions (`/sessions`) reads the same journal.
 

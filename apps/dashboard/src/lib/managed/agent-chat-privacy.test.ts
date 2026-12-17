@@ -7,6 +7,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const FILES = [
   "lib/managed/live/agent-chat-inventory.ts",
+  "lib/managed/live/agent-chat-local.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
   "lib/managed/live/agent-session-journal.ts",
