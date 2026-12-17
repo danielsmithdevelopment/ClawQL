@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const FALLBACK_MS = 6000;
 
@@ -11,6 +11,7 @@ export function LoginLogoAnimation({ onDone }: { onDone: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const doneRef = useRef(false);
   const onDoneRef = useRef(onDone);
+  const [playing, setPlaying] = useState(false);
 
   useEffect(() => {
     onDoneRef.current = onDone;
@@ -59,10 +60,11 @@ export function LoginLogoAnimation({ onDone }: { onDone: () => void }) {
     >
       <video
         ref={videoRef}
-        className="h-full w-full object-cover"
+        className={playing ? "h-full w-full object-cover" : "h-full w-full object-cover opacity-0"}
         playsInline
         preload="auto"
-        poster="/brand/clawql-login-poster.jpg"
+        poster="/brand/clawql-login-start.jpg"
+        onPlaying={() => setPlaying(true)}
       >
         <source src="/brand/clawql-login.webm" type="video/webm" />
         <source src="/brand/clawql-login.mp4" type="video/mp4" />
