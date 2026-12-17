@@ -27,6 +27,7 @@ export type ManagedHomeBundle = {
 };
 
 let inflight: Promise<ManagedHomeBundle> | null = null;
+let resolved: ManagedHomeBundle | null = null;
 let startedAt = 0;
 
 export function isManagedHomePath(path: string): boolean {
@@ -55,8 +56,17 @@ export function loadManagedHome(): Promise<ManagedHomeBundle> {
 export function prefetchManagedHome(): Promise<ManagedHomeBundle> {
   if (inflight && Date.now() - startedAt < PREFETCH_TTL_MS) return inflight;
   startedAt = Date.now();
-  inflight = loadManagedHome();
+  resolved = null;
+  inflight = loadManagedHome().then((bundle) => {
+    resolved = bundle;
+    return bundle;
+  });
   return inflight;
+}
+
+export function readResolvedManagedHome(): ManagedHomeBundle | null {
+  if (!resolved || Date.now() - startedAt >= PREFETCH_TTL_MS) return null;
+  return resolved;
 }
 
 export function peekManagedHomePrefetch(): Promise<ManagedHomeBundle> | null {
@@ -77,5 +87,6 @@ export async function waitForManagedHomePrefetch(timeoutMs = HANDOFF_WAIT_MS): P
 
 export function resetManagedHomePrefetchForTests(): void {
   inflight = null;
+  resolved = null;
   startedAt = 0;
 }
