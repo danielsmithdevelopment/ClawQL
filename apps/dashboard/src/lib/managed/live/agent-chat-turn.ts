@@ -788,7 +788,7 @@ export const sendAgentChatTurnEffect = (input: {
           "Repository ready",
           `${provisioned.fullName}@${provisioned.ref}${
             provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
-          }`
+          }${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
         ),
         // Persist allowlisted HTTPS cloneUrl in the journal — never file:// paths.
         repository: {

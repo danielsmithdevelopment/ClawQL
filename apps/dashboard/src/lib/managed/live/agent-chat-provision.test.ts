@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   deriveHttpsCloneUrl,
   isAllowedHttpsCloneUrl,
+  normalizeCloneUrlForCompare,
   normalizeRepositoryInput,
   parseRepositoryFullName,
   provisionAgentChatWorkspaceEffect,
@@ -151,6 +152,95 @@ describe("agent-chat-provision", () => {
         })
       )
     ).rejects.toThrow(/e2e harness/i);
+  });
+
+  it("rejects HTTPS origin that only endsWith owner/name (provenance laundering)", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-evil-origin-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "acme/widgets", ref: "main", cloneUrl },
+      { env: e2eEnv }
+    );
+    await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: binding!,
+        env: e2eEnv,
+      })
+    );
+    // Agent rewrites origin to an attacker host that still ends with owner/name.
+    await run(workspace, [
+      "remote",
+      "set-url",
+      "origin",
+      "https://evil.example/acme/widgets.git",
+    ]);
+    // Re-bind as HTTPS so the origin guard applies (file:// refresh skips host match).
+    const httpsBinding = {
+      ...binding!,
+      cloneUrl: "https://github.com/acme/widgets.git",
+    };
+    await expect(
+      Effect.runPromise(
+        provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: httpsBinding,
+          env: e2eEnv,
+        })
+      )
+    ).rejects.toThrow(/does not match derived/i);
+  });
+
+  it("normalizeCloneUrlForCompare strips credentials and .git", () => {
+    expect(
+      normalizeCloneUrlForCompare("https://x-access-token:secret@github.com/acme/widgets.git")
+    ).toBe("https://github.com/acme/widgets");
+    expect(normalizeCloneUrlForCompare("https://github.com/acme/widgets")).toBe(
+      "https://github.com/acme/widgets"
+    );
+    expect(normalizeCloneUrlForCompare("https://evil.example/acme/widgets.git")).not.toBe(
+      normalizeCloneUrlForCompare("https://github.com/acme/widgets.git")
+    );
+  });
+
+  it("surfaces refresh skipped (no credentials) when HTTPS fetch cannot auth", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-refresh-note-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "acme/widgets", ref: "main", cloneUrl },
+      { env: e2eEnv }
+    );
+    const first = await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: binding!,
+        env: e2eEnv,
+      })
+    );
+    expect(first.headSha).toBeTruthy();
+    // Point origin at the derived HTTPS URL — fetch will fail without askpass.
+    await run(workspace, [
+      "remote",
+      "set-url",
+      "origin",
+      "https://github.com/acme/widgets.git",
+    ]);
+    const refreshed = await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: {
+          ...binding!,
+          cloneUrl: "https://github.com/acme/widgets.git",
+          headSha: first.headSha,
+          provisionedAt: first.provisionedAt,
+        },
+        env: { ...e2eEnv, GITHUB_TOKEN: "", CLAWQL_GITHUB_TOKEN: "", GH_TOKEN: "" },
+      })
+    );
+    expect(refreshed.headSha).toBe(first.headSha);
+    expect(refreshed.refreshNote).toBe("refresh skipped (no credentials)");
   });
 
   it("serializes concurrent provision into the same workspace", async () => {

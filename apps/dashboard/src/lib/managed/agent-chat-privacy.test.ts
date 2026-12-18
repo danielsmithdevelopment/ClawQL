@@ -71,6 +71,10 @@ describe("cloud agent chat privacy guard", () => {
     // Must not build https://x-access-token:…@host/… clone URLs.
     expect(provision).not.toMatch(/x-access-token:\$\{/);
     expect(provision).not.toMatch(/https:\/\/.*\$\{token\}/);
+    // Refresh must not install askpass — agent-writable local config could redirect it.
+    expect(provision).toMatch(/Deliberately no GIT_ASKPASS/);
+    expect(provision).toContain("ls-remote");
+    expect(provision).toContain("normalizeCloneUrlForCompare");
   });
 
   it("anchors beforeGitRef so stash-create objects survive gc (L2)", () => {

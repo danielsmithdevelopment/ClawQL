@@ -422,6 +422,7 @@ export type ManagedAgentChatSession = {
     readonly cloneUrl: string;
     readonly headSha: string | null;
     readonly provisionedAt: string | null;
+    readonly refreshNote?: string | null;
   } | null;
 };
 

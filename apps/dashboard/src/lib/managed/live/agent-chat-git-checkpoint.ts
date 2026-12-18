@@ -69,7 +69,10 @@ export function isSafeGitObjectName(ref: string): boolean {
   return GIT_OBJECT_NAME.test(ref.trim());
 }
 
-/** Checkpoint ids are `ckpt_` + hex — safe as a single git refname segment. */
+/**
+ * Checkpoint ids are `ckpt_` + hex — validated before interpolating into a git
+ * ref name (git accepts a wider charset than we want for clawql-owned refs).
+ */
 const CHECKPOINT_ID_RE = /^ckpt_[0-9a-f]+$/i;
 
 export function isSafeCheckpointRefId(checkpointId: string): boolean {
