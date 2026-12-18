@@ -265,6 +265,95 @@ describe("Agent Chat turn revert (C3)", () => {
     expect(await readFile(join(workspace, "a.txt"), "utf8")).toBe("a\n");
   });
 
+  it("degrades when outcome seal fails after restore — journal still syncs", async () => {
+    const home = await tempHome();
+    const env = {
+      ...liveEnv(home),
+      CLAWQL_AGENT_CHAT_REVERT_FAIL_OUTCOME_SEAL: "1",
+    };
+    const orgId = "org_live";
+    let session = createAgentChatSession({
+      title: "Outcome seal fail",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "qwen",
+    });
+    session = appendAgentChatMessage(session, "operator", "edit");
+    session = appendAgentChatMessage(session, "agent", "done");
+    const tipMessage = session.messages[session.messages.length - 1]!;
+    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
+    const before = await snapshotWorkspace(workspace);
+    await writeFile(join(workspace, "keep.txt"), "after\n", "utf8");
+    await writeFile(join(workspace, "orphan.txt"), "new\n", "utf8");
+
+    const checkpoint = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        messageId: tipMessage.id,
+        changes: [
+          {
+            path: "keep.txt",
+            status: "changed",
+            diff: "-before\n+after",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+          {
+            path: "orphan.txt",
+            status: "added",
+            diff: "+new",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+        ],
+        beforeFiles: serializeWorkspaceSnapshot(before),
+      })
+    );
+    session = {
+      ...appendAgentChatActivity(session, "status", "Turn checkpoint", "2", {
+        checkpointRef: checkpoint.id,
+      }),
+      checkpointRef: checkpoint.id,
+      status: "idle",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: true,
+        }),
+      })
+    );
+
+    const reverted = await Effect.runPromise(
+      revertAgentChatTurnEffect({
+        orgId,
+        actor: "dana@example.test",
+        sessionId: session.id,
+        checkpointRef: checkpoint.id,
+        env,
+      })
+    );
+
+    expect(await readFile(join(workspace, "keep.txt"), "utf8")).toBe("before\n");
+    await expect(readFile(join(workspace, "orphan.txt"), "utf8")).rejects.toThrow();
+    expect(reverted.messages.some((row) => row.text === "done")).toBe(false);
+    expect(reverted.checkpointRef).toBeNull();
+    const row = reverted.activity.find((item) => item.title.startsWith("Reverted text changes"));
+    expect(row?.title).toBe("Reverted text changes (seal failed)");
+    expect(row?.wormEntryId).toBeNull();
+    expect(row?.detail).toMatch(/Outcome audit seal failed/);
+  });
+
   it("refuses revert when the audit chain cannot seal (workspace unchanged)", async () => {
     const home = await tempHome();
     const env = liveEnv(home);

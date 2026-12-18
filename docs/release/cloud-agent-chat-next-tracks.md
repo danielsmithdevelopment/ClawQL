@@ -106,7 +106,7 @@ Roll a conversation back, optionally restoring files. Record the revert in the j
 
 **Done when:** revert then re-run leaves no orphaned files, and the revert itself appears in Audit.
 
-Whole-turn slice: checkpoints store `beforeFiles` (+ `beforeFilesTruncated` / `changesTruncated` when a soft cap was hit); `revert_turn` seals intent on the durable audit chain **before** any workspace mutation (fail closed), restores text files ≤ 64 KB, deletes only paths the checkpoint recorded as `added`/`renamed`, then seals the outcome with counts. Truncated before-snapshots or change lists refuse revert. Unsafe snapshot keys are dropped and counted in the activity note. UI label is **Revert text changes** with a confirm that surfaces the not-restorable count. Mid-message revert without a checkpoint remains deferred.
+Whole-turn slice: checkpoints store `beforeFiles` (+ `beforeFilesTruncated` / `changesTruncated` when a soft cap was hit); `revert_turn` seals intent on the durable audit chain **before** any workspace mutation (fail closed), restores text files ≤ 64 KB, deletes only paths the checkpoint recorded as `added`/`renamed`, then seals the outcome (intent id correlated; retry once; on persistent failure degrade — journal still syncs with seal-failed / `wormEntryId: null`). Truncated before-snapshots or change lists refuse revert. Unsafe snapshot keys are dropped and counted in the activity note. UI label is **Revert text changes** with a confirm that surfaces the not-restorable count. Mid-message revert without a checkpoint remains deferred.
 
 #### C4 Commit, push, open a pull request
 
