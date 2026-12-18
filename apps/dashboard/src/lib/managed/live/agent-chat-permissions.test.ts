@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   clearAgentPermissionWaitersForTests,
+  isHighTierAgentChatPermission,
   isHighTierPermissionPrompt,
   permissionArgumentDigest,
   permissionTimeoutMs,
@@ -41,6 +42,13 @@ describe("agent chat durable permissions", () => {
     );
     expect(isHighTierPermissionPrompt("Write src/app.ts")).toBe(true);
     expect(isHighTierPermissionPrompt("Read README.md")).toBe(false);
+    expect(isHighTierPermissionPrompt("Push branch and open pull request")).toBe(true);
+    expect(
+      isHighTierAgentChatPermission({
+        prompt: "Open a pull request",
+        argumentsJson: JSON.stringify({ kind: "open_pull_request" }),
+      })
+    ).toBe(true);
   });
 
   it("defaults park timeout to 30 minutes and honors CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS", () => {

@@ -24,7 +24,7 @@ import {
   ruleHref,
   taintAlertCopy,
 } from "@/lib/managed/agent-chat-governance-view";
-import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
+import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -96,6 +96,7 @@ import {
   decideManagedAgentPermission,
   fetchManagedAgentChat,
   fetchManagedAgentChatDiff,
+  requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
   stopManagedAgentChat,
@@ -300,6 +301,7 @@ export function AgentChatPage() {
         decision,
         prompt: pending.prompt,
         argumentDigest: pending.argumentDigest,
+        argumentsJson: pending.argumentsJson,
       });
       setSessions((prev) => [
         res.session,
@@ -309,6 +311,25 @@ export function AgentChatPage() {
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record the decision");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRequestPullRequest() {
+    if (!selected || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await requestManagedAgentChatPullRequest({ sessionId: selected.id });
+      setSessions((prev) => [
+        res.session,
+        ...prev.filter((session) => session.id !== res.session.id),
+      ]);
+      setSelectedId(res.session.id);
+      notifyManagedReviewChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not park pull request approval");
     } finally {
       setBusy(false);
     }
@@ -527,7 +548,10 @@ export function AgentChatPage() {
                   data-testid="agent-chat-allow-once"
                   onClick={() => void onDecide("allow-once")}
                 >
-                  {isHighTierPermissionPrompt(selected.pendingPermission.prompt)
+                  {isHighTierAgentChatPermission({
+                    prompt: selected.pendingPermission.prompt,
+                    argumentsJson: selected.pendingPermission.argumentsJson,
+                  })
                     ? "Allow once with passkey"
                     : "Allow once"}
                 </Button>
@@ -705,6 +729,59 @@ export function AgentChatPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               Files this thread changed in its workspace.
             </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={
+                  busy ||
+                  !selected ||
+                  selected.status === "working" ||
+                  selected.status === "waiting_approval" ||
+                  Boolean(selected.pullRequest?.url)
+                }
+                data-testid="agent-chat-open-pr"
+                onClick={() => void onRequestPullRequest()}
+              >
+                Open pull request
+              </Button>
+            </div>
+            {selected?.pullRequest?.url ? (
+              <div
+                className="mt-2 space-y-1 rounded-md border px-2 py-2 text-xs"
+                data-testid="agent-chat-pr-panel"
+              >
+                <a
+                  href={selected.pullRequest.url}
+                  className="font-medium text-sky-700 hover:underline"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {selected.pullRequest.title || selected.pullRequest.url}
+                </a>
+                <p className="text-muted-foreground">
+                  {selected.pullRequest.branch} → {selected.pullRequest.base}
+                </p>
+                {selected.pullRequest.reviewers.length > 0 ? (
+                  <p data-testid="agent-chat-pr-reviewers">
+                    Reviewers: {selected.pullRequest.reviewers.join(", ")}
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">No reviewers listed yet.</p>
+                )}
+                {selected.pullRequest.comments.length > 0 ? (
+                  <ul className="space-y-1" data-testid="agent-chat-pr-comments">
+                    {selected.pullRequest.comments.map((comment, index) => (
+                      <li key={`${comment.author}-${index}`}>
+                        <span className="font-medium">{comment.author || "comment"}:</span>{" "}
+                        {comment.body}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
             <div className="mt-2 flex flex-col gap-2" data-testid="agent-chat-diff-modes">
               <label className="flex flex-col gap-1 text-xs text-muted-foreground">
                 <span>Scope</span>

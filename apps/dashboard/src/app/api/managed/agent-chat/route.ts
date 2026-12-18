@@ -10,7 +10,7 @@ import {
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
-import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
+import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import {
   issueApproveChallengeEffect,
   originFromRequest,
@@ -19,6 +19,7 @@ import {
 } from "@/lib/managed/approve-webauthn";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
+import { requestOpenAgentChatPullRequestEffect } from "@/lib/managed/live/agent-chat-pr";
 import { revertAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-revert";
 import {
   decideAgentChatPermissionEffect,
@@ -225,7 +226,12 @@ export async function POST(req: Request) {
     if (!pending) {
       return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
     }
-    if (!isHighTierPermissionPrompt(pending.prompt)) {
+    if (
+      !isHighTierAgentChatPermission({
+        prompt: pending.prompt,
+        argumentsJson: pending.argumentsJson,
+      })
+    ) {
       return NextResponse.json(
         { error: "Passkey challenge is only issued for high-tier Agent Chat permissions" },
         { status: 400 }
@@ -288,7 +294,13 @@ export async function POST(req: Request) {
     }
 
     let approvalProofVerified = false;
-    if (body.decision === "allow-once" && isHighTierPermissionPrompt(pending.prompt)) {
+    if (
+      body.decision === "allow-once" &&
+      isHighTierAgentChatPermission({
+        prompt: pending.prompt,
+        argumentsJson: pending.argumentsJson,
+      })
+    ) {
       const changeHash = (pending.argumentDigest ?? "").trim();
       if (!changeHash) {
         return NextResponse.json(
@@ -346,6 +358,29 @@ export async function POST(req: Request) {
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Decision failed") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
+
+  if (body.action === "open_pull_request") {
+    if (!sessionCanApprove(auth.session)) {
+      return NextResponse.json({ error: "Approver role required" }, { status: 403 });
+    }
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      requestOpenAgentChatPullRequestEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not park pull request approval") },
         { status: 400 }
       );
     }

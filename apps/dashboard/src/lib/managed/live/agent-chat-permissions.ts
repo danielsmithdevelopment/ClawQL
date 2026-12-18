@@ -26,7 +26,11 @@ export function permissionArgumentDigest(input: unknown): string {
   return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
 }
 
-export { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
+export {
+  isHighTierAgentChatPermission,
+  isHighTierPermissionPrompt,
+  isOpenPullRequestArgumentsJson,
+} from "@/lib/managed/agent-chat-high-tier";
 
 export function outcomeFromDecision(decision: "allow-once" | "reject-once"): AcpPermissionOutcome {
   return { outcome: "selected", optionId: decision };
