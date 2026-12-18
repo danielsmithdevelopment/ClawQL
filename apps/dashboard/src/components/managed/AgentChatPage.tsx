@@ -262,11 +262,31 @@ export function AgentChatPage() {
   async function onRevertTurn() {
     if (!selected?.id || busy) return;
     const checkpointRef =
-      checkpointView !== "latest"
-        ? checkpointView
-        : selected.checkpointRef?.trim() || null;
+      checkpointView !== "latest" ? checkpointView : selected.checkpointRef?.trim() || null;
     if (!checkpointRef) {
       setError("Select a turn checkpoint to revert.");
+      return;
+    }
+    const notRestorable = changes.filter(
+      (change) => change.kind === "binary" || change.kind === "too_large"
+    );
+    const preview = notRestorable
+      .slice(0, 5)
+      .map((change) => `• ${change.path} (${change.kind})`)
+      .join("\n");
+    const confirmLines = [
+      "Revert text changes for this turn?",
+      "Only text files at or under 64 KB are restored. Binary and oversized files keep their post-turn contents.",
+    ];
+    if (notRestorable.length > 0) {
+      confirmLines.push(
+        "",
+        `${notRestorable.length} path${notRestorable.length === 1 ? "" : "s"} not restorable:`,
+        preview,
+        notRestorable.length > 5 ? `…and ${notRestorable.length - 5} more` : ""
+      );
+    }
+    if (typeof window !== "undefined" && !window.confirm(confirmLines.filter(Boolean).join("\n"))) {
       return;
     }
     setBusy(true);
@@ -849,8 +869,7 @@ export function AgentChatPage() {
                 />
                 Person edits only
               </label>
-              {(checkpointView !== "latest" || selected?.checkpointRef) &&
-              !selectedRunning ? (
+              {(checkpointView !== "latest" || selected?.checkpointRef) && !selectedRunning ? (
                 <Button
                   type="button"
                   variant="outline"
@@ -859,7 +878,7 @@ export function AgentChatPage() {
                   disabled={busy}
                   onClick={() => void onRevertTurn()}
                 >
-                  Revert this turn
+                  Revert text changes
                 </Button>
               ) : null}
             </div>

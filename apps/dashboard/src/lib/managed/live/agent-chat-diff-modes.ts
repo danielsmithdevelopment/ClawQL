@@ -86,7 +86,7 @@ export const readAgentChatTipSnapshotEffect = (input: {
             files?: unknown;
           };
           if (raw.sessionId !== input.sessionId) return null;
-          return deserializeWorkspaceSnapshot(raw.files);
+          return deserializeWorkspaceSnapshot(raw.files).files;
         } catch {
           return null;
         }

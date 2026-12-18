@@ -20,6 +20,8 @@ export type AgentChatCheckpoint = {
   readonly changes: readonly AgentChatChange[];
   /** Track C3: serialized workspace before this turn (text files only usable for restore). */
   readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
+  /** True when the before-snapshot walk hit WORKSPACE_SNAPSHOT_MAX_FILES. */
+  readonly beforeFilesTruncated?: boolean;
 };
 
 function newCheckpointId(): string {
@@ -44,6 +46,7 @@ export const persistAgentChatCheckpointEffect = (input: {
   readonly messageId?: string | null;
   readonly changes: readonly AgentChatChange[];
   readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
+  readonly beforeFilesTruncated?: boolean;
   readonly at?: string;
 }): Effect.Effect<AgentChatCheckpoint, Error> =>
   Effect.gen(function* () {
@@ -59,6 +62,7 @@ export const persistAgentChatCheckpointEffect = (input: {
       messageId: input.messageId ?? null,
       changes: input.changes,
       beforeFiles: input.beforeFiles ?? null,
+      beforeFilesTruncated: input.beforeFilesTruncated === true,
     };
     const path = join(dir, `${checkpoint.id}.json`);
     yield* Effect.tryPromise({

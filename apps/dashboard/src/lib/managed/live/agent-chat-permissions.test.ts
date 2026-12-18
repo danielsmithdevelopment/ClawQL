@@ -30,6 +30,9 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "2000",
     // Unit tests pass a shape-only proof; cryptographic verify runs in the route (B3).
+    // Skip flag is double-gated like isE2eApprovalProof (non-production + e2e harness).
+    NODE_ENV: "test",
+    CLAWQL_E2E_HARNESS: "1",
     CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: "1",
   };
 }
@@ -53,7 +56,9 @@ describe("agent chat durable permissions", () => {
 
   it("defaults park timeout to 30 minutes and honors CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS", () => {
     expect(permissionTimeoutMs({})).toBe(30 * 60_000);
-    expect(permissionTimeoutMs({ CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "120000" })).toBe(120_000);
+    expect(permissionTimeoutMs({ CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "120000" })).toBe(
+      120_000
+    );
   });
 
   it("wakes a waiter from the journal after in-process waiters are cleared", async () => {
@@ -249,6 +254,71 @@ describe("agent chat durable permissions", () => {
           orgId: "org_live",
           actor: "dana@example.test",
           env,
+        })
+      )
+    ).rejects.toThrow(/Passkey required/);
+  });
+
+  it("refuses skip-flag allow in production even with a stub proof", async () => {
+    const home = await tempHome();
+    const env = {
+      ...liveEnv(home),
+      NODE_ENV: "production",
+      CLAWQL_E2E_HARNESS: "1",
+      CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: "1",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = {
+            id: "acs_prod_skip",
+            title: "Prod skip",
+            status: "waiting_approval" as const,
+            permissionPolicy: "approval-required" as const,
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            reason: null,
+            createdAt: "2026-12-17T08:00:00.000Z",
+            updatedAt: "2026-12-17T08:01:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: "perm_prod_skip",
+              prompt: "Write src/app.ts",
+              createdAt: "2026-12-17T08:01:00.000Z",
+              argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+              wormEntryId: null,
+              argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+            lastPermissionDecision: null,
+            runnerKind: null,
+            hostLabel: null,
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: true };
+        },
+      })
+    );
+
+    await expect(
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId: "perm_prod_skip",
+          decision: "allow-once",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+          approvalProof: { method: "webauthn", response: { test: true } },
         })
       )
     ).rejects.toThrow(/Passkey required/);

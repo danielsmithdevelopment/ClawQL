@@ -27,6 +27,8 @@ function liveEnv(home: string, bins: { git?: string; gh?: string }): NodeJS.Proc
     CLAWQL_HOME: home,
     CLAWQL_MANAGED_MULTI_TENANT: "1",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
+    NODE_ENV: "test",
+    CLAWQL_E2E_HARNESS: "1",
     CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: "1",
     ...(bins.git ? { CLAWQL_AGENT_CHAT_GIT_BIN: bins.git } : {}),
     ...(bins.gh ? { CLAWQL_AGENT_CHAT_GH_BIN: bins.gh } : {}),

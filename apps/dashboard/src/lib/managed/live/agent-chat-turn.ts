@@ -37,6 +37,7 @@ import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
   diffWorkspaceSnapshots,
+  captureWorkspaceSnapshot,
   serializeWorkspaceSnapshot,
   snapshotWorkspace,
   type WorkspaceSnapshot,
@@ -741,7 +742,8 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       workspaceLabel: confirmed.label,
     };
-    const before = yield* Effect.promise(() => snapshotWorkspace(workspace));
+    const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
+    const before = beforeCapture.files;
     beginLiveTurn(session.id);
 
     const chunks: string[] = [];
@@ -1020,6 +1022,7 @@ export const sendAgentChatTurnEffect = (input: {
         session: stoppedBase,
         changes,
         beforeSnapshot: before,
+        beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
       });
       return yield* Effect.tryPromise({
@@ -1043,6 +1046,7 @@ export const sendAgentChatTurnEffect = (input: {
         session: blockedBase,
         changes,
         beforeSnapshot: before,
+        beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
       });
       yield* Effect.promise(() =>
@@ -1072,6 +1076,7 @@ export const sendAgentChatTurnEffect = (input: {
       session: finishedBase,
       changes,
       beforeSnapshot: before,
+      beforeFilesTruncated: beforeCapture.truncated,
       afterSnapshot: after,
     });
     yield* Effect.promise(() =>
@@ -1239,9 +1244,13 @@ export const decideAgentChatPermissionEffect = (input: {
       argumentsJson: pending.argumentsJson,
     });
     if (input.decision === "allow-once" && highTier) {
+      // Match isE2eApprovalProof: skip flag is never enough alone in production.
+      const skipVerifyAllowed =
+        env.NODE_ENV !== "production" &&
+        env.CLAWQL_E2E_HARNESS === "1" &&
+        env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY === "1";
       const verified =
-        input.approvalProofVerified === true ||
-        (env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY === "1" && Boolean(input.approvalProof));
+        input.approvalProofVerified === true || (skipVerifyAllowed && Boolean(input.approvalProof));
       if (!verified) {
         return yield* Effect.fail(
           new Error("Passkey required for this high-tier Agent Chat approval.")
@@ -1385,6 +1394,7 @@ export function attachTurnCheckpointEffect(input: {
   readonly session: AgentChatSession;
   readonly changes: readonly AgentChatChange[];
   readonly beforeSnapshot?: WorkspaceSnapshot;
+  readonly beforeFilesTruncated?: boolean;
   readonly afterSnapshot?: WorkspaceSnapshot;
 }): Effect.Effect<AgentChatSession, Error> {
   return Effect.gen(function* () {
@@ -1395,9 +1405,8 @@ export function attachTurnCheckpointEffect(input: {
       sessionId: input.session.id,
       messageId: lastMessage?.id ?? null,
       changes: input.changes,
-      beforeFiles: input.beforeSnapshot
-        ? serializeWorkspaceSnapshot(input.beforeSnapshot)
-        : null,
+      beforeFiles: input.beforeSnapshot ? serializeWorkspaceSnapshot(input.beforeSnapshot) : null,
+      beforeFilesTruncated: input.beforeFilesTruncated === true,
     });
     if (input.afterSnapshot) {
       yield* persistAgentChatTipSnapshotEffect({

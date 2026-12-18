@@ -4,11 +4,15 @@
  */
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
-import type { AgentChatChange, AgentChatChangeAuthor } from "@/lib/managed/live/agent-session-journal";
+import type {
+  AgentChatChange,
+  AgentChatChangeAuthor,
+} from "@/lib/managed/live/agent-session-journal";
 
-const MAX_FILES = 200;
+/** Soft cap on snapshot walks — callers must treat truncation as incomplete. */
+export const WORKSPACE_SNAPSHOT_MAX_FILES = 200;
 const MAX_BYTES = 64_000;
 const SKIP = new Set([".git", "node_modules"]);
 
@@ -20,25 +24,38 @@ export type WorkspaceFileEntry = {
 
 export type WorkspaceSnapshot = ReadonlyMap<string, WorkspaceFileEntry>;
 
-async function walk(root: string, dir: string, out: string[]): Promise<void> {
-  if (out.length >= MAX_FILES) return;
+export type WorkspaceSnapshotCapture = {
+  readonly files: WorkspaceSnapshot;
+  readonly truncated: boolean;
+  readonly maxFiles: number;
+};
+
+async function walk(
+  root: string,
+  dir: string,
+  out: string[],
+  maxFiles: number
+): Promise<{ truncated: boolean }> {
+  if (out.length >= maxFiles) return { truncated: true };
   let entries;
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
-    return;
+    return { truncated: false };
   }
   for (const entry of entries) {
-    if (out.length >= MAX_FILES) return;
+    if (out.length >= maxFiles) return { truncated: true };
     if (SKIP.has(entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      await walk(root, full, out);
+      const nested = await walk(root, full, out, maxFiles);
+      if (nested.truncated) return { truncated: true };
       continue;
     }
     if (!entry.isFile()) continue;
     out.push(relative(root, full));
   }
+  return { truncated: false };
 }
 
 function looksBinary(buf: Buffer): boolean {
@@ -46,11 +63,35 @@ function looksBinary(buf: Buffer): boolean {
   return sample.includes(0);
 }
 
-export async function snapshotWorkspace(root: string): Promise<WorkspaceSnapshot> {
+/** Journal keys: no absolute paths, no `..` segments (Track D prep). */
+export function isSafeWorkspaceRelativeKey(path: string): boolean {
+  if (!path || path.includes("\0")) return false;
+  if (path.startsWith("/") || path.startsWith("\\")) return false;
+  if (/^[a-zA-Z]:[\\/]/.test(path)) return false;
+  return !path.split(/[/\\]/).includes("..");
+}
+
+/**
+ * Reject absolute paths and anything that resolves outside root (Track D prep).
+ * Symlinks are already skipped by the walk (Dirent lstat semantics).
+ */
+export function isSafeWorkspaceRelativePath(path: string, root: string): boolean {
+  if (!isSafeWorkspaceRelativeKey(path)) return false;
+  const rootResolved = resolve(root);
+  const full = resolve(rootResolved, path);
+  return full === rootResolved || full.startsWith(rootResolved + sep);
+}
+
+export async function captureWorkspaceSnapshot(
+  root: string,
+  options: { readonly maxFiles?: number } = {}
+): Promise<WorkspaceSnapshotCapture> {
+  const maxFiles = options.maxFiles ?? WORKSPACE_SNAPSHOT_MAX_FILES;
   const paths: string[] = [];
-  await walk(root, root, paths);
+  const { truncated } = await walk(root, root, paths, maxFiles);
   const snap = new Map<string, WorkspaceFileEntry>();
   for (const path of paths) {
+    if (!isSafeWorkspaceRelativePath(path, root)) continue;
     const full = join(root, path);
     try {
       const info = await stat(full);
@@ -79,7 +120,11 @@ export async function snapshotWorkspace(root: string): Promise<WorkspaceSnapshot
       // Unreadable files stay out of the review diff.
     }
   }
-  return snap;
+  return { files: snap, truncated, maxFiles };
+}
+
+export async function snapshotWorkspace(root: string): Promise<WorkspaceSnapshot> {
+  return (await captureWorkspaceSnapshot(root)).files;
 }
 
 export function lineDiff(before: string, after: string): string {
@@ -226,45 +271,67 @@ export function serializeWorkspaceSnapshot(
 }
 
 export function deserializeWorkspaceSnapshot(
-  raw: unknown
-): WorkspaceSnapshot {
+  raw: unknown,
+  options: { readonly root?: string } = {}
+): { readonly files: WorkspaceSnapshot; readonly dropped: number } {
   const map = new Map<string, WorkspaceFileEntry>();
-  if (!raw || typeof raw !== "object") return map;
+  let dropped = 0;
+  if (!raw || typeof raw !== "object") return { files: map, dropped: 0 };
   for (const [path, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!value || typeof value !== "object") continue;
     const row = value as Record<string, unknown>;
     const kind =
-      row.kind === "binary" || row.kind === "too_large" || row.kind === "text"
-        ? row.kind
-        : "text";
+      row.kind === "binary" || row.kind === "too_large" || row.kind === "text" ? row.kind : "text";
     const hash = typeof row.hash === "string" ? row.hash : "";
     const text = typeof row.text === "string" ? row.text : "";
     if (!path || !hash) continue;
+    const safe = options.root
+      ? isSafeWorkspaceRelativePath(path, options.root)
+      : isSafeWorkspaceRelativeKey(path);
+    if (!safe) {
+      dropped += 1;
+      continue;
+    }
     map.set(path, { hash, text, kind });
   }
-  return map;
+  return { files: map, dropped };
 }
 
 export type ApplyWorkspaceSnapshotResult = {
   readonly restored: number;
   readonly removed: number;
   readonly skipped: readonly string[];
+  readonly droppedUnsafe: number;
 };
 
 /**
- * Restore text files from a before-snapshot and delete paths that appeared after.
+ * Restore text files from a before-snapshot.
+ * Deletions are scoped to `removeOnly` (checkpoint-recorded additions / rename targets)
+ * so a truncated live walk can never unlink untouched files outside the snapshot window.
  * Binary / too_large entries cannot be reconstructed — they are listed in skipped.
  */
 export async function applyWorkspaceSnapshot(
   root: string,
-  before: WorkspaceSnapshot
+  before: WorkspaceSnapshot,
+  options: {
+    readonly removeOnly?: ReadonlySet<string> | readonly string[];
+  } = {}
 ): Promise<ApplyWorkspaceSnapshotResult> {
-  const live = await snapshotWorkspace(root);
+  const removeOnly = options.removeOnly
+    ? options.removeOnly instanceof Set
+      ? options.removeOnly
+      : new Set(options.removeOnly)
+    : null;
   const skipped: string[] = [];
   let restored = 0;
   let removed = 0;
+  let droppedUnsafe = 0;
 
   for (const [path, entry] of before) {
+    if (!isSafeWorkspaceRelativePath(path, root)) {
+      droppedUnsafe += 1;
+      continue;
+    }
     if (entry.kind !== "text") {
       skipped.push(path);
       continue;
@@ -275,16 +342,24 @@ export async function applyWorkspaceSnapshot(
     restored += 1;
   }
 
-  for (const path of live.keys()) {
-    if (before.has(path)) continue;
-    const full = join(root, path);
-    try {
-      await unlink(full);
-      removed += 1;
-    } catch {
-      // Already gone.
+  // Only delete paths we have positive evidence the turn created (added / rename target).
+  // Never "live keys not in before" — that race against MAX_FILES truncates into data loss.
+  if (removeOnly) {
+    for (const path of removeOnly) {
+      if (!isSafeWorkspaceRelativePath(path, root)) {
+        droppedUnsafe += 1;
+        continue;
+      }
+      if (before.has(path)) continue;
+      const full = join(root, path);
+      try {
+        await unlink(full);
+        removed += 1;
+      } catch {
+        // Already gone.
+      }
     }
   }
 
-  return { restored, removed, skipped };
+  return { restored, removed, skipped, droppedUnsafe };
 }

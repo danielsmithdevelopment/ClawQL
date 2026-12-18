@@ -2,6 +2,8 @@
  * Track C3 — revert a whole turn: restore workspace from the checkpoint's
  * before-snapshot, truncate journal after that turn, write WORM + activity.
  */
+import { randomBytes } from "node:crypto";
+
 import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -10,8 +12,9 @@ import {
   applyWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
   snapshotWorkspace,
+  WORKSPACE_SNAPSHOT_MAX_FILES,
 } from "@/lib/managed/live/agent-chat-workspace";
-import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
@@ -19,6 +22,19 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+/** Paths the turn created (added) or renamed onto — only these may be unlinked on revert. */
+export function removablePathsFromCheckpointChanges(
+  changes: readonly { readonly path: string; readonly status: string }[]
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const change of changes) {
+    if (change.status === "added" || change.status === "renamed") {
+      out.add(change.path);
+    }
+  }
+  return out;
+}
 
 export const revertAgentChatTurnEffect = (input: {
   readonly orgId: string;
@@ -36,9 +52,7 @@ export const revertAgentChatTurnEffect = (input: {
     });
     if (!session) return yield* Effect.fail(new Error("Session not found"));
     if (session.status === "working" || session.status === "waiting_approval") {
-      return yield* Effect.fail(
-        new Error("Stop or finish the turn before reverting.")
-      );
+      return yield* Effect.fail(new Error("Stop or finish the turn before reverting."));
     }
 
     const checkpoint = yield* getAgentChatCheckpointEffect({
@@ -55,6 +69,13 @@ export const revertAgentChatTurnEffect = (input: {
         )
       );
     }
+    if (checkpoint.beforeFilesTruncated) {
+      return yield* Effect.fail(
+        new Error(
+          `This checkpoint's before-snapshot hit the ${WORKSPACE_SNAPSHOT_MAX_FILES}-file cap and is incomplete. Revert refused — restore would be partial and unsafe to claim.`
+        )
+      );
+    }
 
     const workspace = yield* resolveManagedStorePathEffect({
       orgId: input.orgId,
@@ -62,9 +83,38 @@ export const revertAgentChatTurnEffect = (input: {
       segments: ["Dashboard", "agent-workspaces", session.id],
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-    const before = deserializeWorkspaceSnapshot(checkpoint.beforeFiles);
+    // Seal first (fail closed). An irreversible restore must not proceed unsealed.
+    // Durable hash chain is the seal of record — do not soft-catch.
+    const sealed = yield* appendManagedAuditChainEntryEffect({
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: new Date().toISOString().slice(11, 19),
+        actor: input.actor,
+        action: "agent_chat.revert_turn",
+        outcome: `${checkpoint.id}: sealing before workspace restore`,
+        tone: "ok",
+      },
+      env,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new Error(
+            `Revert refused: could not seal audit record (${cause instanceof Error ? cause.message : String(cause)}).`
+          )
+      )
+    );
+    const wormEntryId = sealed.id;
+
+    const decoded = deserializeWorkspaceSnapshot(checkpoint.beforeFiles, {
+      root: workspace,
+    });
+    const removeOnly = removablePathsFromCheckpointChanges(checkpoint.changes);
     const applied = yield* Effect.tryPromise({
-      try: () => applyWorkspaceSnapshot(workspace, before),
+      try: () =>
+        applyWorkspaceSnapshot(workspace, decoded.files, {
+          removeOnly,
+        }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
@@ -76,38 +126,25 @@ export const revertAgentChatTurnEffect = (input: {
       snapshot: tip,
     });
 
-    const wormEntryId = yield* appendManagedAuditRuntimeEffect(
-      {
-        orgId: input.orgId,
-        actor: input.actor,
-        action: "agent_chat.revert_turn",
-        outcome: `${checkpoint.id}: restored ${applied.restored}, removed ${applied.removed}`,
-        tone: "ok",
-      },
-      env
-    ).pipe(
-      Effect.map((id) => (id.trim() ? id : null)),
-      Effect.catch(() => Effect.succeed(null as string | null))
-    );
-
     const messageId = checkpoint.messageId;
     const messageIndex =
-      messageId != null
-        ? session.messages.findIndex((row) => row.id === messageId)
-        : -1;
+      messageId != null ? session.messages.findIndex((row) => row.id === messageId) : -1;
     // Keep messages up to (but not including) the tip message for that turn when known.
-    const messages =
-      messageIndex >= 0 ? session.messages.slice(0, messageIndex) : session.messages;
+    const messages = messageIndex >= 0 ? session.messages.slice(0, messageIndex) : session.messages;
 
-    const activityCutoff = session.activity.findIndex(
-      (row) => row.checkpointRef === checkpoint.id
-    );
+    const activityCutoff = session.activity.findIndex((row) => row.checkpointRef === checkpoint.id);
     const activityBase =
       activityCutoff >= 0 ? session.activity.slice(0, activityCutoff) : session.activity;
 
+    const skippedCount = applied.skipped.length;
+    const skippedPreview = applied.skipped.slice(0, 5).join(", ");
     const skippedNote =
-      applied.skipped.length > 0
-        ? ` Skipped non-text paths: ${applied.skipped.slice(0, 5).join(", ")}.`
+      skippedCount > 0
+        ? ` Skipped ${skippedCount} non-text path${skippedCount === 1 ? "" : "s"} (binary or too large)${
+            skippedPreview
+              ? `: ${skippedPreview}${skippedCount > 5 ? `, …and ${skippedCount - 5} more` : ""}`
+              : ""
+          }.`
         : "";
 
     let next: AgentChatSession = {
@@ -124,7 +161,7 @@ export const revertAgentChatTurnEffect = (input: {
     next = appendAgentChatActivity(
       next,
       "status",
-      "Reverted turn",
+      "Reverted text changes",
       `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).${skippedNote}`,
       {
         wormEntryId,
