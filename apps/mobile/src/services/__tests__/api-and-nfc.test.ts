@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FIXTURE_SESSION, REVIEWER_DEMO_SESSION } from "../../domain/fixtures";
 import {
   addAttachmentEffect,
+  decideAgentChatPermissionEffect,
   decideReviewEffect,
   deleteAccountEffect,
   endOtherDeviceSessionsEffect,
+  getAgentChatSessionEffect,
   getMorningDigestEffect,
   getPolicyDetailEffect,
   getReviewByIdEffect,
@@ -30,6 +32,7 @@ import {
   resetFixtureStateEffect,
   revokeConnectedAppEffect,
   setNotificationPrefsEffect,
+  stopAgentChatTurnEffect,
 } from "../api";
 import {
   clearOfflineSnapshotEffect,
@@ -479,6 +482,31 @@ describe("mobile API fixture mode", () => {
     expect(a).toEqual({ surface: "agent_chat", id: "acs_park" });
     expect(b).toEqual({ surface: "agent_chat", id: "acs_park" });
     expect(hrefForDeepLink(a!)).toBe("/agent-chat/acs_park");
+  });
+
+  it("loads work log, changes, and cancels a fixture Agent Chat thread (E3)", async () => {
+    const thread = await Effect.runPromise(
+      getAgentChatSessionEffect(FIXTURE_SESSION, "acs_fixture_park")
+    );
+    expect(thread?.activity.some((row) => row.title === "Write")).toBe(true);
+    expect(thread?.changes.some((row) => row.path === "README.md")).toBe(true);
+    expect(thread?.messages.some((row) => row.role === "operator")).toBe(true);
+
+    const stopped = await Effect.runPromise(
+      stopAgentChatTurnEffect({ session: FIXTURE_SESSION, sessionId: "acs_fixture_park" })
+    );
+    expect(stopped.status).toBe("idle");
+    expect(stopped.activity.some((row) => row.title === "Stopped")).toBe(true);
+
+    const allowed = await Effect.runPromise(
+      decideAgentChatPermissionEffect({
+        session: FIXTURE_SESSION,
+        permissionId: "perm_fixture_park",
+        decision: "allow-once",
+      })
+    );
+    expect(allowed.pendingPermission).toBeNull();
+    expect(allowed.status).toBe("working");
   });
 
   it("parses surface deep links for inbox digest agents policies", async () => {
