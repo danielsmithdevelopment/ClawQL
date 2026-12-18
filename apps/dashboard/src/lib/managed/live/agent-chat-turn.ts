@@ -66,6 +66,7 @@ import {
   getAgentChatSessionEffect,
   listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
+  normalizeAgentChatChange,
   replaceAgentChatSession,
   type AgentChatChange,
   type AgentChatSession,
@@ -185,11 +186,13 @@ function applyRunnerEnvelopeToSession(
         updatedAt: envelope.at,
       };
     case "change.upsert": {
-      const nextChange: AgentChatChange = {
+      // Protocol v1 carries path/status/diff only; C2 fields default via normalize.
+      const nextChange = normalizeAgentChatChange({
         path: event.path,
         status: event.status,
         diff: event.diff,
-      };
+        authoredBy: "agent",
+      });
       const without = (session.changes ?? []).filter((row) => row.path !== event.path);
       return {
         ...session,
