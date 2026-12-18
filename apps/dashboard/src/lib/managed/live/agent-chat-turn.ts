@@ -35,6 +35,7 @@ import {
 } from "@/lib/managed/live/agent-chat-workspace-invariant";
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
+import { captureGitBeforeRef } from "@/lib/managed/live/agent-chat-git-checkpoint";
 import {
   diffWorkspaceSnapshots,
   captureWorkspaceSnapshot,
@@ -802,6 +803,8 @@ export const sendAgentChatTurnEffect = (input: {
     }
     const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
     const before = beforeCapture.files;
+    // L2: when `.git` exists, capture stash/HEAD so revert is not capped by the file walk.
+    const beforeGitRef = yield* Effect.promise(() => captureGitBeforeRef(workspace, env));
     beginLiveTurn(session.id);
 
     const chunks: string[] = [];
@@ -1083,6 +1086,7 @@ export const sendAgentChatTurnEffect = (input: {
         changes,
         changesTruncated,
         beforeSnapshot: before,
+        beforeGitRef,
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
       });
@@ -1108,6 +1112,7 @@ export const sendAgentChatTurnEffect = (input: {
         changes,
         changesTruncated,
         beforeSnapshot: before,
+        beforeGitRef,
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
       });
@@ -1139,6 +1144,7 @@ export const sendAgentChatTurnEffect = (input: {
       changes,
       changesTruncated,
       beforeSnapshot: before,
+      beforeGitRef,
       beforeFilesTruncated: beforeCapture.truncated,
       afterSnapshot: after,
     });
@@ -1458,6 +1464,7 @@ export function attachTurnCheckpointEffect(input: {
   readonly changes: readonly AgentChatChange[];
   readonly changesTruncated?: boolean;
   readonly beforeSnapshot?: WorkspaceSnapshot;
+  readonly beforeGitRef?: string | null;
   readonly beforeFilesTruncated?: boolean;
   readonly afterSnapshot?: WorkspaceSnapshot;
 }): Effect.Effect<AgentChatSession, Error> {
@@ -1471,6 +1478,7 @@ export function attachTurnCheckpointEffect(input: {
       changes: input.changes,
       changesTruncated: input.changesTruncated === true,
       beforeFiles: input.beforeSnapshot ? serializeWorkspaceSnapshot(input.beforeSnapshot) : null,
+      beforeGitRef: input.beforeGitRef ?? null,
       beforeFilesTruncated: input.beforeFilesTruncated === true,
     });
     if (input.afterSnapshot) {

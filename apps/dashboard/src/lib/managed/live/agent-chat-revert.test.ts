@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { access, mkdir, mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { persistAgentChatCheckpointEffect } from "./agent-chat-checkpoints";
+import { captureGitBeforeRef } from "./agent-chat-git-checkpoint";
 import {
   removablePathsFromCheckpointChanges,
   revertAgentChatTurnEffect,
@@ -18,6 +20,18 @@ import {
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
 } from "./agent-session-journal";
+
+function gitInitCommit(cwd: string): void {
+  execFileSync("git", ["init"], { cwd, stdio: "ignore" });
+  execFileSync("git", ["-c", "user.email=t@test", "-c", "user.name=t", "add", "-A"], {
+    cwd,
+    stdio: "ignore",
+  });
+  execFileSync("git", ["-c", "user.email=t@test", "-c", "user.name=t", "commit", "-m", "seed"], {
+    cwd,
+    stdio: "ignore",
+  });
+}
 
 async function tempHome(): Promise<string> {
   return mkdtemp(join(tmpdir(), "clawql-agent-revert-"));
@@ -427,6 +441,117 @@ describe("Agent Chat turn revert (C3)", () => {
       )
     ).rejects.toThrow(/could not seal audit record/);
     expect(await readFile(join(workspace, "keep.txt"), "utf8")).toBe("after\n");
+  });
+
+  it("git path: restores tracked files via beforeGitRef even when the file walk was truncated", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_live";
+    let session = createAgentChatSession({
+      title: "Git revert",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "qwen",
+    });
+    session = appendAgentChatMessage(session, "operator", "edit many");
+    session = appendAgentChatMessage(session, "agent", "done");
+    const tipMessage = session.messages[session.messages.length - 1]!;
+
+    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    // Seed enough tracked files that a 200-file walk would be incomplete if we relied on it alone.
+    for (let i = 0; i < 12; i += 1) {
+      await writeFile(join(workspace, `seed${String(i).padStart(3, "0")}.txt`), `s${i}\n`, "utf8");
+    }
+    await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
+    gitInitCommit(workspace);
+
+    const beforeGitRef = await captureGitBeforeRef(workspace);
+    expect(beforeGitRef).toMatch(/^[0-9a-f]{40}$/i);
+
+    await writeFile(join(workspace, "keep.txt"), "after\n", "utf8");
+    await writeFile(join(workspace, "seed000.txt"), "mutated\n", "utf8");
+    await writeFile(join(workspace, "orphan.txt"), "new\n", "utf8");
+
+    const checkpoint = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        messageId: tipMessage.id,
+        changes: [
+          {
+            path: "keep.txt",
+            status: "changed",
+            diff: "-before\n+after",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+          {
+            path: "seed000.txt",
+            status: "changed",
+            diff: "-s0\n+mutated",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+          {
+            path: "orphan.txt",
+            status: "added",
+            diff: "+new",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+        ],
+        // Truncated walk would refuse without beforeGitRef — prove the git path wins.
+        beforeFiles: serializeWorkspaceSnapshot(await snapshotWorkspace(workspace)),
+        beforeFilesTruncated: true,
+        beforeGitRef,
+      })
+    );
+
+    session = {
+      ...appendAgentChatActivity(session, "status", "Turn checkpoint", "3", {
+        checkpointRef: checkpoint.id,
+      }),
+      checkpointRef: checkpoint.id,
+      status: "idle",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: true,
+        }),
+      })
+    );
+
+    const reverted = await Effect.runPromise(
+      revertAgentChatTurnEffect({
+        orgId,
+        actor: "dana@example.test",
+        sessionId: session.id,
+        checkpointRef: checkpoint.id,
+        env,
+      })
+    );
+
+    expect(await readFile(join(workspace, "keep.txt"), "utf8")).toBe("before\n");
+    expect(await readFile(join(workspace, "seed000.txt"), "utf8")).toBe("s0\n");
+    await expect(readFile(join(workspace, "orphan.txt"), "utf8")).rejects.toThrow();
+    expect(reverted.activity.some((row) => row.title === "Reverted tracked files (git)")).toBe(
+      true
+    );
+    expect(reverted.activity.some((row) => row.detail?.includes("git restore covered tracked"))).toBe(
+      true
+    );
+    expect(reverted.messages.some((row) => row.text === "done")).toBe(false);
+    expect(reverted.checkpointRef).toBeNull();
   });
 
   it("does not delete untouched files when an early path is removed mid-window", async () => {

@@ -106,7 +106,12 @@ Roll a conversation back, optionally restoring files. Record the revert in the j
 
 **Done when:** revert then re-run leaves no orphaned files, and the revert itself appears in Audit.
 
-Whole-turn slice: checkpoints store `beforeFiles` (+ `beforeFilesTruncated` / `changesTruncated` when a soft cap was hit); `revert_turn` seals intent on the durable audit chain **before** any workspace mutation (fail closed), restores text files ≤ 64 KB, deletes only paths the checkpoint recorded as `added`/`renamed`, then seals the outcome (intent id correlated; retry once; on persistent failure degrade — journal still syncs with seal-failed / `wormEntryId: null`). Truncated before-snapshots or change lists refuse revert. Unsafe snapshot keys are dropped and counted in the activity note. UI label is **Revert text changes** with a confirm that surfaces the not-restorable count. Mid-message revert without a checkpoint remains deferred.
+Whole-turn slice: checkpoints store `beforeFiles` (+ `beforeFilesTruncated` / `changesTruncated` when a soft cap was hit) and, when the session workspace has `.git`, `beforeGitRef` (anonymous `git stash create` object, or `HEAD` when clean). `revert_turn` seals intent on the durable audit chain **before** any workspace mutation (fail closed).
+
+- **Non-git workspaces:** restores text files ≤ 64 KB from the file-walk snapshot; truncated before-snapshots or change lists **refuse** revert.
+- **Git workspaces:** prefers `git restore --source=<beforeGitRef> --worktree --staged .` for **tracked** files (covers trees beyond the ≤200-file walk; binaries included when git has them). Still deletes only checkpoint-recorded `added`/`renamed` paths — no `git clean` / no `reset --hard`. Truncated file walks do **not** refuse when `beforeGitRef` is present; a truncated change list still restores tracked files but the activity note says untracked additions beyond the recorded set may remain. This is **not** a claim of full-tree / untracked restore.
+
+Outcome seal: intent id correlated; retry once; on persistent failure degrade — journal still syncs with seal-failed / `wormEntryId: null`. Unsafe snapshot keys are dropped and counted in the activity note. UI label remains **Revert text changes** for the walk path; git restores surface as **Reverted tracked files (git)**. Mid-message revert without a checkpoint remains deferred.
 
 #### C4 Commit, push, open a pull request
 
