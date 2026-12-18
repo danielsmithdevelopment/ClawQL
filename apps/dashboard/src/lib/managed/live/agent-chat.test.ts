@@ -180,6 +180,7 @@ describe("cloud agent chat journal", () => {
           modelId: "qwen2.5:0.5b",
           orgId: "org_live",
           actor: "dana@example.test",
+          actorUserId: "user_local_owner",
           env,
         })
       );
@@ -188,11 +189,19 @@ describe("cloud agent chat journal", () => {
       expect(session.modelId).toBe("qwen2.5:0.5b");
       expect(session.runnerKind).toBe("local_fallback");
       expect(session.hostLabel).toMatch(/^local-cli@/);
+      expect(session.workspaceLabel).toMatch(/agent-workspaces\//);
+      expect(session.createdByUserId).toBe("user_local_owner");
       expect(
         session.messages.some(
           (message) => message.role === "agent" && message.text === "pong from local model"
         )
       ).toBe(true);
+      const localStatus = session.activity?.find((row) => row.title === "Local turn completed");
+      expect(localStatus?.policyDecision).toEqual({
+        outcome: "allowed",
+        ruleId: "agent-chat.local.turn",
+      });
+      expect(localStatus?.wormEntryId).toMatch(/^aud_/);
 
       const rows = await Effect.runPromise(listManagedSessionsEffect({ orgId: "org_live", env }));
       expect(rows.sessions[0]?.meta).toMatch(/Local model · qwen2.5:0.5b/);
@@ -222,6 +231,7 @@ describe("cloud agent chat journal", () => {
               providerLabel: "Cursor",
               modelId: "Agent default",
               reason: null,
+              createdByUserId: null,
               createdAt: "2026-12-17T08:00:00.000Z",
               updatedAt: "2026-12-17T08:01:00.000Z",
               messages: [],
@@ -244,6 +254,10 @@ describe("cloud agent chat journal", () => {
               lastPermissionDecision: null,
               runnerKind: null,
               hostLabel: null,
+              pullRequest: null,
+              repository: null,
+              archivedAt: null,
+              deletedAt: null,
             },
           ],
           result: true,

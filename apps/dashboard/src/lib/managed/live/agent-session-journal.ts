@@ -150,6 +150,8 @@ export type AgentChatSession = {
   readonly providerLabel: string | null;
   readonly modelId: string | null;
   readonly reason: string | null;
+  /** Console user id that created the thread; null on legacy journals. */
+  readonly createdByUserId: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly messages: readonly AgentChatMessage[];
@@ -362,6 +364,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     providerLabel: normalizeOptionalString(row.providerLabel),
     modelId: normalizeOptionalString(row.modelId),
     reason: normalizeOptionalString(row.reason),
+    createdByUserId: normalizeOptionalString(row.createdByUserId),
     createdAt: typeof row.createdAt === "string" && row.createdAt ? row.createdAt : nowIso(),
     updatedAt: typeof row.updatedAt === "string" && row.updatedAt ? row.updatedAt : nowIso(),
     messages,
@@ -501,6 +504,7 @@ export function createAgentChatSession(input: {
   readonly providerLabel: string | null;
   readonly modelId: string | null;
   readonly repository?: AgentChatRepositoryBinding | null;
+  readonly createdByUserId?: string | null;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -513,6 +517,7 @@ export function createAgentChatSession(input: {
     providerLabel: input.providerLabel,
     modelId: input.modelId,
     reason: null,
+    createdByUserId: input.createdByUserId?.trim() || null,
     createdAt: at,
     updatedAt: at,
     messages: [],

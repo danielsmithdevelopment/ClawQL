@@ -100,6 +100,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
             providerId: "cursor",
             providerLabel: "Cursor",
             modelId: "Agent default",
+            createdByUserId: "user-s1",
           });
           return { sessions: replaceAgentChatSession(sessions, next), result: next };
         },

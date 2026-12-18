@@ -10,6 +10,7 @@ import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-cha
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   appendAgentChatActivity,
+  getAgentChatSessionEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
   type AgentChatSession,
@@ -17,10 +18,34 @@ import {
 
 const TITLE_MAX = 120;
 
+export class AgentChatSessionForbiddenError extends Error {
+  readonly _tag = "AgentChatSessionForbiddenError" as const;
+  constructor(message = "You can only change your own Agent Chat threads") {
+    super(message);
+    this.name = "AgentChatSessionForbiddenError";
+  }
+}
+
 export function normalizeAgentChatSessionTitle(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const title = raw.trim().replace(/\s+/g, " ").slice(0, TITLE_MAX);
   return title.length > 0 ? title : null;
+}
+
+/**
+ * Owner or org admin may mutate. Legacy rows without `createdByUserId` require admin
+ * so any org member cannot rename/archive/delete/fork another person's thread.
+ */
+export function assertCanMutateAgentChatSession(input: {
+  readonly session: AgentChatSession;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
+}): void {
+  if (input.isAdmin) return;
+  const owner = input.session.createdByUserId?.trim() || "";
+  const actor = input.actorUserId.trim();
+  if (owner && actor && owner === actor) return;
+  throw new AgentChatSessionForbiddenError();
 }
 
 function newAuditId(): string {
@@ -56,12 +81,31 @@ export const renameAgentChatSessionEffect = (input: {
   readonly title: string;
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const title = normalizeAgentChatSessionTitle(input.title);
     if (!title) {
       return yield* Effect.fail(new Error("title is required"));
+    }
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!existing || existing.deletedAt) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    try {
+      assertCanMutateAgentChatSession({
+        session: existing,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
@@ -96,9 +140,28 @@ export const archiveAgentChatSessionEffect = (input: {
   readonly sessionId: string;
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!existing || existing.deletedAt) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    try {
+      assertCanMutateAgentChatSession({
+        session: existing,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+    }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -135,9 +198,28 @@ export const deleteAgentChatSessionEffect = (input: {
   readonly sessionId: string;
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!existing || existing.deletedAt) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    try {
+      assertCanMutateAgentChatSession({
+        session: existing,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+    }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -174,9 +256,28 @@ export const forkAgentChatSessionEffect = (input: {
   readonly sessionId: string;
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!existing || existing.deletedAt) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    try {
+      assertCanMutateAgentChatSession({
+        session: existing,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+    }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -203,6 +304,7 @@ export const forkAgentChatSessionEffect = (input: {
           lastPermissionDecision: null,
           queued: [],
           reason: null,
+          createdByUserId: input.actorUserId.trim() || current.createdByUserId,
           createdAt: at,
           updatedAt: at,
           archivedAt: null,
