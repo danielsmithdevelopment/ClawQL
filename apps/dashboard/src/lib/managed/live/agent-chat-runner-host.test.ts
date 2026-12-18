@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import {
+  attachConsoleRunnerSessionEffect,
   localFallbackHostLabel,
   probeAgentChatRunnerEffect,
   resolveAgentChatRunnerBaseUrl,
@@ -91,6 +92,23 @@ describe("agent chat runner host (Track D2)", () => {
             res.end(JSON.stringify([reply]));
             return;
           }
+          if (body.event.type === "session.attach") {
+            const reply: SessionEnvelope = {
+              protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+              direction: "runner_to_console",
+              sessionId: body.sessionId,
+              seq: (body.seq ?? 0) + 1,
+              at: new Date().toISOString(),
+              event: {
+                type: "session.status",
+                status: "working",
+                reason: null,
+              },
+            };
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify([reply]));
+            return;
+          }
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify([]));
         });
@@ -138,6 +156,16 @@ describe("agent chat runner host (Track D2)", () => {
       expect(started).toHaveLength(1);
       expect(started[0]?.event.type).toBe("session.started");
       expect(envelopes[0]?.event.type).toBe("session.start");
+
+      const attached = await Effect.runPromise(
+        attachConsoleRunnerSessionEffect({
+          baseUrl,
+          sessionId: "acs_demo",
+          lastSeq: null,
+        })
+      );
+      expect(attached).toHaveLength(1);
+      expect(envelopes.some((row) => row.event.type === "session.attach")).toBe(true);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))

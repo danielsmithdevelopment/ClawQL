@@ -49,4 +49,13 @@ describe("cloud agent chat privacy guard", () => {
     const journal = readFileSync(join(root, "lib/managed/live/agent-session-journal.ts"), "utf8");
     expect(journal).toContain('permissionPolicy: "approval-required"');
   });
+
+  it("does not stop turns when Agent Chat page effects clean up (Track D4)", () => {
+    const page = readFileSync(join(root, "components/managed/AgentChatPage.tsx"), "utf8");
+    // Cleanup may cancel fetches; it must not call stopManagedAgentChat.
+    const cleanups = [...page.matchAll(/return \(\) => \{([\s\S]*?)\};/g)].map((m) => m[1] ?? "");
+    for (const body of cleanups) {
+      expect(body).not.toMatch(/stopManagedAgentChat/);
+    }
+  });
 });
