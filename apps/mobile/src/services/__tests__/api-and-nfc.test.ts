@@ -36,11 +36,7 @@ import {
   listReviewFromCacheEffect,
   loadOfflineSnapshotEffect,
 } from "../offline-cache";
-import {
-  ensureFreshSessionEffect,
-  isSessionExpiredEffect,
-  refreshSessionEffect,
-} from "../auth";
+import { ensureFreshSessionEffect, isSessionExpiredEffect, refreshSessionEffect } from "../auth";
 import {
   loadDevicePrefsEffect,
   biometricCapabilityEffect,
@@ -98,17 +94,13 @@ describe("mobile API fixture mode", () => {
   });
 
   it("filters review queue by kind", async () => {
-    const skills = await Effect.runPromise(
-      listReviewEffect(FIXTURE_SESSION, { kind: "skill" })
-    );
+    const skills = await Effect.runPromise(listReviewEffect(FIXTURE_SESSION, { kind: "skill" }));
     expect(skills.items.every((i) => i.kind === "skill")).toBe(true);
     expect(skills.items[0]?.id).toBe("rev_skill");
   });
 
   it("gets a review item by id", async () => {
-    const item = await Effect.runPromise(
-      getReviewByIdEffect(FIXTURE_SESSION, "rev_decision")
-    );
+    const item = await Effect.runPromise(getReviewByIdEffect(FIXTURE_SESSION, "rev_decision"));
     expect(item?.kind).toBe("decision");
     expect(item?.decisionChoices?.length).toBeGreaterThan(0);
   });
@@ -157,17 +149,13 @@ describe("mobile API fixture mode", () => {
         decision: "decline",
       })
     );
-    const archived = await Effect.runPromise(
-      getReviewByIdEffect(FIXTURE_SESSION, "rev_source")
-    );
+    const archived = await Effect.runPromise(getReviewByIdEffect(FIXTURE_SESSION, "rev_source"));
     expect(archived?.decidedStatus).toBe("decline");
     expect(archived?.decidedAtMs).toBeTypeOf("number");
   });
 
   it("seeds decided archive so Activity drill-in works offline", async () => {
-    const prior = await Effect.runPromise(
-      getReviewByIdEffect(FIXTURE_SESSION, "rev_source_prior")
-    );
+    const prior = await Effect.runPromise(getReviewByIdEffect(FIXTURE_SESSION, "rev_source_prior"));
     expect(prior?.decidedStatus).toBe("approve");
     expect(prior?.kind).toBe("source");
   });
@@ -176,9 +164,7 @@ describe("mobile API fixture mode", () => {
     const policies = await Effect.runPromise(listPoliciesEffect(FIXTURE_SESSION));
     expect(policies.length).toBeGreaterThan(3);
     expect(policies.some((p) => p.blocked)).toBe(true);
-    const detail = await Effect.runPromise(
-      getPolicyDetailEffect(FIXTURE_SESSION, "pol_contracts")
-    );
+    const detail = await Effect.runPromise(getPolicyDetailEffect(FIXTURE_SESSION, "pol_contracts"));
     expect(detail?.requireSecurityKey).toBe(true);
     expect(detail?.title).toMatch(/contracts/i);
   });
@@ -266,12 +252,8 @@ describe("mobile API fixture mode", () => {
     expect(doc.source).toBe("camera");
     expect(doc.mimeType).toBe("image/jpeg");
     expect(attachmentPreviewFor(doc)).toEqual({ kind: "fixture" });
-    await Effect.runPromise(
-      addAttachmentEffect({ session: FIXTURE_SESSION, attachment: doc })
-    );
-    const listed = await Effect.runPromise(
-      listAttachmentsEffect(FIXTURE_SESSION, "rev_change")
-    );
+    await Effect.runPromise(addAttachmentEffect({ session: FIXTURE_SESSION, attachment: doc }));
+    const listed = await Effect.runPromise(listAttachmentsEffect(FIXTURE_SESSION, "rev_change"));
     expect(listed.some((a) => a.id === doc.id)).toBe(true);
   });
 
@@ -279,9 +261,7 @@ describe("mobile API fixture mode", () => {
     const doc = await Effect.runPromise(
       captureDocumentEffect({ reviewId: "rev_change", source: "library" })
     );
-    await Effect.runPromise(
-      addAttachmentEffect({ session: FIXTURE_SESSION, attachment: doc })
-    );
+    await Effect.runPromise(addAttachmentEffect({ session: FIXTURE_SESSION, attachment: doc }));
     await Effect.runPromise(
       removeAttachmentEffect({
         session: FIXTURE_SESSION,
@@ -289,9 +269,7 @@ describe("mobile API fixture mode", () => {
         attachmentId: doc.id,
       })
     );
-    const listed = await Effect.runPromise(
-      listAttachmentsEffect(FIXTURE_SESSION, "rev_change")
-    );
+    const listed = await Effect.runPromise(listAttachmentsEffect(FIXTURE_SESSION, "rev_change"));
     expect(listed.find((a) => a.id === doc.id)).toBeUndefined();
     expect(attachmentPreviewFor({ ...doc, uri: "file:///tmp/scan.jpg" })).toEqual({
       kind: "image",
@@ -485,14 +463,22 @@ describe("mobile API fixture mode", () => {
   });
 
   it("parses approval deep links without localhost", async () => {
-    const a = await Effect.runPromise(
-      parseApprovalDeepLinkEffect("clawql://review/rev_change")
-    );
+    const a = await Effect.runPromise(parseApprovalDeepLinkEffect("clawql://review/rev_change"));
     const b = await Effect.runPromise(
       parseApprovalDeepLinkEffect("https://cloud.clawql.com/app/review/rev_change")
     );
     expect(a).toBe("rev_change");
     expect(b).toBe("rev_change");
+  });
+
+  it("parses Agent Chat park deep links (E2)", async () => {
+    const a = await Effect.runPromise(parseAppDeepLinkEffect("clawql://agent-chat/acs_park"));
+    const b = await Effect.runPromise(
+      parseAppDeepLinkEffect("https://cloud.clawql.com/app/agent-chat/acs_park")
+    );
+    expect(a).toEqual({ surface: "agent_chat", id: "acs_park" });
+    expect(b).toEqual({ surface: "agent_chat", id: "acs_park" });
+    expect(hrefForDeepLink(a!)).toBe("/agent-chat/acs_park");
   });
 
   it("parses surface deep links for inbox digest agents policies", async () => {

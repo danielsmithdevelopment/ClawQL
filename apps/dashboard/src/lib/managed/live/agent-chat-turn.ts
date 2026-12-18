@@ -38,6 +38,7 @@ import {
   resolveAgentPermission,
   waitForAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
+import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -328,8 +329,7 @@ export const sendAgentChatTurnEffect = (input: {
     };
 
     if (!provider.available) {
-      const reason =
-        provider.reason ?? `${provider.label} is not available on this server.`;
+      const reason = provider.reason ?? `${provider.label} is not available on this server.`;
       const blocked = {
         ...appendAgentChatMessage(session, "system", reason),
         status: "blocked" as const,
@@ -532,12 +532,13 @@ export const sendAgentChatTurnEffect = (input: {
             })
           );
           if (parked) {
+            const prompt = permissionPrompt(request.params);
             await saveSession(input.orgId, env, {
               ...parked,
               status: "waiting_approval",
               pendingPermission: {
                 id: permissionId,
-                prompt: permissionPrompt(request.params),
+                prompt,
                 createdAt: new Date().toISOString(),
                 argumentDigest: null,
                 wormEntryId: null,
@@ -550,6 +551,16 @@ export const sendAgentChatTurnEffect = (input: {
               "agent_chat.permission_parked",
               permissionId,
               "warn"
+            );
+            // Track E2: never block the park path on push delivery.
+            void Effect.runPromise(
+              notifyAgentChatParkedEffect({
+                orgId: input.orgId,
+                sessionId: sessionIdForPermission,
+                permissionId,
+                prompt,
+                env,
+              })
             );
           }
           const outcome = await waitForAgentPermission(permissionId, permissionTimeoutMs(env));

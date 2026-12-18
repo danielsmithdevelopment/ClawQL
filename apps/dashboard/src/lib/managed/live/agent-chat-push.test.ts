@@ -1,0 +1,93 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  agentChatParkDeepLink,
+  buildAgentChatParkPushMessages,
+  notifyAgentChatParkedEffect,
+} from "./agent-chat-push";
+import { registerManagedPushDeviceEffect } from "./devices-push";
+
+describe("Agent Chat park push (E2)", () => {
+  it("builds a deep link into the agent-chat thread", () => {
+    expect(
+      agentChatParkDeepLink({
+        apiBase: "https://cloud.clawql.com/",
+        sessionId: "acs_demo",
+      })
+    ).toBe("https://cloud.clawql.com/app/agent-chat/acs_demo");
+  });
+
+  it("builds one Expo message per device token", () => {
+    const messages = buildAgentChatParkPushMessages({
+      tokens: ["ExponentPushToken[a]", "ExponentPushToken[b]"],
+      sessionId: "acs_1",
+      permissionId: "perm_1",
+      prompt: "Allow network?",
+      apiBase: "https://cloud.clawql.com",
+    });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]?.data.type).toBe("agent_chat_approval");
+    expect(messages[0]?.data.sessionId).toBe("acs_1");
+    expect(messages[0]?.data.url).toContain("/app/agent-chat/acs_1");
+    expect(messages[0]?.body).toContain("Allow network");
+  });
+
+  it("posts to Expo when devices are registered", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-park-push-"));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.clawql.com",
+    };
+    await Effect.runPromise(
+      registerManagedPushDeviceEffect({
+        orgId: "org_live",
+        env,
+        token: "ExponentPushToken[test-park]",
+        platform: "ios",
+        label: "Phone",
+        userId: "user_1",
+      })
+    );
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    const result = await Effect.runPromise(
+      notifyAgentChatParkedEffect({
+        orgId: "org_live",
+        sessionId: "acs_park",
+        permissionId: "perm_park",
+        prompt: "Write /etc/hosts?",
+        env,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+    );
+    expect(result.attempted).toBe(1);
+    expect(result.skipped).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [, init] = fetchImpl.mock.calls[0]!;
+    const body = JSON.parse(String((init as RequestInit).body)) as Array<{
+      data: { type: string; url: string };
+    }>;
+    expect(body[0]?.data.type).toBe("agent_chat_approval");
+    expect(body[0]?.data.url).toBe("https://cloud.clawql.com/app/agent-chat/acs_park");
+  });
+
+  it("skips when push is disabled", async () => {
+    const result = await Effect.runPromise(
+      notifyAgentChatParkedEffect({
+        orgId: "org_live",
+        sessionId: "acs_x",
+        permissionId: "perm_x",
+        prompt: "x",
+        env: { CLAWQL_PUSH_DISABLED: "1" },
+      })
+    );
+    expect(result).toEqual({ attempted: 0, skipped: "disabled" });
+  });
+});

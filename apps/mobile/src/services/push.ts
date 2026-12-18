@@ -29,9 +29,17 @@ export type ApprovalPushPayload = {
   readonly requestId: string;
 };
 
+export type AgentChatApprovalPushPayload = {
+  readonly type: "agent_chat_approval";
+  readonly sessionId: string;
+  readonly permissionId: string;
+  readonly url?: string;
+};
+
 /** Parsed clawql:// or https://cloud.clawql.com/app/… target. */
 export type AppDeepLinkTarget =
   | { readonly surface: "review"; readonly id: string }
+  | { readonly surface: "agent_chat"; readonly id: string }
   | { readonly surface: "inbox" }
   | { readonly surface: "digest" }
   | { readonly surface: "agents" }
@@ -78,6 +86,9 @@ function targetFromSegments(
   const [head, next] = segments;
   if (!head) return null;
   if (head === "review" && next) return { surface: "review", id: next };
+  if ((head === "agent-chat" || head === "agent_chat") && next) {
+    return { surface: "agent_chat", id: next };
+  }
   if (head === "inbox") return { surface: "inbox" };
   if (head === "digest") return { surface: "digest" };
   if (head === "agents") return { surface: "agents" };
@@ -102,9 +113,7 @@ function targetFromSegments(
   return null;
 }
 
-export function parseAppDeepLinkEffect(
-  url: string
-): Effect.Effect<AppDeepLinkTarget | null> {
+export function parseAppDeepLinkEffect(url: string): Effect.Effect<AppDeepLinkTarget | null> {
   return Effect.sync(() => {
     try {
       const { segments, requestIdQuery, voiceQuery } = pathSegmentsFromUrl(url);
@@ -116,12 +125,8 @@ export function parseAppDeepLinkEffect(
       const path = parsed.path ?? "";
       const linkSegments = path.replace(/^\//, "").split("/").filter(Boolean);
       if (linkSegments[0] === "app") linkSegments.shift();
-      const q =
-        parsed.queryParams?.requestId != null
-          ? String(parsed.queryParams.requestId)
-          : null;
-      const vq =
-        parsed.queryParams?.q != null ? String(parsed.queryParams.q) : null;
+      const q = parsed.queryParams?.requestId != null ? String(parsed.queryParams.requestId) : null;
+      const vq = parsed.queryParams?.q != null ? String(parsed.queryParams.q) : null;
       return targetFromSegments(linkSegments, q, vq);
     } catch {
       return null;
@@ -130,18 +135,14 @@ export function parseAppDeepLinkEffect(
 }
 
 /** @deprecated Prefer parseAppDeepLinkEffect — kept for approval-only callers. */
-export function parseApprovalDeepLinkEffect(
-  url: string
-): Effect.Effect<string | null> {
+export function parseApprovalDeepLinkEffect(url: string): Effect.Effect<string | null> {
   return parseAppDeepLinkEffect(url).pipe(
     Effect.map((target) => (target?.surface === "review" ? target.id : null))
   );
 }
 
 /** Extract request id from a notification response / content data blob. */
-export function parseApprovalNotificationDataEffect(
-  data: unknown
-): Effect.Effect<string | null> {
+export function parseApprovalNotificationDataEffect(data: unknown): Effect.Effect<string | null> {
   return Effect.sync(() => {
     if (!data || typeof data !== "object") return null;
     const row = data as Record<string, unknown>;
@@ -158,6 +159,31 @@ export function parseApprovalNotificationDataEffect(
         const parts = u.pathname.split("/").filter(Boolean);
         const idx = parts.indexOf("review");
         if (idx >= 0 && parts[idx + 1]) return parts[idx + 1];
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+}
+
+/** Extract Agent Chat session id from a push payload (Track E2). */
+export function parseAgentChatNotificationDataEffect(data: unknown): Effect.Effect<string | null> {
+  return Effect.sync(() => {
+    if (!data || typeof data !== "object") return null;
+    const row = data as Record<string, unknown>;
+    if (row.type === "agent_chat_approval" && typeof row.sessionId === "string") {
+      return row.sessionId;
+    }
+    if (typeof row.sessionId === "string" && row.type === "agent_chat_approval") {
+      return row.sessionId;
+    }
+    if (typeof row.url === "string") {
+      try {
+        const u = new URL(row.url);
+        const parts = u.pathname.split("/").filter(Boolean);
+        const idx = parts.findIndex((p) => p === "agent-chat" || p === "agent_chat");
+        if (idx >= 0 && parts[idx + 1]) return parts[idx + 1]!;
       } catch {
         return null;
       }
@@ -286,15 +312,15 @@ export function buildReviewDeepLinkEffect(requestId: string): Effect.Effect<stri
   return buildAppDeepLinkEffect({ surface: "review", id: requestId });
 }
 
-export function buildAppDeepLinkEffect(
-  target: AppDeepLinkTarget
-): Effect.Effect<string> {
+export function buildAppDeepLinkEffect(target: AppDeepLinkTarget): Effect.Effect<string> {
   return Effect.gen(function* () {
     const config = yield* loadMobileConfigEffect();
     const base = `${config.apiBase}/app`;
     switch (target.surface) {
       case "review":
         return `${base}/review/${encodeURIComponent(target.id)}`;
+      case "agent_chat":
+        return `${base}/agent-chat/${encodeURIComponent(target.id)}`;
       case "policy":
         return `${base}/policies/${encodeURIComponent(target.id)}`;
       case "inbox":
@@ -316,9 +342,7 @@ export function buildAppDeepLinkEffect(
       case "workflows":
         return `${base}/workflows`;
       case "memory":
-        return target.id
-          ? `${base}/memory/${encodeURIComponent(target.id)}`
-          : `${base}/memory`;
+        return target.id ? `${base}/memory/${encodeURIComponent(target.id)}` : `${base}/memory`;
       case "keys":
         return `${base}/keys`;
       case "gateway":
@@ -344,6 +368,8 @@ export function hrefForDeepLink(target: AppDeepLinkTarget): string {
   switch (target.surface) {
     case "review":
       return `/review/${target.id}`;
+    case "agent_chat":
+      return `/agent-chat/${target.id}`;
     case "policy":
       return `/policies/${target.id}`;
     case "inbox":
@@ -391,13 +417,9 @@ export class MobilePush extends Context.Service<
     readonly register: (
       session: MobileSession
     ) => Effect.Effect<{ token: string | null; fixture: boolean }, PushError>;
-    readonly parseAppDeepLink: (
-      url: string
-    ) => Effect.Effect<AppDeepLinkTarget | null>;
+    readonly parseAppDeepLink: (url: string) => Effect.Effect<AppDeepLinkTarget | null>;
     readonly parseApprovalDeepLink: (url: string) => Effect.Effect<string | null>;
-    readonly parseApprovalNotificationData: (
-      data: unknown
-    ) => Effect.Effect<string | null>;
+    readonly parseApprovalNotificationData: (data: unknown) => Effect.Effect<string | null>;
     readonly scheduleLocalApprovalNotification: (input: {
       requestId: string;
       title?: string;
