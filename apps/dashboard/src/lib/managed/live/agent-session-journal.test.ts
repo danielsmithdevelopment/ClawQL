@@ -389,6 +389,7 @@ describe("agent session journal schema v2", () => {
             providerId: "cursor",
             providerLabel: "Cursor",
             modelId: "Agent default",
+            createdByUserId: "user_ops",
           });
           return { sessions: replaceAgentChatSession(sessions, next), result: next };
         },
@@ -401,6 +402,8 @@ describe("agent session journal schema v2", () => {
         title: " Renamed thread ",
         orgId: "org_live",
         actor: "ops@example.com",
+        actorUserId: "user_ops",
+        isAdmin: false,
         env,
       })
     );
@@ -412,6 +415,8 @@ describe("agent session journal schema v2", () => {
         sessionId: created.id,
         orgId: "org_live",
         actor: "ops@example.com",
+        actorUserId: "user_ops",
+        isAdmin: false,
         env,
       })
     );
@@ -426,6 +431,8 @@ describe("agent session journal schema v2", () => {
         sessionId: created.id,
         orgId: "org_live",
         actor: "ops@example.com",
+        actorUserId: "user_ops",
+        isAdmin: false,
         env,
       })
     );
@@ -433,12 +440,15 @@ describe("agent session journal schema v2", () => {
     expect(forked.title).toBe("Renamed thread (copy)");
     expect(forked.archivedAt).toBeNull();
     expect(forked.deletedAt).toBeNull();
+    expect(forked.createdByUserId).toBe("user_ops");
 
     await Effect.runPromise(
       deleteAgentChatSessionEffect({
         sessionId: created.id,
         orgId: "org_live",
         actor: "ops@example.com",
+        actorUserId: "user_ops",
+        isAdmin: false,
         env,
       })
     );

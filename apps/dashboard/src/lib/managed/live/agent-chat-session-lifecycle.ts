@@ -38,12 +38,12 @@ export function normalizeAgentChatSessionTitle(raw: unknown): string | null {
  */
 export function assertCanMutateAgentChatSession(input: {
   readonly session: AgentChatSession;
-  readonly actorUserId: string;
-  readonly isAdmin: boolean;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
 }): void {
   if (input.isAdmin) return;
   const owner = input.session.createdByUserId?.trim() || "";
-  const actor = input.actorUserId.trim();
+  const actor = input.actorUserId?.trim() || "";
   if (owner && actor && owner === actor) return;
   throw new AgentChatSessionForbiddenError();
 }
@@ -128,9 +128,15 @@ export const renameAgentChatSessionEffect = (input: {
           title,
           updatedAt: new Date().toISOString(),
         };
-        next = appendAgentChatActivity(next, "status", "Renamed thread", `From "${previous}" to "${title}"`, {
-          wormEntryId,
-        });
+        next = appendAgentChatActivity(
+          next,
+          "status",
+          "Renamed thread",
+          `From "${previous}" to "${title}"`,
+          {
+            wormEntryId,
+          }
+        );
         return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },
     });
@@ -186,9 +192,15 @@ export const archiveAgentChatSessionEffect = (input: {
           archivedAt: at,
           updatedAt: at,
         };
-        next = appendAgentChatActivity(next, "status", "Archived thread", "Hidden from the default thread list", {
-          wormEntryId,
-        });
+        next = appendAgentChatActivity(
+          next,
+          "status",
+          "Archived thread",
+          "Hidden from the default thread list",
+          {
+            wormEntryId,
+          }
+        );
         return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },
     });
@@ -243,9 +255,15 @@ export const deleteAgentChatSessionEffect = (input: {
           archivedAt: current.archivedAt ?? at,
           updatedAt: at,
         };
-        next = appendAgentChatActivity(next, "status", "Deleted thread", "Soft-deleted; hidden from lists", {
-          wormEntryId,
-        });
+        next = appendAgentChatActivity(
+          next,
+          "status",
+          "Deleted thread",
+          "Soft-deleted; hidden from lists",
+          {
+            wormEntryId,
+          }
+        );
         return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },
     });
@@ -298,7 +316,9 @@ export const forkAgentChatSessionEffect = (input: {
         let forked: AgentChatSession = {
           ...current,
           id: forkedId,
-          title: normalizeAgentChatSessionTitle(`${current.title} (copy)`) ?? "Agent Chat session (copy)",
+          title:
+            normalizeAgentChatSessionTitle(`${current.title} (copy)`) ??
+            "Agent Chat session (copy)",
           status: "idle",
           pendingPermission: null,
           lastPermissionDecision: null,

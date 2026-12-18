@@ -63,4 +63,14 @@ describe("assertCanMutateAgentChatSession", () => {
       })
     ).not.toThrow();
   });
+
+  it("forbids when actorUserId is missing without treating it as a TypeError", () => {
+    expect(() =>
+      assertCanMutateAgentChatSession({
+        session: base,
+        actorUserId: undefined,
+        isAdmin: false,
+      })
+    ).toThrow(AgentChatSessionForbiddenError);
+  });
 });
