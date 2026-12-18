@@ -32,6 +32,7 @@ import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
   diffWorkspaceSnapshots,
+  serializeWorkspaceSnapshot,
   snapshotWorkspace,
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
@@ -978,6 +979,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
         session: stoppedBase,
         changes,
+        beforeSnapshot: before,
         afterSnapshot: after,
       });
       return yield* Effect.tryPromise({
@@ -1000,6 +1002,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
         session: blockedBase,
         changes,
+        beforeSnapshot: before,
         afterSnapshot: after,
       });
       yield* Effect.promise(() =>
@@ -1028,6 +1031,7 @@ export const sendAgentChatTurnEffect = (input: {
       env,
       session: finishedBase,
       changes,
+      beforeSnapshot: before,
       afterSnapshot: after,
     });
     yield* Effect.promise(() =>
@@ -1277,6 +1281,7 @@ export function attachTurnCheckpointEffect(input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly session: AgentChatSession;
   readonly changes: readonly AgentChatChange[];
+  readonly beforeSnapshot?: WorkspaceSnapshot;
   readonly afterSnapshot?: WorkspaceSnapshot;
 }): Effect.Effect<AgentChatSession, Error> {
   return Effect.gen(function* () {
@@ -1287,6 +1292,9 @@ export function attachTurnCheckpointEffect(input: {
       sessionId: input.session.id,
       messageId: lastMessage?.id ?? null,
       changes: input.changes,
+      beforeFiles: input.beforeSnapshot
+        ? serializeWorkspaceSnapshot(input.beforeSnapshot)
+        : null,
     });
     if (input.afterSnapshot) {
       yield* persistAgentChatTipSnapshotEffect({

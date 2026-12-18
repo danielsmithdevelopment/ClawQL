@@ -10,6 +10,7 @@ import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { AgentChatChange } from "@/lib/managed/live/agent-session-journal";
+import type { WorkspaceFileEntry } from "@/lib/managed/live/agent-chat-workspace";
 
 export type AgentChatCheckpoint = {
   readonly id: string;
@@ -17,6 +18,8 @@ export type AgentChatCheckpoint = {
   readonly at: string;
   readonly messageId: string | null;
   readonly changes: readonly AgentChatChange[];
+  /** Track C3: serialized workspace before this turn (text files only usable for restore). */
+  readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
 };
 
 function newCheckpointId(): string {
@@ -40,6 +43,7 @@ export const persistAgentChatCheckpointEffect = (input: {
   readonly sessionId: string;
   readonly messageId?: string | null;
   readonly changes: readonly AgentChatChange[];
+  readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
   readonly at?: string;
 }): Effect.Effect<AgentChatCheckpoint, Error> =>
   Effect.gen(function* () {
@@ -54,6 +58,7 @@ export const persistAgentChatCheckpointEffect = (input: {
       at: input.at ?? new Date().toISOString(),
       messageId: input.messageId ?? null,
       changes: input.changes,
+      beforeFiles: input.beforeFiles ?? null,
     };
     const path = join(dir, `${checkpoint.id}.json`);
     yield* Effect.tryPromise({
