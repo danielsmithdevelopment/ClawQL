@@ -56,7 +56,7 @@ export type AgentChatModelSecretBinding = {
 export type AgentChatModelSecretsResolution = {
   readonly bindings: readonly AgentChatModelSecretBinding[];
   /** Env extras for ACP local_fallback (values only; no source metadata). */
-  readonly localFallbackEnv: NodeJS.ProcessEnv;
+  readonly localFallbackEnv: Record<string, string>;
   /** Opaque refs for session.start on a remote runner. */
   readonly modelSecretRefs: readonly { readonly envKey: string; readonly ref: string }[];
   /** Aggregate source for UI honesty across relevant keys. */
@@ -200,7 +200,7 @@ export const resolveAgentChatModelSecretsEffect = (input: {
     const hostModelEnv = pickModelEnv(hostRaw);
 
     const bindings: AgentChatModelSecretBinding[] = [];
-    const localFallbackEnv: NodeJS.ProcessEnv = {};
+    const localFallbackEnv: Record<string, string> = {};
     const modelSecretRefs: { envKey: string; ref: string }[] = [];
 
     for (const envKey of AGENT_CHAT_MODEL_ENV_KEYS) {
@@ -254,7 +254,7 @@ export function resolveModelSecretPrecedence(input: {
   const orgVaultEnv = pickModelEnv(input.orgVaultEnv);
   const hostModelEnv = pickModelEnv(input.hostEnv);
   const bindings: AgentChatModelSecretBinding[] = [];
-  const localFallbackEnv: NodeJS.ProcessEnv = {};
+  const localFallbackEnv: Record<string, string> = {};
   const modelSecretRefs: { envKey: string; ref: string }[] = [];
 
   for (const envKey of AGENT_CHAT_MODEL_ENV_KEYS) {
