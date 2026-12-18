@@ -167,6 +167,9 @@ export const revertAgentChatTurnEffect = (input: {
     );
 
     const removeOnly = removablePathsFromCheckpointChanges(checkpoint.changes);
+    const beforeUntrackedPaths = Array.isArray(checkpoint.beforeUntrackedPaths)
+      ? checkpoint.beforeUntrackedPaths.filter((path): path is string => typeof path === "string")
+      : null;
 
     let outcomeText: string;
     let activityTitleBase: string;
@@ -180,6 +183,7 @@ export const revertAgentChatTurnEffect = (input: {
         try: () =>
           applyGitBeforeRef(workspace, beforeGitRef, {
             removeOnly,
+            beforeUntrackedPaths,
             env,
           }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -187,8 +191,12 @@ export const revertAgentChatTurnEffect = (input: {
       droppedTotal = applied.droppedUnsafe;
       outcomeText = `${checkpoint.id}: git_restore ref=${beforeGitRef.slice(0, 12)} removed ${applied.removed}, dropped_unsafe ${applied.droppedUnsafe}`;
       activityTitleBase = "Reverted tracked files (git)";
-      activityDetailCore = `Restored tracked files from git ref ${beforeGitRef.slice(0, 12)}… (${applied.removed} recorded addition${applied.removed === 1 ? "" : "s"} removed).`;
-      if (checkpoint.changesTruncated) {
+      activityDetailCore = applied.removedViaPorcelain
+        ? `Restored tracked files from git ref ${beforeGitRef.slice(0, 12)}… (${applied.removed} untracked addition${applied.removed === 1 ? "" : "s"} removed via porcelain).`
+        : `Restored tracked files from git ref ${beforeGitRef.slice(0, 12)}… (${applied.removed} recorded addition${applied.removed === 1 ? "" : "s"} removed).`;
+      // Porcelain delta closes the leftover-additions gap; only warn when falling back
+      // to the capped change list for removals.
+      if (!applied.removedViaPorcelain && checkpoint.changesTruncated) {
         truncatedAdditionsNote = ` Change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap — untracked additions beyond the recorded set may remain.`;
       }
       if (checkpoint.beforeFilesTruncated) {

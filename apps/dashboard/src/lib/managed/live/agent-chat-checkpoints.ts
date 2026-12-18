@@ -25,9 +25,14 @@ export type AgentChatCheckpoint = {
    * Prefer this for restore over the ≤200-file walk when present.
    */
   readonly beforeGitRef?: string | null;
+  /**
+   * Untracked paths present before the turn (`git status --porcelain`).
+   * Revert deletes current untracked minus this set (never a blind clean).
+   */
+  readonly beforeUntrackedPaths?: readonly string[] | null;
   /** True when the before-snapshot walk hit WORKSPACE_SNAPSHOT_MAX_FILES. */
   readonly beforeFilesTruncated?: boolean;
-  /** True when the change list hit WORKSPACE_DIFF_MAX_CHANGES (40). */
+  /** True when the change list hit WORKSPACE_DIFF_MAX_CHANGES (40) / git soft cap. */
   readonly changesTruncated?: boolean;
 };
 
@@ -54,6 +59,7 @@ export const persistAgentChatCheckpointEffect = (input: {
   readonly changes: readonly AgentChatChange[];
   readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
   readonly beforeGitRef?: string | null;
+  readonly beforeUntrackedPaths?: readonly string[] | null;
   readonly beforeFilesTruncated?: boolean;
   readonly changesTruncated?: boolean;
   readonly at?: string;
@@ -72,6 +78,7 @@ export const persistAgentChatCheckpointEffect = (input: {
       changes: input.changes,
       beforeFiles: input.beforeFiles ?? null,
       beforeGitRef: input.beforeGitRef ?? null,
+      beforeUntrackedPaths: input.beforeUntrackedPaths ?? null,
       beforeFilesTruncated: input.beforeFilesTruncated === true,
       changesTruncated: input.changesTruncated === true,
     };
