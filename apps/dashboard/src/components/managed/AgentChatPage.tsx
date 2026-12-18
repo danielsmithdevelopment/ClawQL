@@ -203,7 +203,9 @@ export function AgentChatPage() {
         const first = res.repositories?.[0];
         if (first) {
           setRepoFullName((current) => current || first.fullName);
-          setRepoRef((current) => (current && current !== "main" ? current : first.defaultBranch || "main"));
+          setRepoRef((current) =>
+            current && current !== "main" ? current : first.defaultBranch || "main"
+          );
         }
       })
       .catch(() => undefined);
@@ -346,10 +348,7 @@ export function AgentChatPage() {
   // Unavailable agents stay sendable so ADR 0020 can journal a blocked thread
   // with the install reason instead of a silent disabled composer.
   const canSend = Boolean(
-    boundProviderId &&
-      boundModelId &&
-      selectedProvider &&
-      (!needsRepository || repositoryReady)
+    boundProviderId && boundModelId && selectedProvider && (!needsRepository || repositoryReady)
   );
   const anyProviderAvailable = providers.some((provider) => provider.available);
   const threadLocked = Boolean(selected?.providerId) && !composingNew && !changeAgent;

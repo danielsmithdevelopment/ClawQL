@@ -74,9 +74,7 @@ export async function GET(req: Request) {
   );
 
   if (listRepos) {
-    const repos = await Effect.runPromise(
-      listAgentChatRepositoriesEffect({ env: process.env })
-    );
+    const repos = await Effect.runPromise(listAgentChatRepositoriesEffect({ env: process.env }));
     return NextResponse.json({ repositories: repos, providers, source: "live" });
   }
 
