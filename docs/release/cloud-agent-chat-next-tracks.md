@@ -94,6 +94,8 @@ Per turn, whole branch and unstaged; split and unified; hide whitespace; and a v
 
 **Done when:** each mode is reachable without a reload and a binary or renamed file renders without breaking the pane.
 
+Modes API: `GET /api/managed/agent-chat?sessionId=&diffScope=turn|branch|unstaged` (`agent-chat-diff-modes.ts`). UI toggles under `data-testid="agent-chat-diff-modes"` (no reload). Tip snapshots enable unstaged vs person-edit filtering.
+
 #### C3 Revert to any message
 
 Roll a conversation back, optionally restoring files. Record the revert in the journal and the audit chain, so undoing is as traceable as doing.

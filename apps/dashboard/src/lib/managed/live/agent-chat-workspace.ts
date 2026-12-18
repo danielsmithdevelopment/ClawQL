@@ -6,16 +6,19 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 
-import type { AgentChatChange } from "@/lib/managed/live/agent-session-journal";
+import type { AgentChatChange, AgentChatChangeAuthor } from "@/lib/managed/live/agent-session-journal";
 
 const MAX_FILES = 200;
 const MAX_BYTES = 64_000;
 const SKIP = new Set([".git", "node_modules"]);
 
-export type WorkspaceSnapshot = ReadonlyMap<
-  string,
-  { readonly hash: string; readonly text: string }
->;
+export type WorkspaceFileEntry = {
+  readonly hash: string;
+  readonly text: string;
+  readonly kind: "text" | "binary" | "too_large";
+};
+
+export type WorkspaceSnapshot = ReadonlyMap<string, WorkspaceFileEntry>;
 
 async function walk(root: string, dir: string, out: string[]): Promise<void> {
   if (out.length >= MAX_FILES) return;
@@ -38,19 +41,39 @@ async function walk(root: string, dir: string, out: string[]): Promise<void> {
   }
 }
 
+function looksBinary(buf: Buffer): boolean {
+  const sample = buf.subarray(0, Math.min(buf.length, 8_000));
+  return sample.includes(0);
+}
+
 export async function snapshotWorkspace(root: string): Promise<WorkspaceSnapshot> {
   const paths: string[] = [];
   await walk(root, root, paths);
-  const snap = new Map<string, { hash: string; text: string }>();
+  const snap = new Map<string, WorkspaceFileEntry>();
   for (const path of paths) {
     const full = join(root, path);
     try {
       const info = await stat(full);
-      if (!info.isFile() || info.size > MAX_BYTES) continue;
-      const text = await readFile(full, "utf8");
+      if (!info.isFile()) continue;
+      if (info.size > MAX_BYTES) {
+        const hash = createHash("sha256").update(`too_large:${info.size}`).digest("hex");
+        snap.set(path, { hash, text: "", kind: "too_large" });
+        continue;
+      }
+      const buf = await readFile(full);
+      if (looksBinary(buf)) {
+        snap.set(path, {
+          hash: createHash("sha256").update(buf).digest("hex"),
+          text: "",
+          kind: "binary",
+        });
+        continue;
+      }
+      const text = buf.toString("utf8");
       snap.set(path, {
         hash: createHash("sha256").update(text).digest("hex"),
         text,
+        kind: "text",
       });
     } catch {
       // Unreadable files stay out of the review diff.
@@ -59,7 +82,7 @@ export async function snapshotWorkspace(root: string): Promise<WorkspaceSnapshot
   return snap;
 }
 
-function lineDiff(before: string, after: string): string {
+export function lineDiff(before: string, after: string): string {
   const left = before.split("\n");
   const right = after.split("\n");
   const lines = [`--- before`, `+++ after`];
@@ -74,24 +97,150 @@ function lineDiff(before: string, after: string): string {
   return lines.join("\n").slice(0, 6_000);
 }
 
+/** Drop whitespace-only +/- lines so operators can hide noise (Track C2). */
+export function hideWhitespaceInDiff(diff: string): string {
+  return diff
+    .split("\n")
+    .filter((line) => {
+      if (line.startsWith("+") && !line.startsWith("+++")) {
+        return line.slice(1).trim().length > 0;
+      }
+      if (line.startsWith("-") && !line.startsWith("---")) {
+        return line.slice(1).trim().length > 0;
+      }
+      return true;
+    })
+    .join("\n");
+}
+
+function placeholderDiff(kind: "binary" | "too_large", status: string): string {
+  if (kind === "binary") {
+    return `Binary file ${status} (contents omitted)`;
+  }
+  return `File too large to diff (limit ${MAX_BYTES} bytes)`;
+}
+
+function entryChange(
+  path: string,
+  status: AgentChatChange["status"],
+  prev: WorkspaceFileEntry | undefined,
+  next: WorkspaceFileEntry | undefined,
+  authoredBy: AgentChatChangeAuthor | null
+): AgentChatChange {
+  const kind = next?.kind ?? prev?.kind ?? "text";
+  if (kind === "binary" || kind === "too_large") {
+    return {
+      path,
+      status,
+      diff: placeholderDiff(kind, status),
+      kind,
+      renamedFrom: null,
+      authoredBy,
+    };
+  }
+  return {
+    path,
+    status,
+    diff: lineDiff(prev?.text ?? "", next?.text ?? ""),
+    kind: "text",
+    renamedFrom: null,
+    authoredBy,
+  };
+}
+
 export function diffWorkspaceSnapshots(
   before: WorkspaceSnapshot,
-  after: WorkspaceSnapshot
+  after: WorkspaceSnapshot,
+  options: { readonly authoredBy?: AgentChatChangeAuthor | null } = {}
 ): AgentChatChange[] {
+  const authoredBy = options.authoredBy ?? null;
   const changes: AgentChatChange[] = [];
   const paths = new Set([...before.keys(), ...after.keys()]);
+  const removed: { path: string; entry: WorkspaceFileEntry }[] = [];
+  const added: { path: string; entry: WorkspaceFileEntry }[] = [];
+
   for (const path of [...paths].sort()) {
     const prev = before.get(path);
     const next = after.get(path);
     if (prev && next && prev.hash === next.hash) continue;
-    if (!prev && next) {
-      changes.push({ path, status: "added", diff: lineDiff("", next.text) });
-    } else if (prev && !next) {
-      changes.push({ path, status: "removed", diff: lineDiff(prev.text, "") });
-    } else if (prev && next) {
-      changes.push({ path, status: "changed", diff: lineDiff(prev.text, next.text) });
+    if (!prev && next) added.push({ path, entry: next });
+    else if (prev && !next) removed.push({ path, entry: prev });
+    else if (prev && next) {
+      changes.push(entryChange(path, "changed", prev, next, authoredBy));
     }
     if (changes.length >= 40) break;
   }
-  return changes;
+
+  // Rename heuristic: same content hash, one path removed and one added.
+  const usedRemoved = new Set<string>();
+  const usedAdded = new Set<string>();
+  for (const rem of removed) {
+    const match = added.find(
+      (item) => !usedAdded.has(item.path) && item.entry.hash === rem.entry.hash
+    );
+    if (!match) continue;
+    usedRemoved.add(rem.path);
+    usedAdded.add(match.path);
+    changes.push({
+      path: match.path,
+      status: "renamed",
+      diff:
+        rem.entry.kind === "text" && match.entry.kind === "text"
+          ? lineDiff(rem.entry.text, match.entry.text)
+          : placeholderDiff(
+              rem.entry.kind === "too_large" || match.entry.kind === "too_large"
+                ? "too_large"
+                : "binary",
+              "renamed"
+            ),
+      kind:
+        rem.entry.kind === "text" && match.entry.kind === "text"
+          ? "text"
+          : rem.entry.kind === "too_large" || match.entry.kind === "too_large"
+            ? "too_large"
+            : "binary",
+      renamedFrom: rem.path,
+      authoredBy,
+    });
+    if (changes.length >= 40) break;
+  }
+
+  for (const rem of removed) {
+    if (usedRemoved.has(rem.path) || changes.length >= 40) continue;
+    changes.push(entryChange(rem.path, "removed", rem.entry, undefined, authoredBy));
+  }
+  for (const add of added) {
+    if (usedAdded.has(add.path) || changes.length >= 40) continue;
+    changes.push(entryChange(add.path, "added", undefined, add.entry, authoredBy));
+  }
+
+  return changes.slice(0, 40);
+}
+
+export function serializeWorkspaceSnapshot(
+  snap: WorkspaceSnapshot
+): Record<string, WorkspaceFileEntry> {
+  const out: Record<string, WorkspaceFileEntry> = {};
+  for (const [path, entry] of snap) out[path] = entry;
+  return out;
+}
+
+export function deserializeWorkspaceSnapshot(
+  raw: unknown
+): WorkspaceSnapshot {
+  const map = new Map<string, WorkspaceFileEntry>();
+  if (!raw || typeof raw !== "object") return map;
+  for (const [path, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== "object") continue;
+    const row = value as Record<string, unknown>;
+    const kind =
+      row.kind === "binary" || row.kind === "too_large" || row.kind === "text"
+        ? row.kind
+        : "text";
+    const hash = typeof row.hash === "string" ? row.hash : "";
+    const text = typeof row.text === "string" ? row.text : "";
+    if (!path || !hash) continue;
+    map.set(path, { hash, text, kind });
+  }
+  return map;
 }

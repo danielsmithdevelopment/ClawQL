@@ -27,7 +27,12 @@ import {
   requestLiveStop,
 } from "@/lib/managed/live/agent-chat-runtime";
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
-import { diffWorkspaceSnapshots, snapshotWorkspace } from "@/lib/managed/live/agent-chat-workspace";
+import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
+import {
+  diffWorkspaceSnapshots,
+  snapshotWorkspace,
+  type WorkspaceSnapshot,
+} from "@/lib/managed/live/agent-chat-workspace";
 import {
   completeLocalChat,
   probeLocalModelProviderEffect,
@@ -732,7 +737,7 @@ export const sendAgentChatTurnEffect = (input: {
 
     yield* Effect.promise(() => activityWrite.catch(() => undefined));
     const after = yield* Effect.promise(() => snapshotWorkspace(workspace));
-    const changes = diffWorkspaceSnapshots(before, after);
+    const changes = diffWorkspaceSnapshots(before, after, { authoredBy: "agent" });
     const stopped = liveTurnStopped(session.id);
     endLiveTurn(session.id);
 
@@ -757,6 +762,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
         session: stoppedBase,
         changes,
+        afterSnapshot: after,
       });
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, stopped),
@@ -778,6 +784,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
         session: blockedBase,
         changes,
+        afterSnapshot: after,
       });
       yield* Effect.promise(() =>
         audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
@@ -805,6 +812,7 @@ export const sendAgentChatTurnEffect = (input: {
       env,
       session: finishedBase,
       changes,
+      afterSnapshot: after,
     });
     yield* Effect.promise(() =>
       audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
@@ -1053,6 +1061,7 @@ export function attachTurnCheckpointEffect(input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly session: AgentChatSession;
   readonly changes: readonly AgentChatChange[];
+  readonly afterSnapshot?: WorkspaceSnapshot;
 }): Effect.Effect<AgentChatSession, Error> {
   return Effect.gen(function* () {
     const lastMessage = input.session.messages[input.session.messages.length - 1] ?? null;
@@ -1063,6 +1072,14 @@ export function attachTurnCheckpointEffect(input: {
       messageId: lastMessage?.id ?? null,
       changes: input.changes,
     });
+    if (input.afterSnapshot) {
+      yield* persistAgentChatTipSnapshotEffect({
+        orgId: input.orgId,
+        env: input.env,
+        sessionId: input.session.id,
+        snapshot: input.afterSnapshot,
+      });
+    }
     const withTip: AgentChatSession = {
       ...input.session,
       changes: [...input.changes],
