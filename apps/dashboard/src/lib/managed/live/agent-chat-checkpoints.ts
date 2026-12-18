@@ -20,6 +20,11 @@ export type AgentChatCheckpoint = {
   readonly changes: readonly AgentChatChange[];
   /** Track C3: serialized workspace before this turn (text files only usable for restore). */
   readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
+  /**
+   * L2 / C3: git object name (`stash create` or HEAD) when the workspace had `.git`.
+   * Prefer this for restore over the ≤200-file walk when present.
+   */
+  readonly beforeGitRef?: string | null;
   /** True when the before-snapshot walk hit WORKSPACE_SNAPSHOT_MAX_FILES. */
   readonly beforeFilesTruncated?: boolean;
   /** True when the change list hit WORKSPACE_DIFF_MAX_CHANGES (40). */
@@ -48,6 +53,7 @@ export const persistAgentChatCheckpointEffect = (input: {
   readonly messageId?: string | null;
   readonly changes: readonly AgentChatChange[];
   readonly beforeFiles?: Record<string, WorkspaceFileEntry> | null;
+  readonly beforeGitRef?: string | null;
   readonly beforeFilesTruncated?: boolean;
   readonly changesTruncated?: boolean;
   readonly at?: string;
@@ -65,6 +71,7 @@ export const persistAgentChatCheckpointEffect = (input: {
       messageId: input.messageId ?? null,
       changes: input.changes,
       beforeFiles: input.beforeFiles ?? null,
+      beforeGitRef: input.beforeGitRef ?? null,
       beforeFilesTruncated: input.beforeFilesTruncated === true,
       changesTruncated: input.changesTruncated === true,
     };

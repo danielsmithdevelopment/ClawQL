@@ -1,6 +1,7 @@
 /**
  * Track C3 — revert a whole turn: restore workspace from the checkpoint's
- * before-snapshot, truncate journal after that turn, write WORM + activity.
+ * before-snapshot (file walk) or beforeGitRef (git restore), truncate journal
+ * after that turn, write WORM + activity.
  */
 import { randomBytes } from "node:crypto";
 
@@ -8,6 +9,7 @@ import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
+import { applyGitBeforeRef } from "@/lib/managed/live/agent-chat-git-checkpoint";
 import {
   applyWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
@@ -102,26 +104,38 @@ export const revertAgentChatTurnEffect = (input: {
       checkpointId: input.checkpointRef,
     });
     if (!checkpoint) return yield* Effect.fail(new Error("Checkpoint not found"));
-    if (!checkpoint.beforeFiles) {
+
+    const beforeGitRef =
+      typeof checkpoint.beforeGitRef === "string" && checkpoint.beforeGitRef.trim()
+        ? checkpoint.beforeGitRef.trim()
+        : null;
+    const hasBeforeFiles = Boolean(checkpoint.beforeFiles);
+    if (!beforeGitRef && !hasBeforeFiles) {
       return yield* Effect.fail(
         new Error(
           "This checkpoint has no before-snapshot (pre-C3). Revert needs a turn recorded after before-snapshots landed."
         )
       );
     }
-    if (checkpoint.beforeFilesTruncated) {
-      return yield* Effect.fail(
-        new Error(
-          `This checkpoint's before-snapshot hit the ${WORKSPACE_SNAPSHOT_MAX_FILES}-file cap and is incomplete. Revert refused — restore would be partial and unsafe to claim.`
-        )
-      );
-    }
-    if (checkpoint.changesTruncated) {
-      return yield* Effect.fail(
-        new Error(
-          `This checkpoint's change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap and is incomplete. Revert refused — added paths beyond the cap would be left behind without saying so.`
-        )
-      );
+
+    // File-walk restore refuses truncated caps. Git restore can still restore tracked
+    // files when the walk was truncated; change-list truncation only risks leftover
+    // untracked additions beyond the recorded removeOnly set.
+    if (!beforeGitRef) {
+      if (checkpoint.beforeFilesTruncated) {
+        return yield* Effect.fail(
+          new Error(
+            `This checkpoint's before-snapshot hit the ${WORKSPACE_SNAPSHOT_MAX_FILES}-file cap and is incomplete. Revert refused — restore would be partial and unsafe to claim.`
+          )
+        );
+      }
+      if (checkpoint.changesTruncated) {
+        return yield* Effect.fail(
+          new Error(
+            `This checkpoint's change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap and is incomplete. Revert refused — added paths beyond the cap would be left behind without saying so.`
+          )
+        );
+      }
     }
 
     const workspace = yield* resolveManagedStorePathEffect({
@@ -152,20 +166,61 @@ export const revertAgentChatTurnEffect = (input: {
       )
     );
 
-    const decoded = deserializeWorkspaceSnapshot(checkpoint.beforeFiles, {
-      root: workspace,
-    });
     const removeOnly = removablePathsFromCheckpointChanges(checkpoint.changes);
-    const applied = yield* Effect.tryPromise({
-      try: () =>
-        applyWorkspaceSnapshot(workspace, decoded.files, {
-          removeOnly,
-        }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
 
-    const droppedTotal = decoded.dropped + applied.droppedUnsafe;
-    const outcomeText = `${checkpoint.id}: restored ${applied.restored}, removed ${applied.removed}, skipped ${applied.skipped.length}, dropped_unsafe ${droppedTotal}`;
+    let outcomeText: string;
+    let activityTitleBase: string;
+    let activityDetailCore: string;
+    let skippedNote = "";
+    let droppedTotal = 0;
+    let truncatedAdditionsNote = "";
+
+    if (beforeGitRef) {
+      const applied = yield* Effect.tryPromise({
+        try: () =>
+          applyGitBeforeRef(workspace, beforeGitRef, {
+            removeOnly,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      droppedTotal = applied.droppedUnsafe;
+      outcomeText = `${checkpoint.id}: git_restore ref=${beforeGitRef.slice(0, 12)} removed ${applied.removed}, dropped_unsafe ${applied.droppedUnsafe}`;
+      activityTitleBase = "Reverted tracked files (git)";
+      activityDetailCore = `Restored tracked files from git ref ${beforeGitRef.slice(0, 12)}… (${applied.removed} recorded addition${applied.removed === 1 ? "" : "s"} removed).`;
+      if (checkpoint.changesTruncated) {
+        truncatedAdditionsNote = ` Change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap — untracked additions beyond the recorded set may remain.`;
+      }
+      if (checkpoint.beforeFilesTruncated) {
+        truncatedAdditionsNote += ` File-walk before-snapshot was truncated; git restore covered tracked paths instead.`;
+      }
+    } else {
+      const decoded = deserializeWorkspaceSnapshot(checkpoint.beforeFiles, {
+        root: workspace,
+      });
+      const applied = yield* Effect.tryPromise({
+        try: () =>
+          applyWorkspaceSnapshot(workspace, decoded.files, {
+            removeOnly,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+
+      droppedTotal = decoded.dropped + applied.droppedUnsafe;
+      outcomeText = `${checkpoint.id}: restored ${applied.restored}, removed ${applied.removed}, skipped ${applied.skipped.length}, dropped_unsafe ${droppedTotal}`;
+      activityTitleBase = "Reverted text changes";
+      activityDetailCore = `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).`;
+      const skippedCount = applied.skipped.length;
+      const skippedPreview = applied.skipped.slice(0, 5).join(", ");
+      skippedNote =
+        skippedCount > 0
+          ? ` Skipped ${skippedCount} non-text path${skippedCount === 1 ? "" : "s"} (binary or too large)${
+              skippedPreview
+                ? `: ${skippedPreview}${skippedCount > 5 ? `, …and ${skippedCount - 5} more` : ""}`
+                : ""
+            }.`
+          : "";
+    }
 
     // After the irreversible act, obligation flips from refusing to recording.
     // Retry outcome seal once; on persistent failure degrade — keep disk/journal aligned.
@@ -196,16 +251,6 @@ export const revertAgentChatTurnEffect = (input: {
     const activityBase =
       activityCutoff >= 0 ? session.activity.slice(0, activityCutoff) : session.activity;
 
-    const skippedCount = applied.skipped.length;
-    const skippedPreview = applied.skipped.slice(0, 5).join(", ");
-    const skippedNote =
-      skippedCount > 0
-        ? ` Skipped ${skippedCount} non-text path${skippedCount === 1 ? "" : "s"} (binary or too large)${
-            skippedPreview
-              ? `: ${skippedPreview}${skippedCount > 5 ? `, …and ${skippedCount - 5} more` : ""}`
-              : ""
-          }.`
-        : "";
     const droppedNote =
       droppedTotal > 0
         ? ` Dropped ${droppedTotal} unsafe snapshot key${droppedTotal === 1 ? "" : "s"} (absolute or ..).`
@@ -228,8 +273,8 @@ export const revertAgentChatTurnEffect = (input: {
     next = appendAgentChatActivity(
       next,
       "status",
-      outcomeSeal.sealFailed ? "Reverted text changes (seal failed)" : "Reverted text changes",
-      `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).${skippedNote}${droppedNote}${sealNote}`,
+      outcomeSeal.sealFailed ? `${activityTitleBase} (seal failed)` : activityTitleBase,
+      `${activityDetailCore}${skippedNote}${droppedNote}${truncatedAdditionsNote}${sealNote}`,
       {
         wormEntryId,
         checkpointRef: checkpoint.id,
