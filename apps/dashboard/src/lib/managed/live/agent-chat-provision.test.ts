@@ -183,6 +183,89 @@ describe("agent-chat-provision", () => {
     expect(readme).toContain("fixture");
   });
 
+  it("HTTPS provision leaves a clean remote URL and no token on disk (E4)", async () => {
+    const token =
+      process.env.CLAWQL_GITHUB_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || "";
+    if (!token || token.length < 8) {
+      // Skip when CI has no token — dogfood / local runs cover the askpass path.
+      return;
+    }
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-https-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "danielsmithdevelopment/ClawQL", ref: "main" },
+      { env: { ...process.env, GITHUB_TOKEN: token } }
+    );
+    expect(binding?.cloneUrl).toBe("https://github.com/danielsmithdevelopment/ClawQL.git");
+    const provisioned = await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: binding!,
+        env: { ...process.env, GITHUB_TOKEN: token },
+      })
+    );
+    expect(provisioned.headSha).toBeTruthy();
+
+    // Assert the *stored* remote — `git remote -v` can rewrite via host
+    // `url.*.insteadOf` (Cursor managed auth) and is not proof of disk state.
+    const { readFile: rf, readdir, stat } = await import("node:fs/promises");
+    const gitConfig = await rf(join(workspace, ".git/config"), "utf8");
+    expect(gitConfig).toMatch(
+      /url\s*=\s*https:\/\/github\.com\/danielsmithdevelopment\/ClawQL\.git/
+    );
+    expect(gitConfig).not.toMatch(/x-access-token/);
+    expect(gitConfig).not.toContain(token.slice(0, 12));
+
+    const localRemote = await new Promise<string>((resolve, reject) => {
+      const child = spawn(
+        "git",
+        ["-C", workspace, "config", "--local", "--get", "remote.origin.url"],
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            ...process.env,
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_SYSTEM: "/dev/null",
+          },
+        }
+      );
+      let out = "";
+      child.stdout?.on("data", (chunk) => {
+        out += String(chunk);
+      });
+      child.on("error", reject);
+      child.on("close", (code) =>
+        code === 0 ? resolve(out.trim()) : reject(new Error(`git config failed (${code})`))
+      );
+    });
+    expect(localRemote).toBe("https://github.com/danielsmithdevelopment/ClawQL.git");
+
+    // Walk the session leaf — askpass must not have left the token on disk.
+    const hits: string[] = [];
+    const prefix = token.slice(0, 12);
+    async function walk(dir: string): Promise<void> {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === "node_modules") continue;
+          await walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const info = await stat(full);
+        if (info.size > 2_000_000) continue;
+        try {
+          const text = await rf(full, "utf8");
+          if (text.includes(prefix)) hits.push(full);
+        } catch {
+          // binary
+        }
+      }
+    }
+    await walk(workspace);
+    expect(hits, `token prefix leaked into: ${hits.join(", ")}`).toEqual([]);
+  }, 120_000);
+
   it("refuses to overwrite a non-empty non-git workspace", async () => {
     const { cloneUrl } = await makeBareSource();
     const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-dirty-"));

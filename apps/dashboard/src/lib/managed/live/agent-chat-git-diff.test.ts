@@ -6,8 +6,11 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import {
+  anchorGitCheckpointRef,
   applyGitBeforeRef,
   captureGitBeforeState,
+  clawqlCheckpointRefName,
+  deleteGitCheckpointRef,
   diffAgainstGitRef,
   listGitUntrackedPaths,
 } from "./agent-chat-git-checkpoint";
@@ -46,6 +49,32 @@ describe("git-backed Changes + porcelain remove", () => {
     expect(diff.changes.some((c) => c.path === "tracked.txt" && c.status === "changed")).toBe(true);
     expect(diff.changes.some((c) => c.path === "new.txt" && c.status === "added")).toBe(true);
     expect(diff.changes.filter((c) => c.path.startsWith("apps/")).length).toBe(60);
+  });
+
+  it("anchors stash-create objects so gc cannot prune them", async () => {
+    const root = await initRepo();
+    await writeFile(join(root, "tracked.txt"), "dirty\n", "utf8");
+    const before = await captureGitBeforeState(root);
+    expect(before?.beforeGitRef).toMatch(/^[0-9a-f]{40}$/i);
+    const ckptId = "ckpt_aabbccddeeff";
+    const ref = await anchorGitCheckpointRef(root, ckptId, before!.beforeGitRef);
+    expect(ref).toBe(clawqlCheckpointRefName(ckptId));
+    const { stdout: pointed } = await execFileAsync("git", ["rev-parse", ref], { cwd: root });
+    expect(pointed.trim()).toBe(before!.beforeGitRef);
+
+    // Without the anchor, pruneExpire=now would drop the dangling stash object.
+    await execFileAsync("git", ["-c", "gc.pruneExpire=now", "gc", "--prune=now"], {
+      cwd: root,
+    });
+    const { stdout: still } = await execFileAsync("git", ["cat-file", "-t", before!.beforeGitRef], {
+      cwd: root,
+    });
+    expect(still.trim()).toBe("commit");
+
+    await deleteGitCheckpointRef(root, ckptId);
+    await expect(
+      execFileAsync("git", ["rev-parse", "--verify", ref], { cwd: root })
+    ).rejects.toBeTruthy();
   });
 
   it("removes only turn-introduced untracked via porcelain delta", async () => {

@@ -214,7 +214,15 @@ async function runGit(
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd,
-      env: { ...env, ...extraEnv, GIT_TERMINAL_PROMPT: "0" },
+      // Ignore host `url.*.insteadOf` (e.g. Cursor managed auth embedding a
+      // token). Credentials must come from askpass, never from global rewrite.
+      env: {
+        ...env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        ...extraEnv,
+        GIT_TERMINAL_PROMPT: "0",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

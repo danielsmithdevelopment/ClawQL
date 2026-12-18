@@ -36,6 +36,7 @@ import {
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
+  anchorGitCheckpointRef,
   captureGitBeforeState,
   diffAgainstGitRef,
 } from "@/lib/managed/live/agent-chat-git-checkpoint";
@@ -1106,6 +1107,7 @@ export const sendAgentChatTurnEffect = (input: {
         beforeUntrackedPaths,
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
+        workspace,
       });
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, stopped),
@@ -1133,6 +1135,7 @@ export const sendAgentChatTurnEffect = (input: {
         beforeUntrackedPaths,
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
+        workspace,
       });
       yield* Effect.promise(() =>
         audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
@@ -1166,6 +1169,7 @@ export const sendAgentChatTurnEffect = (input: {
       beforeUntrackedPaths,
       beforeFilesTruncated: beforeCapture.truncated,
       afterSnapshot: after,
+      workspace,
     });
     yield* Effect.promise(() =>
       audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
@@ -1487,6 +1491,8 @@ export function attachTurnCheckpointEffect(input: {
   readonly beforeUntrackedPaths?: readonly string[] | null;
   readonly beforeFilesTruncated?: boolean;
   readonly afterSnapshot?: WorkspaceSnapshot;
+  /** Session workspace root — required to anchor beforeGitRef against gc. */
+  readonly workspace?: string | null;
 }): Effect.Effect<AgentChatSession, Error> {
   return Effect.gen(function* () {
     const lastMessage = input.session.messages[input.session.messages.length - 1] ?? null;
@@ -1502,6 +1508,19 @@ export function attachTurnCheckpointEffect(input: {
       beforeUntrackedPaths: input.beforeUntrackedPaths ?? null,
       beforeFilesTruncated: input.beforeFilesTruncated === true,
     });
+    // Make stash-create objects reachable so gc --auto cannot prune them.
+    if (input.beforeGitRef && input.workspace) {
+      yield* Effect.tryPromise({
+        try: () =>
+          anchorGitCheckpointRef(
+            input.workspace!,
+            checkpoint.id,
+            input.beforeGitRef!,
+            input.env
+          ),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.ignore);
+    }
     if (input.afterSnapshot) {
       yield* persistAgentChatTipSnapshotEffect({
         orgId: input.orgId,
