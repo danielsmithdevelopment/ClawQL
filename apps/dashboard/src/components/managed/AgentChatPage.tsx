@@ -96,6 +96,7 @@ import {
   decideManagedAgentPermission,
   fetchManagedAgentChat,
   fetchManagedAgentChatDiff,
+  revertManagedAgentChatTurn,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -252,6 +253,36 @@ export function AgentChatPage() {
       ]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not stop the turn");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onRevertTurn() {
+    if (!selected?.id || busy) return;
+    const checkpointRef =
+      checkpointView !== "latest"
+        ? checkpointView
+        : selected.checkpointRef?.trim() || null;
+    if (!checkpointRef) {
+      setError("Select a turn checkpoint to revert.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await revertManagedAgentChatTurn({
+        sessionId: selected.id,
+        checkpointRef,
+      });
+      setSessions((prev) => [
+        res.session,
+        ...prev.filter((session) => session.id !== res.session.id),
+      ]);
+      setCheckpointView("latest");
+      setScopedChanges(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not revert the turn");
     } finally {
       setBusy(false);
     }
@@ -741,6 +772,19 @@ export function AgentChatPage() {
                 />
                 Person edits only
               </label>
+              {(checkpointView !== "latest" || selected?.checkpointRef) &&
+              !selectedRunning ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="agent-chat-revert-turn"
+                  disabled={busy}
+                  onClick={() => void onRevertTurn()}
+                >
+                  Revert this turn
+                </Button>
+              ) : null}
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">

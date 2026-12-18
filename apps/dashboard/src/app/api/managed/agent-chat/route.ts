@@ -19,6 +19,7 @@ import {
 } from "@/lib/managed/approve-webauthn";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
+import { revertAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-revert";
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
@@ -163,7 +164,32 @@ export async function POST(req: Request) {
     changeAgent?: boolean;
     argumentDigest?: string | null;
     approvalProof?: ApprovalProofInput;
+    checkpointRef?: string;
   };
+
+  if (body.action === "revert_turn") {
+    if (!body.sessionId?.trim() || !body.checkpointRef?.trim()) {
+      return NextResponse.json(
+        { error: "sessionId and checkpointRef are required" },
+        { status: 400 }
+      );
+    }
+    const exit = await Effect.runPromiseExit(
+      revertAgentChatTurnEffect({
+        sessionId: body.sessionId.trim(),
+        checkpointRef: body.checkpointRef.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not revert the turn") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
 
   if (body.action === "stop_turn") {
     if (!body.sessionId?.trim()) {

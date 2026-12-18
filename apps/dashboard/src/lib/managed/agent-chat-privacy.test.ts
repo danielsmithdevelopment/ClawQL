@@ -13,6 +13,7 @@ const FILES = [
   "lib/managed/live/agent-chat-runtime.ts",
   "lib/managed/live/agent-chat-workspace.ts",
   "lib/managed/live/agent-chat-workspace-invariant.ts",
+  "lib/managed/live/agent-chat-revert.ts",
   "lib/managed/live/agent-chat-diff-modes.ts",
   "lib/managed/agent-chat-diff-view.ts",
   "lib/managed/live/agent-chat-permissions.ts",
