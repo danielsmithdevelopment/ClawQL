@@ -24,7 +24,7 @@ import {
   ruleHref,
   taintAlertCopy,
 } from "@/lib/managed/agent-chat-governance-view";
-import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
+import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -301,6 +301,7 @@ export function AgentChatPage() {
         decision,
         prompt: pending.prompt,
         argumentDigest: pending.argumentDigest,
+        argumentsJson: pending.argumentsJson,
       });
       setSessions((prev) => [
         res.session,
@@ -547,7 +548,10 @@ export function AgentChatPage() {
                   data-testid="agent-chat-allow-once"
                   onClick={() => void onDecide("allow-once")}
                 >
-                  {isHighTierPermissionPrompt(selected.pendingPermission.prompt)
+                  {isHighTierAgentChatPermission({
+                    prompt: selected.pendingPermission.prompt,
+                    argumentsJson: selected.pendingPermission.argumentsJson,
+                  })
                     ? "Allow once with passkey"
                     : "Allow once"}
                 </Button>

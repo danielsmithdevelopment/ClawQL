@@ -182,6 +182,60 @@ exit 1
     expect(opened.status).toBe("done");
   });
 
+  it("treats open_pull_request as high-tier and refuses allow without verify", async () => {
+    const home = await tempHome();
+    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    const bare = join(home, "remote.git");
+    execFileSync("git", ["init", "--bare", bare], { stdio: "ignore" });
+    const session = createAgentChatSession({
+      title: "Needs passkey",
+      codingAgent: "Cursor",
+      providerId: "cursor",
+      providerLabel: "Cursor",
+      modelId: "Agent default",
+    });
+    const env = {
+      ...liveEnv(home, {}),
+      CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: undefined,
+    };
+    delete env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY;
+    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", bare], { cwd: workspace, stdio: "ignore" });
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: true,
+        }),
+      })
+    );
+    const parked = await Effect.runPromise(
+      requestOpenAgentChatPullRequestEffect({
+        sessionId: session.id,
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    expect(parked.pendingPermission?.prompt).toMatch(/Push/i);
+    await expect(
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId: parked.pendingPermission!.id,
+          decision: "allow-once",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+          approvalProof: { method: "webauthn", response: { test: true } },
+        })
+      )
+    ).rejects.toThrow(/Passkey required/);
+  });
+
   it("refuses to park when origin is missing", async () => {
     const home = await tempHome();
     await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });

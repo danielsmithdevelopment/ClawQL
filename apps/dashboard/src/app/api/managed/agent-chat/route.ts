@@ -10,7 +10,7 @@ import {
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
-import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
+import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import {
   issueApproveChallengeEffect,
   originFromRequest,
@@ -226,7 +226,12 @@ export async function POST(req: Request) {
     if (!pending) {
       return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
     }
-    if (!isHighTierPermissionPrompt(pending.prompt)) {
+    if (
+      !isHighTierAgentChatPermission({
+        prompt: pending.prompt,
+        argumentsJson: pending.argumentsJson,
+      })
+    ) {
       return NextResponse.json(
         { error: "Passkey challenge is only issued for high-tier Agent Chat permissions" },
         { status: 400 }
@@ -289,7 +294,13 @@ export async function POST(req: Request) {
     }
 
     let approvalProofVerified = false;
-    if (body.decision === "allow-once" && isHighTierPermissionPrompt(pending.prompt)) {
+    if (
+      body.decision === "allow-once" &&
+      isHighTierAgentChatPermission({
+        prompt: pending.prompt,
+        argumentsJson: pending.argumentsJson,
+      })
+    ) {
       const changeHash = (pending.argumentDigest ?? "").trim();
       if (!changeHash) {
         return NextResponse.json(

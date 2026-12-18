@@ -575,10 +575,17 @@ export async function decideManagedAgentPermission(input: {
   decision: "allow-once" | "reject-once";
   prompt?: string;
   argumentDigest?: string | null;
+  argumentsJson?: string | null;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
-  const { isHighTierPermissionPrompt } = await import("@/lib/managed/agent-chat-high-tier");
+  const { isHighTierAgentChatPermission } = await import("@/lib/managed/agent-chat-high-tier");
   let approvalProof: { method: "webauthn"; response: unknown } | undefined;
-  if (input.decision === "allow-once" && input.prompt && isHighTierPermissionPrompt(input.prompt)) {
+  if (
+    input.decision === "allow-once" &&
+    isHighTierAgentChatPermission({
+      prompt: input.prompt ?? "",
+      argumentsJson: input.argumentsJson,
+    })
+  ) {
     approvalProof = await webauthnAgentChatAllowAssertion({
       permissionId: input.permissionId,
     });

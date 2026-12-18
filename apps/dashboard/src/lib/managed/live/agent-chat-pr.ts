@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { Effect } from "effect";
 
 import { permissionArgumentDigest } from "@/lib/managed/live/agent-chat-permissions";
+import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import {
   appendAgentChatActivity,
@@ -378,6 +379,15 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
       },
       env
     ).pipe(Effect.catch(() => Effect.void));
+
+    // Track E2: never block the park path on push delivery.
+    yield* notifyAgentChatParkedEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      permissionId,
+      prompt,
+      env,
+    }).pipe(Effect.catch(() => Effect.void));
 
     return parked;
   });

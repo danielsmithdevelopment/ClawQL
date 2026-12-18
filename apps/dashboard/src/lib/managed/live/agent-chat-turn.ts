@@ -48,7 +48,7 @@ import {
 } from "@/lib/managed/live/agent-chat-local";
 import { piChatModels, piLaunchEnv } from "@/lib/managed/live/agent-chat-pi";
 import {
-  isHighTierPermissionPrompt,
+  isHighTierAgentChatPermission,
   permissionArgumentDigest,
   permissionTimeoutMs,
   resolveAgentPermission,
@@ -1234,7 +1234,10 @@ export const decideAgentChatPermissionEffect = (input: {
       );
     }
 
-    const highTier = isHighTierPermissionPrompt(pending.prompt);
+    const highTier = isHighTierAgentChatPermission({
+      prompt: pending.prompt,
+      argumentsJson: pending.argumentsJson,
+    });
     if (input.decision === "allow-once" && highTier) {
       const verified =
         input.approvalProofVerified === true ||
