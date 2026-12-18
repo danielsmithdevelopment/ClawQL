@@ -8,6 +8,7 @@ import {
   clearAgentPermissionWaitersForTests,
   isHighTierPermissionPrompt,
   permissionArgumentDigest,
+  permissionTimeoutMs,
   waitForAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
 import { decideAgentChatPermissionEffect } from "@/lib/managed/live/agent-chat-turn";
@@ -38,6 +39,11 @@ describe("agent chat durable permissions", () => {
     );
     expect(isHighTierPermissionPrompt("Write src/app.ts")).toBe(true);
     expect(isHighTierPermissionPrompt("Read README.md")).toBe(false);
+  });
+
+  it("defaults park timeout to 30 minutes and honors CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS", () => {
+    expect(permissionTimeoutMs({})).toBe(30 * 60_000);
+    expect(permissionTimeoutMs({ CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "120000" })).toBe(120_000);
   });
 
   it("wakes a waiter from the journal after in-process waiters are cleared", async () => {
@@ -98,7 +104,8 @@ describe("agent chat durable permissions", () => {
       sessionId,
     });
 
-    // Simulate process restart: local waiter map is empty, journal still parks.
+    // Decision durability only: empty the in-process Map; journal still parks.
+    // Does not kill an ACP child — real console restart still drops local_fallback agents (Track D).
     clearAgentPermissionWaitersForTests();
 
     await Effect.runPromise(

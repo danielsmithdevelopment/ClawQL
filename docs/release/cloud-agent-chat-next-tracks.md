@@ -58,6 +58,8 @@ Back them with the journal rather than a process map, so a pending approval surv
 
 **Done when:** park a turn, restart the server, approve from a second instance, and the original turn continues.
 
+**Landed (honesty):** the in-process waiter map is a fast path; `waitForAgentPermission` re-reads the journal after `clearAgentPermissionWaitersForTests()`, and allow/reject bind to `permissionArgumentDigest`. That proves **decision durability**, not **agent-process survival**. Clearing the Map in one Node process is not a real console restart: a real restart kills the child ACP process holding the coding agent, so the approval can resolve and be recorded while the agent itself is gone. The turn cannot actually continue until Track D moves process ownership to a remote runner (D2 host binding + D4 `session.attach`). Do not claim "survives restart" without that qualifier.
+
 #### B2 Bind approval to the exact arguments
 
 Record a digest of the arguments or diff at park time and re-check it at approve time. A changed request refuses and re-parks rather than proceeding.

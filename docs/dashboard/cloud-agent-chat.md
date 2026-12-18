@@ -42,13 +42,11 @@ Sessions (`/sessions`) reads the same journal.
 
 ## Known limitation — parked permissions
 
-Permission waiters live in the process that started the turn. That is a documentation and operations gap, not a safety gap: the failure mode is a parked turn that dies rather than one that slips through.
+Parked approvals are journal-backed: any console instance can allow or reject against the stored `argumentDigest`, and the in-process waiter map is only a fast path. That is durable **decision** state, not durable **agent** state.
 
-- A pending approval does not survive a server restart or a handoff to another Cloud instance.
-- When the waiter is gone, the turn resolves as a rejection (`reject-once`), not as a hang waiting for an answer that can never arrive.
-- The org session journal keeps the parked permission record, so history stays intact even though that turn cannot resume.
-
-Timeout without a person decision follows the same reject path. An explicit Allow once or Reject from Agent Chat or Review still works while the waiter is alive on that process.
+- After a console process restart, the journal still holds the pending permission and a person can decide it. The child ACP / coding-agent process that was waiting on that decision is gone on `local_fallback`, so the turn does not continue until a remote runner owns the process (Track D).
+- The restart unit test clears the in-process waiter map and then approves; it does **not** kill an ACP child. Treat "survives restart" claims as decision durability only until D4 + a reachable runner.
+- Timeout without a person decision still resolves as `reject-once` (fail closed). Default park timeout is 30 minutes (`CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS`); raise it when push-to-phone latency needs more headroom.
 
 ## Governance on the work log (honesty)
 
