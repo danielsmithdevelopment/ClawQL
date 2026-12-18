@@ -66,12 +66,12 @@ Every message is an envelope:
 
 ## Track D2 — prefer runner, label fallback
 
-| Concern | Behavior |
-| ------- | -------- |
-| Probe | `CLAWQL_AGENT_CHAT_RUNNER_URL` + `GET {url}/health`. Disabled with `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1`. |
-| Prefer | When the probe succeeds, the console posts `session.start` / `session.prompt` to `{url}/v1/session` and applies `runner_to_console` envelopes. It does **not** spawn a local ACP CLI on that path. |
+| Concern  | Behavior                                                                                                                                                                                                       |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Probe    | `CLAWQL_AGENT_CHAT_RUNNER_URL` + `GET {url}/health`. Disabled with `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1`.                                                                                                      |
+| Prefer   | When the probe succeeds, the console posts `session.start` / `session.prompt` to `{url}/v1/session` and applies `runner_to_console` envelopes. It does **not** spawn a local ACP CLI on that path.             |
 | Fallback | When the probe fails or no URL is set, the console keeps the existing local CLI / local-model path and sets `runnerKind: local_fallback` with `hostLabel` (override via `CLAWQL_AGENT_CHAT_LOCAL_HOST_LABEL`). |
-| UI | Thread header shows `data-testid="agent-chat-host"` (`Runner · …` or `Local fallback · …`). |
+| UI       | Thread header shows `data-testid="agent-chat-host"` (`Runner · …` or `Local fallback · …`).                                                                                                                    |
 
 Journal fields: `runnerKind`, `hostLabel` on each session ([journal schema](./cloud-agent-chat-journal-schema.md)).
 
