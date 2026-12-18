@@ -16,6 +16,8 @@ const FILES = [
   "lib/managed/live/agent-chat-pr.ts",
   "lib/managed/live/agent-chat-revert.ts",
   "lib/managed/live/agent-chat-diff-modes.ts",
+  "lib/managed/live/agent-chat-provision.ts",
+  "lib/managed/live/agent-chat-git-checkpoint.ts",
   "lib/managed/agent-chat-diff-view.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
@@ -59,5 +61,27 @@ describe("cloud agent chat privacy guard", () => {
     for (const body of cleanups) {
       expect(body).not.toMatch(/stopManagedAgentChat/);
     }
+  });
+
+  it("provisions git via askpass and never embeds credentials in clone URLs (E4)", () => {
+    const provision = readFileSync(join(root, "lib/managed/live/agent-chat-provision.ts"), "utf8");
+    expect(provision).toContain("GIT_ASKPASS");
+    expect(provision).toContain("x-access-token");
+    expect(provision).toMatch(/isAllowedHttpsCloneUrl/);
+    // Must not build https://x-access-token:…@host/… clone URLs.
+    expect(provision).not.toMatch(/x-access-token:\$\{/);
+    expect(provision).not.toMatch(/https:\/\/.*\$\{token\}/);
+    // Refresh must not install askpass — agent-writable local config could redirect it.
+    expect(provision).toMatch(/Deliberately no GIT_ASKPASS/);
+    expect(provision).toContain("ls-remote");
+    expect(provision).toContain("normalizeCloneUrlForCompare");
+  });
+
+  it("anchors beforeGitRef so stash-create objects survive gc (L2)", () => {
+    const gitCkpt = readFileSync(join(root, "lib/managed/live/agent-chat-git-checkpoint.ts"), "utf8");
+    expect(gitCkpt).toContain("refs/clawql/checkpoints/");
+    expect(gitCkpt).toContain("update-ref");
+    const turn = readFileSync(join(root, "lib/managed/live/agent-chat-turn.ts"), "utf8");
+    expect(turn).toContain("anchorGitCheckpointRef");
   });
 });

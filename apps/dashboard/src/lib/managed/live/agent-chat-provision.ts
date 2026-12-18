@@ -23,6 +23,11 @@ export type AgentChatRepositoryBinding = {
   readonly cloneUrl: string;
   readonly headSha: string | null;
   readonly provisionedAt: string | null;
+  /**
+   * Honesty when an existing checkout could not be refreshed (e.g. private
+   * HTTPS without askpass on the refresh path). Null when clone/fetch succeeded.
+   */
+  readonly refreshNote?: string | null;
 };
 
 export type AgentChatRepositoryInput = {
@@ -182,7 +187,27 @@ export function normalizeAgentChatRepository(
       typeof row.provisionedAt === "string" && row.provisionedAt.trim()
         ? row.provisionedAt.trim()
         : null,
+    refreshNote:
+      typeof row.refreshNote === "string" && row.refreshNote.trim()
+        ? row.refreshNote.trim()
+        : null,
   };
+}
+
+/** Compare clone URLs by host+path only (strip credentials / trailing .git). */
+export function normalizeCloneUrlForCompare(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.username = "";
+    parsed.password = "";
+    const path = parsed.pathname.replace(/\/$/, "").replace(/\.git$/i, "");
+    return `${parsed.protocol}//${parsed.host}${path}`.toLowerCase();
+  } catch {
+    return url
+      .replace(/\.git$/i, "")
+      .replace(/\/$/, "")
+      .toLowerCase();
+  }
 }
 
 function gitBin(env: NodeJS.ProcessEnv): string {
@@ -214,7 +239,15 @@ async function runGit(
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd,
-      env: { ...env, ...extraEnv, GIT_TERMINAL_PROMPT: "0" },
+      // Ignore host `url.*.insteadOf` (e.g. Cursor managed auth embedding a
+      // token). Credentials must come from askpass, never from global rewrite.
+      env: {
+        ...env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        ...extraEnv,
+        GIT_TERMINAL_PROMPT: "0",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -302,34 +335,56 @@ async function refreshExistingCheckout(input: {
   readonly env: NodeJS.ProcessEnv;
 }): Promise<AgentChatRepositoryBinding> {
   const { workspace, repo, env } = input;
-  const remote = await runGit(["remote", "get-url", "origin"], workspace, env).catch(() => ({
+  // Prefer ls-remote --get-url so local url.*.insteadOf rewrites are visible
+  // (same lesson as git remote -v lying under host managed auth).
+  const remote = await runGit(["ls-remote", "--get-url", "origin"], workspace, env).catch(() => ({
     stdout: "",
     stderr: "",
   }));
   const origin = remote.stdout.trim();
-  const originHttps = /^https:\/\//i.test(origin);
-  const expected = repo.cloneUrl.replace(/\.git$/i, "");
-  // Only enforce host/path match for HTTPS remotes (file:// fixtures stay local).
-  if (
-    originHttps &&
-    origin &&
-    !origin.replace(/\.git$/i, "").endsWith(`${repo.owner}/${repo.name}`) &&
-    origin.replace(/\.git$/i, "") !== expected
-  ) {
-    throw new Error(
-      `Workspace already has origin ${origin || "(none)"}; expected ${repo.fullName}.`
-    );
-  }
+  const originHttps = /^https:\/\//i.test(origin) || /^https:\/\//i.test(repo.cloneUrl);
+  // HTTPS: require exact host+path equality with the derived allowlisted URL.
+  // endsWith(owner/name) would accept https://evil.example/owner/name.git and
+  // launder attacker trees under our repository name in the journal.
   if (originHttps) {
-    await runGit(["fetch", "origin", repo.ref, "--depth", "1"], workspace, env).catch(
-      () => undefined
+    if (!origin) {
+      throw new Error(
+        `Workspace git origin is missing; expected ${repo.cloneUrl} for ${repo.fullName}.`
+      );
+    }
+    if (normalizeCloneUrlForCompare(origin) !== normalizeCloneUrlForCompare(repo.cloneUrl)) {
+      throw new Error(
+        `Workspace origin ${origin} does not match derived ${repo.cloneUrl} (${repo.fullName}).`
+      );
+    }
+  }
+
+  let refreshNote: string | null = null;
+  if (/^https:\/\//i.test(origin) || /^https:\/\//i.test(repo.cloneUrl)) {
+    // Deliberately no GIT_ASKPASS here. Refresh must not attach the org token:
+    // the agent can rewrite .git/config (local survives GIT_CONFIG_* isolation),
+    // and askpass on fetch would send credentials to whatever origin currently
+    // points at. Public remotes refresh anonymously; private remotes stay stale
+    // with an honest note until ADR 0023 moves fetch onto a shared base the
+    // agent cannot rewrite.
+    const fetched = await runGit(
+      ["fetch", "origin", repo.ref, "--depth", "1"],
+      workspace,
+      env
+    ).then(
+      () => true as const,
+      () => false as const
     );
+    if (!fetched) {
+      refreshNote = "refresh skipped (no credentials)";
+    }
   }
   const head = await runGit(["rev-parse", "HEAD"], workspace, env);
   return {
     ...repo,
     headSha: head.stdout.trim() || null,
     provisionedAt: repo.provisionedAt ?? new Date().toISOString(),
+    refreshNote,
   };
 }
 

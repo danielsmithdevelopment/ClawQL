@@ -70,6 +70,59 @@ export function isSafeGitObjectName(ref: string): boolean {
 }
 
 /**
+ * Checkpoint ids are `ckpt_` + hex — validated before interpolating into a git
+ * ref name (git accepts a wider charset than we want for clawql-owned refs).
+ */
+const CHECKPOINT_ID_RE = /^ckpt_[0-9a-f]+$/i;
+
+export function isSafeCheckpointRefId(checkpointId: string): boolean {
+  return CHECKPOINT_ID_RE.test(checkpointId.trim());
+}
+
+/** Reachable ref for a stash-create object so `git gc` cannot prune it. */
+export function clawqlCheckpointRefName(checkpointId: string): string {
+  const id = checkpointId.trim();
+  if (!isSafeCheckpointRefId(id)) {
+    throw new Error("Checkpoint id is not safe for a git ref name.");
+  }
+  return `refs/clawql/checkpoints/${id}`;
+}
+
+/**
+ * Anchor `beforeGitRef` under `refs/clawql/checkpoints/<id>` so the object
+ * stays reachable past `gc.pruneExpire` / `gc --auto` (L2 defect on shared bases).
+ */
+export async function anchorGitCheckpointRef(
+  root: string,
+  checkpointId: string,
+  beforeGitRef: string,
+  env?: NodeJS.ProcessEnv
+): Promise<string> {
+  const sha = beforeGitRef.trim();
+  if (!isSafeGitObjectName(sha)) {
+    throw new Error("Checkpoint git ref is not a safe object name.");
+  }
+  if (!(await workspaceHasGitDir(root))) {
+    throw new Error("Workspace is not a git repository; cannot anchor checkpoint ref.");
+  }
+  const ref = clawqlCheckpointRefName(checkpointId);
+  await runGit(env, root, ["update-ref", ref, sha]);
+  return ref;
+}
+
+/** Drop the anchor when a checkpoint is pruned. */
+export async function deleteGitCheckpointRef(
+  root: string,
+  checkpointId: string,
+  env?: NodeJS.ProcessEnv
+): Promise<void> {
+  if (!isSafeCheckpointRefId(checkpointId)) return;
+  if (!(await workspaceHasGitDir(root))) return;
+  const ref = clawqlCheckpointRefName(checkpointId);
+  await runGit(env, root, ["update-ref", "-d", ref]).catch(() => undefined);
+}
+
+/**
  * Capture a git object that represents the tracked worktree (+ index) before a turn.
  * Prefers `git stash create` so dirty tracked edits are included without mutating
  * the worktree; falls back to `HEAD` when the tree matches the index/HEAD.

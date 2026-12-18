@@ -779,6 +779,9 @@ export function AgentChatPage() {
                     {selected.repository.headSha
                       ? ` · ${selected.repository.headSha.slice(0, 7)}`
                       : ""}
+                    {selected.repository.refreshNote
+                      ? ` · ${selected.repository.refreshNote}`
+                      : ""}
                   </p>
                 ) : selected.workspaceLabel ? (
                   <p
