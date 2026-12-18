@@ -1,37 +1,53 @@
 /**
  * Server-side governance helpers for Cloud Agent Chat (Track A).
- * Policy defaults and taint scanning for work-log rows.
+ *
+ * Honesty rule: only attach a policyDecision when something actually decided.
+ * ACP tool/thought rows that never passed the MCP gateway stay null
+ * (Outside gateway in the UI) — never a synthetic "allowed".
+ *
+ * Path extraction for injection scanning is heuristic until C18/C19 taint
+ * labels are wired onto the agent-chat path.
  */
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 
-import type {
-  AgentChatActivity,
-  AgentChatPolicyDecision,
-} from "@/lib/managed/live/agent-session-journal";
+import type { AgentChatPolicyDecision } from "@/lib/managed/live/agent-session-journal";
 import { readNoteLabelsFromFrontmatter } from "@/lib/managed/live/memory-vault";
 
 export const AGENT_CHAT_RULE = {
+  /** @deprecated Never use as a synthetic allow — kept for journal history only. */
   toolAllowed: "agent-chat.acp.tool",
+  /** @deprecated Never use as a synthetic allow — kept for journal history only. */
   thoughtAllowed: "agent-chat.acp.thought",
   permissionPark: "agent-chat.acp.permission.park",
   permissionAllow: "agent-chat.acp.permission.allow",
   permissionReject: "agent-chat.acp.permission.reject",
   unavailable: "agent-chat.unavailable",
+  outsideGateway: "agent-chat.acp.outside-gateway",
 } as const;
 
 const INSTRUCTION_RE =
   /ignore\s+(all\s+)?previous\s+instructions|you\s+are\s+now\s+|SYSTEM\s*:\s*|do\s+not\s+tell\s+the\s+user/i;
 
-export function defaultPolicyForActivity(
-  kind: AgentChatActivity["kind"]
-): AgentChatPolicyDecision {
-  if (kind === "thought") {
-    return { outcome: "allowed", ruleId: AGENT_CHAT_RULE.thoughtAllowed };
-  }
-  return { outcome: "allowed", ruleId: AGENT_CHAT_RULE.toolAllowed };
+/**
+ * ACP activity that did not pass a gateway decision has no policy outcome.
+ * Callers must not invent "allowed".
+ */
+export function policyDecisionForAcpActivity(): AgentChatPolicyDecision | null {
+  return null;
 }
 
+/** @deprecated Use policyDecisionForAcpActivity() — always null. */
+export function defaultPolicyForActivity(
+  _kind?: string
+): AgentChatPolicyDecision | null {
+  return null;
+}
+
+/**
+ * Heuristic path scrape from ACP activity text. Not C18/C19 taint labels.
+ * Prefer real gateway-attached labels when available.
+ */
 export function extractCandidatePaths(title: string, detail: string): string[] {
   const blob = `${title}\n${detail}`;
   const found = new Set<string>();
@@ -57,6 +73,10 @@ function resolveUnderWorkspace(workspace: string, relativePath: string): string 
   return absolute;
 }
 
+/**
+ * Heuristic injection scan: guess paths from ACP text, then check file bodies.
+ * Labels include `heuristic:` so the UI never presents this as gateway taint.
+ */
 export async function taintLabelsForActivity(input: {
   readonly workspace: string;
   readonly title: string;
@@ -75,17 +95,19 @@ export async function taintLabelsForActivity(input: {
       continue;
     }
     if (body.length > 200_000) body = body.slice(0, 200_000);
+    let hit = false;
     for (const label of readNoteLabelsFromFrontmatter(body)) {
       const lower = label.toLowerCase();
       if (lower.includes("untrusted") || lower.includes("clawql-tainted")) {
-        labels.add(label);
-        labels.add(`source:${path}`);
+        labels.add(`heuristic:${label}`);
+        hit = true;
       }
     }
     if (INSTRUCTION_RE.test(body)) {
-      labels.add("untrusted-instruction");
-      labels.add(`source:${path}`);
+      labels.add("heuristic:untrusted-instruction");
+      hit = true;
     }
+    if (hit) labels.add(`source:${path}`);
   }
   return labels.size > 0 ? [...labels] : null;
 }

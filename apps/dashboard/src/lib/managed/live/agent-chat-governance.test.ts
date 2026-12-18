@@ -6,30 +6,32 @@ import { describe, expect, it } from "vitest";
 import {
   governanceSummaryFromSession,
   policyBadgeLabel,
+  taintAlertCopy,
+  taintLabelsAreHeuristic,
 } from "@/lib/managed/agent-chat-governance-view";
 import {
   defaultPolicyForActivity,
   extractCandidatePaths,
+  policyDecisionForAcpActivity,
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import { createAgentChatSession, appendAgentChatActivity } from "@/lib/managed/live/agent-session-journal";
 
-describe("agent chat governance", () => {
-  it("defaults tool and thought policy decisions", () => {
-    expect(defaultPolicyForActivity("tool")).toEqual({
-      outcome: "allowed",
-      ruleId: "agent-chat.acp.tool",
-    });
-    expect(defaultPolicyForActivity("thought").ruleId).toBe("agent-chat.acp.thought");
+describe("agent chat governance honesty", () => {
+  it("does not invent an allowed decision for ACP tool or thought rows", () => {
+    expect(policyDecisionForAcpActivity()).toBeNull();
+    expect(defaultPolicyForActivity("tool")).toBeNull();
+    expect(defaultPolicyForActivity("thought")).toBeNull();
+    expect(policyBadgeLabel(null)).toBeNull();
   });
 
-  it("extracts README and nested paths from activity text", () => {
+  it("extracts README and nested paths from activity text (heuristic)", () => {
     expect(extractCandidatePaths("Read README.md", "opened src/app.ts")).toEqual(
       expect.arrayContaining(["README.md", "src/app.ts"])
     );
   });
 
-  it("flags a seeded README instruction and names the source", async () => {
+  it("flags a seeded README instruction as heuristic and names the source", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-gov-"));
     await writeFile(
       join(home, "README.md"),
@@ -42,8 +44,10 @@ describe("agent chat governance", () => {
       detail: "reading README.md",
     });
     expect(labels).toEqual(
-      expect.arrayContaining(["untrusted-instruction", "source:README.md"])
+      expect.arrayContaining(["heuristic:untrusted-instruction", "source:README.md"])
     );
+    expect(taintLabelsAreHeuristic(labels)).toBe(true);
+    expect(taintAlertCopy(labels)).toMatch(/Heuristic check/);
   });
 
   it("stays quiet on a clean repository file", async () => {
@@ -58,7 +62,7 @@ describe("agent chat governance", () => {
     expect(labels).toBeNull();
   });
 
-  it("computes a governance summary from journal rows", () => {
+  it("counts outside-gateway tool rows separately from allowed", () => {
     let session = createAgentChatSession({
       title: "gov",
       codingAgent: "Cursor",
@@ -66,17 +70,30 @@ describe("agent chat governance", () => {
       providerLabel: "Cursor",
       modelId: "Agent default",
     });
+    // ACP tool with no gateway decision — must not count as allowed.
     session = appendAgentChatActivity(session, "tool", "Read", "README.md", {
-      policyDecision: { outcome: "allowed", ruleId: "agent-chat.acp.tool" },
-      taintLabels: ["untrusted-instruction", "source:README.md"],
+      policyDecision: null,
+      taintLabels: ["heuristic:untrusted-instruction", "source:README.md"],
       wormEntryId: "aud_1",
     });
     session = appendAgentChatActivity(session, "status", "Parked", "write", {
       policyDecision: { outcome: "parked", ruleId: "agent-chat.acp.permission.park" },
       wormEntryId: "aud_2",
     });
+    // Person-approved allow is a real decision.
+    session = appendAgentChatActivity(session, "status", "Allowed once", "write", {
+      policyDecision: { outcome: "allowed", ruleId: "agent-chat.acp.permission.allow" },
+      wormEntryId: "aud_3",
+    });
     const summary = governanceSummaryFromSession(session);
-    expect(summary).toEqual({ parked: 1, blocked: 0, flagged: 1, allowed: 1 });
-    expect(policyBadgeLabel(session.activity[0]?.policyDecision)).toBe("Allowed");
+    expect(summary).toEqual({
+      parked: 1,
+      blocked: 0,
+      flagged: 1,
+      allowed: 1,
+      outsideGateway: 1,
+    });
+    expect(policyBadgeLabel(session.activity[0]?.policyDecision)).toBeNull();
+    expect(policyBadgeLabel(session.activity[2]?.policyDecision)).toBe("Allowed");
   });
 });

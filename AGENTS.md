@@ -21,6 +21,7 @@ When writing marketing/docs/UI copy (or agent tooling that touches credentials):
 - **IDP** = intelligent document processing only; spell out **identity provider** instead of **IdP** next to IDP.
 - Never name the ontology product publicly — say **ClawQL's ontology layer** / **ClawQL's graph** (CI also hashes tokens so the name need not appear in this file).
 - Claims only from **measured or shipped** evidence; no competitor jabs; quarantined benchmarks are never current.
+- A UI surface may only display a **decision that something actually decided**; show absence / outside-gateway / heuristic rather than a synthetic default. Never claim governance the system does not enforce.
 - Local WORM is on by default; remote Object Lock defaults on Cloud paid + regulated; Panguard fail-closed is opt-in — say so accurately.
 - MCP **`audit`** is the agent's **view** over WORM; **`clear`** clears only that view.
 - **No telemetry** when self-hosted; never call pseudonymous data anonymous.
