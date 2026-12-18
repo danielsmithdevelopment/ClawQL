@@ -834,6 +834,7 @@ export async function saveManagedSettings(input: {
   name?: string;
   timeZone?: string;
   securityContact?: string;
+  agentChatRequireOrgVaultCredentials?: boolean;
 }): Promise<{ ok?: boolean; source?: string }> {
   const res = await fetch("/api/managed/settings", {
     method: "POST",

@@ -15,6 +15,8 @@ export type ManagedSettingsPatch = {
   readonly securityContact?: string;
   readonly idleTimeoutMinutes?: number;
   readonly maxSessionMinutes?: number;
+  /** Agent Chat: refuse host_env model credentials; require org vault. */
+  readonly agentChatRequireOrgVaultCredentials?: boolean;
 };
 
 export type ManagedSettingsSaved = {
@@ -27,6 +29,7 @@ export type ManagedSettingsSaved = {
   };
   readonly idleTimeoutMinutes?: number;
   readonly maxSessionMinutes?: number;
+  readonly agentChatRequireOrgVaultCredentials?: boolean;
   readonly source: "live";
 };
 
@@ -37,6 +40,7 @@ export type StoredSettings = {
   securityContact: string;
   idleTimeoutMinutes?: number;
   maxSessionMinutes?: number;
+  agentChatRequireOrgVaultCredentials?: boolean;
   updatedAt: string;
 };
 
@@ -70,6 +74,7 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
   }
   const idleTimeoutMinutes = parsed.idleTimeoutMinutes;
   const maxSessionMinutes = parsed.maxSessionMinutes;
+  const agentChatRequireOrgVaultCredentials = parsed.agentChatRequireOrgVaultCredentials;
   if (
     idleTimeoutMinutes !== undefined &&
     (typeof idleTimeoutMinutes !== "number" || !Number.isFinite(idleTimeoutMinutes))
@@ -82,6 +87,12 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
   ) {
     throw new Error(`corrupt settings file (maxSessionMinutes): ${path}`);
   }
+  if (
+    agentChatRequireOrgVaultCredentials !== undefined &&
+    typeof agentChatRequireOrgVaultCredentials !== "boolean"
+  ) {
+    throw new Error(`corrupt settings file (agentChatRequireOrgVaultCredentials): ${path}`);
+  }
   return {
     version: 1,
     name,
@@ -89,6 +100,10 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
     securityContact,
     idleTimeoutMinutes: typeof idleTimeoutMinutes === "number" ? idleTimeoutMinutes : undefined,
     maxSessionMinutes: typeof maxSessionMinutes === "number" ? maxSessionMinutes : undefined,
+    agentChatRequireOrgVaultCredentials:
+      typeof agentChatRequireOrgVaultCredentials === "boolean"
+        ? agentChatRequireOrgVaultCredentials
+        : undefined,
     updatedAt,
   };
 }
@@ -140,6 +155,9 @@ export const saveManagedSettingsEffect = (input: {
       ).trim(),
       idleTimeoutMinutes: input.patch.idleTimeoutMinutes ?? existing?.idleTimeoutMinutes,
       maxSessionMinutes: input.patch.maxSessionMinutes ?? existing?.maxSessionMinutes,
+      agentChatRequireOrgVaultCredentials:
+        input.patch.agentChatRequireOrgVaultCredentials ??
+        existing?.agentChatRequireOrgVaultCredentials,
       updatedAt: new Date().toISOString(),
     };
     yield* Effect.tryPromise({
@@ -163,6 +181,7 @@ export const saveManagedSettingsEffect = (input: {
       },
       idleTimeoutMinutes: next.idleTimeoutMinutes,
       maxSessionMinutes: next.maxSessionMinutes,
+      agentChatRequireOrgVaultCredentials: next.agentChatRequireOrgVaultCredentials,
       source: "live" as const,
     };
   });

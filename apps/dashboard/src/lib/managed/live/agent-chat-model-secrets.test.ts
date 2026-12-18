@@ -75,10 +75,7 @@ describe("agent-chat-model-secrets precedence (ADR 0022)", () => {
   });
 
   it("maps provider ids to relevant model env keys", () => {
-    expect(modelEnvKeysForProvider("claude")).toEqual([
-      "ANTHROPIC_API_KEY",
-      "CLAUDE_API_KEY",
-    ]);
+    expect(modelEnvKeysForProvider("claude")).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"]);
     expect(modelEnvKeysForProvider("codex")).toContain("OPENAI_API_KEY");
     expect(modelEnvKeysForProvider("grok")).toEqual(["XAI_API_KEY"]);
   });
@@ -92,5 +89,40 @@ describe("agent-chat-model-secrets precedence (ADR 0022)", () => {
     });
     expect(resolved.credentialSource).toBe("org_vault");
     expect(credentialSourceReason(resolved.credentialSource)).toBe("Credentials: org vault");
+  });
+
+  it("refuses host_env when requireOrgVault is set (fail closed)", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_f",
+      providerId: "claude",
+      orgVaultEnv: {},
+      hostEnv: { ANTHROPIC_API_KEY: "sk-ant-host" },
+      requireOrgVault: true,
+    });
+    expect(resolved.requireOrgVault).toBe(true);
+    expect(resolved.refusedHostEnv).toBe(true);
+    expect(resolved.credentialSource).toBe("none");
+    expect(resolved.localFallbackEnv).toEqual({});
+    expect(resolved.modelSecretRefs).toEqual([]);
+    expect(
+      credentialSourceReason(resolved.credentialSource, {
+        requireOrgVault: true,
+        refusedHostEnv: true,
+      })
+    ).toBe("Credentials: org vault required (host credentials disabled)");
+  });
+
+  it("still injects org vault when requireOrgVault is set", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_g",
+      providerId: "claude",
+      orgVaultEnv: { ANTHROPIC_API_KEY: "sk-org" },
+      hostEnv: { ANTHROPIC_API_KEY: "sk-host" },
+      requireOrgVault: true,
+    });
+    expect(resolved.refusedHostEnv).toBe(false);
+    expect(resolved.credentialSource).toBe("org_vault");
+    expect(resolved.localFallbackEnv.ANTHROPIC_API_KEY).toBe("sk-org");
+    expect(resolved.modelSecretRefs[0]?.ref).toContain("clawql:org-vault:");
   });
 });

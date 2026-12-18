@@ -54,9 +54,11 @@ import {
 } from "@/lib/managed/live/agent-chat-local";
 import {
   credentialSourceReason,
+  requireOrgVaultFromEnv,
   resolveAgentChatModelSecretsEffect,
 } from "@/lib/managed/live/agent-chat-model-secrets";
 import { piChatModels, piLaunchEnv } from "@/lib/managed/live/agent-chat-pi";
+import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
 import {
   isHighTierAgentChatPermission,
   permissionArgumentDigest,
@@ -287,13 +289,24 @@ const runRemoteRunnerTurnEffect = (input: {
 
     const at = new Date().toISOString();
     const orgId = input.orgId?.trim() || "";
+    const requireOrgVault = orgId
+      ? yield* loadRequireOrgVaultEffect({ orgId, env: input.env })
+      : requireOrgVaultFromEnv(input.env);
     const secrets = orgId
       ? yield* resolveAgentChatModelSecretsEffect({
           orgId,
           env: input.env,
           providerId: input.provider.id,
+          requireOrgVault,
         })
       : null;
+    if (secrets?.requireOrgVault && secrets.refusedHostEnv) {
+      return yield* Effect.fail(
+        new Error(
+          "This organization requires model API keys from the org vault. Host credentials are disabled."
+        )
+      );
+    }
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -444,6 +457,19 @@ async function audit(
   }
 }
 
+const loadRequireOrgVaultEffect = (input: {
+  readonly orgId: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, never> =>
+  Effect.gen(function* () {
+    if (requireOrgVaultFromEnv(input.env)) return true;
+    const stored = yield* loadStoredSettingsEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    return stored?.agentChatRequireOrgVaultCredentials === true;
+  });
+
 export const listAgentChatProvidersEffect = (
   env: NodeJS.ProcessEnv = process.env,
   orgId?: string | null
@@ -451,6 +477,9 @@ export const listAgentChatProvidersEffect = (
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
     const agents = yield* listOfficialCodingAgentsEffect(env);
+    const requireOrgVault = orgId
+      ? yield* loadRequireOrgVaultEffect({ orgId, env })
+      : requireOrgVaultFromEnv(env);
     const coding: AgentChatProvider[] = [];
     for (const agent of agents) {
       const ready = agent.launch !== null;
@@ -468,21 +497,30 @@ export const listAgentChatProvidersEffect = (
             orgId,
             env,
             providerId: agent.id,
+            requireOrgVault,
           })
         : null;
       const credentialSource = secrets?.credentialSource ?? "none";
-      const credentialReason = ready ? credentialSourceReason(credentialSource) : null;
+      const credentialReason = ready
+        ? credentialSourceReason(credentialSource, {
+            requireOrgVault: secrets?.requireOrgVault,
+            refusedHostEnv: secrets?.refusedHostEnv,
+          })
+        : null;
       const installReason = ready ? null : `${agent.label} is not installed on this server.`;
+      // Fail-closed listing: when host_env was the only path and org forbids it, mark
+      // the provider unavailable so the UI cannot pretend a turn will work.
+      const vaultBlocked = Boolean(secrets?.requireOrgVault && secrets.refusedHostEnv);
       coding.push({
         id: agent.id,
         label: agent.label,
         kind: "coding-agent",
-        available: ready,
+        available: ready && !vaultBlocked,
         // Keep Agent default selectable when the CLI is missing so a send can
         // journal a blocked thread with the install reason (ADR 0020).
         models: ready ? models : ["Agent default"],
         reason: installReason ?? credentialReason,
-        credentialSource: ready ? credentialSource : "none",
+        credentialSource: ready && !vaultBlocked ? credentialSource : "none",
       });
     }
     return [local, ...coding];
@@ -898,11 +936,24 @@ export const sendAgentChatTurnEffect = (input: {
     };
 
     const local = yield* probeLocalModelProviderEffect(env);
+    const requireOrgVault = yield* loadRequireOrgVaultEffect({
+      orgId: input.orgId,
+      env,
+    });
     const modelSecrets = yield* resolveAgentChatModelSecretsEffect({
       orgId: input.orgId,
       env,
       providerId: provider.id,
+      requireOrgVault,
     });
+    // Fail closed when host_env was the only resolution path and the org forbids it.
+    if (modelSecrets.requireOrgVault && modelSecrets.refusedHostEnv) {
+      return yield* Effect.fail(
+        new Error(
+          "This organization requires model API keys from the org vault. Host credentials are disabled."
+        )
+      );
+    }
     const piEnv =
       provider.id === "pi"
         ? yield* Effect.promise(() =>
