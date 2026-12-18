@@ -82,6 +82,8 @@ describe("agent chat durable permissions", () => {
             queued: [],
             checkpointRef: null,
             lastPermissionDecision: null,
+            runnerKind: null,
+            hostLabel: null,
           };
           return { sessions: replaceAgentChatSession(sessions, next), result: true };
         },
@@ -153,6 +155,8 @@ describe("agent chat durable permissions", () => {
             queued: [],
             checkpointRef: null,
             lastPermissionDecision: null,
+            runnerKind: null,
+            hostLabel: null,
           };
           return { sessions: replaceAgentChatSession(sessions, next), result: true };
         },
@@ -212,6 +216,8 @@ describe("agent chat durable permissions", () => {
             queued: [],
             checkpointRef: null,
             lastPermissionDecision: null,
+            runnerKind: null,
+            hostLabel: null,
           };
           return { sessions: replaceAgentChatSession(sessions, next), result: true };
         },

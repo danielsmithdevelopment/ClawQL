@@ -77,6 +77,9 @@ export type AgentChatQueuedPrompt = {
 /** Canonical session lifecycle for attention sorting (Track E). */
 export type AgentChatSessionStatus = "working" | "waiting_approval" | "blocked" | "done" | "idle";
 
+/** Console ↔ runner host kind (Track D2). */
+export type AgentChatRunnerKind = "remote" | "local_fallback";
+
 export type AgentChatPendingPermission = {
   readonly id: string;
   readonly prompt: string;
@@ -118,6 +121,10 @@ export type AgentChatSession = {
     readonly decidedAt: string;
     readonly argumentDigest: string | null;
   } | null;
+  /** Track D2: remote runner vs console local CLI fallback. */
+  readonly runnerKind: AgentChatRunnerKind | null;
+  /** Track D2: human-readable host label from session.started / local fallback. */
+  readonly hostLabel: string | null;
 };
 
 type JournalFile = {
@@ -183,6 +190,10 @@ function normalizeStringList(raw: unknown): readonly string[] | null {
 
 function normalizeOptionalString(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function normalizeRunnerKind(raw: unknown): AgentChatRunnerKind | null {
+  return raw === "remote" || raw === "local_fallback" ? raw : null;
 }
 
 export function normalizeAgentChatChange(raw: unknown): AgentChatChange {
@@ -320,6 +331,8 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
         argumentDigest: normalizeOptionalString(item.argumentDigest),
       };
     })(),
+    runnerKind: normalizeRunnerKind(row.runnerKind),
+    hostLabel: normalizeOptionalString(row.hostLabel),
   };
 }
 
@@ -431,6 +444,8 @@ export function createAgentChatSession(input: {
     queued: [],
     checkpointRef: null,
     lastPermissionDecision: null,
+    runnerKind: null,
+    hostLabel: null,
   };
 }
 
