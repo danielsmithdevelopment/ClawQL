@@ -49,7 +49,7 @@ import {
 import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
 import {
   AGENT_CHAT_RULE,
-  defaultPolicyForActivity,
+  policyDecisionForAcpActivity,
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
@@ -553,7 +553,8 @@ export const sendAgentChatTurnEffect = (input: {
           input.orgId,
           env,
           appendAgentChatActivity(current, kind, title, detail, {
-            policyDecision: defaultPolicyForActivity(kind),
+            // ACP tool/thought never passed the MCP gateway — no synthetic allow.
+            policyDecision: policyDecisionForAcpActivity(),
             taintLabels,
             wormEntryId,
           })

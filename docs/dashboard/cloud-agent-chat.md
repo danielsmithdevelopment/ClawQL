@@ -50,8 +50,15 @@ Permission waiters live in the process that started the turn. That is a document
 
 Timeout without a person decision follows the same reject path. An explicit Allow once or Reject from Agent Chat or Review still works while the waiter is alive on that process.
 
+## Governance on the work log (honesty)
+
+Coding-agent tools started over ACP do **not** pass through ClawQL's MCP gateway, so ordinary tool rows have no policy decision. The work log shows **Outside gateway** for those rows. Badges for Allowed, Parked, and Blocked appear only when something actually decided (permission park, person approve/reject, or agent unavailable).
+
+Injection alerts from path-scraped file bodies are labeled **Heuristic** until C18/C19 taint labels are attached on this path. A surface may only display a decision that something actually decided.
+
 ## Not claimed
 
 - Cursor and Antigravity stay unavailable until `agent` / `cursor-agent` or `agy` is installed.
 - Claude Code, Codex, Grok Build, and Gemini CLI can start here and still need that agent's own login or API key before a model answers.
 - Self-hosted dashboard chat is documented in [`agent-chat.md`](./agent-chat.md).
+- An "Allowed" badge on an ACP tool call. That call never hit the gateway.

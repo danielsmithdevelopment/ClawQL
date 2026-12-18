@@ -24,9 +24,9 @@ Status: implementation on `cursor/agent-chat-governance-visible-f7e8` (stacks af
 
 #### A1 A policy badge on every tool call
 
-Each work-log row shows allowed, parked or blocked, and names the rule that decided it. The badge opens the rule.
+Each work-log row shows a **decided** outcome (parked, blocked, or person-allowed) and names the rule that decided it. ACP tool rows that never hit the gateway show **Outside gateway** — never a synthetic Allowed.
 
-**Done when:** a thread that parks and a thread that is allowed are visually distinct at a glance, and no row renders without a decision.
+**Done when:** a thread that parks and a thread that is allowed are visually distinct at a glance, and no row claims a decision that nothing made.
 
 #### A2 An audit link per action
 
@@ -36,9 +36,9 @@ Every recorded action carries its WORM entry id and deep-links into Audit filter
 
 #### A3 Injection alerts in the thread
 
-When a file, issue or page the agent read carries an untrusted label, the thread says so and names the source: this content tried to instruct the agent. The taint machinery already exists; this is wiring it onto the agent-chat path and rendering it.
+When a file, issue or page the agent read carries an untrusted label, the thread says so and names the source. Until C18/C19 taint is wired onto ACP activity, path-scrape alerts are labeled **Heuristic** so they are not mistaken for gateway taint.
 
-**Done when:** a repository seeded with an instruction inside a README produces a visible alert naming that file, and a clean repository produces none.
+**Done when:** a repository seeded with an instruction inside a README produces a visible alert naming that file (honestly labeled), and a clean repository produces none.
 
 #### A4 A per-thread governance summary
 
@@ -187,3 +187,4 @@ Network-namespace capture across install, launch, a multi-agent session and quit
 - **The launch-honesty document needs human sign-off** recorded in the pull request. It is the one file whose job is to refuse the thing being built, so the builder does not get to edit it.
 - **No claim without a test.** Anything that would appear in product copy ships with the check that proves it, and quarantined numbers are never cited as current.
 - **Document decisions as you go,** with the reasoning, so a morning review can follow why rather than only what.
+- **A surface may only display a decision that something actually decided.** If the data is not there, show the absence (or label the path as outside the gateway / heuristic) rather than a default. Never claim governance the system does not enforce.

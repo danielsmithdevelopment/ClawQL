@@ -22,7 +22,7 @@ import {
   governanceSummaryFromSession,
   policyBadgeLabel,
   ruleHref,
-  taintSourceLabel,
+  taintAlertCopy,
 } from "@/lib/managed/agent-chat-governance-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -828,7 +828,12 @@ function CopyReply({ text }: { text: string }) {
 
 function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
   const summary = governanceSummaryFromSession(session);
-  const total = summary.parked + summary.blocked + summary.flagged + summary.allowed;
+  const total =
+    summary.parked +
+    summary.blocked +
+    summary.flagged +
+    summary.allowed +
+    summary.outsideGateway;
   if (total === 0 && !session.pendingPermission) return null;
   return (
     <div
@@ -839,6 +844,11 @@ function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
       <span>Blocked {summary.blocked}</span>
       <span>Flagged {summary.flagged}</span>
       <span>Allowed {summary.allowed}</span>
+      {summary.outsideGateway > 0 ? (
+        <span data-testid="agent-chat-outside-gateway-count">
+          Outside gateway {summary.outsideGateway}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -890,7 +900,7 @@ function groupActivity(activity: readonly ManagedAgentChatActivity[]): ManagedAg
 
 function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
   const badge = policyBadgeLabel(row.policyDecision);
-  const source = taintSourceLabel(row.taintLabels);
+  const taintCopy = taintAlertCopy(row.taintLabels);
   return (
     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-testid="agent-chat-row-gov">
       {badge && row.policyDecision ? (
@@ -907,9 +917,13 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
           {badge}
           {row.policyDecision.ruleId ? ` · ${row.policyDecision.ruleId}` : ""}
         </Link>
-      ) : row.kind === "tool" || row.kind === "status" ? (
-        <span className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 text-slate-500">
-          Decision pending
+      ) : row.kind === "tool" ? (
+        <span
+          className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 text-slate-500"
+          data-testid="agent-chat-policy-outside-gateway"
+          title="This ACP tool call did not pass through ClawQL's MCP gateway, so no policy rule decided it."
+        >
+          Outside gateway
         </span>
       ) : null}
       {row.wormEntryId ? (
@@ -921,13 +935,13 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
           Audit
         </Link>
       ) : null}
-      {source ? (
+      {taintCopy ? (
         <span
           className="inline-flex items-center gap-1 text-amber-800"
           data-testid="agent-chat-injection-alert"
         >
           <AlertTriangleIcon className="size-3.5" />
-          Untrusted content tried to instruct the agent ({source})
+          {taintCopy}
         </span>
       ) : null}
     </div>
