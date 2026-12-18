@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
+import { spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -18,20 +19,67 @@ async function tempHome(): Promise<string> {
 }
 
 function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
+  const inherited = process.env.PATH ?? "";
   return {
     ...process.env,
     CLAWQL_HOME: home,
     CLAWQL_MANAGED_MULTI_TENANT: "1",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
-    PATH: pathEnv,
+    // Prefer fixture CLIs, but keep system git/gh for ADR 0021 provisioning.
+    PATH: pathEnv ? `${pathEnv}${delimiter}${inherited}` : inherited,
+  };
+}
+
+/** Binding for paths that never clone (unavailable agent). */
+const stubRepository = {
+  fullName: "acme/widgets",
+  ref: "main",
+  cloneUrl: "https://github.com/acme/widgets.git",
+} as const;
+
+async function runGit(cwd: string, args: string[]): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("git", args, { cwd, stdio: "ignore" });
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`git ${args}`))));
+  });
+}
+
+/** Real file:// clone source for coding-agent turns that provision a workspace. */
+async function fixtureRepository(): Promise<{
+  fullName: string;
+  ref: string;
+  cloneUrl: string;
+}> {
+  const root = await mkdtemp(join(tmpdir(), "clawql-agent-repo-"));
+  const work = join(root, "work");
+  const bare = join(root, "bare.git");
+  await mkdir(work, { recursive: true });
+  await runGit(work, ["init"]);
+  await runGit(work, ["config", "user.email", "test@example.test"]);
+  await runGit(work, ["config", "user.name", "Test"]);
+  await writeFile(join(work, "README.md"), "# agent-chat fixture\n", "utf8");
+  await runGit(work, ["add", "README.md"]);
+  await runGit(work, ["commit", "-m", "init"]);
+  await runGit(work, ["branch", "-M", "main"]);
+  await runGit(root, ["clone", "--bare", work, bare]);
+  return {
+    fullName: "acme/widgets",
+    ref: "main",
+    cloneUrl: `file://${bare}`,
   };
 }
 
 describe("cloud agent chat journal", () => {
   it("refuses a send that does not name a provider and model", async () => {
     const home = await tempHome();
-    const env = liveEnv(home, join(home, "empty-bin"));
-    await mkdir(join(home, "empty-bin"), { recursive: true });
+    const emptyBin = join(home, "empty-bin");
+    await mkdir(emptyBin, { recursive: true });
+    // Isolate from host CLIs so inventory sees nothing installed.
+    const env = {
+      ...liveEnv(home, emptyBin),
+      PATH: emptyBin,
+    };
 
     const agents = await Effect.runPromise(listOfficialCodingAgentsEffect(env));
     expect(agents.every((row) => !row.present)).toBe(true);
@@ -55,6 +103,7 @@ describe("cloud agent chat journal", () => {
         modelId: "Agent default",
         orgId: "org_live",
         actor: "dana@example.test",
+        repository: stubRepository,
         env: {
           ...env,
           CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: "http://127.0.0.1:9",
@@ -70,6 +119,27 @@ describe("cloud agent chat journal", () => {
     const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
     expect(listed).toHaveLength(1);
     expect(listed[0]?.status).toBe("blocked");
+  });
+
+  it("refuses a coding-agent turn without a repository binding", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "nope" }), "utf8");
+    await chmod(opencodePath, 0o755);
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "opencode",
+          modelId: "Agent default",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env: liveEnv(home, bin),
+        })
+      )
+    ).rejects.toThrow(/Choose a repository/i);
   });
 
   it("answers from a local model and labels the session", async () => {
@@ -248,6 +318,7 @@ describe("cloud agent chat journal", () => {
       "utf8"
     );
     await chmod(opencodePath, 0o755);
+    const repository = await fixtureRepository();
     const session = await Effect.runPromise(
       sendAgentChatTurnEffect({
         prompt: "ping",
@@ -255,10 +326,13 @@ describe("cloud agent chat journal", () => {
         modelId: "Agent default",
         orgId: "org_live",
         actor: "dana@example.test",
+        repository,
         env: liveEnv(home, bin),
       })
     );
     expect(session.status).toBe("idle");
+    expect(session.repository?.fullName).toBe("acme/widgets");
+    expect(session.repository?.headSha).toBeTruthy();
     expect(session.modelId).toBe("fake/model");
     const reply = session.messages.find((message) => message.role === "agent")?.text ?? "";
     expect(reply).toBe("visible-ok");
@@ -291,6 +365,7 @@ describe("cloud agent chat journal", () => {
     );
     await chmod(opencodePath, 0o755);
     const env = liveEnv(home, bin);
+    const repository = await fixtureRepository();
     const first = await Effect.runPromise(
       sendAgentChatTurnEffect({
         prompt: "ping",
@@ -298,6 +373,7 @@ describe("cloud agent chat journal", () => {
         modelId: "Agent default",
         orgId: "org_live",
         actor: "dana@example.test",
+        repository,
         env,
         detach: true,
       })
@@ -339,6 +415,7 @@ describe("cloud agent chat journal", () => {
     );
     await chmod(opencodePath, 0o755);
     const env = liveEnv(home, bin);
+    const repository = await fixtureRepository();
     const first = await Effect.runPromise(
       sendAgentChatTurnEffect({
         prompt: "ping",
@@ -346,6 +423,7 @@ describe("cloud agent chat journal", () => {
         modelId: "Agent default",
         orgId: "org_live",
         actor: "dana@example.test",
+        repository,
         env,
         detach: true,
       })
@@ -390,6 +468,7 @@ describe("cloud agent chat journal", () => {
     await writeFile(opencodePath, fakeAcpAgent({ reply: "queued-ok" }), "utf8");
     await chmod(opencodePath, 0o755);
     const env = liveEnv(home, bin);
+    const repository = await fixtureRepository();
     const first = await Effect.runPromise(
       sendAgentChatTurnEffect({
         prompt: "first",
@@ -397,6 +476,7 @@ describe("cloud agent chat journal", () => {
         modelId: "Agent default",
         orgId: "org_live",
         actor: "dana@example.test",
+        repository,
         env,
         detach: true,
       })
@@ -456,6 +536,7 @@ describe("cloud agent chat journal", () => {
     const claudePath = join(bin, "claude-agent-acp");
     await writeFile(claudePath, fakeAcpAgent({ failReason: "Authentication required" }), "utf8");
     await chmod(claudePath, 0o755);
+    const repository = await fixtureRepository();
     const session = await Effect.runPromise(
       sendAgentChatTurnEffect({
         prompt: "ping",
@@ -463,6 +544,7 @@ describe("cloud agent chat journal", () => {
         modelId: "Agent default",
         orgId: "org_live",
         actor: "dana@example.test",
+        repository,
         env: liveEnv(home, bin),
       })
     );
@@ -507,6 +589,7 @@ describe("cloud agent chat journal", () => {
       CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
     };
     try {
+      const repository = await fixtureRepository();
       const session = await Effect.runPromise(
         sendAgentChatTurnEffect({
           prompt: "ping",
@@ -514,6 +597,7 @@ describe("cloud agent chat journal", () => {
           modelId: "qwen2.5:0.5b",
           orgId: "org_live",
           actor: "dana@example.test",
+          repository,
           env,
         })
       );
@@ -633,10 +717,12 @@ describe("cloud agent chat journal", () => {
           modelId: "Agent default",
           orgId: "org_live",
           actor: "dana@example.test",
+          repository: stubRepository,
           env,
         })
       );
       expect(session.runnerKind).toBe("remote");
+      expect(session.repository?.fullName).toBe("acme/widgets");
       expect(session.hostLabel).toBe("runner-host-ci");
       expect(session.status).toBe("idle");
       expect(

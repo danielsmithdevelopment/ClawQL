@@ -65,6 +65,29 @@
                   "hostPreference": {
                     "type": "string",
                     "enum": ["runner", "local_fallback"]
+                  },
+                  "repository": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "fullName": {
+                            "type": "string"
+                          },
+                          "cloneUrl": {
+                            "type": "string"
+                          },
+                          "ref": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["fullName", "cloneUrl", "ref"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["type", "workspaceRoot", "codingAgent", "modelId"],

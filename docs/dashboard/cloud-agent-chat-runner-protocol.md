@@ -42,7 +42,7 @@ Every message is an envelope:
 
 | `event.type`        | Purpose                                      |
 | ------------------- | -------------------------------------------- |
-| `session.start`     | Open a thread on a workspace                 |
+| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021) |
 | `session.prompt`    | Operator text (optional `queued`)            |
 | `session.cancel`    | Cancel in-flight work                        |
 | `session.close`     | End the session                              |
