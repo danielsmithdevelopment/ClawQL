@@ -18,9 +18,9 @@ Work is on `cursor/cloud-agent-chat-harvest-f7e8`, created from `origin/main` at
 
 Why: ADR 0017 and the enterprise fail-closed rule both require a refusal when nobody is there to approve. An explicit handler can still return `allow-once` after a person approves.
 
-Cloud Agent Chat supplies that handler. The handler parks the request on the session journal and on Review, then waits. Timeout or process loss resolves as `reject-once`.
+Cloud Agent Chat supplies that handler. The handler parks the request on the session journal and on Review, then waits. Timeout without a person decision still resolves as `reject-once`.
 
-Passkey is not required for this coding-agent permission in the first slice. Mandate Review approvals still require a passkey. Coding-agent tool permission is a person decision with an approver role, recorded in the journal and audit feed. Passkey for this path is a follow-on, because the existing change-hash challenge is built for pending executions.
+Passkey was not required for this coding-agent permission in the first overnight slice. Mandate Review approvals still required a passkey. A later Track B3 slice binds high-tier Agent Chat allow-once to the same WebAuthn challenge as mandate Review (`argumentDigest`). Parked **decisions** are journal-backed; a console process restart still ends the `local_fallback` ACP child (see launch readiness L5).
 
 ## Cloud surface
 
@@ -56,7 +56,7 @@ The enterprise runner is not in this repository and was not cloned. Cloud Agent 
 
 A never-build list and a unit guard cover Cloud Agent Chat source. The guard fails if those files mention credential-file names, third-party cockpit imports, or a Full access default.
 
-A network-namespace privacy suite is not claimed. That remains a later gate.
+A privacy suite later became a release-tag hard gate with **partial** coverage (see [`agent-chat-privacy-suite-results.md`](./agent-chat-privacy-suite-results.md)). Full network-namespace capture across install → launch → multi-agent session → quit is still not claimed.
 
 ## Host
 
