@@ -14,6 +14,8 @@ const FILES = [
   "lib/managed/live/agent-chat-workspace.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
+  "lib/managed/live/agent-chat-governance.ts",
+  "lib/managed/agent-chat-governance-view.ts",
   "lib/managed/live/agent-session-journal.ts",
   "lib/managed/live/sessions.ts",
   "components/managed/AgentChatPage.tsx",
