@@ -24,7 +24,7 @@ describe("agent chat workspace diffs (Track C2)", () => {
     await writeFile(join(root, "plain.txt"), "hello\n", "utf8");
     await writeFile(join(root, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff]));
     const after = await snapshotWorkspace(root);
-    const changes = diffWorkspaceSnapshots(new Map(), after, { authoredBy: "agent" });
+    const { changes } = diffWorkspaceSnapshots(new Map(), after, { authoredBy: "agent" });
     const text = changes.find((row) => row.path === "plain.txt");
     const binary = changes.find((row) => row.path === "blob.bin");
     expect(text?.kind).toBe("text");
@@ -42,7 +42,10 @@ describe("agent chat workspace diffs (Track C2)", () => {
     await writeFile(join(afterDir, "new-name.ts"), " const x = 1;\n", "utf8");
     const before = await snapshotWorkspace(beforeDir);
     const after = await snapshotWorkspace(afterDir);
-    const changes = diffWorkspaceSnapshots(before, after, { authoredBy: "agent" });
+    const { changes, truncated } = diffWorkspaceSnapshots(before, after, {
+      authoredBy: "agent",
+    });
+    expect(truncated).toBe(false);
     expect(changes).toHaveLength(1);
     expect(changes[0]?.status).toBe("renamed");
     expect(changes[0]?.renamedFrom).toBe("old-name.ts");
@@ -97,6 +100,25 @@ describe("agent chat workspace snapshot safety (C3 / D-prep)", () => {
       const name = `f${String(i).padStart(3, "0")}.txt`;
       await expect(access(join(root, name))).resolves.toBeUndefined();
     }
+  });
+
+  it("flags change-list truncation past WORKSPACE_DIFF_MAX_CHANGES", async () => {
+    const root = await tempRoot();
+    const before = new Map();
+    const after = new Map();
+    for (let i = 0; i < 45; i += 1) {
+      const path = `n${i}.txt`;
+      after.set(path, {
+        hash: `h${i}`,
+        text: `${i}\n`,
+        kind: "text" as const,
+      });
+    }
+    const { changes, truncated } = diffWorkspaceSnapshots(before, after, {
+      authoredBy: "agent",
+    });
+    expect(truncated).toBe(true);
+    expect(changes).toHaveLength(40);
   });
 
   it("drops absolute and .. snapshot keys before write/unlink", async () => {

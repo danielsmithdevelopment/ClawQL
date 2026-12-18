@@ -101,7 +101,7 @@ function tagPersonEdits(
   agentPaths: ReadonlySet<string>
 ): AgentChatChange[] {
   const before = tip ?? new Map();
-  const changes = diffWorkspaceSnapshots(before, live);
+  const { changes } = diffWorkspaceSnapshots(before, live);
   return changes.map((change) =>
     agentPaths.has(change.path) || (change.renamedFrom && agentPaths.has(change.renamedFrom))
       ? { ...change, authoredBy: change.authoredBy ?? ("agent" as const) }
@@ -150,7 +150,7 @@ export const listAgentChatDiffEffect = (input: {
       }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
       const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
       if (input.scope === "branch") {
-        changes = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" });
+        changes = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" }).changes;
       } else {
         const tip = yield* readAgentChatTipSnapshotEffect({
           sessionId: input.sessionId,

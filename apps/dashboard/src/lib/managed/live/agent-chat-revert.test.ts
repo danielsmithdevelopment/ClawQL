@@ -134,6 +134,76 @@ describe("Agent Chat turn revert (C3)", () => {
     expect(reverted.checkpointRef).toBeNull();
   });
 
+  it("refuses revert when the change list was truncated at the 40-change cap", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_live";
+    let session = createAgentChatSession({
+      title: "Changes truncated",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "qwen",
+    });
+    session = appendAgentChatMessage(session, "operator", "many adds");
+    const tipMessage = session.messages[session.messages.length - 1]!;
+    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, "a.txt"), "a\n", "utf8");
+    const before = await snapshotWorkspace(workspace);
+
+    const checkpoint = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        messageId: tipMessage.id,
+        changes: [
+          {
+            path: "orphan.txt",
+            status: "added",
+            diff: "+x",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+        ],
+        beforeFiles: serializeWorkspaceSnapshot(before),
+        changesTruncated: true,
+      })
+    );
+    session = {
+      ...appendAgentChatActivity(session, "status", "Turn checkpoint", "cap", {
+        checkpointRef: checkpoint.id,
+      }),
+      checkpointRef: checkpoint.id,
+      status: "idle",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: true,
+        }),
+      })
+    );
+
+    await expect(
+      Effect.runPromise(
+        revertAgentChatTurnEffect({
+          orgId,
+          actor: "dana@example.test",
+          sessionId: session.id,
+          checkpointRef: checkpoint.id,
+          env,
+        })
+      )
+    ).rejects.toThrow(/40-change cap/);
+    expect(await readFile(join(workspace, "a.txt"), "utf8")).toBe("a\n");
+  });
+
   it("refuses revert when the before-snapshot was truncated at the file cap", async () => {
     const home = await tempHome();
     const env = liveEnv(home);

@@ -54,7 +54,8 @@ export function canImpersonate(role: string): boolean {
   );
 }
 
-function clockTime(): string {
+/** HH:MM:SS clock fragment used on managed audit feed entries. */
+export function clockTime(): string {
   return new Date().toISOString().slice(11, 19);
 }
 
@@ -88,7 +89,7 @@ export const appendManagedAuditRuntimeEffect = (
     readonly id?: string;
     readonly time?: string;
   },
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string> => {
   const orgId = entry.orgId.trim();
   if (!orgId) return Effect.succeed("");
@@ -108,16 +109,16 @@ export const appendManagedAuditRuntimeEffect = (
     // Durable hash chain for Home/Audit integrity status — fail soft so a disk
     // blip does not drop the in-memory feed; verification will report honestly.
     const { appendManagedAuditChainEntryEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/audit-chain"),
+      () => import("@/lib/managed/live/audit-chain")
     );
     yield* appendManagedAuditChainEntryEffect({ entry: sealed, env }).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
           console.error(
-            `[managed-audit] durable chain append failed: ${err.message || String(err)}`,
+            `[managed-audit] durable chain append failed: ${err.message || String(err)}`
           );
-        }),
-      ),
+        })
+      )
     );
     return id;
   });

@@ -40,6 +40,7 @@ import {
   captureWorkspaceSnapshot,
   serializeWorkspaceSnapshot,
   snapshotWorkspace,
+  WORKSPACE_DIFF_MAX_CHANGES,
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
 import {
@@ -996,7 +997,9 @@ export const sendAgentChatTurnEffect = (input: {
 
     yield* Effect.promise(() => activityWrite.catch(() => undefined));
     const after = yield* Effect.promise(() => snapshotWorkspace(workspace));
-    const changes = diffWorkspaceSnapshots(before, after, { authoredBy: "agent" });
+    const diff = diffWorkspaceSnapshots(before, after, { authoredBy: "agent" });
+    const changes = diff.changes;
+    const changesTruncated = diff.truncated;
     const stopped = liveTurnStopped(session.id);
     endLiveTurn(session.id);
 
@@ -1021,6 +1024,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
         session: stoppedBase,
         changes,
+        changesTruncated,
         beforeSnapshot: before,
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
@@ -1045,6 +1049,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
         session: blockedBase,
         changes,
+        changesTruncated,
         beforeSnapshot: before,
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
@@ -1075,6 +1080,7 @@ export const sendAgentChatTurnEffect = (input: {
       env,
       session: finishedBase,
       changes,
+      changesTruncated,
       beforeSnapshot: before,
       beforeFilesTruncated: beforeCapture.truncated,
       afterSnapshot: after,
@@ -1393,6 +1399,7 @@ export function attachTurnCheckpointEffect(input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly session: AgentChatSession;
   readonly changes: readonly AgentChatChange[];
+  readonly changesTruncated?: boolean;
   readonly beforeSnapshot?: WorkspaceSnapshot;
   readonly beforeFilesTruncated?: boolean;
   readonly afterSnapshot?: WorkspaceSnapshot;
@@ -1405,6 +1412,7 @@ export function attachTurnCheckpointEffect(input: {
       sessionId: input.session.id,
       messageId: lastMessage?.id ?? null,
       changes: input.changes,
+      changesTruncated: input.changesTruncated === true,
       beforeFiles: input.beforeSnapshot ? serializeWorkspaceSnapshot(input.beforeSnapshot) : null,
       beforeFilesTruncated: input.beforeFilesTruncated === true,
     });
@@ -1422,13 +1430,16 @@ export function attachTurnCheckpointEffect(input: {
       checkpointRef: checkpoint.id,
       updatedAt: new Date().toISOString(),
     };
+    const truncatedNote = input.changesTruncated
+      ? ` Change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap and is incomplete.`
+      : "";
     return appendAgentChatActivity(
       withTip,
       "status",
       "Turn checkpoint",
       input.changes.length === 0
-        ? "No file changes this turn."
-        : `${input.changes.length} file change${input.changes.length === 1 ? "" : "s"} this turn.`,
+        ? `No file changes this turn.${truncatedNote}`
+        : `${input.changes.length} file change${input.changes.length === 1 ? "" : "s"} this turn.${truncatedNote}`,
       { checkpointRef: checkpoint.id }
     );
   });

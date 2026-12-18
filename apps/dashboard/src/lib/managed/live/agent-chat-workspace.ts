@@ -13,6 +13,8 @@ import type {
 
 /** Soft cap on snapshot walks — callers must treat truncation as incomplete. */
 export const WORKSPACE_SNAPSHOT_MAX_FILES = 200;
+/** Soft cap on per-turn change lists — revert must treat truncation as incomplete. */
+export const WORKSPACE_DIFF_MAX_CHANGES = 40;
 const MAX_BYTES = 64_000;
 const SKIP = new Set([".git", "node_modules"]);
 
@@ -193,11 +195,16 @@ function entryChange(
   };
 }
 
+export type WorkspaceDiffResult = {
+  readonly changes: AgentChatChange[];
+  readonly truncated: boolean;
+};
+
 export function diffWorkspaceSnapshots(
   before: WorkspaceSnapshot,
   after: WorkspaceSnapshot,
   options: { readonly authoredBy?: AgentChatChangeAuthor | null } = {}
-): AgentChatChange[] {
+): WorkspaceDiffResult {
   const authoredBy = options.authoredBy ?? null;
   const changes: AgentChatChange[] = [];
   const paths = new Set([...before.keys(), ...after.keys()]);
@@ -213,7 +220,6 @@ export function diffWorkspaceSnapshots(
     else if (prev && next) {
       changes.push(entryChange(path, "changed", prev, next, authoredBy));
     }
-    if (changes.length >= 40) break;
   }
 
   // Rename heuristic: same content hash, one path removed and one added.
@@ -247,19 +253,22 @@ export function diffWorkspaceSnapshots(
       renamedFrom: rem.path,
       authoredBy,
     });
-    if (changes.length >= 40) break;
   }
 
   for (const rem of removed) {
-    if (usedRemoved.has(rem.path) || changes.length >= 40) continue;
+    if (usedRemoved.has(rem.path)) continue;
     changes.push(entryChange(rem.path, "removed", rem.entry, undefined, authoredBy));
   }
   for (const add of added) {
-    if (usedAdded.has(add.path) || changes.length >= 40) continue;
+    if (usedAdded.has(add.path)) continue;
     changes.push(entryChange(add.path, "added", undefined, add.entry, authoredBy));
   }
 
-  return changes.slice(0, 40);
+  const truncated = changes.length > WORKSPACE_DIFF_MAX_CHANGES;
+  return {
+    changes: changes.slice(0, WORKSPACE_DIFF_MAX_CHANGES),
+    truncated,
+  };
 }
 
 export function serializeWorkspaceSnapshot(
