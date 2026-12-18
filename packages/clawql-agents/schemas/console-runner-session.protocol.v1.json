@@ -7,15 +7,11 @@
         "properties": {
           "protocolVersion": {
             "type": "number",
-            "enum": [
-              1
-            ]
+            "enum": [1]
           },
           "direction": {
             "type": "string",
-            "enum": [
-              "console_to_runner"
-            ]
+            "enum": ["console_to_runner"]
           },
           "sessionId": {
             "type": "string"
@@ -27,11 +23,7 @@
               },
               {
                 "type": "string",
-                "enum": [
-                  "Infinity",
-                  "-Infinity",
-                  "NaN"
-                ]
+                "enum": ["Infinity", "-Infinity", "NaN"]
               }
             ]
           },
@@ -45,9 +37,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.start"
-                    ]
+                    "enum": ["session.start"]
                   },
                   "workspaceRoot": {
                     "type": "string"
@@ -74,18 +64,10 @@
                   },
                   "hostPreference": {
                     "type": "string",
-                    "enum": [
-                      "runner",
-                      "local_fallback"
-                    ]
+                    "enum": ["runner", "local_fallback"]
                   }
                 },
-                "required": [
-                  "type",
-                  "workspaceRoot",
-                  "codingAgent",
-                  "modelId"
-                ],
+                "required": ["type", "workspaceRoot", "codingAgent", "modelId"],
                 "additionalProperties": true
               },
               {
@@ -93,9 +75,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.prompt"
-                    ]
+                    "enum": ["session.prompt"]
                   },
                   "text": {
                     "type": "string"
@@ -104,10 +84,7 @@
                     "type": "boolean"
                   }
                 },
-                "required": [
-                  "type",
-                  "text"
-                ],
+                "required": ["type", "text"],
                 "additionalProperties": true
               },
               {
@@ -115,14 +92,10 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.cancel"
-                    ]
+                    "enum": ["session.cancel"]
                   }
                 },
-                "required": [
-                  "type"
-                ],
+                "required": ["type"],
                 "additionalProperties": true
               },
               {
@@ -130,14 +103,10 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.close"
-                    ]
+                    "enum": ["session.close"]
                   }
                 },
-                "required": [
-                  "type"
-                ],
+                "required": ["type"],
                 "additionalProperties": true
               },
               {
@@ -145,9 +114,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.attach"
-                    ]
+                    "enum": ["session.attach"]
                   },
                   "lastSeq": {
                     "anyOf": [
@@ -158,11 +125,7 @@
                           },
                           {
                             "type": "string",
-                            "enum": [
-                              "Infinity",
-                              "-Infinity",
-                              "NaN"
-                            ]
+                            "enum": ["Infinity", "-Infinity", "NaN"]
                           }
                         ]
                       },
@@ -172,10 +135,7 @@
                     ]
                   }
                 },
-                "required": [
-                  "type",
-                  "lastSeq"
-                ],
+                "required": ["type", "lastSeq"],
                 "additionalProperties": true
               },
               {
@@ -183,20 +143,14 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "permission.decide"
-                    ]
+                    "enum": ["permission.decide"]
                   },
                   "permissionId": {
                     "type": "string"
                   },
                   "outcome": {
                     "type": "string",
-                    "enum": [
-                      "allow-once",
-                      "allow-always",
-                      "reject-once"
-                    ]
+                    "enum": ["allow-once", "allow-always", "reject-once"]
                   },
                   "argumentDigest": {
                     "anyOf": [
@@ -215,9 +169,7 @@
                         "properties": {
                           "kind": {
                             "type": "string",
-                            "enum": [
-                              "passkey_challenge"
-                            ]
+                            "enum": ["passkey_challenge"]
                           },
                           "challengeId": {
                             "type": "string"
@@ -233,11 +185,7 @@
                             ]
                           }
                         },
-                        "required": [
-                          "kind",
-                          "challengeId",
-                          "assertionId"
-                        ],
+                        "required": ["kind", "challengeId", "assertionId"],
                         "additionalProperties": true
                       },
                       {
@@ -246,26 +194,13 @@
                     ]
                   }
                 },
-                "required": [
-                  "type",
-                  "permissionId",
-                  "outcome",
-                  "argumentDigest",
-                  "highTierProof"
-                ],
+                "required": ["type", "permissionId", "outcome", "argumentDigest", "highTierProof"],
                 "additionalProperties": true
               }
             ]
           }
         },
-        "required": [
-          "protocolVersion",
-          "direction",
-          "sessionId",
-          "seq",
-          "at",
-          "event"
-        ],
+        "required": ["protocolVersion", "direction", "sessionId", "seq", "at", "event"],
         "additionalProperties": true
       },
       {
@@ -273,15 +208,11 @@
         "properties": {
           "protocolVersion": {
             "type": "number",
-            "enum": [
-              1
-            ]
+            "enum": [1]
           },
           "direction": {
             "type": "string",
-            "enum": [
-              "runner_to_console"
-            ]
+            "enum": ["runner_to_console"]
           },
           "sessionId": {
             "type": "string"
@@ -293,11 +224,7 @@
               },
               {
                 "type": "string",
-                "enum": [
-                  "Infinity",
-                  "-Infinity",
-                  "NaN"
-                ]
+                "enum": ["Infinity", "-Infinity", "NaN"]
               }
             ]
           },
@@ -311,9 +238,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.started"
-                    ]
+                    "enum": ["session.started"]
                   },
                   "hostLabel": {
                     "type": "string"
@@ -333,19 +258,10 @@
                   },
                   "runnerKind": {
                     "type": "string",
-                    "enum": [
-                      "remote",
-                      "local_fallback"
-                    ]
+                    "enum": ["remote", "local_fallback"]
                   }
                 },
-                "required": [
-                  "type",
-                  "hostLabel",
-                  "workspaceRoot",
-                  "codingAgent",
-                  "runnerKind"
-                ],
+                "required": ["type", "hostLabel", "workspaceRoot", "codingAgent", "runnerKind"],
                 "additionalProperties": true
               },
               {
@@ -353,19 +269,11 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.status"
-                    ]
+                    "enum": ["session.status"]
                   },
                   "status": {
                     "type": "string",
-                    "enum": [
-                      "working",
-                      "waiting_approval",
-                      "blocked",
-                      "done",
-                      "idle"
-                    ]
+                    "enum": ["working", "waiting_approval", "blocked", "done", "idle"]
                   },
                   "reason": {
                     "anyOf": [
@@ -378,11 +286,7 @@
                     ]
                   }
                 },
-                "required": [
-                  "type",
-                  "status",
-                  "reason"
-                ],
+                "required": ["type", "status", "reason"],
                 "additionalProperties": true
               },
               {
@@ -390,21 +294,14 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "activity.append"
-                    ]
+                    "enum": ["activity.append"]
                   },
                   "id": {
                     "type": "string"
                   },
                   "kind": {
                     "type": "string",
-                    "enum": [
-                      "thought",
-                      "tool",
-                      "status",
-                      "reply"
-                    ]
+                    "enum": ["thought", "tool", "status", "reply"]
                   },
                   "title": {
                     "type": "string"
@@ -419,11 +316,7 @@
                         "properties": {
                           "outcome": {
                             "type": "string",
-                            "enum": [
-                              "allowed",
-                              "parked",
-                              "blocked"
-                            ]
+                            "enum": ["allowed", "parked", "blocked"]
                           },
                           "ruleId": {
                             "anyOf": [
@@ -436,10 +329,7 @@
                             ]
                           }
                         },
-                        "required": [
-                          "outcome",
-                          "ruleId"
-                        ],
+                        "required": ["outcome", "ruleId"],
                         "additionalProperties": true
                       },
                       {
@@ -499,31 +389,20 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "message.append"
-                    ]
+                    "enum": ["message.append"]
                   },
                   "id": {
                     "type": "string"
                   },
                   "role": {
                     "type": "string",
-                    "enum": [
-                      "operator",
-                      "agent",
-                      "system"
-                    ]
+                    "enum": ["operator", "agent", "system"]
                   },
                   "text": {
                     "type": "string"
                   }
                 },
-                "required": [
-                  "type",
-                  "id",
-                  "role",
-                  "text"
-                ],
+                "required": ["type", "id", "role", "text"],
                 "additionalProperties": true
               },
               {
@@ -531,31 +410,20 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "change.upsert"
-                    ]
+                    "enum": ["change.upsert"]
                   },
                   "path": {
                     "type": "string"
                   },
                   "status": {
                     "type": "string",
-                    "enum": [
-                      "added",
-                      "removed",
-                      "changed"
-                    ]
+                    "enum": ["added", "removed", "changed"]
                   },
                   "diff": {
                     "type": "string"
                   }
                 },
-                "required": [
-                  "type",
-                  "path",
-                  "status",
-                  "diff"
-                ],
+                "required": ["type", "path", "status", "diff"],
                 "additionalProperties": true
               },
               {
@@ -563,9 +431,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "permission.request"
-                    ]
+                    "enum": ["permission.request"]
                   },
                   "permissionId": {
                     "type": "string"
@@ -594,13 +460,7 @@
                     ]
                   }
                 },
-                "required": [
-                  "type",
-                  "permissionId",
-                  "prompt",
-                  "argumentDigest",
-                  "wormEntryId"
-                ],
+                "required": ["type", "permissionId", "prompt", "argumentDigest", "wormEntryId"],
                 "additionalProperties": true
               },
               {
@@ -608,9 +468,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.error"
-                    ]
+                    "enum": ["session.error"]
                   },
                   "code": {
                     "type": "string"
@@ -622,12 +480,7 @@
                     "type": "boolean"
                   }
                 },
-                "required": [
-                  "type",
-                  "code",
-                  "message",
-                  "retryable"
-                ],
+                "required": ["type", "code", "message", "retryable"],
                 "additionalProperties": true
               },
               {
@@ -635,9 +488,7 @@
                 "properties": {
                   "type": {
                     "type": "string",
-                    "enum": [
-                      "session.heartbeat"
-                    ]
+                    "enum": ["session.heartbeat"]
                   },
                   "seqAck": {
                     "anyOf": [
@@ -646,32 +497,18 @@
                       },
                       {
                         "type": "string",
-                        "enum": [
-                          "Infinity",
-                          "-Infinity",
-                          "NaN"
-                        ]
+                        "enum": ["Infinity", "-Infinity", "NaN"]
                       }
                     ]
                   }
                 },
-                "required": [
-                  "type",
-                  "seqAck"
-                ],
+                "required": ["type", "seqAck"],
                 "additionalProperties": true
               }
             ]
           }
         },
-        "required": [
-          "protocolVersion",
-          "direction",
-          "sessionId",
-          "seq",
-          "at",
-          "event"
-        ],
+        "required": ["protocolVersion", "direction", "sessionId", "seq", "at", "event"],
         "additionalProperties": true
       }
     ]
