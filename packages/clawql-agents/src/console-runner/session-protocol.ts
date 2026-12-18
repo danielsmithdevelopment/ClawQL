@@ -1,0 +1,199 @@
+/**
+ * Console ↔ runner session protocol (Track D1).
+ *
+ * One typed event stream the Cloud console and an external runner share.
+ * Effect Schema is the source of truth; JSON Schema is generated into
+ * `schemas/console-runner-session.protocol.v1.json` for non-TS consumers.
+ *
+ * This is *not* Agent Client Protocol (ACP). ACP is runner ↔ coding agent.
+ * This envelope is console ↔ runner so the console never rebuilds process
+ * supervision, worktrees, or terminals (ADR 0020 / next-tracks Track D).
+ */
+import { Effect, Schema } from "effect";
+
+export const CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION = 1 as const;
+
+export const ConsoleRunnerSessionStatusSchema = Schema.Literals([
+  "working",
+  "waiting_approval",
+  "blocked",
+  "done",
+  "idle",
+]);
+export type ConsoleRunnerSessionStatus = typeof ConsoleRunnerSessionStatusSchema.Type;
+
+export const PermissionOutcomeSchema = Schema.Literals([
+  "allow-once",
+  "allow-always",
+  "reject-once",
+]);
+export type PermissionOutcome = typeof PermissionOutcomeSchema.Type;
+
+export const RunnerKindSchema = Schema.Literals(["remote", "local_fallback"]);
+export type RunnerKind = typeof RunnerKindSchema.Type;
+
+export const ActivityKindSchema = Schema.Literals(["thought", "tool", "status", "reply"]);
+export type ActivityKind = typeof ActivityKindSchema.Type;
+
+export const MessageRoleSchema = Schema.Literals(["operator", "agent", "system"]);
+export type MessageRole = typeof MessageRoleSchema.Type;
+
+export const ChangeStatusSchema = Schema.Literals(["added", "removed", "changed"]);
+export type ChangeStatus = typeof ChangeStatusSchema.Type;
+
+export const PolicyOutcomeSchema = Schema.Literals(["allowed", "parked", "blocked"]);
+export type PolicyOutcome = typeof PolicyOutcomeSchema.Type;
+
+export const PolicyDecisionSchema = Schema.Struct({
+  outcome: PolicyOutcomeSchema,
+  ruleId: Schema.NullOr(Schema.String),
+});
+export type PolicyDecision = typeof PolicyDecisionSchema.Type;
+
+export const HighTierProofSchema = Schema.Struct({
+  kind: Schema.Literal("passkey_challenge"),
+  challengeId: Schema.String,
+  assertionId: Schema.NullOr(Schema.String),
+});
+export type HighTierProof = typeof HighTierProofSchema.Type;
+
+/** Console → runner commands. */
+export const ConsoleToRunnerEventSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("session.start"),
+    workspaceRoot: Schema.String,
+    codingAgent: Schema.NullOr(Schema.String),
+    modelId: Schema.NullOr(Schema.String),
+    hostPreference: Schema.optionalKey(Schema.Literals(["runner", "local_fallback"])),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.prompt"),
+    text: Schema.String,
+    queued: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.cancel"),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.close"),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.attach"),
+    lastSeq: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("permission.decide"),
+    permissionId: Schema.String,
+    outcome: PermissionOutcomeSchema,
+    argumentDigest: Schema.NullOr(Schema.String),
+    highTierProof: Schema.NullOr(HighTierProofSchema),
+  }),
+]);
+export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;
+
+/** Runner → console notifications. */
+export const RunnerToConsoleEventSchema = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("session.started"),
+    hostLabel: Schema.String,
+    workspaceRoot: Schema.String,
+    codingAgent: Schema.NullOr(Schema.String),
+    runnerKind: RunnerKindSchema,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.status"),
+    status: ConsoleRunnerSessionStatusSchema,
+    reason: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("activity.append"),
+    id: Schema.String,
+    kind: ActivityKindSchema,
+    title: Schema.String,
+    detail: Schema.String,
+    policyDecision: Schema.NullOr(PolicyDecisionSchema),
+    taintLabels: Schema.NullOr(Schema.Array(Schema.String)),
+    wormEntryId: Schema.NullOr(Schema.String),
+    checkpointRef: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("message.append"),
+    id: Schema.String,
+    role: MessageRoleSchema,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("change.upsert"),
+    path: Schema.String,
+    status: ChangeStatusSchema,
+    diff: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("permission.request"),
+    permissionId: Schema.String,
+    prompt: Schema.String,
+    argumentDigest: Schema.NullOr(Schema.String),
+    wormEntryId: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.error"),
+    code: Schema.String,
+    message: Schema.String,
+    retryable: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.heartbeat"),
+    seqAck: Schema.Number,
+  }),
+]);
+export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
+
+export const ConsoleToRunnerEnvelopeSchema = Schema.Struct({
+  protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
+  direction: Schema.Literal("console_to_runner"),
+  sessionId: Schema.String,
+  seq: Schema.Number,
+  at: Schema.String,
+  event: ConsoleToRunnerEventSchema,
+});
+export type ConsoleToRunnerEnvelope = typeof ConsoleToRunnerEnvelopeSchema.Type;
+
+export const RunnerToConsoleEnvelopeSchema = Schema.Struct({
+  protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
+  direction: Schema.Literal("runner_to_console"),
+  sessionId: Schema.String,
+  seq: Schema.Number,
+  at: Schema.String,
+  event: RunnerToConsoleEventSchema,
+});
+export type RunnerToConsoleEnvelope = typeof RunnerToConsoleEnvelopeSchema.Type;
+
+export const SessionEnvelopeSchema = Schema.Union([
+  ConsoleToRunnerEnvelopeSchema,
+  RunnerToConsoleEnvelopeSchema,
+]);
+export type SessionEnvelope = typeof SessionEnvelopeSchema.Type;
+
+export type DecodeSessionEnvelopeError = Schema.SchemaError;
+
+export const decodeSessionEnvelopeEffect = (
+  raw: unknown
+): Effect.Effect<SessionEnvelope, DecodeSessionEnvelopeError> =>
+  Schema.decodeUnknownEffect(SessionEnvelopeSchema)(raw);
+
+export const decodeSessionEnvelopeSync = (raw: unknown): SessionEnvelope =>
+  Schema.decodeUnknownSync(SessionEnvelopeSchema)(raw);
+
+export const encodeSessionEnvelopeSync = (envelope: SessionEnvelope): unknown =>
+  Schema.encodeSync(SessionEnvelopeSchema)(envelope);
+
+/** Relative path of the checked-in JSON Schema artifact (package root). */
+export const CONSOLE_RUNNER_SESSION_PROTOCOL_SCHEMA_PATH =
+  "schemas/console-runner-session.protocol.v1.json" as const;
+
+/**
+ * Build the draft-2020-12 JSON Schema document for the session envelope.
+ * Used by the generator script and the drift test.
+ */
+export const buildConsoleRunnerSessionJsonSchemaDocument = (): unknown =>
+  Schema.toJsonSchemaDocument(SessionEnvelopeSchema);
