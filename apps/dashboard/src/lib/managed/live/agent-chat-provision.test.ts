@@ -153,6 +153,36 @@ describe("agent-chat-provision", () => {
     ).rejects.toThrow(/e2e harness/i);
   });
 
+  it("serializes concurrent provision into the same workspace", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-race-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "acme/widgets", ref: "main", cloneUrl },
+      { env: e2eEnv }
+    );
+    const [a, b] = await Promise.all([
+      Effect.runPromise(
+        provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: binding!,
+          env: e2eEnv,
+        })
+      ),
+      Effect.runPromise(
+        provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: binding!,
+          env: e2eEnv,
+        })
+      ),
+    ]);
+    expect(a.headSha).toBeTruthy();
+    expect(b.headSha).toBe(a.headSha);
+    const readme = await readFile(join(workspace, "README.md"), "utf8");
+    expect(readme).toContain("fixture");
+  });
+
   it("refuses to overwrite a non-empty non-git workspace", async () => {
     const { cloneUrl } = await makeBareSource();
     const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-dirty-"));

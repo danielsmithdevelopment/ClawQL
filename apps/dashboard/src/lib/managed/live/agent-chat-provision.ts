@@ -268,98 +268,110 @@ esac
   return path;
 }
 
+const provisionLocks = new Map<string, Promise<void>>();
+
+async function withProvisionLock<T>(workspace: string, fn: () => Promise<T>): Promise<T> {
+  const prev = provisionLocks.get(workspace) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  provisionLocks.set(workspace, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (provisionLocks.get(workspace) === tail) provisionLocks.delete(workspace);
+  }
+}
+
+async function workspaceHasGit(workspace: string): Promise<boolean> {
+  try {
+    await access(join(workspace, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function refreshExistingCheckout(input: {
+  readonly workspace: string;
+  readonly repo: AgentChatRepositoryBinding;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<AgentChatRepositoryBinding> {
+  const { workspace, repo, env } = input;
+  const remote = await runGit(["remote", "get-url", "origin"], workspace, env).catch(() => ({
+    stdout: "",
+    stderr: "",
+  }));
+  const origin = remote.stdout.trim();
+  const originHttps = /^https:\/\//i.test(origin);
+  const expected = repo.cloneUrl.replace(/\.git$/i, "");
+  // Only enforce host/path match for HTTPS remotes (file:// fixtures stay local).
+  if (
+    originHttps &&
+    origin &&
+    !origin.replace(/\.git$/i, "").endsWith(`${repo.owner}/${repo.name}`) &&
+    origin.replace(/\.git$/i, "") !== expected
+  ) {
+    throw new Error(
+      `Workspace already has origin ${origin || "(none)"}; expected ${repo.fullName}.`
+    );
+  }
+  if (originHttps) {
+    await runGit(["fetch", "origin", repo.ref, "--depth", "1"], workspace, env).catch(
+      () => undefined
+    );
+  }
+  const head = await runGit(["rev-parse", "HEAD"], workspace, env);
+  return {
+    ...repo,
+    headSha: head.stdout.trim() || null,
+    provisionedAt: repo.provisionedAt ?? new Date().toISOString(),
+  };
+}
+
 /**
  * Clone (or refresh) `repository` into `workspace`. Idempotent when `.git` already exists
  * and `origin` matches; otherwise fails closed rather than deleting a dirty tree.
+ * Serialized per workspace so detach + drain cannot double-clone into `.`.
  */
 export const provisionAgentChatWorkspaceEffect = (input: {
   readonly workspace: string;
   readonly repository: AgentChatRepositoryBinding;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatRepositoryBinding, Error> =>
-  Effect.gen(function* () {
-    const env = input.env ?? process.env;
-    const repo = input.repository;
-    const workspace = input.workspace;
-    const token = githubToken(env);
+  Effect.tryPromise({
+    try: () =>
+      withProvisionLock(input.workspace, async () => {
+        const env = input.env ?? process.env;
+        const repo = input.repository;
+        const workspace = input.workspace;
+        const token = githubToken(env);
 
-    // Defense in depth: refuse to clone or askpass for a non-allowlisted URL.
-    if (/^https:\/\//i.test(repo.cloneUrl) && !isAllowedHttpsCloneUrl(repo.cloneUrl, env)) {
-      return yield* Effect.fail(
-        new Error("Repository clone URL is not on the allowlisted git host.")
-      );
-    }
-    if (/^file:\/\//i.test(repo.cloneUrl) && !isE2eFileCloneAllowed(env)) {
-      return yield* Effect.fail(new Error("file:// clones are only allowed in the e2e harness."));
-    }
-
-    const empty = yield* Effect.tryPromise({
-      try: () => workspaceLooksEmpty(workspace),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-
-    const hasGit = yield* Effect.tryPromise({
-      try: async () => {
-        try {
-          await access(join(workspace, ".git"));
-          return true;
-        } catch {
-          return false;
+        // Defense in depth: refuse to clone or askpass for a non-allowlisted URL.
+        if (/^https:\/\//i.test(repo.cloneUrl) && !isAllowedHttpsCloneUrl(repo.cloneUrl, env)) {
+          throw new Error("Repository clone URL is not on the allowlisted git host.");
         }
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+        if (/^file:\/\//i.test(repo.cloneUrl) && !isE2eFileCloneAllowed(env)) {
+          throw new Error("file:// clones are only allowed in the e2e harness.");
+        }
 
-    if (hasGit) {
-      const remote = yield* Effect.tryPromise({
-        try: () => runGit(["remote", "get-url", "origin"], workspace, env),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      }).pipe(Effect.orElseSucceed(() => ({ stdout: "", stderr: "" })));
-      const origin = remote.stdout.trim();
-      const originHttps = /^https:\/\//i.test(origin);
-      const expected = repo.cloneUrl.replace(/\.git$/i, "");
-      // Only enforce host/path match for HTTPS remotes (file:// fixtures stay local).
-      if (
-        originHttps &&
-        origin &&
-        !origin.replace(/\.git$/i, "").endsWith(`${repo.owner}/${repo.name}`) &&
-        origin.replace(/\.git$/i, "") !== expected
-      ) {
-        return yield* Effect.fail(
-          new Error(
-            `Workspace already has origin ${origin || "(none)"}; expected ${repo.fullName}.`
-          )
-        );
-      }
-      if (originHttps) {
-        yield* Effect.tryPromise({
-          try: () => runGit(["fetch", "origin", repo.ref, "--depth", "1"], workspace, env),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        }).pipe(Effect.ignore);
-      }
-      const head = yield* Effect.tryPromise({
-        try: () => runGit(["rev-parse", "HEAD"], workspace, env),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      return {
-        ...repo,
-        headSha: head.stdout.trim() || null,
-        provisionedAt: repo.provisionedAt ?? new Date().toISOString(),
-      };
-    }
+        // Re-check under the lock — a concurrent provision may have just finished.
+        if (await workspaceHasGit(workspace)) {
+          return refreshExistingCheckout({ workspace, repo, env });
+        }
 
-    if (!empty) {
-      return yield* Effect.fail(
-        new Error(
-          "Session workspace is not empty and is not a git checkout. Refuse to overwrite."
-        )
-      );
-    }
+        const empty = await workspaceLooksEmpty(workspace);
+        if (!empty) {
+          throw new Error(
+            "Session workspace is not empty and is not a git checkout. Refuse to overwrite."
+          );
+        }
 
-    // Askpass + clone in one async scope so the token script cannot outlive the call
-    // (closes the write→clone interruption window).
-    yield* Effect.tryPromise({
-      try: async () => {
+        // Askpass + clone in one async scope so the token script cannot outlive the call.
         let askPass: string | null = null;
         try {
           if (token && isAllowedHttpsCloneUrl(repo.cloneUrl, env)) {
@@ -383,19 +395,15 @@ export const provisionAgentChatWorkspaceEffect = (input: {
         } finally {
           if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
         }
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
 
-    const head = yield* Effect.tryPromise({
-      try: () => runGit(["rev-parse", "HEAD"], workspace, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    return {
-      ...repo,
-      headSha: head.stdout.trim() || null,
-      provisionedAt: new Date().toISOString(),
-    };
+        const head = await runGit(["rev-parse", "HEAD"], workspace, env);
+        return {
+          ...repo,
+          headSha: head.stdout.trim() || null,
+          provisionedAt: new Date().toISOString(),
+        };
+      }),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
 export type AgentChatRepoListItem = {
