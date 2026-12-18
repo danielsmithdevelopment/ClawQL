@@ -13,7 +13,13 @@ import {
   compareAgentChatSessionsByAttention,
   sortAgentChatSessionsByAttention,
 } from "@/lib/managed/live/agent-chat-attention";
+import {
+  normalizeAgentChatRepository,
+  type AgentChatRepositoryBinding,
+} from "@/lib/managed/live/agent-chat-provision";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+export type { AgentChatRepositoryBinding };
 
 export const AGENT_CHAT_JOURNAL_VERSION = 2 as const;
 
@@ -167,6 +173,8 @@ export type AgentChatSession = {
   readonly hostLabel: string | null;
   /** Track C4: open pull request opened from this thread (null until shipped). */
   readonly pullRequest?: AgentChatPullRequest | null;
+  /** ADR 0021: connected repository checkout for this thread. */
+  readonly repository: AgentChatRepositoryBinding | null;
 };
 
 type JournalFile = {
@@ -376,6 +384,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     runnerKind: normalizeRunnerKind(row.runnerKind),
     hostLabel: normalizeOptionalString(row.hostLabel),
     pullRequest: normalizeAgentChatPullRequest(row.pullRequest),
+    repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
   };
 }
 
@@ -465,6 +474,7 @@ export function createAgentChatSession(input: {
   readonly providerId: string | null;
   readonly providerLabel: string | null;
   readonly modelId: string | null;
+  readonly repository?: AgentChatRepositoryBinding | null;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -490,6 +500,7 @@ export function createAgentChatSession(input: {
     runnerKind: null,
     hostLabel: null,
     pullRequest: null,
+    repository: input.repository ?? null,
   };
 }
 

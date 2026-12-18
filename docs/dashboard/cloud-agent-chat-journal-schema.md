@@ -24,6 +24,10 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 | `checkpointRef`                             | string \| null                       | C1 (session tip)                        |
 | `runnerKind`                                | `remote` \| `local_fallback` \| null | D2 (host ownership)                     |
 | `hostLabel`                                 | string \| null                       | D2 (thread header badge)                |
+| `repository`                                | object \| null                       | ADR 0021 (clone binding)                |
+| `repository.fullName` / `owner` / `name`    | string                               | ADR 0021                                |
+| `repository.ref` / `cloneUrl`               | string                               | ADR 0021 (non-credential HTTPS or file) |
+| `repository.headSha` / `provisionedAt`      | string \| null                       | ADR 0021 (after local_fallback clone)   |
 | `activity[]`                                | work-log events                      | A / C                                   |
 | `changes[].kind`                            | `text` \| `binary` \| `too_large`    | C2                                      |
 | `changes[].renamedFrom`                     | string \| null                       | C2                                      |

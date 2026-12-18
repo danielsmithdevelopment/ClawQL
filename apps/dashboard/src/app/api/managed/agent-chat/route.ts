@@ -22,6 +22,10 @@ import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-mode
 import { requestOpenAgentChatPullRequestEffect } from "@/lib/managed/live/agent-chat-pr";
 import { revertAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-revert";
 import {
+  listAgentChatRepositoriesEffect,
+  normalizeRepositoryInput,
+} from "@/lib/managed/live/agent-chat-provision";
+import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
   reattachAgentChatSessionEffect,
@@ -57,9 +61,17 @@ export async function GET(req: Request) {
   const diffScopeRaw = url.searchParams.get("diffScope")?.trim();
   const hideWhitespace = url.searchParams.get("hideWhitespace") === "1";
   const personOnly = url.searchParams.get("personOnly") === "1";
+  const listRepos = url.searchParams.get("listRepos") === "1";
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
   );
+
+  if (listRepos) {
+    const repos = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({ env: process.env })
+    );
+    return NextResponse.json({ repositories: repos, providers, source: "live" });
+  }
 
   if (
     sessionId &&
@@ -166,6 +178,8 @@ export async function POST(req: Request) {
     argumentDigest?: string | null;
     approvalProof?: ApprovalProofInput;
     checkpointRef?: string;
+    /** ADR 0021: fullName + ref only — never accept client cloneUrl (token/file SSRF). */
+    repository?: { fullName?: string; ref?: string } | null;
   };
 
   if (body.action === "revert_turn") {
@@ -387,6 +401,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ session: exit.value, source: "live" });
   }
 
+  const repository = normalizeRepositoryInput(
+    body.repository?.fullName
+      ? {
+          fullName: body.repository.fullName,
+          ref: body.repository.ref ?? null,
+        }
+      : null,
+    { env: process.env }
+  );
+
   const exit = await Effect.runPromiseExit(
     sendAgentChatTurnEffect({
       prompt: body.prompt ?? "",
@@ -397,6 +421,7 @@ export async function POST(req: Request) {
       actor: auth.session.email || auth.session.userId,
       detach: true,
       changeAgent: body.changeAgent === true,
+      repository,
     })
   );
   if (exit._tag === "Failure") {

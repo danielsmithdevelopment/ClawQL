@@ -73,6 +73,12 @@ import {
   type AgentChatRunnerHostBinding,
 } from "@/lib/managed/live/agent-chat-runner-host";
 import {
+  deriveHttpsCloneUrl,
+  normalizeRepositoryInput,
+  provisionAgentChatWorkspaceEffect,
+  type AgentChatRepositoryInput,
+} from "@/lib/managed/live/agent-chat-provision";
+import {
   appendAgentChatActivity,
   appendAgentChatMessage,
   createAgentChatSession,
@@ -284,6 +290,13 @@ const runRemoteRunnerTurnEffect = (input: {
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
         hostPreference: "runner",
+        repository: session.repository
+          ? {
+              fullName: session.repository.fullName,
+              cloneUrl: session.repository.cloneUrl,
+              ref: session.repository.ref,
+            }
+          : null,
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
@@ -466,6 +479,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly detach?: boolean;
   readonly changeAgent?: boolean;
   readonly resume?: boolean;
+  /** ADR 0021: repository to clone for a new coding-agent thread. */
+  readonly repository?: AgentChatRepositoryInput | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -483,6 +498,7 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("Choose who you are talking to and which model before sending.")
       );
     }
+    const requestedRepository = normalizeRepositoryInput(input.repository ?? null, { env });
     const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
@@ -555,7 +571,22 @@ export const sendAgentChatTurnEffect = (input: {
         providerId: provider.id,
         providerLabel: provider.label,
         modelId,
+        repository: requestedRepository,
       });
+    if (
+      provider.kind === "coding-agent" &&
+      !session.repository &&
+      !requestedRepository
+    ) {
+      return yield* Effect.fail(
+        new Error(
+          "Choose a repository (owner/name) and branch before starting a coding agent. Agent Chat clones a real checkout into the session workspace."
+        )
+      );
+    }
+    if (!session.repository && requestedRepository) {
+      session = { ...session, repository: requestedRepository };
+    }
     session = {
       ...session,
       providerId: provider.id,
@@ -743,6 +774,32 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       workspaceLabel: confirmed.label,
     };
+    if (session.repository) {
+      const provisioned = yield* provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: session.repository,
+        env,
+      });
+      session = {
+        ...appendAgentChatActivity(
+          session,
+          "status",
+          "Repository ready",
+          `${provisioned.fullName}@${provisioned.ref}${
+            provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
+          }`
+        ),
+        // Persist allowlisted HTTPS cloneUrl in the journal — never file:// paths.
+        repository: {
+          ...provisioned,
+          cloneUrl: deriveHttpsCloneUrl(provisioned.owner, provisioned.name, env),
+        },
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, session),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
     const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
     const before = beforeCapture.files;
     beginLiveTurn(session.id);

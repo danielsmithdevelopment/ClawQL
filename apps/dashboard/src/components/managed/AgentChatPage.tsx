@@ -96,6 +96,7 @@ import {
   decideManagedAgentPermission,
   fetchManagedAgentChat,
   fetchManagedAgentChatDiff,
+  fetchManagedAgentChatRepositories,
   requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
@@ -113,6 +114,11 @@ export function AgentChatPage() {
   const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
   const [providerId, setProviderId] = useState("");
   const [modelId, setModelId] = useState("");
+  const [repoFullName, setRepoFullName] = useState("");
+  const [repoRef, setRepoRef] = useState("main");
+  const [repoChoices, setRepoChoices] = useState<
+    readonly { fullName: string; defaultBranch: string; cloneUrl: string }[]
+  >([]);
   const [changeAgent, setChangeAgent] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -176,6 +182,17 @@ export function AgentChatPage() {
         setLoading(false);
         setError("Could not load Agent Chat.");
       });
+    void fetchManagedAgentChatRepositories()
+      .then((res) => {
+        if (cancelled) return;
+        setRepoChoices(res.repositories ?? []);
+        const first = res.repositories?.[0];
+        if (first) {
+          setRepoFullName((current) => current || first.fullName);
+          setRepoRef((current) => (current && current !== "main" ? current : first.defaultBranch || "main"));
+        }
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -208,9 +225,17 @@ export function AgentChatPage() {
     : boundModelId
       ? [...(selectedProvider?.models ?? []), boundModelId]
       : (selectedProvider?.models ?? []);
+  const codingAgentSelected = selectedProvider?.kind === "coding-agent";
+  const needsRepository = composingNew && codingAgentSelected;
+  const repositoryReady = Boolean(repoFullName.trim().includes("/"));
   // Unavailable agents stay sendable so ADR 0020 can journal a blocked thread
   // with the install reason instead of a silent disabled composer.
-  const canSend = Boolean(boundProviderId && boundModelId && selectedProvider);
+  const canSend = Boolean(
+    boundProviderId &&
+      boundModelId &&
+      selectedProvider &&
+      (!needsRepository || repositoryReady)
+  );
   const anyProviderAvailable = providers.some((provider) => provider.available);
   const threadLocked = Boolean(selected?.providerId) && !composingNew && !changeAgent;
 
@@ -226,6 +251,13 @@ export function AgentChatPage() {
         providerId: boundProviderId,
         modelId: boundModelId,
         changeAgent,
+        repository:
+          composingNew && repositoryReady
+            ? {
+                fullName: repoFullName.trim(),
+                ref: repoRef.trim() || "main",
+              }
+            : null,
       });
       setDraft("");
       setComposingNew(false);
@@ -469,7 +501,11 @@ export function AgentChatPage() {
                       </p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {statusLabel(session.status)}
-                        {session.workspaceLabel ? ` · ${session.workspaceLabel}` : ""}
+                        {session.repository
+                          ? ` · ${session.repository.fullName}`
+                          : session.workspaceLabel
+                            ? ` · ${session.workspaceLabel}`
+                            : ""}
                       </p>
                     </button>
                   </li>
@@ -489,7 +525,7 @@ export function AgentChatPage() {
                   </EmptyTitle>
                   <EmptyDescription>
                     {anyProviderAvailable
-                      ? "Choose a provider and model in the composer, then send. The thread keeps that choice."
+                      ? "Choose a repository, provider, and model, then send. Coding agents clone a real checkout into the session workspace."
                       : "Install an official coding-agent CLI on this server, or run a local model on loopback. Sending with an unavailable agent records a blocked thread with the reason — it does not invent a reply."}
                   </EmptyDescription>
                 </EmptyHeader>
@@ -502,7 +538,17 @@ export function AgentChatPage() {
                   </p>
                   <Badge variant="outline">{statusLabel(selected.status)}</Badge>
                 </div>
-                {selected.workspaceLabel ? (
+                {selected.repository ? (
+                  <p
+                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+                    data-testid="agent-chat-repository"
+                  >
+                    {selected.repository.fullName}@{selected.repository.ref}
+                    {selected.repository.headSha
+                      ? ` · ${selected.repository.headSha.slice(0, 7)}`
+                      : ""}
+                  </p>
+                ) : selected.workspaceLabel ? (
                   <p
                     className="border-b px-4 py-1.5 text-xs text-muted-foreground"
                     data-testid="agent-chat-workspace"
@@ -629,6 +675,46 @@ export function AgentChatPage() {
                   </Button>
                 ) : null}
               </InputGroupAddon>
+              {composingNew && codingAgentSelected ? (
+                <div
+                  className="mb-2 flex flex-wrap items-center gap-2 px-0.5"
+                  data-testid="agent-chat-repository-picker"
+                >
+                  <label className="sr-only" htmlFor="agent-chat-repo">
+                    Repository
+                  </label>
+                  <input
+                    id="agent-chat-repo"
+                    data-testid="agent-chat-repo"
+                    list="agent-chat-repo-choices"
+                    className="h-8 min-w-[12rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
+                    placeholder="owner/repo"
+                    value={repoFullName}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setRepoFullName(value);
+                      const match = repoChoices.find((row) => row.fullName === value.trim());
+                      if (match?.defaultBranch) setRepoRef(match.defaultBranch);
+                    }}
+                  />
+                  <datalist id="agent-chat-repo-choices">
+                    {repoChoices.map((row) => (
+                      <option key={row.fullName} value={row.fullName} />
+                    ))}
+                  </datalist>
+                  <label className="sr-only" htmlFor="agent-chat-repo-ref">
+                    Branch
+                  </label>
+                  <input
+                    id="agent-chat-repo-ref"
+                    data-testid="agent-chat-repo-ref"
+                    className="h-8 w-36 rounded-md border border-input bg-background px-2 text-sm"
+                    placeholder="branch"
+                    value={repoRef}
+                    onChange={(event) => setRepoRef(event.target.value)}
+                  />
+                </div>
+              ) : null}
               <label className="sr-only" htmlFor="agent-chat-composer">
                 Message
               </label>

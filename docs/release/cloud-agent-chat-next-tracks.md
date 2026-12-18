@@ -198,6 +198,18 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 - **D1 blocks D2 to D4** and nothing else. Start it early so the rest of D is not waiting.
 - **E4 can start immediately** and run the whole time; it gates releases rather than features.
 
+## Launch blockers (enterprise readiness)
+
+Parallel tracks after M0–E cockpit:
+
+| ID  | Gap                           | Direction                                                                                                                             |
+| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | ADR 0021: runner provisions checkout when remote; local_fallback `git clone` into the session leaf; composer picks `owner/name` + ref |
+| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs                                                       |
+| L3  | Model credentials per org     | Org vault over host env                                                                                                               |
+| L4  | Governance enforcement        | Disclosure today; hooks/taint still partial                                                                                           |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                               |
+
 ## Standing rules for this work
 
 - **Do not rebuild the runner in the console.** If a task seems to need process supervision, worktree management or terminal ownership inside the web app, it belongs in Track D instead.

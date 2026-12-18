@@ -413,6 +413,22 @@ export type ManagedAgentChatSession = {
     readonly comments: readonly { readonly author: string; readonly body: string }[];
     readonly reviewers: readonly string[];
   } | null;
+  /** ADR 0021: repository checkout bound to this thread. */
+  readonly repository?: {
+    readonly owner: string;
+    readonly name: string;
+    readonly fullName: string;
+    readonly ref: string;
+    readonly cloneUrl: string;
+    readonly headSha: string | null;
+    readonly provisionedAt: string | null;
+  } | null;
+};
+
+export type ManagedAgentChatRepository = {
+  readonly fullName: string;
+  readonly cloneUrl: string;
+  readonly defaultBranch: string;
 };
 
 export type ManagedAgentChatProvider = {
@@ -476,12 +492,21 @@ export async function fetchManagedAgentChatDiff(input: {
   return getJson(`/api/managed/agent-chat?${qs.toString()}`);
 }
 
+export async function fetchManagedAgentChatRepositories(): Promise<{
+  repositories: readonly ManagedAgentChatRepository[];
+  source: "live";
+}> {
+  return getJson("/api/managed/agent-chat?listRepos=1");
+}
+
 export async function sendManagedAgentChat(input: {
   prompt: string;
   sessionId?: string;
   providerId: string;
   modelId: string;
   changeAgent?: boolean;
+  /** fullName + ref only — server derives cloneUrl (never send a clone URL). */
+  repository?: { fullName: string; ref?: string } | null;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",

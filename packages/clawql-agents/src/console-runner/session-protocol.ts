@@ -57,6 +57,14 @@ export const HighTierProofSchema = Schema.Struct({
 });
 export type HighTierProof = typeof HighTierProofSchema.Type;
 
+/** ADR 0021 — repository the runner (or local fallback) should check out. */
+export const SessionRepositorySchema = Schema.Struct({
+  fullName: Schema.String,
+  cloneUrl: Schema.String,
+  ref: Schema.String,
+});
+export type SessionRepository = typeof SessionRepositorySchema.Type;
+
 /** Console → runner commands. */
 export const ConsoleToRunnerEventSchema = Schema.Union([
   Schema.Struct({
@@ -65,6 +73,7 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     codingAgent: Schema.NullOr(Schema.String),
     modelId: Schema.NullOr(Schema.String),
     hostPreference: Schema.optionalKey(Schema.Literals(["runner", "local_fallback"])),
+    repository: Schema.optionalKey(Schema.NullOr(SessionRepositorySchema)),
   }),
   Schema.Struct({
     type: Schema.Literal("session.prompt"),
