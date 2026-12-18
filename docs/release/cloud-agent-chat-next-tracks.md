@@ -140,6 +140,8 @@ Closing the browser or restarting the console must not kill a running thread. Re
 
 **Done when:** close the tab mid-turn, reopen, and the turn is still running with its output intact.
 
+Browser-close path: HTTP `detach: true` keeps the turn in-process; the UI polls and never calls `stop_turn` on unmount. Reopen of a `remote` session posts `session.attach` (`attachConsoleRunnerSessionEffect` / `reattachAgentChatSessionEffect`). Honesty: a **console process** restart does not keep a local_fallback ACP alive — that requires a remote runner (never-build: no second runner in the web app).
+
 ## Track E — Attention and reach
 
 Independent of the others; safe to run alongside everything.

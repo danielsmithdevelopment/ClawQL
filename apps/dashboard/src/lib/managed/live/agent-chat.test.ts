@@ -327,6 +327,61 @@ describe("cloud agent chat journal", () => {
     ).toBe(true);
   });
 
+  it("survives a tab close mid-turn without stop_turn (Track D4)", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({ reply: "still-running", thought: "mid-turn", promptDelayMs: 2000 }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("working");
+
+    // Tab close / reopen proxy: reload journal only — never call stopAgentChatTurnEffect.
+    const reopened = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId: "org_live", env })
+    );
+    const row = reopened.find((session) => session.id === first.id);
+    expect(row?.status).toBe("working");
+
+    const deadline = Date.now() + 5_000;
+    let latest = row ?? first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((session) => session.id === first.id) ?? latest;
+      if (
+        latest.activity?.some(
+          (item) => item.kind === "thought" && item.detail.includes("mid-turn")
+        ) ||
+        latest.messages.some((message) => message.text.includes("still-running"))
+      ) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(latest.status === "working" || latest.status === "idle").toBe(true);
+    expect(
+      latest.activity?.some(
+        (item) => item.kind === "thought" && item.detail.includes("mid-turn")
+      ) || latest.messages.some((message) => message.text.includes("still-running"))
+    ).toBe(true);
+  });
+
   it("keeps a follow-up on the thread provider and records a queued send", async () => {
     const home = await tempHome();
     const bin = join(home, "bin");

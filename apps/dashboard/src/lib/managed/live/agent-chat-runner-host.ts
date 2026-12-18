@@ -7,6 +7,7 @@
 import { hostname } from "node:os";
 
 import {
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
   encodeSessionEnvelopeSync,
   type RunnerKind,
@@ -168,4 +169,32 @@ export const postConsoleRunnerEnvelopeEffect = (input: {
       decoded.push(next);
     }
     return decoded;
+  });
+
+/**
+ * Track D4 — reattach to a remote runner session after the browser reconnects.
+ * `lastSeq: null` asks the runner for a catch-up dump from the beginning.
+ */
+export const attachConsoleRunnerSessionEffect = (input: {
+  readonly baseUrl: string;
+  readonly sessionId: string;
+  readonly lastSeq?: number | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<readonly SessionEnvelope[], Error> =>
+  postConsoleRunnerEnvelopeEffect({
+    baseUrl: input.baseUrl,
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: input.sessionId,
+      seq: 0,
+      at: new Date().toISOString(),
+      event: {
+        type: "session.attach",
+        lastSeq: input.lastSeq ?? null,
+      },
+    },
+    env: input.env,
+    fetchImpl: input.fetchImpl,
   });

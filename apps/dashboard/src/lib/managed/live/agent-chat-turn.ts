@@ -55,6 +55,7 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
+  attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
   resolveAgentChatRunnerHostEffect,
   type AgentChatRunnerHostBinding,
@@ -1090,6 +1091,44 @@ function drainQueuedPrompt(
     );
   });
 }
+
+/**
+ * Track D4 — when the browser reopens a remote-runner thread, reattach so the
+ * turn keeps running on the runner. Local fallback cannot survive a console
+ * process restart (never-build: no second runner); attach is a no-op there.
+ */
+export const reattachAgentChatSessionEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly lastSeq?: number | null;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    let session = input.session;
+    if (session.runnerKind !== "remote") return session;
+    if (session.status !== "working" && session.status !== "waiting_approval") {
+      return session;
+    }
+    const host = yield* resolveAgentChatRunnerHostEffect({ env });
+    if (host.runnerKind !== "remote" || !host.runnerBaseUrl) {
+      return session;
+    }
+    const envelopes = yield* attachConsoleRunnerSessionEffect({
+      baseUrl: host.runnerBaseUrl,
+      sessionId: session.id,
+      lastSeq: input.lastSeq ?? null,
+      env,
+    });
+    for (const envelope of envelopes) {
+      session = applyRunnerEnvelopeToSession(session, envelope);
+    }
+    session = withRunnerHost(session, host);
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
 
 export const stopAgentChatTurnEffect = (input: {
   readonly sessionId: string;
