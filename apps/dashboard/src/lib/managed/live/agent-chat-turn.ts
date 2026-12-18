@@ -52,6 +52,10 @@ import {
   probeLocalModelProviderEffect,
   type AgentChatProvider,
 } from "@/lib/managed/live/agent-chat-local";
+import {
+  credentialSourceReason,
+  resolveAgentChatModelSecretsEffect,
+} from "@/lib/managed/live/agent-chat-model-secrets";
 import { piChatModels, piLaunchEnv } from "@/lib/managed/live/agent-chat-pi";
 import {
   isHighTierAgentChatPermission,
@@ -282,6 +286,14 @@ const runRemoteRunnerTurnEffect = (input: {
     });
 
     const at = new Date().toISOString();
+    const orgId = input.orgId?.trim() || "";
+    const secrets = orgId
+      ? yield* resolveAgentChatModelSecretsEffect({
+          orgId,
+          env: input.env,
+          providerId: input.provider.id,
+        })
+      : null;
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -301,6 +313,10 @@ const runRemoteRunnerTurnEffect = (input: {
               ref: session.repository.ref,
             }
           : null,
+        // ADR 0022: opaque refs only — never raw host/org secret values.
+        ...(secrets && secrets.modelSecretRefs.length > 0
+          ? { modelSecretRefs: [...secrets.modelSecretRefs] }
+          : {}),
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
@@ -447,6 +463,16 @@ export const listAgentChatProvidersEffect = (
           models = ["Agent default", ...remembered.filter((model) => model !== "Agent default")];
         }
       }
+      const secrets = orgId
+        ? yield* resolveAgentChatModelSecretsEffect({
+            orgId,
+            env,
+            providerId: agent.id,
+          })
+        : null;
+      const credentialSource = secrets?.credentialSource ?? "none";
+      const credentialReason = ready ? credentialSourceReason(credentialSource) : null;
+      const installReason = ready ? null : `${agent.label} is not installed on this server.`;
       coding.push({
         id: agent.id,
         label: agent.label,
@@ -455,7 +481,8 @@ export const listAgentChatProvidersEffect = (
         // Keep Agent default selectable when the CLI is missing so a send can
         // journal a blocked thread with the install reason (ADR 0020).
         models: ready ? models : ["Agent default"],
-        reason: ready ? null : `${agent.label} is not installed on this server.`,
+        reason: installReason ?? credentialReason,
+        credentialSource: ready ? credentialSource : "none",
       });
     }
     return [local, ...coding];
@@ -871,7 +898,12 @@ export const sendAgentChatTurnEffect = (input: {
     };
 
     const local = yield* probeLocalModelProviderEffect(env);
-    const launchEnv =
+    const modelSecrets = yield* resolveAgentChatModelSecretsEffect({
+      orgId: input.orgId,
+      env,
+      providerId: provider.id,
+    });
+    const piEnv =
       provider.id === "pi"
         ? yield* Effect.promise(() =>
             piLaunchEnv({
@@ -882,6 +914,13 @@ export const sendAgentChatTurnEffect = (input: {
             })
           )
         : { NODE_ENV: env.NODE_ENV };
+    // Org vault values override host env for allowlisted model keys (ADR 0022).
+    const launchEnv: NodeJS.ProcessEnv = {
+      ...piEnv,
+      ...modelSecrets.localFallbackEnv,
+    };
+    // Prefer resolved (org-first) env for ACP authenticate checks.
+    const authEnv: NodeJS.ProcessEnv = { ...env, ...modelSecrets.localFallbackEnv };
 
     const layer = makeAgentClientProtocolLayer({
       command: launch.command,
@@ -988,7 +1027,7 @@ export const sendAgentChatTurnEffect = (input: {
             return yield* Effect.ensuring(
               Effect.gen(function* () {
                 const init = yield* acp.initialize();
-                const method = apiKeyAuthMethod(init.authMethods ?? [], env);
+                const method = apiKeyAuthMethod(init.authMethods ?? [], authEnv);
                 if (method) {
                   yield* acp.authenticate(method);
                 }

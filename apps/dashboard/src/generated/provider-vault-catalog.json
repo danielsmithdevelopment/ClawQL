@@ -298,6 +298,91 @@
       "label": "ConeShare webhook token",
       "group": "Human review (HITL)",
       "hint": "Validates inbound ConeShare document viewer events."
+    },
+    {
+      "vaultProperty": "openaiApiKey",
+      "envKey": "OPENAI_API_KEY",
+      "envAliases": [
+        "OPENAI_API_KEY",
+        "CLAWQL_OPENAI_API_KEY"
+      ],
+      "label": "OpenAI API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Model login for Codex / OpenAI-compatible coding agents in Cloud Agent Chat."
+    },
+    {
+      "vaultProperty": "anthropicApiKey",
+      "envKey": "ANTHROPIC_API_KEY",
+      "envAliases": [
+        "ANTHROPIC_API_KEY",
+        "CLAWQL_ANTHROPIC_API_KEY"
+      ],
+      "label": "Anthropic API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Model login for Claude Code ACP in Cloud Agent Chat."
+    },
+    {
+      "vaultProperty": "claudeApiKey",
+      "envKey": "CLAUDE_API_KEY",
+      "envAliases": [
+        "CLAUDE_API_KEY"
+      ],
+      "label": "Claude API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Optional Claude CLI alias; prefer anthropicApiKey when both are set."
+    },
+    {
+      "vaultProperty": "codexApiKey",
+      "envKey": "CODEX_API_KEY",
+      "envAliases": [
+        "CODEX_API_KEY"
+      ],
+      "label": "Codex API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Codex ACP api-key auth when distinct from OPENAI_API_KEY."
+    },
+    {
+      "vaultProperty": "geminiApiKey",
+      "envKey": "GEMINI_API_KEY",
+      "envAliases": [
+        "GEMINI_API_KEY",
+        "CLAWQL_GEMINI_API_KEY"
+      ],
+      "label": "Gemini API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Gemini CLI ACP gemini-api-key auth."
+    },
+    {
+      "vaultProperty": "googleApiKey",
+      "envKey": "GOOGLE_API_KEY",
+      "envAliases": [
+        "GOOGLE_API_KEY",
+        "CLAWQL_GOOGLE_API_KEY"
+      ],
+      "label": "Google API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Alternate Gemini / Google generative API key for Agent Chat."
+    },
+    {
+      "vaultProperty": "xaiApiKey",
+      "envKey": "XAI_API_KEY",
+      "envAliases": [
+        "XAI_API_KEY",
+        "CLAWQL_XAI_API_KEY"
+      ],
+      "label": "xAI API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Grok Build agent model login."
+    },
+    {
+      "vaultProperty": "cursorApiKey",
+      "envKey": "CURSOR_API_KEY",
+      "envAliases": [
+        "CURSOR_API_KEY"
+      ],
+      "label": "Cursor API key",
+      "group": "Coding agents (Agent Chat)",
+      "hint": "Optional Cursor agent API key when the CLI accepts env auth."
     }
   ]
 }

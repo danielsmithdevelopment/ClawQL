@@ -36,7 +36,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 6. After a coding-agent session starts, the thread label uses the model the agent reports.
 7. Stores assistant message text only. Reasoning chunks stay out of the reply. A Pi version banner that the adapter prints before the answer is not stored as the reply.
 8. Answers an unanswered permission request with reject.
-9. Each coding agent keeps its own login. When that agent's API key is already in the server environment, Cloud Agent Chat passes the documented key through and asks the agent to use it. The console does not read another application's credential files.
+9. Each coding agent keeps its own login. Model API keys prefer the **org provider vault** (`vault/providers.json` / Connections with matching vault properties — ADR 0022). When only the host `process.env` has a key, the UI says **Credentials: using host credentials**. On `local_fallback` the console injects resolved keys into the ACP child; a remote runner receives **opaque secret refs** on `session.start`, never raw host env. The console does not read another application's credential files.
 
 Sessions (`/sessions`) reads the same journal.
 
