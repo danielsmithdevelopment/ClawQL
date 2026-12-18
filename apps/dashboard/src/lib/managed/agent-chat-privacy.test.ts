@@ -12,6 +12,7 @@ const FILES = [
   "lib/managed/live/agent-chat-models.ts",
   "lib/managed/live/agent-chat-runtime.ts",
   "lib/managed/live/agent-chat-workspace.ts",
+  "lib/managed/live/agent-chat-workspace-invariant.ts",
   "lib/managed/live/agent-chat-revert.ts",
   "lib/managed/live/agent-chat-diff-modes.ts",
   "lib/managed/agent-chat-diff-view.ts",
@@ -48,5 +49,14 @@ describe("cloud agent chat privacy guard", () => {
   it("defaults Cloud sessions to approval required", () => {
     const journal = readFileSync(join(root, "lib/managed/live/agent-session-journal.ts"), "utf8");
     expect(journal).toContain('permissionPolicy: "approval-required"');
+  });
+
+  it("does not stop turns when Agent Chat page effects clean up (Track D4)", () => {
+    const page = readFileSync(join(root, "components/managed/AgentChatPage.tsx"), "utf8");
+    // Cleanup may cancel fetches; it must not call stopManagedAgentChat.
+    const cleanups = [...page.matchAll(/return \(\) => \{([\s\S]*?)\};/g)].map((m) => m[1] ?? "");
+    for (const body of cleanups) {
+      expect(body).not.toMatch(/stopManagedAgentChat/);
+    }
   });
 });

@@ -10,6 +10,7 @@ import { revertAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-revert"
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
+  reattachAgentChatSessionEffect,
   sendAgentChatTurnEffect,
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
@@ -89,7 +90,16 @@ export async function GET(req: Request) {
 
   if (sessionId) {
     const exit = await Effect.runPromiseExit(
-      getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
+      getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId }).pipe(
+        Effect.flatMap((session) => {
+          if (!session) return Effect.succeed(null);
+          // Track D4: reopen mid-turn reattaches to a remote runner without stop_turn.
+          return reattachAgentChatSessionEffect({
+            session,
+            orgId: auth.session.orgId,
+          }).pipe(Effect.orElseSucceed(() => session));
+        })
+      )
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
