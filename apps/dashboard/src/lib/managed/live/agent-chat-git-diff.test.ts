@@ -12,7 +12,9 @@ import {
   clawqlCheckpointRefName,
   deleteGitCheckpointRef,
   diffAgainstGitRef,
+  isLinkedGitWorktree,
   listGitUntrackedPaths,
+  workspaceHasGitDir,
 } from "./agent-chat-git-checkpoint";
 
 const execFileAsync = promisify(execFile);
@@ -75,6 +77,43 @@ describe("git-backed Changes + porcelain remove", () => {
     await expect(
       execFileAsync("git", ["rev-parse", "--verify", ref], { cwd: root })
     ).rejects.toBeTruthy();
+  });
+
+  it("keeps checkpoint anchors per-worktree so sibling sessions cannot delete them", async () => {
+    const root = await initRepo();
+    const head = (
+      await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" })
+    ).stdout.trim();
+    const wt1 = join(root, "session-a");
+    const wt2 = join(root, "session-b");
+    await execFileAsync("git", ["worktree", "add", "--detach", wt1, head], { cwd: root });
+    await execFileAsync("git", ["worktree", "add", "--detach", wt2, head], { cwd: root });
+
+    expect(await workspaceHasGitDir(wt1)).toBe(true);
+    expect(await isLinkedGitWorktree(wt1)).toBe(true);
+    expect(await isLinkedGitWorktree(wt2)).toBe(true);
+
+    const before1 = await captureGitBeforeState(wt1);
+    expect(before1?.beforeGitRef).toBeTruthy();
+    const ckptA = "ckpt_aaaaaaaaaaaa";
+    const ckptB = "ckpt_bbbbbbbbbbbb";
+    const refA = await anchorGitCheckpointRef(wt1, ckptA, before1!.beforeGitRef);
+    expect(refA).toBe(clawqlCheckpointRefName(ckptA, { worktreeLocal: true }));
+
+    const before2 = await captureGitBeforeState(wt2);
+    const refB = await anchorGitCheckpointRef(wt2, ckptB, before2!.beforeGitRef);
+    expect(refB).toBe(clawqlCheckpointRefName(ckptB, { worktreeLocal: true }));
+
+    // Sibling worktree must not see (or be able to delete) the other session's anchor.
+    await expect(
+      execFileAsync("git", ["rev-parse", "--verify", refA], { cwd: wt2 })
+    ).rejects.toBeTruthy();
+    await deleteGitCheckpointRef(wt2, ckptA);
+    const { stdout: stillA } = await execFileAsync("git", ["rev-parse", refA], { cwd: wt1 });
+    expect(stillA.trim()).toBe(before1!.beforeGitRef);
+
+    const { stdout: stillB } = await execFileAsync("git", ["rev-parse", refB], { cwd: wt2 });
+    expect(stillB.trim()).toBe(before2!.beforeGitRef);
   });
 
   it("removes only turn-introduced untracked via porcelain delta", async () => {

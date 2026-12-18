@@ -5,6 +5,7 @@
  * host + owner/name stay server-derived from the allowlist.
  */
 import { randomBytes } from "node:crypto";
+import { access } from "node:fs/promises";
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
@@ -14,6 +15,10 @@ import {
   normalizeRepositoryInput,
   parseRepositoryFullName,
 } from "@/lib/managed/live/agent-chat-provision";
+import {
+  appendAgentChatActivity,
+  mutateAgentChatJournalEffect,
+} from "@/lib/managed/live/agent-session-journal";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
@@ -279,12 +284,26 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
     return created;
   });
 
+export type RemoveAgentChatRegisteredRepositoryResult = {
+  readonly repository: AgentChatRegisteredRepository;
+  /** Sessions still bound to this repositoryId (live leaves left alone). */
+  readonly markedSessionIds: readonly string[];
+  /** Base checkout path still on disk after removal (never deleted here). */
+  readonly baseStillPresent: boolean;
+};
+
+/**
+ * Drop the registry row so new chats cannot pick the repository. Does **not**
+ * delete `Dashboard/repo-bases/<id>` or live session worktrees (ADR 0023) —
+ * a base deleted under active worktrees leaves `.git` files pointing nowhere.
+ * Existing threads are marked with an activity row + refreshNote.
+ */
 export const removeAgentChatRegisteredRepositoryEffect = (input: {
   readonly orgId: string;
   readonly repositoryId: string;
   readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<AgentChatRegisteredRepository, Error> =>
+}): Effect.Effect<RemoveAgentChatRegisteredRepositoryResult, Error> =>
   Effect.gen(function* () {
     if (!REPOSITORY_ID_RE.test(input.repositoryId)) {
       return yield* Effect.fail(new Error("Invalid repository id"));
@@ -310,14 +329,61 @@ export const removeAgentChatRegisteredRepositoryEffect = (input: {
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+
+    const markedSessionIds = yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (sessions) => {
+        const marked: string[] = [];
+        const next = sessions.map((session) => {
+          if (session.repository?.repositoryId !== input.repositoryId) return session;
+          marked.push(session.id);
+          const withNote = {
+            ...session,
+            repository: {
+              ...session.repository,
+              refreshNote: "removed from org registry",
+            },
+          };
+          return appendAgentChatActivity(
+            withNote,
+            "status",
+            "Repository removed",
+            `${existing.fullName} was removed from the org registry. This thread keeps its checkout; new chats cannot pick it.`
+          );
+        });
+        return { sessions: next, result: marked };
+      },
+    });
+
+    const baseDir = yield* resolveAgentChatRepoBaseDirEffect({
+      orgId: input.orgId,
+      repositoryId: input.repositoryId,
+      env,
+    });
+    // Honesty: removal never deletes the base. Eviction is a separate action
+    // that must refuse while any live session (or worktree) still references it.
+    const baseStillPresent = yield* Effect.promise(async () => {
+      try {
+        await access(baseDir);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.orgId,
       actor: input.actor,
       action: "agent_chat.repository.remove",
-      outcome: `Removed ${existing.fullName} from registry (base not deleted)`,
+      outcome: `Removed ${existing.fullName} from registry (base not deleted; marked ${markedSessionIds.length} session(s))`,
       tone: "ok",
     }).pipe(Effect.ignore);
-    return existing;
+    return {
+      repository: existing,
+      markedSessionIds,
+      baseStillPresent,
+    };
   });
 
 export const updateAgentChatRepositoryBaseStateEffect = (input: {

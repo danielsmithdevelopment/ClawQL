@@ -61,7 +61,7 @@ The strategy is recorded as a runtime probe rather than a compile-time choice pr
 
 ## Consequences
 
-- **Git-backed checkpoints must anchor their before-state.** `git stash create` returns an unreferenced object, which `git gc` prunes past `gc.pruneExpire`, and `gc --auto` fires on its own as loose objects accumulate. A shared, long-lived base makes that likely rather than theoretical. Capture must write `git update-ref refs/clawql/checkpoints/<checkpointId> <sha>`, and checkpoint pruning must delete the ref. This is a defect in the L2 implementation as written and should land with or before it.
+- **Git-backed checkpoints must anchor their before-state.** `git stash create` returns an unreferenced object, which `git gc` prunes past `gc.pruneExpire`, and `gc --auto` fires on its own as loose objects accumulate. A shared, long-lived base makes that likely rather than theoretical. Capture must write `git update-ref` against a clawql-owned ref, and checkpoint pruning must delete the ref. On linked worktrees the anchor is **`refs/worktree/clawql/checkpoints/<id>`** (per-worktree) so one session cannot `update-ref -d` another's anchors in the common store; plain clones / CoW copies keep `refs/clawql/checkpoints/<id>`.
 - The journal gains `repositoryId` and `materialization` per session; the protocol's `session.start` carries both so a remote runner can honour or refuse the strategy rather than guess.
 - The composer stops collecting `owner/name` per thread and picks from the registry; the existing entry flow becomes the "add a repository" action.
 - The privacy suite gains a fixture asserting that no credential material persists in a base or a session leaf after provisioning — now testable against a real clone rather than asserted in prose.

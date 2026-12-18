@@ -13,7 +13,7 @@
  * Git ops run only inside the already-asserted session workspace path (ADR 0020).
  */
 import { execFile } from "node:child_process";
-import { access, readFile, unlink } from "node:fs/promises";
+import { access, lstat, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -56,10 +56,32 @@ async function runGit(
   }
 }
 
+/**
+ * True when `root` has a `.git` entry — either a directory (regular clone / CoW
+ * copy) or a **file** (linked `git worktree`).
+ *
+ * The file case is load-bearing for ADR 0023: session leaves materialized via
+ * `git worktree` use a `.git` *file* that points at the org base. Using
+ * `access()` (not `isDirectory()`) keeps L2 capture/anchor/revert on the git
+ * path. An `isDirectory()` check would silently return false for every
+ * worktree session, `captureGitBeforeRef` would return null, and revert would
+ * fall back to the capped file-walk path (which refuses on truncation) —
+ * revert dead on real shared-base trees with nothing failing loudly.
+ */
 export async function workspaceHasGitDir(root: string): Promise<boolean> {
   try {
     await access(join(root, ".git"));
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Linked worktree: `.git` is a file pointing at the common base store. */
+export async function isLinkedGitWorktree(root: string): Promise<boolean> {
+  try {
+    const st = await lstat(join(root, ".git"));
+    return st.isFile();
   } catch {
     return false;
   }
@@ -79,18 +101,38 @@ export function isSafeCheckpointRefId(checkpointId: string): boolean {
   return CHECKPOINT_ID_RE.test(checkpointId.trim());
 }
 
-/** Reachable ref for a stash-create object so `git gc` cannot prune it. */
-export function clawqlCheckpointRefName(checkpointId: string): string {
+/**
+ * Reachable ref for a stash-create object so `git gc` cannot prune it.
+ *
+ * Linked worktrees share the base's common ref store for `refs/clawql/…`, so
+ * anchors use `refs/worktree/clawql/checkpoints/<id>` (per-worktree) when
+ * `.git` is a file. Plain clones / CoW copies keep `refs/clawql/checkpoints/<id>`
+ * in their private store.
+ */
+export function clawqlCheckpointRefName(
+  checkpointId: string,
+  options?: { readonly worktreeLocal?: boolean }
+): string {
   const id = checkpointId.trim();
   if (!isSafeCheckpointRefId(id)) {
     throw new Error("Checkpoint id is not safe for a git ref name.");
   }
-  return `refs/clawql/checkpoints/${id}`;
+  return options?.worktreeLocal
+    ? `refs/worktree/clawql/checkpoints/${id}`
+    : `refs/clawql/checkpoints/${id}`;
+}
+
+export async function resolveClawqlCheckpointRefName(
+  root: string,
+  checkpointId: string
+): Promise<string> {
+  const worktreeLocal = await isLinkedGitWorktree(root);
+  return clawqlCheckpointRefName(checkpointId, { worktreeLocal });
 }
 
 /**
- * Anchor `beforeGitRef` under `refs/clawql/checkpoints/<id>` so the object
- * stays reachable past `gc.pruneExpire` / `gc --auto` (L2 defect on shared bases).
+ * Anchor `beforeGitRef` under a clawql checkpoint ref so the object stays
+ * reachable past `gc.pruneExpire` / `gc --auto` (L2 defect on shared bases).
  */
 export async function anchorGitCheckpointRef(
   root: string,
@@ -105,7 +147,7 @@ export async function anchorGitCheckpointRef(
   if (!(await workspaceHasGitDir(root))) {
     throw new Error("Workspace is not a git repository; cannot anchor checkpoint ref.");
   }
-  const ref = clawqlCheckpointRefName(checkpointId);
+  const ref = await resolveClawqlCheckpointRefName(root, checkpointId);
   await runGit(env, root, ["update-ref", ref, sha]);
   return ref;
 }
@@ -118,8 +160,14 @@ export async function deleteGitCheckpointRef(
 ): Promise<void> {
   if (!isSafeCheckpointRefId(checkpointId)) return;
   if (!(await workspaceHasGitDir(root))) return;
-  const ref = clawqlCheckpointRefName(checkpointId);
+  const ref = await resolveClawqlCheckpointRefName(root, checkpointId);
   await runGit(env, root, ["update-ref", "-d", ref]).catch(() => undefined);
+  // Legacy shared anchors (pre-worktree-local) — drop if present so pruning
+  // does not leave orphaned refs in the common store after an upgrade.
+  const legacy = clawqlCheckpointRefName(checkpointId, { worktreeLocal: false });
+  if (legacy !== ref) {
+    await runGit(env, root, ["update-ref", "-d", legacy]).catch(() => undefined);
+  }
 }
 
 /**

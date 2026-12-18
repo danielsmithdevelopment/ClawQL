@@ -116,5 +116,7 @@ describe("agent-chat-repo-materialize", () => {
     expect(second.strategy).toBe("worktree");
     expect(second.baseHeadSha).toBe(first.baseHeadSha);
     expect(await readFile(join(workspace2, "package.json"), "utf8")).toContain("fixture");
+    // Same ref, two sessions: --detach avoids git's "already checked out" refusal.
+    expect(first.repository.ref).toBe(second.repository.ref);
   });
 });

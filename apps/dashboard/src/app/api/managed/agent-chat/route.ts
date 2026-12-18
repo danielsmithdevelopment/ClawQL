@@ -269,7 +269,7 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
-    return NextResponse.json({ repository: exit.value, source: "live" });
+    return NextResponse.json({ ...exit.value, source: "live" });
   }
 
   if (body.action === "ensure_repository_base") {

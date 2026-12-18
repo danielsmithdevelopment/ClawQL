@@ -78,9 +78,16 @@ describe("cloud agent chat privacy guard", () => {
   });
 
   it("anchors beforeGitRef so stash-create objects survive gc (L2)", () => {
-    const gitCkpt = readFileSync(join(root, "lib/managed/live/agent-chat-git-checkpoint.ts"), "utf8");
+    const gitCkpt = readFileSync(
+      join(root, "lib/managed/live/agent-chat-git-checkpoint.ts"),
+      "utf8"
+    );
     expect(gitCkpt).toContain("refs/clawql/checkpoints/");
+    // Linked worktrees must not share checkpoint anchors in the common store.
+    expect(gitCkpt).toContain("refs/worktree/clawql/checkpoints/");
     expect(gitCkpt).toContain("update-ref");
+    expect(gitCkpt).toContain("load-bearing");
+    expect(gitCkpt).toContain("isLinkedGitWorktree");
     const turn = readFileSync(join(root, "lib/managed/live/agent-chat-turn.ts"), "utf8");
     expect(turn).toContain("anchorGitCheckpointRef");
   });

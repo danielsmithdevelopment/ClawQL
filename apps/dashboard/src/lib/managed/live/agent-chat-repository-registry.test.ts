@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,8 +10,14 @@ import {
   findAgentChatRegisteredRepositoryByFullNameEffect,
   listAgentChatRegisteredRepositoriesEffect,
   removeAgentChatRegisteredRepositoryEffect,
+  resolveAgentChatRepoBaseDirEffect,
   REPOSITORY_ID_RE,
 } from "./agent-chat-repository-registry";
+import {
+  createAgentChatSession,
+  getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+} from "./agent-session-journal";
 
 describe("agent-chat-repository-registry", () => {
   const cleanups: string[] = [];
@@ -81,11 +87,92 @@ describe("agent-chat-repository-registry", () => {
         env,
       })
     );
-    expect(removed.id).toBe(created.id);
+    expect(removed.repository.id).toBe(created.id);
+    expect(removed.markedSessionIds).toEqual([]);
+    // ADR 0023: removal never deletes the base directory (may not exist yet).
+    expect(typeof removed.baseStillPresent).toBe("boolean");
     const after = await Effect.runPromise(
       listAgentChatRegisteredRepositoriesEffect({ orgId, env })
     );
     expect(after).toHaveLength(0);
+  });
+
+  it("marks live sessions on remove and never deletes the base", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-repo-rm-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+    };
+    const orgId = "org_rm";
+    const created = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const baseDir = await Effect.runPromise(
+      resolveAgentChatRepoBaseDirEffect({ orgId, repositoryId: created.id, env })
+    );
+    await mkdir(baseDir, { recursive: true });
+    await writeFile(join(baseDir, "KEEP"), "base\n", "utf8");
+
+    const session = createAgentChatSession({
+      title: "bound",
+      codingAgent: "Codex",
+      providerId: "codex",
+      providerLabel: "Codex",
+      modelId: "gpt-test",
+      repository: {
+        owner: "acme",
+        name: "widgets",
+        fullName: "acme/widgets",
+        ref: "main",
+        cloneUrl: "https://github.com/acme/widgets.git",
+        headSha: null,
+        provisionedAt: null,
+        repositoryId: created.id,
+        materialization: "worktree",
+        baseHeadSha: null,
+      },
+    });
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: [...sessions, session],
+          result: session.id,
+        }),
+      })
+    );
+
+    const removed = await Effect.runPromise(
+      removeAgentChatRegisteredRepositoryEffect({
+        orgId,
+        repositoryId: created.id,
+        actor: "tester",
+        env,
+      })
+    );
+    expect(removed.markedSessionIds).toEqual([session.id]);
+    expect(removed.baseStillPresent).toBe(true);
+    expect(await readFile(join(baseDir, "KEEP"), "utf8")).toBe("base\n");
+
+    const listed = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId, env })
+    );
+    expect(listed).toHaveLength(0);
+
+    const marked = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId, env })
+    );
+    expect(marked?.repository?.refreshNote).toBe("removed from org registry");
+    expect(marked?.activity.some((row) => row.title === "Repository removed")).toBe(true);
   });
 
   it("rejects traversal and client-style evil names", async () => {
