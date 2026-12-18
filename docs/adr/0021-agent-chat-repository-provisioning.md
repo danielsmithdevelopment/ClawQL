@@ -12,15 +12,15 @@ ADR 0020 forbids rebuilding the enterprise runner inside Next.js (process superv
 
 ## Decision
 
-| Topic | Rule |
-| ----- | ---- |
-| Ownership (remote) | When `runnerKind=remote`, the **runner** clones or creates the worktree. The console sends a repository binding on `session.start` and never holds the checkout host path as something it mutates outside protocol events. |
+| Topic                      | Rule                                                                                                                                                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ownership (remote)         | When `runnerKind=remote`, the **runner** clones or creates the worktree. The console sends a repository binding on `session.start` and never holds the checkout host path as something it mutates outside protocol events.                                          |
 | Ownership (local_fallback) | The console may `git clone` (or refresh) into the already-asserted session workspace leaf, using the org's GitHub token the same way C4 open-PR does (`CLAWQL_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`). That is workspace materialization, not a second runner. |
-| Binding shape | Every coding-agent session records `repository: { fullName, owner, name, ref, cloneUrl, headSha?, provisionedAt? }` on the journal. Labels shown in the thread come from that binding, not from inventing a path. |
-| Empty dirs | Local-model-only threads may keep an empty workspace. **Coding-agent** turns require a repository binding on first send (fail closed with an honest reason if clone cannot run). |
-| Credentials | Tokens stay in env / org vault. Clone URLs in the journal are non-credential HTTPS URLs. Process argv and activity notes must not embed bearer tokens. |
-| Protocol | `session.start` gains an optional `repository` object (`fullName`, `cloneUrl`, `ref`). Runners that ignore it are non-conformant for enterprise provisioning; local_fallback performs the clone itself. |
-| Caps honesty | File-walk checkpoints remain capped. Git-backed before-state (launch L2) is the path that restores real trees; this ADR does not claim uncapped walk restore. |
+| Binding shape              | Every coding-agent session records `repository: { fullName, owner, name, ref, cloneUrl, headSha?, provisionedAt? }` on the journal. Labels shown in the thread come from that binding, not from inventing a path.                                                   |
+| Empty dirs                 | Local-model-only threads may keep an empty workspace. **Coding-agent** turns require a repository binding on first send (fail closed with an honest reason if clone cannot run).                                                                                    |
+| Credentials                | Tokens stay in env / org vault. Clone URLs in the journal are non-credential HTTPS URLs. Process argv and activity notes must not embed bearer tokens.                                                                                                              |
+| Protocol                   | `session.start` gains an optional `repository` object (`fullName`, `cloneUrl`, `ref`). Runners that ignore it are non-conformant for enterprise provisioning; local_fallback performs the clone itself.                                                             |
+| Caps honesty               | File-walk checkpoints remain capped. Git-backed before-state (launch L2) is the path that restores real trees; this ADR does not claim uncapped walk restore.                                                                                                       |
 
 ## Non-goals
 

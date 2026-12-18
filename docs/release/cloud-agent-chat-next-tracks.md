@@ -202,13 +202,13 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 Parallel tracks after M0–E cockpit:
 
-| ID | Gap | Direction |
-| -- | --- | --------- |
-| L1 | Real repository into session | ADR 0021: runner provisions checkout when remote; local_fallback `git clone` into the session leaf; composer picks `owner/name` + ref |
-| L2 | Revert on real trees | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs |
-| L3 | Model credentials per org | Org vault over host env |
-| L4 | Governance enforcement | Disclosure today; hooks/taint still partial |
-| L5 | Turns survive console restart | Remote runner process ownership (D2/D4) |
+| ID  | Gap                           | Direction                                                                                                                             |
+| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | ADR 0021: runner provisions checkout when remote; local_fallback `git clone` into the session leaf; composer picks `owner/name` + ref |
+| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs                                                       |
+| L3  | Model credentials per org     | Org vault over host env                                                                                                               |
+| L4  | Governance enforcement        | Disclosure today; hooks/taint still partial                                                                                           |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                               |
 
 ## Standing rules for this work
 
