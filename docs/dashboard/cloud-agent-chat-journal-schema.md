@@ -22,6 +22,8 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 | `pendingPermission.wormEntryId`             | string \| null                    | B4                                      |
 | `lastPermissionDecision`                    | object \| null                    | B1 (after pending cleared)              |
 | `checkpointRef`                             | string \| null                    | C1 (session tip)                        |
+| `runnerKind`                                | `remote` \| `local_fallback` \| null | D2 (host ownership)                  |
+| `hostLabel`                                 | string \| null                    | D2 (thread header badge)                |
 | `activity[]`                                | work-log events                   | A / C                                   |
 
 ## Activity event (work-log row)

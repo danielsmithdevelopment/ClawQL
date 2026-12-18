@@ -124,6 +124,8 @@ When a runner is reachable, the console is a view over it. Starting a local CLI 
 
 **Done when:** a thread shows which host it is running on, and no console code path duplicates a runner responsibility.
 
+Host binding: `agent-chat-runner-host.ts` probes `CLAWQL_AGENT_CHAT_RUNNER_URL`, posts protocol envelopes to `/v1/session` when remote, otherwise labels `local_fallback` in the journal and thread header (`data-testid="agent-chat-host"`).
+
 #### D3 Assert the worktree invariant through the runner
 
 Verify before start, fail closed when a workspace cannot be confirmed, re-verify before each turn, reconcile against git after a restart. Assert it; do not reimplement it.

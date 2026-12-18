@@ -24,6 +24,7 @@ import {
   ruleHref,
   taintSourceLabel,
 } from "@/lib/managed/agent-chat-governance-view";
+import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -166,6 +167,7 @@ export function AgentChatPage() {
   }, []);
 
   const selectedRunning = selected?.status === "working" || selected?.status === "waiting_approval";
+  const selectedHostBadge = selected ? formatAgentChatHostBadge(selected) : null;
   const anyRunning = sessions.some(
     (session) => session.status === "working" || session.status === "waiting_approval"
   );
@@ -412,6 +414,14 @@ export function AgentChatPage() {
                     data-testid="agent-chat-workspace"
                   >
                     Workspace {selected.workspaceLabel}
+                  </p>
+                ) : null}
+                {selectedHostBadge ? (
+                  <p
+                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+                    data-testid="agent-chat-host"
+                  >
+                    {selectedHostBadge}
                   </p>
                 ) : null}
                 <GovernanceSummary session={selected} />

@@ -8,8 +8,10 @@ import { join } from "node:path";
 
 import {
   AgentClientProtocol,
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   makeAgentClientProtocolLayer,
   type AcpPermissionOutcome,
+  type SessionEnvelope,
 } from "clawql-agents";
 import { Effect } from "effect";
 
@@ -47,6 +49,11 @@ import {
   defaultPolicyForActivity,
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
+import {
+  postConsoleRunnerEnvelopeEffect,
+  resolveAgentChatRunnerHostEffect,
+  type AgentChatRunnerHostBinding,
+} from "@/lib/managed/live/agent-chat-runner-host";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -122,6 +129,194 @@ function titleFromPrompt(prompt: string): string {
   const line = prompt.trim().split(/\s+/).slice(0, 8).join(" ");
   return line.length > 0 ? line : "Agent Chat session";
 }
+
+function withRunnerHost(
+  session: AgentChatSession,
+  host: AgentChatRunnerHostBinding
+): AgentChatSession {
+  return {
+    ...session,
+    runnerKind: host.runnerKind,
+    hostLabel: host.hostLabel,
+  };
+}
+
+function applyRunnerEnvelopeToSession(
+  session: AgentChatSession,
+  envelope: SessionEnvelope
+): AgentChatSession {
+  if (envelope.direction !== "runner_to_console") return session;
+  const event = envelope.event;
+  switch (event.type) {
+    case "session.started":
+      return {
+        ...session,
+        runnerKind: event.runnerKind,
+        hostLabel: event.hostLabel,
+        codingAgent: event.codingAgent ?? session.codingAgent,
+        workspaceLabel: session.workspaceLabel ?? event.workspaceRoot,
+        updatedAt: envelope.at,
+      };
+    case "session.status":
+      return {
+        ...session,
+        status: event.status,
+        reason: event.reason,
+        updatedAt: envelope.at,
+      };
+    case "message.append":
+      return {
+        ...appendAgentChatMessage(session, event.role, event.text),
+        updatedAt: envelope.at,
+      };
+    case "activity.append":
+      return {
+        ...appendAgentChatActivity(session, event.kind, event.title, event.detail, {
+          policyDecision: event.policyDecision,
+          taintLabels: event.taintLabels,
+          wormEntryId: event.wormEntryId,
+          checkpointRef: event.checkpointRef,
+        }),
+        updatedAt: envelope.at,
+      };
+    case "change.upsert": {
+      const nextChange: AgentChatChange = {
+        path: event.path,
+        status: event.status,
+        diff: event.diff,
+      };
+      const without = (session.changes ?? []).filter((row) => row.path !== event.path);
+      return {
+        ...session,
+        changes: [...without, nextChange],
+        updatedAt: envelope.at,
+      };
+    }
+    case "permission.request":
+      return {
+        ...session,
+        status: "waiting_approval",
+        pendingPermission: {
+          id: event.permissionId,
+          prompt: event.prompt,
+          createdAt: envelope.at,
+          argumentDigest: event.argumentDigest,
+          wormEntryId: event.wormEntryId,
+          argumentsJson: null,
+          decision: null,
+          decidedBy: null,
+          decidedAt: null,
+        },
+        updatedAt: envelope.at,
+      };
+    case "session.error":
+      return {
+        ...appendAgentChatMessage(session, "system", event.message),
+        status: "blocked",
+        reason: event.message,
+        updatedAt: envelope.at,
+      };
+    case "session.heartbeat":
+      return session;
+    default:
+      return session;
+  }
+}
+
+const runRemoteRunnerTurnEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly host: AgentChatRunnerHostBinding;
+  readonly prompt: string;
+  readonly provider: AgentChatProvider;
+  readonly modelId: string;
+  readonly orgId?: string | null;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const baseUrl = input.host.runnerBaseUrl;
+    if (!baseUrl) {
+      return yield* Effect.fail(new Error("Remote runner URL missing after probe"));
+    }
+    let session = withRunnerHost(
+      {
+        ...input.session,
+        status: "working",
+        reason: null,
+        updatedAt: new Date().toISOString(),
+      },
+      input.host
+    );
+    yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, input.env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const at = new Date().toISOString();
+    const startEnvelope: SessionEnvelope = {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: session.id,
+      seq: 1,
+      at,
+      event: {
+        type: "session.start",
+        workspaceRoot: session.workspaceLabel ?? `agent-workspaces/${session.id}`,
+        codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
+        modelId: input.modelId,
+        hostPreference: "runner",
+      },
+    };
+    const started = yield* postConsoleRunnerEnvelopeEffect({
+      baseUrl,
+      envelope: startEnvelope,
+      env: input.env,
+    });
+    for (const envelope of started) {
+      session = applyRunnerEnvelopeToSession(session, envelope);
+    }
+    if (session.runnerKind !== "remote") {
+      return yield* Effect.fail(
+        new Error("Runner did not confirm remote session.started; refusing local duplicate.")
+      );
+    }
+    yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, input.env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const promptEnvelope: SessionEnvelope = {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: session.id,
+      seq: 2,
+      at: new Date().toISOString(),
+      event: {
+        type: "session.prompt",
+        text: input.prompt,
+        queued: false,
+      },
+    };
+    const replies = yield* postConsoleRunnerEnvelopeEffect({
+      baseUrl,
+      envelope: promptEnvelope,
+      env: input.env,
+    });
+    for (const envelope of replies) {
+      session = applyRunnerEnvelopeToSession(session, envelope);
+    }
+    if (session.status === "working") {
+      session = {
+        ...session,
+        status: "idle",
+        reason: null,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, input.env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
 
 function permissionPrompt(params: Record<string, unknown> | undefined): string {
   if (!params) return "The coding agent asked for permission.";
@@ -343,6 +538,9 @@ export const sendAgentChatTurnEffect = (input: {
       queued: session.queued ?? [],
     };
 
+    const host = yield* resolveAgentChatRunnerHostEffect({ env });
+    session = withRunnerHost(session, host);
+
     if (!provider.available) {
       const reason =
         provider.reason ?? `${provider.label} is not available on this server.`;
@@ -395,6 +593,20 @@ export const sendAgentChatTurnEffect = (input: {
         })
       ).catch(() => undefined);
       return running;
+    }
+
+    // Track D2: when a runner is reachable, the console is a view over it.
+    // Do not spawn a local CLI or local-model loop on that path.
+    if (host.runnerKind === "remote") {
+      return yield* runRemoteRunnerTurnEffect({
+        session,
+        host,
+        prompt,
+        provider,
+        modelId,
+        orgId: input.orgId,
+        env,
+      });
     }
 
     if (provider.kind === "local") {

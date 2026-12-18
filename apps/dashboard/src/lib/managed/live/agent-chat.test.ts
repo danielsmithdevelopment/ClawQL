@@ -111,6 +111,8 @@ describe("cloud agent chat journal", () => {
       expect(session.status).toBe("idle");
       expect(session.providerLabel).toBe("Local model");
       expect(session.modelId).toBe("qwen2.5:0.5b");
+      expect(session.runnerKind).toBe("local_fallback");
+      expect(session.hostLabel).toMatch(/^local-cli@/);
       expect(
         session.messages.some(
           (message) => message.role === "agent" && message.text === "pong from local model"
@@ -165,6 +167,8 @@ describe("cloud agent chat journal", () => {
               checkpointRef: null,
               workspaceLabel: null,
               lastPermissionDecision: null,
+              runnerKind: null,
+              hostLabel: null,
             },
           ],
           result: true,
@@ -271,6 +275,8 @@ describe("cloud agent chat journal", () => {
       session.changes?.some((change) => change.path === "changed.txt" && change.status === "added")
     ).toBe(true);
     expect(session.workspaceLabel).toMatch(/agent-workspaces\//);
+    expect(session.runnerKind).toBe("local_fallback");
+    expect(session.hostLabel).toMatch(/^local-cli@/);
   });
 
   it("keeps live work-log rows after the agent reports its model", async () => {
@@ -464,6 +470,130 @@ describe("cloud agent chat journal", () => {
           (message) => message.role === "agent" && message.text === "pi-local-ok"
         )
       ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("prefers a reachable runner and never spawns the local CLI", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "should-not-run" }), "utf8");
+    await chmod(opencodePath, 0o755);
+
+    const server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ hostLabel: "runner-host-ci" }));
+        return;
+      }
+      if (req.url === "/v1/session" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            sessionId: string;
+            seq: number;
+            event: { type: string };
+          };
+          if (body.event.type === "session.start") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify([
+                {
+                  protocolVersion: 1,
+                  direction: "runner_to_console",
+                  sessionId: body.sessionId,
+                  seq: body.seq + 1,
+                  at: new Date().toISOString(),
+                  event: {
+                    type: "session.started",
+                    hostLabel: "runner-host-ci",
+                    workspaceRoot: "/work/remote",
+                    codingAgent: "opencode",
+                    runnerKind: "remote",
+                  },
+                },
+              ])
+            );
+            return;
+          }
+          if (body.event.type === "session.prompt") {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify([
+                {
+                  protocolVersion: 1,
+                  direction: "runner_to_console",
+                  sessionId: body.sessionId,
+                  seq: body.seq + 1,
+                  at: new Date().toISOString(),
+                  event: {
+                    type: "message.append",
+                    id: "msg_remote",
+                    role: "agent",
+                    text: "from-remote-runner",
+                  },
+                },
+                {
+                  protocolVersion: 1,
+                  direction: "runner_to_console",
+                  sessionId: body.sessionId,
+                  seq: body.seq + 2,
+                  at: new Date().toISOString(),
+                  event: {
+                    type: "session.status",
+                    status: "idle",
+                    reason: null,
+                  },
+                },
+              ])
+            );
+            return;
+          }
+          res.writeHead(400);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, bin),
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping remote",
+          providerId: "opencode",
+          modelId: "Agent default",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      );
+      expect(session.runnerKind).toBe("remote");
+      expect(session.hostLabel).toBe("runner-host-ci");
+      expect(session.status).toBe("idle");
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "from-remote-runner"
+        )
+      ).toBe(true);
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "should-not-run"
+        )
+      ).toBe(false);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))

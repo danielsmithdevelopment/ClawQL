@@ -90,6 +90,8 @@ describe("agent session journal schema v2", () => {
     expect(listed[0]?.id).toBe("acs_legacy");
     expect(listed[0]?.status).toBe("working");
     expect(listed[0]?.checkpointRef).toBeNull();
+    expect(listed[0]?.runnerKind).toBeNull();
+    expect(listed[0]?.hostLabel).toBeNull();
     expect(listed[0]?.pendingPermission?.argumentDigest).toBeNull();
     expect(listed[0]?.pendingPermission?.wormEntryId).toBeNull();
     expect(listed[0]?.activity[0]?.policyDecision).toBeNull();
@@ -131,6 +133,8 @@ describe("agent session journal schema v2", () => {
               argumentDigest: "sha256:deadbeef",
               wormEntryId: "worm_perm",
             },
+            runnerKind: "local_fallback",
+            hostLabel: "local-cli@test",
           };
           return { sessions: replaceAgentChatSession(sessions, next), result: next };
         },
@@ -146,6 +150,8 @@ describe("agent session journal schema v2", () => {
     expect(saved.activity[0]?.checkpointRef).toBe("ckpt_1");
     expect(saved.checkpointRef).toBe("ckpt_session");
     expect(saved.pendingPermission?.argumentDigest).toBe("sha256:deadbeef");
+    expect(saved.runnerKind).toBe("local_fallback");
+    expect(saved.hostLabel).toBe("local-cli@test");
 
     const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
     const row = listed[0];
@@ -156,6 +162,8 @@ describe("agent session journal schema v2", () => {
     expect(row?.checkpointRef).toBe("ckpt_session");
     expect(row?.pendingPermission?.argumentDigest).toBe("sha256:deadbeef");
     expect(row?.pendingPermission?.wormEntryId).toBe("worm_perm");
+    expect(row?.runnerKind).toBe("local_fallback");
+    expect(row?.hostLabel).toBe("local-cli@test");
 
     const onDisk = JSON.parse(
       await readFile(join(home, "orgs", "org_live", "Dashboard", "agent-sessions.json"), "utf8")
@@ -205,6 +213,8 @@ describe("agent session journal schema v2", () => {
     });
     expect(session.status).toBe("done");
     expect(session.checkpointRef).toBeNull();
+    expect(session.runnerKind).toBeNull();
+    expect(session.hostLabel).toBeNull();
     expect(session.activity).toEqual([]);
   });
 });

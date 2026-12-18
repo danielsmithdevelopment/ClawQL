@@ -395,6 +395,10 @@ export type ManagedAgentChatSession = {
     readonly decidedAt: string;
     readonly argumentDigest?: string | null;
   } | null;
+  /** Track D2: remote runner vs console local CLI fallback. */
+  readonly runnerKind?: "remote" | "local_fallback" | null;
+  /** Track D2: host label shown in the thread header. */
+  readonly hostLabel?: string | null;
 };
 
 export type ManagedAgentChatProvider = {
