@@ -25,6 +25,10 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 | `runnerKind`                                | `remote` \| `local_fallback` \| null | D2 (host ownership)                  |
 | `hostLabel`                                 | string \| null                    | D2 (thread header badge)                |
 | `activity[]`                                | work-log events                   | A / C                                   |
+| `changes[].kind`                            | `text` \| `binary` \| `too_large` | C2                                      |
+| `changes[].renamedFrom`                     | string \| null                    | C2                                      |
+| `changes[].authoredBy`                      | `agent` \| `person` \| null       | C2                                      |
+| `changes[].status`                          | includes `renamed`                | C2                                      |
 
 ## Activity event (work-log row)
 

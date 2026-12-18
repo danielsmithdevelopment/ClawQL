@@ -53,10 +53,19 @@ export type AgentChatActivity = {
   readonly checkpointRef: string | null;
 };
 
+export type AgentChatChangeKind = "text" | "binary" | "too_large";
+export type AgentChatChangeAuthor = "agent" | "person";
+
 export type AgentChatChange = {
   readonly path: string;
-  readonly status: "added" | "removed" | "changed";
+  readonly status: "added" | "removed" | "changed" | "renamed";
   readonly diff: string;
+  /** Track C2: text diff vs binary / oversized placeholder. */
+  readonly kind: AgentChatChangeKind;
+  /** Track C2: previous path when status is renamed. */
+  readonly renamedFrom: string | null;
+  /** Track C2: who produced the edit (agent turn vs person). */
+  readonly authoredBy: AgentChatChangeAuthor | null;
 };
 
 export type AgentChatQueuedPrompt = {
@@ -187,6 +196,31 @@ function normalizeRunnerKind(raw: unknown): AgentChatRunnerKind | null {
   return raw === "remote" || raw === "local_fallback" ? raw : null;
 }
 
+export function normalizeAgentChatChange(raw: unknown): AgentChatChange {
+  const item = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const status: AgentChatChange["status"] =
+    item.status === "added" ||
+    item.status === "removed" ||
+    item.status === "changed" ||
+    item.status === "renamed"
+      ? item.status
+      : "changed";
+  const kind: AgentChatChangeKind =
+    item.kind === "binary" || item.kind === "too_large" || item.kind === "text"
+      ? item.kind
+      : "text";
+  const authoredBy: AgentChatChangeAuthor | null =
+    item.authoredBy === "agent" || item.authoredBy === "person" ? item.authoredBy : null;
+  return {
+    path: typeof item.path === "string" ? item.path : "",
+    status,
+    diff: typeof item.diff === "string" ? item.diff : "",
+    kind,
+    renamedFrom: normalizeOptionalString(item.renamedFrom),
+    authoredBy,
+  };
+}
+
 export function normalizeAgentChatActivity(raw: unknown): AgentChatActivity {
   const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const kind =
@@ -250,18 +284,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
   const changes: AgentChatChange[] = Array.isArray(row.changes)
     ? row.changes
         .filter((change) => change && typeof change === "object")
-        .map((change) => {
-          const item = change as Record<string, unknown>;
-          const status: AgentChatChange["status"] =
-            item.status === "added" || item.status === "removed" || item.status === "changed"
-              ? item.status
-              : "changed";
-          return {
-            path: typeof item.path === "string" ? item.path : "",
-            status,
-            diff: typeof item.diff === "string" ? item.diff : "",
-          };
-        })
+        .map((change) => normalizeAgentChatChange(change))
     : [];
   const queued: AgentChatQueuedPrompt[] = Array.isArray(row.queued)
     ? row.queued

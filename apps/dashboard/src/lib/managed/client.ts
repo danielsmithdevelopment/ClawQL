@@ -349,8 +349,11 @@ export type ManagedAgentChatActivity = {
 
 export type ManagedAgentChatChange = {
   readonly path: string;
-  readonly status: "added" | "removed" | "changed";
+  readonly status: "added" | "removed" | "changed" | "renamed";
   readonly diff: string;
+  readonly kind?: "text" | "binary" | "too_large";
+  readonly renamedFrom?: string | null;
+  readonly authoredBy?: "agent" | "person" | null;
 };
 
 export type ManagedAgentChatQueuedPrompt = {
@@ -436,6 +439,29 @@ export async function fetchManagedAgentChatCheckpoint(input: {
     sessionId: input.sessionId,
     checkpointRef: input.checkpointRef,
   });
+  return getJson(`/api/managed/agent-chat?${qs.toString()}`);
+}
+
+export type ManagedAgentChatDiffScope = "turn" | "branch" | "unstaged";
+
+export async function fetchManagedAgentChatDiff(input: {
+  sessionId: string;
+  scope: ManagedAgentChatDiffScope;
+  checkpointRef?: string;
+  hideWhitespace?: boolean;
+  personOnly?: boolean;
+}): Promise<{
+  scope: ManagedAgentChatDiffScope;
+  changes: readonly ManagedAgentChatChange[];
+  source: "live";
+}> {
+  const qs = new URLSearchParams({
+    sessionId: input.sessionId,
+    diffScope: input.scope,
+  });
+  if (input.checkpointRef) qs.set("checkpointRef", input.checkpointRef);
+  if (input.hideWhitespace) qs.set("hideWhitespace", "1");
+  if (input.personOnly) qs.set("personOnly", "1");
   return getJson(`/api/managed/agent-chat?${qs.toString()}`);
 }
 

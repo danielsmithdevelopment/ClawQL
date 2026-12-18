@@ -5,6 +5,7 @@ import { requireManagedOrgSession, sessionCanApprove } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
@@ -35,9 +36,35 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const sessionId = url.searchParams.get("sessionId")?.trim();
   const checkpointRef = url.searchParams.get("checkpointRef")?.trim();
+  const diffScopeRaw = url.searchParams.get("diffScope")?.trim();
+  const hideWhitespace = url.searchParams.get("hideWhitespace") === "1";
+  const personOnly = url.searchParams.get("personOnly") === "1";
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
   );
+
+  if (
+    sessionId &&
+    (diffScopeRaw === "turn" || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
+  ) {
+    const exit = await Effect.runPromiseExit(
+      listAgentChatDiffEffect({
+        sessionId,
+        scope: diffScopeRaw,
+        checkpointRef: checkpointRef || null,
+        hideWhitespace,
+        personOnly,
+        orgId: auth.session.orgId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: "Could not load diff", detail: effectExitFailureMessage(exit) },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json({ ...exit.value, providers, source: "live" });
+  }
 
   if (sessionId && checkpointRef) {
     const exit = await Effect.runPromiseExit(
