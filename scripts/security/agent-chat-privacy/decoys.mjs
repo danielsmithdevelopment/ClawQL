@@ -18,19 +18,18 @@ export function createDecoyHome(baseDir = tmpdir()) {
   for (const rel of DECOY_RELATIVE_PATHS) {
     const abs = join(home, rel);
     mkdirSync(dirname(abs), { recursive: true });
-    const body =
-      rel.endsWith(".json")
-        ? JSON.stringify(
-            {
-              note: "fake decoy for Cloud Agent Chat privacy suite",
-              token: DECOY_MARKER,
-              apiKey: DECOY_MARKER,
-              refreshToken: DECOY_MARKER,
-            },
-            null,
-            2
-          ) + "\n"
-        : `${DECOY_MARKER}\n`;
+    const body = rel.endsWith(".json")
+      ? JSON.stringify(
+          {
+            note: "fake decoy for Cloud Agent Chat privacy suite",
+            token: DECOY_MARKER,
+            apiKey: DECOY_MARKER,
+            refreshToken: DECOY_MARKER,
+          },
+          null,
+          2
+        ) + "\n"
+      : `${DECOY_MARKER}\n`;
     writeFileSync(abs, body, { mode: 0o600 });
     decoyPaths.push(abs);
   }

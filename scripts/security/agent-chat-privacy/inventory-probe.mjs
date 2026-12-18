@@ -9,10 +9,7 @@ import { Effect } from "effect";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../../..");
-const inventoryPath = join(
-  root,
-  "apps/dashboard/src/lib/managed/live/agent-chat-inventory.ts"
-);
+const inventoryPath = join(root, "apps/dashboard/src/lib/managed/live/agent-chat-inventory.ts");
 
 const mod = await import(pathToFileURL(inventoryPath).href);
 const listOfficialCodingAgentsEffect = mod.listOfficialCodingAgentsEffect;

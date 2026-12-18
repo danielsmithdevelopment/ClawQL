@@ -52,13 +52,22 @@ export function runPathProbe() {
   if (straceAvailable) {
     probe = spawnSync(
       "strace",
-      ["-f", "-e", "trace=openat,open,stat,statx,access,newfstatat", "-o", straceLog, process.execPath, ...nodeArgs],
+      [
+        "-f",
+        "-e",
+        "trace=openat,open,stat,statx,access,newfstatat",
+        "-o",
+        straceLog,
+        process.execPath,
+        ...nodeArgs,
+      ],
       { cwd: root, env, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }
     );
   } else {
     strace = {
       available: false,
-      skipped: "strace not installed — Node fs-audit preload still ran; install strace for openat coverage",
+      skipped:
+        "strace not installed — Node fs-audit preload still ran; install strace for openat coverage",
     };
     probe = spawnSync(process.execPath, nodeArgs, {
       cwd: root,

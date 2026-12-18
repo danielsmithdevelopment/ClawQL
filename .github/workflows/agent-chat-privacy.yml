@@ -69,8 +69,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # clawql-agents DTS needs clawql-audit (and its deps) built first — same order as CI.
       - name: Build clawql-agents dist (binary scan target)
-        run: npm run build -w clawql-agents
+        run: |
+          npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents
 
       - name: Privacy suite + e2e wrapper
         run: npm run test:agent-chat-privacy

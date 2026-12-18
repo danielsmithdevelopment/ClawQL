@@ -8,11 +8,11 @@ This file sits beside Cloud release notes (`docs/release/RELEASE_NOTES_*.md`) so
 
 ## Coverage
 
-| Check | Status | Notes |
-| --- | --- | --- |
-| Binary/string scan | PASS | Agent Chat sources + `packages/clawql-agents/dist` |
-| Decoy credential path probe | PASS | Inventory only; agents disabled; fs-audit (strace skipped) |
-| Network-namespace smoke | PASS | phased / optional |
+| Check                       | Status | Notes                                                      |
+| --------------------------- | ------ | ---------------------------------------------------------- |
+| Binary/string scan          | PASS   | Agent Chat sources + `packages/clawql-agents/dist`         |
+| Decoy credential path probe | PASS   | Inventory only; agents disabled; fs-audit (strace skipped) |
+| Network-namespace smoke     | PASS   | phased / optional                                          |
 
 ## Phased (not yet a hard claim)
 
