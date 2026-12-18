@@ -1,8 +1,8 @@
 # Agent Chat: next tracks
 
-The cockpit exists. The governance sits behind it rather than in it, so nothing on screen yet shows what only this product can do. One schema change lands first; five tracks then run in parallel.
+The cockpit exists (M0–E on `main`). Launch copy must follow [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md) — disclosure is not enforcement, and L1–L5 / S/R/E gaps still constrain claims.
 
-If only one track ships, make it **A**. The gateway already records every policy decision and every taint label; none of it reaches the thread. Surfacing it is the cheapest work on this page and the only part competitors cannot copy.
+Track **A** (governance you can see) was the cheapest differentiator and is shipped: decided badges, audit links, heuristic injection alerts, and Outside gateway for ACP rows that never hit the MCP gateway. Gateway taint on ACP activity remains partial (L4).
 
 ## Milestone 0 — the shared schema, first and alone
 
@@ -20,7 +20,7 @@ Schema detail: [`../dashboard/cloud-agent-chat-journal-schema.md`](../dashboard/
 
 The highest-value work and the cheapest. Owns the thread view and the work log rows.
 
-Status: implementation on `cursor/agent-chat-governance-visible-f7e8` (stacks after M0).
+Status: **shipped on `main`** (merged from `cursor/agent-chat-governance-visible-f7e8`). Honesty: ACP tools remain Outside gateway unless a real decision was recorded (L4 partial).
 
 #### A1 A policy badge on every tool call
 
@@ -50,13 +50,13 @@ Counts of parked, blocked and flagged content for the session, at the top of the
 
 Governance that drops on restart is not governance. Owns the permission path and Review.
 
-Status: implementation on `cursor/agent-chat-approvals-hold-f7e8` (after Track A).
+Status: **shipped on `main`** (merged from `cursor/agent-chat-approvals-hold-f7e8`). Honesty: decision durability only — see B1 and L5.
 
 #### B1 Move parked waiters out of process
 
-Back them with the journal rather than a process map, so a pending approval survives a restart and can be resolved from any instance. Today a restart resolves it as a rejection; that is safe but it kills the turn.
+Back them with the journal rather than a process map, so a pending **decision** survives a console restart and can be resolved from any instance. The coding-agent turn itself does **not** continue on `local_fallback` after a real console process restart (L5 / Track D).
 
-**Done when:** park a turn, restart the server, approve from a second instance, and the original turn continues.
+**Done when (decision durability):** park a turn, clear or lose the in-process waiter map, approve from a second instance against the same `argumentDigest`, and the journal records the decision. **Not** done when: the original ACP child continues after a real console process kill — that needs a remote runner (D2 + D4).
 
 **Landed (honesty):** the in-process waiter map is a fast path; `waitForAgentPermission` re-reads the journal after `clearAgentPermissionWaitersForTests()`, and allow/reject bind to `permissionArgumentDigest`. That proves **decision durability**, not **agent-process survival**. Clearing the Map in one Node process is not a real console restart: a real restart kills the child ACP process holding the coding agent, so the approval can resolve and be recorded while the agent itself is gone. The turn cannot actually continue until Track D moves process ownership to a remote runner (D2 host binding + D4 `session.attach`). Do not claim "survives restart" without that qualifier.
 
@@ -190,6 +190,20 @@ Status: **shipped as a release gate (partial coverage).** Suite: `npm run test:a
 
 Still phased: full netns capture across install → launch → multi-agent session → quit (packet layer). Today's netns step is an optional inventory-only smoke via `c15-netns-enter.sh`.
 
+## Launch blockers (enterprise readiness)
+
+Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md).
+
+| ID | Gap | Direction |
+| -- | --- | --------- |
+| L1 | Real repository into session | Runner provisions checkout when remote; `local_fallback` `git clone` into the session leaf; composer picks `owner/name` + ref. **Pending** until `cursor/agent-chat-repo-provision-f7e8` merges. |
+| L2 | Revert on real trees | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs. Parallel: `cursor/agent-chat-git-checkpoints-f7e8`. |
+| L3 | Model credentials per org | Org vault over host env. Parallel: `cursor/agent-chat-org-model-secrets-f7e8`. |
+| L4 | Governance enforcement | Disclosure on `main`; gateway hooks/taint on ACP still partial. |
+| L5 | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`. |
+
+S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
+
 ## Running these in parallel
 
 - **M0 is serial.** One agent, merged before anything else starts. It is the only contended file set.
@@ -202,7 +216,7 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 - **Do not rebuild the runner in the console.** If a task seems to need process supervision, worktree management or terminal ownership inside the web app, it belongs in Track D instead.
 - **No third-party source without a new ADR** naming the files, the commit and the notices, per ADR 0020. The static guard stays green.
-- **The launch-honesty document needs human sign-off** recorded in the pull request. It is the one file whose job is to refuse the thing being built, so the builder does not get to edit it.
+- **The launch-honesty document** ([`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md)) **needs human sign-off** recorded in the pull request. It is the file whose job is to refuse overclaims, so the builder does not get to treat their own PR text as that sign-off.
 - **No claim without a test.** Anything that would appear in product copy ships with the check that proves it, and quarantined numbers are never cited as current.
 - **Document decisions as you go,** with the reasoning, so a morning review can follow why rather than only what.
 - **A surface may only display a decision that something actually decided.** If the data is not there, show the absence (or label the path as outside the gateway / heuristic) rather than a default. Never claim governance the system does not enforce.
