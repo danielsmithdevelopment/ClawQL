@@ -112,6 +112,8 @@ One typed event stream the console speaks to a runner, schema defined once and g
 
 **Done when:** the console compiles against the generated schema and a conformance suite runs in both repositories.
 
+Schema + fixtures: [`../dashboard/cloud-agent-chat-runner-protocol.md`](../dashboard/cloud-agent-chat-runner-protocol.md) · Effect Schema in `packages/clawql-agents/src/console-runner/` · JSON Schema `packages/clawql-agents/schemas/console-runner-session.protocol.v1.json`.
+
 #### D2 Prefer the runner, label the fallback
 
 When a runner is reachable, the console is a view over it. Starting a local CLI stays as a fallback and says so in the interface.
