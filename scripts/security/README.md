@@ -147,6 +147,21 @@ npm run build
 npm run test:no-telemetry-wire
 ```
 
+## E4 — Cloud Agent Chat privacy suite (release gate)
+
+`scripts/security/agent-chat-privacy/` turns the Agent Chat never-build list into
+a hard gate: binary/string scan, decoy credential HOME + inventory path probe
+(fs-audit; strace when present), optional netns smoke. Full multi-agent packet
+capture remains phased. `git-release-tag.sh` refuses to tag while red. Results:
+`docs/release/agent-chat-privacy-suite-results.md`.
+
+```bash
+npm run build -w clawql-agents   # dist is a scan target
+npm run test:agent-chat-privacy
+```
+
+Workflow: `.github/workflows/agent-chat-privacy.yml` (path-filtered).
+
 ## C17 — vault credentials never shown to the agent
 
 `secret-echo-wire.e2e.test.ts` mints a canary token into

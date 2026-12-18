@@ -63,8 +63,32 @@ run() {
   fi
 }
 
+# Track E4 hard gate: refuse to tag while the Agent Chat privacy suite is red.
+# Write results to a temp path so a green run does not dirty the tree mid-tag.
+PRIVACY_OUT="$(mktemp "${TMPDIR:-/tmp}/clawql-agent-chat-privacy.XXXXXX.md")"
+PRIVACY_JSON="$(mktemp "${TMPDIR:-/tmp}/clawql-agent-chat-privacy.XXXXXX.json")"
+cleanup_privacy_tmp() {
+  rm -f "${PRIVACY_OUT}" "${PRIVACY_JSON}"
+}
+trap cleanup_privacy_tmp EXIT
+
+echo "Running Agent Chat privacy suite (Track E4 release gate)…"
+if [[ "${DRY_RUN}" == "true" ]]; then
+  echo "[dry-run] CLAWQL_PRIVACY_SUITE_OUT=${PRIVACY_OUT} CLAWQL_PRIVACY_SUITE_JSON=${PRIVACY_JSON} npm run test:agent-chat-privacy"
+else
+  if ! CLAWQL_PRIVACY_SUITE_OUT="${PRIVACY_OUT}" \
+    CLAWQL_PRIVACY_SUITE_JSON="${PRIVACY_JSON}" \
+    npm run test:agent-chat-privacy; then
+    echo "ERROR: Agent Chat privacy suite failed — refusing to create ${TAG}." >&2
+    echo "Fix with: npm run test:agent-chat-privacy" >&2
+    echo "Results (temp): ${PRIVACY_OUT}" >&2
+    exit 1
+  fi
+  echo "Privacy suite PASS. Latest published results: docs/release/agent-chat-privacy-suite-results.md"
+fi
+
 echo "Creating annotated tag ${TAG} at HEAD ($(git rev-parse --short HEAD)) for clawql-mcp@${VERSION}"
-run git tag -a "${TAG}" -m "clawql-mcp ${VERSION}"
+run git tag -a "${TAG}" -m "clawql-mcp ${VERSION} (agent-chat privacy suite: pass)"
 
 if [[ "${PUSH}" == "true" ]]; then
   run git push origin "${TAG}"
