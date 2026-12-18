@@ -1,8 +1,10 @@
 # Cloud Agent Chat — launch readiness (honesty)
 
-**As of:** 2026-12-18 (main cockpit M0–E merged; L1–L3 on parallel PR branches, not yet on `main`).
+**As of:** 2026-12-18 (main cockpit M0–E merged; L1–L3 shipped on `main`; org registry / shared-base materialization ADR 0023 in review as #1792).
 
 This page is the claims gate for Cloud Agent Chat launch copy. It lists what is **shipped on `main`**, what is **partial**, and what is still **missing**. It does not invent features.
+
+**Sign-off requested:** this edit updates L1–L3 from Pending/Partial to match merged PRs (#1785, #1788/#1791, #1789 and related). Please record human approval on the PR that lands it.
 
 ## Editing this document
 
@@ -31,13 +33,13 @@ This file's job is to refuse overclaims. Changes require **human sign-off record
 
 Checklist IDs from the Dec 2026 enterprise-readiness list (also summarized under Launch blockers in next-tracks).
 
-| ID     | Gap                           | Status      | Evidence / honesty                                                                                                                                                                                                                                                                                                                                              |
-| ------ | ----------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **L1** | Real repository into session  | **Pending** | Parallel branch `cursor/agent-chat-repo-provision-f7e8` (composer `owner/name` + ref; `local_fallback` clones into the session leaf; remote `session.start` carries the binding). **Not on `main`.** Until it merges, coding-agent threads still start from an empty `Dashboard/agent-workspaces/<sessionId>` folder. Do not claim repo-into-session.           |
-| **L2** | Revert on real trees          | **Partial** | On `main`: whole-turn revert restores text from a capped file-walk snapshot (≤200 files / ≤40 changes; truncated walks refuse); UI **Revert text changes**. Parallel branch `cursor/agent-chat-git-checkpoints-f7e8` adds `beforeGitRef` + `git restore` for tracked files when `.git` exists — **not on `main`**. Do not claim full-tree or untracked restore. |
-| **L3** | Model credentials per org     | **Partial** | On `main`: coding agents still resolve allowlisted model keys primarily from host `process.env`. Parallel branch `cursor/agent-chat-org-model-secrets-f7e8` prefers org vault → labeled host fallback + opaque `modelSecretRefs` for remote — **not on `main`**. Do not claim per-org vault model secrets until merge.                                          |
-| **L4** | Governance enforcement        | **Partial** | Track A on `main`: badges, audit links, heuristic injection alerts, governance summary. ACP tool rows that never hit the MCP gateway show **Outside gateway** — never a synthetic Allowed. Path-scrape alerts are labeled **Heuristic**. Gateway policy / C18–C19 taint on ACP activity is not wired. Disclosure ≠ enforcement.                                 |
-| **L5** | Turns survive console restart | **Missing** | Journal-backed **decision** durability is on `main` (parked allow/reject + digests). A console process restart still kills `local_fallback` ACP children. Turn continuation across console restart needs a reachable remote runner (Track D2 host binding + D4 `session.attach`). Do not claim “survives restart” without that qualifier.                       |
+| ID     | Gap                           | Status                           | Evidence / honesty                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------ | ----------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **L1** | Real repository into session  | **Shipped** (registry Pending)   | On `main` (ADR 0021): coding-agent turns take `owner/name` + ref; `local_fallback` clones into the session leaf; remote `session.start` carries the binding. **Still Pending for launch copy that implies a shared org base / CoW:** ADR 0023 registry + worktree/CoW materialization is in review (#1792), not on `main`. Per-thread shallow clone is what ships today.                                     |
+| **L2** | Revert on real trees          | **Shipped** (limits remain)      | On `main`: when `.git` exists, turns capture `beforeGitRef` (stash-create or HEAD), anchor it under `refs/clawql/checkpoints/<id>` so `gc` cannot prune it, restore with `git restore`, and remove only turn-introduced untracked via porcelain delta. Non-git workspaces stay on the capped file-walk path (≤200 files / ≤40 changes; truncated walks refuse). Do not claim full binary / uncapped restore. |
+| **L3** | Model credentials per org     | **Shipped** (opt-in fail-closed) | On `main` (ADR 0022): allowlisted model keys prefer **org vault** → labeled **host env** fallback; remote gets opaque `modelSecretRefs`. Settings / `CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1` refuse host-only resolution. Do not claim every deploy has vault keys provisioned.                                                                                                                               |
+| **L4** | Governance enforcement        | **Partial**                      | Track A on `main`: badges, audit links, heuristic injection alerts, governance summary. ACP tool rows that never hit the MCP gateway show **Outside gateway** — never a synthetic Allowed. Path-scrape alerts are labeled **Heuristic**. Gateway policy / C18–C19 taint on ACP activity is not wired. Disclosure ≠ enforcement.                                                                              |
+| **L5** | Turns survive console restart | **Missing**                      | Journal-backed **decision** durability is on `main` (parked allow/reject + digests). A console process restart still kills `local_fallback` ACP children. Turn continuation across console restart needs a reachable remote runner (Track D2 host binding + D4 `session.attach`). Do not claim “survives restart” without that qualifier.                                                                    |
 
 ## S / R / E — session, runner, evidence
 
@@ -66,7 +68,7 @@ Residual claim buckets that sit beside L1–L5 (same Dec 2026 readiness pass). L
 - Parked turns or coding-agent processes that **survive a console process restart** on `local_fallback`.
 - **Full** workspace restore (binaries, uncapped trees, untracked cleanup) from revert.
 - Remote runner **always** hosting every thread.
-- Per-org vault model secrets or repo-into-session **before** L1/L3 merge.
+- Shared org-base / CoW session materialization **before** ADR 0023 (#1792) merges (today’s L1 is per-thread clone).
 - Full network-namespace privacy capture as already shipping.
 - Quarantined benchmarks as current numbers.
 - Competitor jabs or third-party cockpit source reuse (ADR 0020 / never-build).
