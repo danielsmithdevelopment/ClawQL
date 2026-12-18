@@ -378,12 +378,23 @@ export type ManagedAgentChatSession = {
     readonly createdAt: string;
     readonly argumentDigest?: string | null;
     readonly wormEntryId?: string | null;
+    readonly argumentsJson?: string | null;
+    readonly decision?: "allow-once" | "reject-once" | null;
+    readonly decidedBy?: string | null;
+    readonly decidedAt?: string | null;
   } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
   readonly changes?: readonly ManagedAgentChatChange[];
   readonly queued?: readonly ManagedAgentChatQueuedPrompt[];
   readonly checkpointRef?: string | null;
+  readonly lastPermissionDecision?: {
+    readonly id: string;
+    readonly decision: "allow-once" | "reject-once";
+    readonly decidedBy: string;
+    readonly decidedAt: string;
+    readonly argumentDigest?: string | null;
+  } | null;
 };
 
 export type ManagedAgentChatProvider = {

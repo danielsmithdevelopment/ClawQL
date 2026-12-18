@@ -1,0 +1,233 @@
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { describe, expect, it } from "vitest";
+
+import {
+  clearAgentPermissionWaitersForTests,
+  isHighTierPermissionPrompt,
+  permissionArgumentDigest,
+  waitForAgentPermission,
+} from "@/lib/managed/live/agent-chat-permissions";
+import { decideAgentChatPermissionEffect } from "@/lib/managed/live/agent-chat-turn";
+import {
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
+
+async function tempHome(): Promise<string> {
+  return mkdtemp(join(tmpdir(), "clawql-perm-"));
+}
+
+function liveEnv(home: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    CLAWQL_HOME: home,
+    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_DATA_SOURCE: "live",
+    CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "2000",
+  };
+}
+
+describe("agent chat durable permissions", () => {
+  it("digests arguments stably and detects high-tier prompts", () => {
+    expect(permissionArgumentDigest({ tool: "write", path: "a.ts" })).toMatch(/^sha256:/);
+    expect(permissionArgumentDigest({ tool: "write", path: "a.ts" })).toBe(
+      permissionArgumentDigest({ tool: "write", path: "a.ts" })
+    );
+    expect(isHighTierPermissionPrompt("Write src/app.ts")).toBe(true);
+    expect(isHighTierPermissionPrompt("Read README.md")).toBe(false);
+  });
+
+  it("wakes a waiter from the journal after in-process waiters are cleared", async () => {
+    const home = await tempHome();
+    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    const env = liveEnv(home);
+    const permissionId = "perm_survives_restart";
+    const sessionId = "acs_parked";
+
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = {
+            id: sessionId,
+            title: "Parked",
+            status: "waiting_approval" as const,
+            permissionPolicy: "approval-required" as const,
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            reason: null,
+            createdAt: "2026-12-17T08:00:00.000Z",
+            updatedAt: "2026-12-17T08:01:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: permissionId,
+              prompt: "Write src/app.ts",
+              createdAt: "2026-12-17T08:01:00.000Z",
+              argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+              wormEntryId: null,
+              argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+            lastPermissionDecision: null,
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: true };
+        },
+      })
+    );
+
+    const waiting = waitForAgentPermission({
+      permissionId,
+      timeoutMs: 2000,
+      orgId: "org_live",
+      env,
+      sessionId,
+    });
+
+    // Simulate process restart: local waiter map is empty, journal still parks.
+    clearAgentPermissionWaitersForTests();
+
+    await Effect.runPromise(
+      decideAgentChatPermissionEffect({
+        permissionId,
+        decision: "allow-once",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+        argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+        approvalProof: { method: "webauthn", response: { test: true } },
+      })
+    );
+
+    const outcome = await waiting;
+    expect(outcome).toEqual({ outcome: "selected", optionId: "allow-once" });
+  });
+
+  it("refuses allow when the argument digest no longer matches", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = {
+            id: "acs_digest",
+            title: "Digest",
+            status: "waiting_approval" as const,
+            permissionPolicy: "approval-required" as const,
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            reason: null,
+            createdAt: "2026-12-17T08:00:00.000Z",
+            updatedAt: "2026-12-17T08:01:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: "perm_digest",
+              prompt: "Write src/app.ts",
+              createdAt: "2026-12-17T08:01:00.000Z",
+              argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+              wormEntryId: null,
+              argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+            lastPermissionDecision: null,
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: true };
+        },
+      })
+    );
+
+    await expect(
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId: "perm_digest",
+          decision: "allow-once",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+          argumentDigest: permissionArgumentDigest({ path: "src/other.ts" }),
+          approvalProof: { method: "webauthn", response: { test: true } },
+        })
+      )
+    ).rejects.toThrow(/digest mismatch/);
+  });
+
+  it("requires a passkey proof for high-tier allow", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = {
+            id: "acs_high",
+            title: "High",
+            status: "waiting_approval" as const,
+            permissionPolicy: "approval-required" as const,
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            reason: null,
+            createdAt: "2026-12-17T08:00:00.000Z",
+            updatedAt: "2026-12-17T08:01:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: "perm_high",
+              prompt: "Write src/app.ts",
+              createdAt: "2026-12-17T08:01:00.000Z",
+              argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+              wormEntryId: null,
+              argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+            lastPermissionDecision: null,
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: true };
+        },
+      })
+    );
+
+    await expect(
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId: "perm_high",
+          decision: "allow-once",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      )
+    ).rejects.toThrow(/Passkey required/);
+  });
+});

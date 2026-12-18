@@ -34,6 +34,8 @@ import {
 } from "@/lib/managed/live/agent-chat-local";
 import { piChatModels, piLaunchEnv } from "@/lib/managed/live/agent-chat-pi";
 import {
+  isHighTierPermissionPrompt,
+  permissionArgumentDigest,
   permissionTimeoutMs,
   resolveAgentPermission,
   waitForAgentPermission,
@@ -48,6 +50,7 @@ import {
   appendAgentChatMessage,
   createAgentChatSession,
   getAgentChatSessionEffect,
+  listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
   type AgentChatSession,
@@ -591,6 +594,8 @@ export const sendAgentChatTurnEffect = (input: {
               "warn"
             );
             const prompt = permissionPrompt(request.params);
+            const argumentsJson = JSON.stringify(request.params ?? null);
+            const argumentDigest = permissionArgumentDigest(request.params ?? null);
             const withPark = appendAgentChatActivity(
               parked,
               "status",
@@ -611,13 +616,23 @@ export const sendAgentChatTurnEffect = (input: {
                 id: permissionId,
                 prompt,
                 createdAt: new Date().toISOString(),
-                argumentDigest: null,
+                argumentDigest,
                 wormEntryId,
+                argumentsJson,
+                decision: null,
+                decidedBy: null,
+                decidedAt: null,
               },
               updatedAt: new Date().toISOString(),
             });
           }
-          const outcome = await waitForAgentPermission(permissionId, permissionTimeoutMs(env));
+          const outcome = await waitForAgentPermission({
+            permissionId,
+            timeoutMs: permissionTimeoutMs(env),
+            orgId: input.orgId,
+            env,
+            sessionId: sessionIdForPermission,
+          });
           const after = await Effect.runPromise(
             getAgentChatSessionEffect({
               id: sessionIdForPermission,
@@ -859,46 +874,119 @@ export const decideAgentChatPermissionEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly argumentDigest?: string | null;
+  readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const outcome: AcpPermissionOutcome = {
-      outcome: "selected",
-      optionId: input.decision,
-    };
+    const listed = yield* listAgentChatSessionsEffect({ orgId: input.orgId, env });
+    const current = listed.find((row) => row.pendingPermission?.id === input.permissionId);
+    if (!current || !current.pendingPermission) {
+      return yield* Effect.fail(new Error("No parked permission with that id"));
+    }
+    const pending = current.pendingPermission;
 
-    const resumed = resolveAgentPermission(input.permissionId, outcome);
+    if (
+      input.argumentDigest &&
+      pending.argumentDigest &&
+      input.argumentDigest !== pending.argumentDigest
+    ) {
+      return yield* Effect.fail(
+        new Error(
+          "Permission arguments changed since park (digest mismatch). Request stays parked."
+        )
+      );
+    }
+
+    if (
+      input.decision === "allow-once" &&
+      isHighTierPermissionPrompt(pending.prompt) &&
+      !input.approvalProof
+    ) {
+      return yield* Effect.fail(
+        new Error("Passkey required for this high-tier Agent Chat approval.")
+      );
+    }
+
     const wormEntryId = yield* Effect.promise(() =>
       audit(
         input.orgId,
         input.actor,
         "agent_chat.permission_decided",
-        `${input.permissionId}:${input.decision}`,
+        `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
         input.decision === "allow-once" ? "ok" : "warn"
       )
     );
 
-    const updated = yield* mutateAgentChatJournalEffect({
+    const decidedAt = new Date().toISOString();
+    const withDecision = yield* mutateAgentChatJournalEffect({
       orgId: input.orgId,
       env,
       mutate: (rows) => {
-        const current = rows.find((row) => row.pendingPermission?.id === input.permissionId);
-        if (!current || !current.pendingPermission) {
+        const row = rows.find((session) => session.pendingPermission?.id === input.permissionId);
+        if (!row || !row.pendingPermission) {
           throw new Error("No parked permission with that id");
         }
-        const nextStatus = resumed ? "working" : current.codingAgent ? "idle" : "blocked";
-        const decisionText =
-          input.decision === "allow-once"
-            ? "A person allowed this action once."
-            : "A person rejected this action.";
+        const next = {
+          ...row,
+          pendingPermission: {
+            ...row.pendingPermission,
+            decision: input.decision,
+            decidedBy: input.actor,
+            decidedAt,
+            wormEntryId: wormEntryId ?? row.pendingPermission.wormEntryId,
+          },
+          updatedAt: decidedAt,
+        };
+        return { sessions: replaceAgentChatSession(rows, next), result: next };
+      },
+    });
+
+    const outcome: AcpPermissionOutcome = {
+      outcome: "selected",
+      optionId: input.decision,
+    };
+    const resumed = resolveAgentPermission(input.permissionId, outcome);
+
+    const decisionText =
+      input.decision === "allow-once"
+        ? `A person (${input.actor}) allowed this action once` +
+          (pending.argumentDigest ? ` against ${pending.argumentDigest}.` : ".")
+        : `A person (${input.actor}) rejected this action` +
+          (pending.argumentDigest ? ` against ${pending.argumentDigest}.` : ".");
+
+    const nextStatus = resumed
+      ? ("working" as const)
+      : input.decision === "allow-once"
+        ? ("idle" as const)
+        : current.codingAgent
+          ? ("idle" as const)
+          : ("blocked" as const);
+
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (rows) => {
+        const row = rows.find((session) => session.id === withDecision.id) ?? withDecision;
         const withMessage = appendAgentChatMessage(
           {
-            ...current,
+            ...row,
             status: nextStatus,
-            reason: resumed
-              ? null
-              : (current.reason ?? "The coding agent is no longer waiting on this permission."),
+            reason:
+              input.decision === "reject-once"
+                ? (row.reason ?? "A person rejected this permission.")
+                : resumed
+                  ? null
+                  : (row.reason ??
+                    "Decision recorded. The coding agent is no longer waiting on this process."),
             pendingPermission: null,
+            lastPermissionDecision: {
+              id: input.permissionId,
+              decision: input.decision,
+              decidedBy: input.actor,
+              decidedAt,
+              argumentDigest: pending.argumentDigest,
+            },
             updatedAt: new Date().toISOString(),
           },
           "system",
@@ -926,7 +1014,6 @@ export const decideAgentChatPermissionEffect = (input: {
         };
       },
     });
-    return updated;
   });
 
 export function agentWorkspaceHint(home: string, sessionId: string): string {
