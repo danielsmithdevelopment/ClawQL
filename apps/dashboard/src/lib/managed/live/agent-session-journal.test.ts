@@ -207,4 +207,68 @@ describe("agent session journal schema v2", () => {
     expect(session.checkpointRef).toBeNull();
     expect(session.activity).toEqual([]);
   });
+
+  it("lists sessions with waiting_approval first (E1 attention)", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const dir = join(home, "orgs", "org_live", "Dashboard");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "agent-sessions.json"),
+      JSON.stringify({
+        version: 2,
+        sessions: [
+          {
+            id: "acs_done",
+            title: "Done",
+            status: "done",
+            permissionPolicy: "approval-required",
+            codingAgent: null,
+            providerId: null,
+            providerLabel: null,
+            modelId: null,
+            reason: null,
+            createdAt: "2026-12-18T12:00:00.000Z",
+            updatedAt: "2026-12-18T12:00:00.000Z",
+            messages: [],
+            pendingPermission: null,
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+          },
+          {
+            id: "acs_wait",
+            title: "Needs you",
+            status: "waiting_approval",
+            permissionPolicy: "approval-required",
+            codingAgent: null,
+            providerId: null,
+            providerLabel: null,
+            modelId: null,
+            reason: null,
+            createdAt: "2026-12-18T10:00:00.000Z",
+            updatedAt: "2026-12-18T10:00:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: "perm_1",
+              prompt: "Allow?",
+              createdAt: "2026-12-18T10:00:00.000Z",
+              argumentDigest: null,
+              wormEntryId: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+          },
+        ],
+      }),
+      "utf8"
+    );
+    const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+    expect(listed.map((s) => s.id)).toEqual(["acs_wait", "acs_done"]);
+  });
 });

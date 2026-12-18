@@ -24,6 +24,7 @@ import {
   ruleHref,
   taintSourceLabel,
 } from "@/lib/managed/agent-chat-governance-view";
+import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -125,12 +126,12 @@ export function AgentChatPage() {
     if (res.session) {
       setSessions((prev) => {
         const rest = prev.filter((session) => session.id !== res.session?.id);
-        return res.session ? [res.session, ...rest] : rest;
+        return sortAgentChatSessionsByAttention(res.session ? [res.session, ...rest] : rest);
       });
       setSelectedId(res.session.id);
       return res.session;
     }
-    const next = res.sessions ?? [];
+    const next = sortAgentChatSessionsByAttention(res.sessions ?? []);
     setSessions(next);
     setSelectedId((current) => current ?? next[0]?.id ?? null);
     return next[0] ?? null;
@@ -141,7 +142,8 @@ export function AgentChatPage() {
     void fetchManagedAgentChat()
       .then((res) => {
         if (cancelled) return;
-        setSessions(res.sessions ?? []);
+        const listed = sortAgentChatSessionsByAttention(res.sessions ?? []);
+        setSessions(listed);
         setProviders(res.providers ?? []);
         const ready = (res.providers ?? []).find(
           (provider) => provider.available && provider.models[0]
@@ -150,8 +152,8 @@ export function AgentChatPage() {
         const initial = ready ?? fallback;
         setProviderId(initial?.id ?? "");
         setModelId(initial?.models[0] ?? "");
-        setSelectedId(res.sessions?.[0]?.id ?? null);
-        setComposingNew((res.sessions?.length ?? 0) === 0);
+        setSelectedId(listed[0]?.id ?? null);
+        setComposingNew(listed.length === 0);
         setLoading(false);
       })
       .catch(() => {
@@ -175,7 +177,7 @@ export function AgentChatPage() {
     const timer = window.setInterval(() => {
       void reload(selectedId).catch(() => undefined);
       void fetchManagedAgentChat()
-        .then((res) => setSessions(res.sessions ?? []))
+        .then((res) => setSessions(sortAgentChatSessionsByAttention(res.sessions ?? [])))
         .catch(() => undefined);
     }, 1000);
     return () => window.clearInterval(timer);
