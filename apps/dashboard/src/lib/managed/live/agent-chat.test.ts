@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { Effect } from "effect";
@@ -356,6 +356,95 @@ describe("cloud agent chat journal", () => {
     expect(session.workspaceLabel).toMatch(/agent-workspaces\//);
     expect(session.runnerKind).toBe("local_fallback");
     expect(session.hostLabel).toMatch(/^local-cli@/);
+  });
+
+  it("injects ClawQL MCP into session/new and journals gate denies (L4 PR1)", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const capturePath = join(home, "session-new.json");
+    const gateDeny = JSON.stringify({
+      ok: false,
+      status: "blocked",
+      reason: "untrusted read",
+      toolName: "memory_recall",
+      mechanism: "untrusted_read_taint",
+    });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({
+        reply: "mcp-ok",
+        captureNewSessionPath: capturePath,
+        toolDetail: gateDeny,
+      }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const repository = await fixtureRepository();
+    const session = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository,
+        env: {
+          ...liveEnv(home, bin),
+          CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.test",
+          CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_must_not_leak",
+        },
+      })
+    );
+    expect(session.status).toBe("idle");
+    const attach = session.activity?.find((row) => row.title === "ClawQL MCP attached");
+    expect(attach?.detail).toMatch(/NativeToolGate/);
+    expect(JSON.stringify(session.activity)).not.toMatch(/tok_must_not_leak/);
+
+    const captured = JSON.parse(await readFile(capturePath, "utf8")) as {
+      mcpServers?: Array<{ name?: string; url?: string; headers?: Record<string, string> }>;
+    };
+    expect(captured.mcpServers?.[0]?.name).toBe("clawql");
+    expect(captured.mcpServers?.[0]?.url).toBe("https://gw.example.test/mcp");
+    expect(captured.mcpServers?.[0]?.headers?.Authorization).toBe("Bearer tok_must_not_leak");
+
+    const tool = session.activity?.find((row) => row.kind === "tool" && row.title === "Write file");
+    expect(tool?.policyDecision).toEqual({
+      outcome: "blocked",
+      ruleId: "native-tool-gate.untrusted_read_taint",
+    });
+  });
+
+  it("journals MCP skipped when gateway URL is unset (L4 PR1)", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "skip-ok" }), "utf8");
+    await chmod(opencodePath, 0o755);
+    const repository = await fixtureRepository();
+    const env = { ...liveEnv(home, bin) };
+    delete env.CLAWQL_MANAGED_GATEWAY_URL;
+    delete env.CLAWQL_GATEWAY_URL;
+    delete env.NEXT_PUBLIC_CLAWQL_GATEWAY_URL;
+    delete env.CLAWQL_AGENT_CHAT_MCP_TOKEN;
+    delete env.CLAWQL_MCP_TOKEN;
+    delete env.CLAWQL_GATEWAY_TOKEN;
+    const session = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository,
+        env,
+      })
+    );
+    expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
+    const tool = session.activity?.find((row) => row.kind === "tool");
+    expect(tool?.policyDecision).toBeNull();
   });
 
   it("keeps live work-log rows after the agent reports its model", async () => {
@@ -754,6 +843,10 @@ function fakeAcpAgent(input: {
   readonly failReason?: string;
   readonly requirePiDir?: boolean;
   readonly promptDelayMs?: number;
+  /** When set, write session/new params (incl. mcpServers) here for assertions. */
+  readonly captureNewSessionPath?: string;
+  /** Optional tool_call detail text (e.g. gate deny JSON). */
+  readonly toolDetail?: string;
 }): string {
   return `#!/usr/bin/env node
 const reply = ${JSON.stringify(input.reply ?? "ok")};
@@ -761,6 +854,8 @@ const thought = ${JSON.stringify(input.thought ?? "")};
 const failReason = ${JSON.stringify(input.failReason ?? "")};
 const requirePiDir = ${JSON.stringify(Boolean(input.requirePiDir))};
 const promptDelayMs = ${JSON.stringify(input.promptDelayMs ?? 0)};
+const captureNewSessionPath = ${JSON.stringify(input.captureNewSessionPath ?? "")};
+const toolDetail = ${JSON.stringify(input.toolDetail ?? "wrote changed.txt")};
 let buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -774,6 +869,9 @@ process.stdin.on("data", (chunk) => {
     if (msg.method === "initialize") {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
     } else if (msg.method === "session/new") {
+      if (captureNewSessionPath) {
+        require("node:fs").writeFileSync(captureNewSessionPath, JSON.stringify(msg.params ?? {}));
+      }
       if (failReason || (requirePiDir && !process.env.PI_CODING_AGENT_DIR)) {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: failReason || "Authentication required: Configure an API key or log in with an OAuth provider." } }) + "\\n");
       } else {
@@ -786,7 +884,7 @@ process.stdin.on("data", (chunk) => {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought } } } }) + "\\n");
       }
       const finish = () => {
-        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Write file", content: { type: "text", text: "wrote changed.txt" } } } }) + "\\n");
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Write file", content: { type: "text", text: toolDetail } } } }) + "\\n");
         require("node:fs").writeFileSync("changed.txt", "from fake agent\\n");
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } } } }) + "\\n");
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");

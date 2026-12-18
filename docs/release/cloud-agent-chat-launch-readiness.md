@@ -36,7 +36,7 @@ Checklist IDs from the Dec 2026 enterprise-readiness list (also summarized under
 | **L1** | Real repository into session  | **Pending** | Parallel branch `cursor/agent-chat-repo-provision-f7e8` (composer `owner/name` + ref; `local_fallback` clones into the session leaf; remote `session.start` carries the binding). **Not on `main`.** Until it merges, coding-agent threads still start from an empty `Dashboard/agent-workspaces/<sessionId>` folder. Do not claim repo-into-session.           |
 | **L2** | Revert on real trees          | **Partial** | On `main`: whole-turn revert restores text from a capped file-walk snapshot (≤200 files / ≤40 changes; truncated walks refuse); UI **Revert text changes**. Parallel branch `cursor/agent-chat-git-checkpoints-f7e8` adds `beforeGitRef` + `git restore` for tracked files when `.git` exists — **not on `main`**. Do not claim full-tree or untracked restore. |
 | **L3** | Model credentials per org     | **Partial** | On `main`: coding agents still resolve allowlisted model keys primarily from host `process.env`. Parallel branch `cursor/agent-chat-org-model-secrets-f7e8` prefers org vault → labeled host fallback + opaque `modelSecretRefs` for remote — **not on `main`**. Do not claim per-org vault model secrets until merge.                                          |
-| **L4** | Governance enforcement        | **Partial** | Track A on `main`: badges, audit links, heuristic injection alerts, governance summary. ACP tool rows that never hit the MCP gateway show **Outside gateway** — never a synthetic Allowed. Path-scrape alerts are labeled **Heuristic**. Gateway policy / C18–C19 taint on ACP activity is not wired. Disclosure ≠ enforcement.                                 |
+| **L4** | Governance enforcement        | **Partial** | Track A on `main`: badges, audit links, heuristic injection alerts, governance summary. Parallel branch `cursor/agent-chat-l4-mcp-inject-f7e8` injects org ClawQL MCP into `local_fallback` ACP `session/new` when gateway URL + token are set, and journals real NativeToolGate denies from tool detail — **not on `main`**. Agent-native Edit/Bash and successful ClawQL tool rows stay **Outside gateway**. Remote `session.start` does not yet carry `mcpServers`. Path-scrape alerts remain **Heuristic**. Disclosure ≠ full enforcement. |
 | **L5** | Turns survive console restart | **Missing** | Journal-backed **decision** durability is on `main` (parked allow/reject + digests). A console process restart still kills `local_fallback` ACP children. Turn continuation across console restart needs a reachable remote runner (Track D2 host binding + D4 `session.attach`). Do not claim “survives restart” without that qualifier.                       |
 
 ## S / R / E — session, runner, evidence
@@ -62,7 +62,7 @@ Residual claim buckets that sit beside L1–L5 (same Dec 2026 readiness pass). L
 
 ## Claims that must not appear in launch copy
 
-- Governance **enforcement** on ordinary ACP tool calls (they are Outside gateway).
+- Governance **enforcement** on ordinary agent-native ACP tool calls (Edit/Bash stay Outside gateway), or full enforcement before L4 MCP-inject merges and remote `mcpServers` lands.
 - Parked turns or coding-agent processes that **survive a console process restart** on `local_fallback`.
 - **Full** workspace restore (binaries, uncapped trees, untracked cleanup) from revert.
 - Remote runner **always** hosting every thread.

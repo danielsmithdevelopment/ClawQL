@@ -204,7 +204,7 @@ Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-ch
 | L1  | Real repository into session  | Runner provisions checkout when remote; `local_fallback` `git clone` into the session leaf; composer picks `owner/name` + ref. **Pending** until `cursor/agent-chat-repo-provision-f7e8` merges. |
 | L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs. Parallel: `cursor/agent-chat-git-checkpoints-f7e8`.                                                             |
 | L3  | Model credentials per org     | Org vault over host env. Parallel: `cursor/agent-chat-org-model-secrets-f7e8`.                                                                                                                   |
-| L4  | Governance enforcement        | Disclosure on `main`; gateway hooks/taint on ACP still partial.                                                                                                                                  |
+| L4  | Governance enforcement        | Disclosure on `main`. Parallel `cursor/agent-chat-l4-mcp-inject-f7e8`: inject org ClawQL MCP into `local_fallback` `session/new` + journal real gate denies. Agent-native tools + remote runner MCP still partial. |
 | L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                  |
 
 S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
@@ -226,7 +226,7 @@ Parallel tracks after M0–E cockpit:
 | L1  | Real repository into session  | ADR 0021: runner provisions checkout when remote; local_fallback `git clone` into the session leaf; composer picks `owner/name` + ref |
 | L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs                                                       |
 | L3  | Model credentials per org     | Org vault over host env                                                                                                               |
-| L4  | Governance enforcement        | Disclosure today; hooks/taint still partial                                                                                           |
+| L4  | Governance enforcement        | Disclosure today; MCP inject into local ACP `session/new` in flight; remote + allow correlation still partial                         |
 | L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                               |
 
 ## Standing rules for this work
