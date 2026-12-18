@@ -1,0 +1,96 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  credentialSourceReason,
+  modelEnvKeysForProvider,
+  resolveModelSecretPrecedence,
+} from "./agent-chat-model-secrets";
+
+describe("agent-chat-model-secrets precedence (ADR 0021)", () => {
+  it("prefers org vault over host env for the same key", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_a",
+      providerId: "codex",
+      orgVaultEnv: { OPENAI_API_KEY: "sk-org" },
+      hostEnv: { OPENAI_API_KEY: "sk-host", CODEX_API_KEY: "codex-host" },
+    });
+
+    expect(resolved.credentialSource).toBe("org_vault");
+    expect(resolved.localFallbackEnv.OPENAI_API_KEY).toBe("sk-org");
+    expect(resolved.localFallbackEnv.CODEX_API_KEY).toBe("codex-host");
+
+    const openai = resolved.bindings.find((b) => b.envKey === "OPENAI_API_KEY");
+    expect(openai?.source).toBe("org_vault");
+    expect(openai?.ref).toBe("clawql:org-vault:org_a:openaiApiKey");
+    expect(openai?.ref).not.toContain("sk-");
+
+    const codex = resolved.bindings.find((b) => b.envKey === "CODEX_API_KEY");
+    expect(codex?.source).toBe("host_env");
+    expect(codex?.ref).toBe("clawql:host-env:CODEX_API_KEY");
+  });
+
+  it("falls back to host env with honest source when org vault is empty", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_b",
+      providerId: "claude",
+      orgVaultEnv: {},
+      hostEnv: { ANTHROPIC_API_KEY: "sk-ant-host" },
+    });
+
+    expect(resolved.credentialSource).toBe("host_env");
+    expect(credentialSourceReason(resolved.credentialSource)).toBe(
+      "Credentials: using host credentials"
+    );
+    expect(resolved.localFallbackEnv.ANTHROPIC_API_KEY).toBe("sk-ant-host");
+    expect(resolved.modelSecretRefs).toEqual([
+      { envKey: "ANTHROPIC_API_KEY", ref: "clawql:host-env:ANTHROPIC_API_KEY" },
+    ]);
+  });
+
+  it("reports none when neither org vault nor host has keys", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_c",
+      providerId: "grok",
+      orgVaultEnv: {},
+      hostEnv: {},
+    });
+    expect(resolved.credentialSource).toBe("none");
+    expect(credentialSourceReason(resolved.credentialSource)).toBeNull();
+    expect(resolved.localFallbackEnv).toEqual({});
+    expect(resolved.modelSecretRefs).toEqual([]);
+  });
+
+  it("never puts secret values into opaque refs", () => {
+    const secret = "sk-live-super-secret-value-do-not-leak";
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_d",
+      orgVaultEnv: { XAI_API_KEY: secret },
+      hostEnv: { GEMINI_API_KEY: "gem-host-secret" },
+    });
+    const serialized = JSON.stringify(resolved.modelSecretRefs);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain("gem-host-secret");
+    expect(serialized).toContain("clawql:org-vault:org_d:");
+    expect(serialized).toContain("clawql:host-env:GEMINI_API_KEY");
+  });
+
+  it("maps provider ids to relevant model env keys", () => {
+    expect(modelEnvKeysForProvider("claude")).toEqual([
+      "ANTHROPIC_API_KEY",
+      "CLAUDE_API_KEY",
+    ]);
+    expect(modelEnvKeysForProvider("codex")).toContain("OPENAI_API_KEY");
+    expect(modelEnvKeysForProvider("grok")).toEqual(["XAI_API_KEY"]);
+  });
+
+  it("aggregates org_vault when any relevant key is org-sourced", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_e",
+      providerId: "codex",
+      orgVaultEnv: { CODEX_API_KEY: "sk-org-codex" },
+      hostEnv: { OPENAI_API_KEY: "sk-host-openai" },
+    });
+    expect(resolved.credentialSource).toBe("org_vault");
+    expect(credentialSourceReason(resolved.credentialSource)).toBe("Credentials: org vault");
+  });
+});

@@ -5,6 +5,8 @@
  */
 import { Effect } from "effect";
 
+export type AgentChatCredentialSource = "org_vault" | "host_env" | "none";
+
 export type AgentChatProvider = {
   readonly id: string;
   readonly label: string;
@@ -12,6 +14,8 @@ export type AgentChatProvider = {
   readonly available: boolean;
   readonly models: readonly string[];
   readonly reason: string | null;
+  /** ADR 0021 — where model API keys for this provider come from (never secret values). */
+  readonly credentialSource?: AgentChatCredentialSource | null;
 };
 
 const PROBE_MS = 1_500;

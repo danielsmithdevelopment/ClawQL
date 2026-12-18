@@ -30,4 +30,15 @@ describe("provider-vault catalog", () => {
     expect(env.CLAWQL_GITHUB_TOKEN).toBe("ghp_test");
     expect(env.LINEAR_API_KEY).toBe("lin_test");
   });
+
+  it("maps Agent Chat model vault properties to coding-agent env keys", () => {
+    const env = vaultProviderDataToEnv({
+      openaiApiKey: "sk-org",
+      anthropicApiKey: "sk-ant",
+      xaiApiKey: "xai-org",
+    });
+    expect(env.OPENAI_API_KEY).toBe("sk-org");
+    expect(env.ANTHROPIC_API_KEY).toBe("sk-ant");
+    expect(env.XAI_API_KEY).toBe("xai-org");
+  });
 });

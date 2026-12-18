@@ -30,6 +30,12 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
         codingAgent: "cursor",
         modelId: "composer",
         hostPreference: "runner",
+        modelSecretRefs: [
+          {
+            envKey: "OPENAI_API_KEY",
+            ref: "clawql:org-vault:org_demo:openaiApiKey",
+          },
+        ],
       },
     },
   },

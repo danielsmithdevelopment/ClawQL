@@ -88,6 +88,22 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "modelSecretRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "envKey": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["envKey", "ref"],
+                      "additionalProperties": true
+                    }
                   }
                 },
                 "required": ["type", "workspaceRoot", "codingAgent", "modelId"],

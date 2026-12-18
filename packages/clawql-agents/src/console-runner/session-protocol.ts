@@ -65,6 +65,16 @@ export const SessionRepositorySchema = Schema.Struct({
 });
 export type SessionRepository = typeof SessionRepositorySchema.Type;
 
+/**
+ * Opaque model-credential handle for remote runners (ADR 0021).
+ * Never carries the secret value — only a ref the runner resolves.
+ */
+export const ModelSecretRefSchema = Schema.Struct({
+  envKey: Schema.String,
+  ref: Schema.String,
+});
+export type ModelSecretRef = typeof ModelSecretRefSchema.Type;
+
 /** Console → runner commands. */
 export const ConsoleToRunnerEventSchema = Schema.Union([
   Schema.Struct({
@@ -74,6 +84,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     modelId: Schema.NullOr(Schema.String),
     hostPreference: Schema.optionalKey(Schema.Literals(["runner", "local_fallback"])),
     repository: Schema.optionalKey(Schema.NullOr(SessionRepositorySchema)),
+    /** ADR 0021: opaque org/host secret refs — never raw credential values. */
+    modelSecretRefs: Schema.optionalKey(Schema.Array(ModelSecretRefSchema)),
   }),
   Schema.Struct({
     type: Schema.Literal("session.prompt"),

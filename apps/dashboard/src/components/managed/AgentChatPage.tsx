@@ -818,9 +818,15 @@ export function AgentChatPage() {
               <p className="mt-2 text-sm text-muted-foreground">{selectedProvider.reason}</p>
             ) : null}
             {selectedProvider?.available && selectedProvider.kind === "coding-agent" ? (
-              <p className="mt-2 text-xs text-muted-foreground">
-                This agent uses its own login on this server. Sign in with that agent login if a
-                turn asks for authentication.
+              <p
+                className="mt-2 text-xs text-muted-foreground"
+                data-testid="agent-chat-credential-source"
+              >
+                {selectedProvider.credentialSource === "org_vault"
+                  ? "Credentials: org vault"
+                  : selectedProvider.credentialSource === "host_env"
+                    ? "Credentials: using host credentials"
+                    : "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication."}
               </p>
             ) : null}
           </form>
