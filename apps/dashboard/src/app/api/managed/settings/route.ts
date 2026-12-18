@@ -37,6 +37,7 @@ export async function POST(req: Request) {
     securityContact?: string;
     idleTimeoutMinutes?: number;
     maxSessionMinutes?: number;
+    agentChatRequireOrgVaultCredentials?: boolean;
   };
 
   try {
@@ -49,6 +50,7 @@ export async function POST(req: Request) {
           securityContact: body.securityContact,
           idleTimeoutMinutes: body.idleTimeoutMinutes,
           maxSessionMinutes: body.maxSessionMinutes,
+          agentChatRequireOrgVaultCredentials: body.agentChatRequireOrgVaultCredentials,
         },
       })
     );

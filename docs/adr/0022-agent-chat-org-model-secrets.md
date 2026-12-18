@@ -45,3 +45,7 @@ Agent Chat must prefer those org vault values for coding-agent model logins, wit
 - Solo / single-tenant hosts still work via host env, labeled honestly when no org vault value exists.
 - Provider secrets UI and `clawql secrets` gain the model-key rows after catalog regeneration.
 - Remote runners must learn the opaque ref scheme before they can materialize org vault keys; until then refs are still the only payload (fail closed on missing resolver, not by shipping plaintext).
+
+## Follow-up: require org vault (enforcement)
+
+Optional org setting `agentChatRequireOrgVaultCredentials` (Settings → Advanced) and deploy override `CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1` refuse host_env entirely: no injection, no `clawql:host-env:…` refs, provider marked unavailable when host was the only path, turns fail closed with an honest reason. Default off so self-hosted installs that rely on process env keep working.

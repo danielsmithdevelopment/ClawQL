@@ -28,9 +28,7 @@ export const AGENT_CHAT_MODEL_ENV_KEYS = [
 export type AgentChatModelEnvKey = (typeof AGENT_CHAT_MODEL_ENV_KEYS)[number];
 
 /** Canonical vault property names (PROVIDER_VAULT_KEY_CATALOG / ADR 0022). */
-export const AGENT_CHAT_MODEL_VAULT_BY_ENV: Readonly<
-  Record<AgentChatModelEnvKey, string>
-> = {
+export const AGENT_CHAT_MODEL_VAULT_BY_ENV: Readonly<Record<AgentChatModelEnvKey, string>> = {
   OPENAI_API_KEY: "openaiApiKey",
   ANTHROPIC_API_KEY: "anthropicApiKey",
   CLAUDE_API_KEY: "claudeApiKey",
@@ -61,6 +59,10 @@ export type AgentChatModelSecretsResolution = {
   readonly modelSecretRefs: readonly { readonly envKey: string; readonly ref: string }[];
   /** Aggregate source for UI honesty across relevant keys. */
   readonly credentialSource: AgentChatCredentialSource;
+  /** Org (or deploy) requires vault; host_env was ignored for relevant keys. */
+  readonly requireOrgVault: boolean;
+  /** True when a relevant key had host_env only and was refused. */
+  readonly refusedHostEnv: boolean;
 };
 
 /** Env keys that matter for a given Agent Chat provider id. */
@@ -86,10 +88,24 @@ export function modelEnvKeysForProvider(providerId: string): readonly AgentChatM
   }
 }
 
-export function credentialSourceReason(source: AgentChatCredentialSource): string | null {
+export function credentialSourceReason(
+  source: AgentChatCredentialSource,
+  options: { readonly requireOrgVault?: boolean; readonly refusedHostEnv?: boolean } = {}
+): string | null {
   if (source === "org_vault") return "Credentials: org vault";
   if (source === "host_env") return "Credentials: using host credentials";
+  if (options.requireOrgVault && options.refusedHostEnv) {
+    return "Credentials: org vault required (host credentials disabled)";
+  }
+  if (options.requireOrgVault && source === "none") {
+    return "Credentials: org vault required — add keys in Provider secrets / Connections";
+  }
   return null;
+}
+
+/** Deploy-level force-on (self-hosted / e2e). Org setting ORs with this. */
+export function requireOrgVaultFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT?.trim() === "1";
 }
 
 function vaultPropertyForEnvKey(envKey: string): string {
@@ -99,9 +115,7 @@ function vaultPropertyForEnvKey(envKey: string): string {
   return envKey;
 }
 
-async function readOrgProvidersVaultData(
-  orgHome: string
-): Promise<Record<string, string>> {
+async function readOrgProvidersVaultData(orgHome: string): Promise<Record<string, string>> {
   const path = join(orgHome, "vault", "providers.json");
   try {
     const raw = await readFile(path, "utf8");
@@ -155,19 +169,80 @@ function aggregateSource(
   return "none";
 }
 
+function resolveBindings(input: {
+  readonly orgId: string;
+  readonly orgVaultEnv: Record<string, string>;
+  readonly hostEnv: Record<string, string>;
+  readonly requireOrgVault: boolean;
+  readonly providerId?: string | null;
+}): AgentChatModelSecretsResolution {
+  const orgId = input.orgId.trim() || "org";
+  const orgVaultEnv = pickModelEnv(input.orgVaultEnv);
+  const hostModelEnv = pickModelEnv(input.hostEnv);
+  const bindings: AgentChatModelSecretBinding[] = [];
+  const localFallbackEnv: Record<string, string> = {};
+  const modelSecretRefs: { envKey: string; ref: string }[] = [];
+  const relevantKeys = input.providerId
+    ? modelEnvKeysForProvider(input.providerId)
+    : AGENT_CHAT_MODEL_ENV_KEYS;
+  const relevantSet = new Set<string>(relevantKeys);
+  let refusedHostEnv = false;
+
+  for (const envKey of AGENT_CHAT_MODEL_ENV_KEYS) {
+    const vaultProperty = vaultPropertyForEnvKey(envKey);
+    const orgValue = orgVaultEnv[envKey] ?? null;
+    const hostValue = hostModelEnv[envKey] ?? null;
+    let source: AgentChatCredentialSource = "none";
+    let value: string | null = null;
+    let ref: string | null = null;
+    if (orgValue) {
+      source = "org_vault";
+      value = orgValue;
+      ref = `clawql:org-vault:${encodeURIComponent(orgId)}:${vaultProperty}`;
+    } else if (hostValue) {
+      if (input.requireOrgVault) {
+        // Fail closed: never inject or advertise host credentials for this org.
+        if (relevantSet.has(envKey)) refusedHostEnv = true;
+        source = "none";
+      } else {
+        source = "host_env";
+        value = hostValue;
+        ref = `clawql:host-env:${envKey}`;
+      }
+    }
+    bindings.push({ envKey, vaultProperty, value, source, ref });
+    if (value) localFallbackEnv[envKey] = value;
+    if (ref) modelSecretRefs.push({ envKey, ref });
+  }
+
+  return {
+    bindings,
+    localFallbackEnv,
+    modelSecretRefs,
+    credentialSource: aggregateSource(bindings, relevantKeys),
+    requireOrgVault: input.requireOrgVault,
+    refusedHostEnv,
+  };
+}
+
 /**
  * Resolve model credentials for Agent Chat.
  * Org vault wins over host env. Secret values stay off refs / reasons / logs.
+ * When `requireOrgVault` (org setting or CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1),
+ * host_env is refused — never injected, never sent as a runner ref.
  */
 export const resolveAgentChatModelSecretsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
   /** When set, aggregate `credentialSource` for this provider's keys only. */
   readonly providerId?: string | null;
+  /** Org setting: refuse host_env fallback. ORs with deploy env force-on. */
+  readonly requireOrgVault?: boolean;
 }): Effect.Effect<AgentChatModelSecretsResolution, never> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const orgId = input.orgId.trim();
+    const requireOrgVault = Boolean(input.requireOrgVault) || requireOrgVaultFromEnv(env);
 
     let orgVaultEnv: Record<string, string> = {};
     if (orgId) {
@@ -177,7 +252,7 @@ export const resolveAgentChatModelSecretsEffect = (input: {
       if (orgHome) {
         const fileVault = yield* Effect.tryPromise({
           try: () => readOrgProvidersVaultData(orgHome),
-          catch: () => ({} as Record<string, string>),
+          catch: () => ({}) as Record<string, string>,
         }).pipe(Effect.catch(() => Effect.succeed({} as Record<string, string>)));
 
         const connections = yield* materializeOrgConnectionVaultDataEffect({
@@ -197,50 +272,14 @@ export const resolveAgentChatModelSecretsEffect = (input: {
       const value = env[key]?.trim();
       if (value) hostRaw[key] = value;
     }
-    const hostModelEnv = pickModelEnv(hostRaw);
 
-    const bindings: AgentChatModelSecretBinding[] = [];
-    const localFallbackEnv: Record<string, string> = {};
-    const modelSecretRefs: { envKey: string; ref: string }[] = [];
-
-    for (const envKey of AGENT_CHAT_MODEL_ENV_KEYS) {
-      const vaultProperty = vaultPropertyForEnvKey(envKey);
-      const orgValue = orgVaultEnv[envKey] ?? null;
-      const hostValue = hostModelEnv[envKey] ?? null;
-
-      let source: AgentChatCredentialSource = "none";
-      let value: string | null = null;
-      let ref: string | null = null;
-
-      if (orgValue) {
-        source = "org_vault";
-        value = orgValue;
-        ref = `clawql:org-vault:${encodeURIComponent(orgId)}:${vaultProperty}`;
-      } else if (hostValue) {
-        source = "host_env";
-        value = hostValue;
-        ref = `clawql:host-env:${envKey}`;
-      }
-
-      bindings.push({ envKey, vaultProperty, value, source, ref });
-      if (value) {
-        localFallbackEnv[envKey] = value;
-      }
-      if (ref) {
-        modelSecretRefs.push({ envKey, ref });
-      }
-    }
-
-    const relevantKeys = input.providerId
-      ? modelEnvKeysForProvider(input.providerId)
-      : AGENT_CHAT_MODEL_ENV_KEYS;
-
-    return {
-      bindings,
-      localFallbackEnv,
-      modelSecretRefs,
-      credentialSource: aggregateSource(bindings, relevantKeys),
-    };
+    return resolveBindings({
+      orgId,
+      orgVaultEnv,
+      hostEnv: hostRaw,
+      requireOrgVault,
+      providerId: input.providerId,
+    });
   });
 
 /** Pure precedence helper for unit tests (no filesystem). */
@@ -249,43 +288,13 @@ export function resolveModelSecretPrecedence(input: {
   readonly hostEnv: Record<string, string>;
   readonly orgId?: string;
   readonly providerId?: string | null;
+  readonly requireOrgVault?: boolean;
 }): AgentChatModelSecretsResolution {
-  const orgId = input.orgId?.trim() || "org";
-  const orgVaultEnv = pickModelEnv(input.orgVaultEnv);
-  const hostModelEnv = pickModelEnv(input.hostEnv);
-  const bindings: AgentChatModelSecretBinding[] = [];
-  const localFallbackEnv: Record<string, string> = {};
-  const modelSecretRefs: { envKey: string; ref: string }[] = [];
-
-  for (const envKey of AGENT_CHAT_MODEL_ENV_KEYS) {
-    const vaultProperty = vaultPropertyForEnvKey(envKey);
-    const orgValue = orgVaultEnv[envKey] ?? null;
-    const hostValue = hostModelEnv[envKey] ?? null;
-    let source: AgentChatCredentialSource = "none";
-    let value: string | null = null;
-    let ref: string | null = null;
-    if (orgValue) {
-      source = "org_vault";
-      value = orgValue;
-      ref = `clawql:org-vault:${encodeURIComponent(orgId)}:${vaultProperty}`;
-    } else if (hostValue) {
-      source = "host_env";
-      value = hostValue;
-      ref = `clawql:host-env:${envKey}`;
-    }
-    bindings.push({ envKey, vaultProperty, value, source, ref });
-    if (value) localFallbackEnv[envKey] = value;
-    if (ref) modelSecretRefs.push({ envKey, ref });
-  }
-
-  const relevantKeys = input.providerId
-    ? modelEnvKeysForProvider(input.providerId)
-    : AGENT_CHAT_MODEL_ENV_KEYS;
-
-  return {
-    bindings,
-    localFallbackEnv,
-    modelSecretRefs,
-    credentialSource: aggregateSource(bindings, relevantKeys),
-  };
+  return resolveBindings({
+    orgId: input.orgId?.trim() || "org",
+    orgVaultEnv: input.orgVaultEnv,
+    hostEnv: input.hostEnv,
+    requireOrgVault: Boolean(input.requireOrgVault),
+    providerId: input.providerId,
+  });
 }

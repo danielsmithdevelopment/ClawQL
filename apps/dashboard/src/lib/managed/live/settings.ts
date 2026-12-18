@@ -28,6 +28,8 @@ export type ManagedSettingsBundle = {
   readonly webhookHosts: readonly { readonly host: string; readonly subscriptions: number }[];
   readonly egressDomains: readonly string[];
   readonly retention: readonly ManagedSettingsRetentionRow[];
+  /** Agent Chat: refuse host_env model API keys; require org vault (default off). */
+  readonly agentChatRequireOrgVaultCredentials?: boolean;
 };
 
 export function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
@@ -81,6 +83,7 @@ function applyStoredOverlay(
     readonly name: string;
     readonly timeZone: string;
     readonly securityContact: string;
+    readonly agentChatRequireOrgVaultCredentials?: boolean;
   }
 ): ManagedSettingsBundle {
   return {
@@ -91,6 +94,10 @@ function applyStoredOverlay(
       timeZone: stored.timeZone.trim() || base.org.timeZone,
       securityContact: stored.securityContact,
     },
+    agentChatRequireOrgVaultCredentials:
+      stored.agentChatRequireOrgVaultCredentials === true
+        ? true
+        : base.agentChatRequireOrgVaultCredentials,
   };
 }
 

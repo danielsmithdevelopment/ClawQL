@@ -12,10 +12,8 @@ import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client"
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import { cn } from "@/lib/utils";
 
-const NETWORK_STORE_REASON =
-  "Coming soon";
-const RETENTION_STORE_REASON =
-  "Coming soon";
+const NETWORK_STORE_REASON = "Coming soon";
+const RETENTION_STORE_REASON = "Coming soon";
 
 type Section = "general" | "signin" | "privacy" | "network" | "advanced";
 
@@ -50,6 +48,7 @@ export function SettingsPage() {
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [requireOrgVaultDraft, setRequireOrgVaultDraft] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,6 +61,7 @@ export function SettingsPage() {
         setNameDraft(data.org.name);
         setTimeZoneDraft(data.org.timeZone);
         setSecurityContactDraft(data.org.securityContact);
+        setRequireOrgVaultDraft(data.agentChatRequireOrgVaultCredentials === true);
       })
       .catch(() => {
         if (cancelled) return;
@@ -376,7 +376,33 @@ export function SettingsPage() {
         ) : null}
 
         {section === "advanced" ? (
-          <AdvancedSection readOnly={memberReadOnly} orgName={orgName} />
+          <AdvancedSection
+            readOnly={memberReadOnly}
+            orgName={orgName}
+            requireOrgVault={requireOrgVaultDraft}
+            onRequireOrgVaultChange={setRequireOrgVaultDraft}
+            onSaveRequireOrgVault={async (value) => {
+              setSaveBusy(true);
+              setSaveError(null);
+              setSaveMessage(null);
+              try {
+                await saveManagedSettings({ agentChatRequireOrgVaultCredentials: value });
+                setRequireOrgVaultDraft(value);
+                setSaveMessage(
+                  value
+                    ? "Agent Chat will refuse host credentials for this org."
+                    : "Agent Chat may use host credentials when the org vault has no key."
+                );
+              } catch (cause) {
+                setSaveError(cause instanceof Error ? cause.message : String(cause));
+              } finally {
+                setSaveBusy(false);
+              }
+            }}
+            saveBusy={saveBusy}
+            saveMessage={saveMessage}
+            saveError={saveError}
+          />
         ) : null}
       </div>
     </PageChrome>
@@ -397,9 +423,9 @@ function ExportOrgDataSection({
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 className="text-sm font-semibold text-slate-900">Export org data</h2>
       <p className="mt-1 text-sm text-slate-500">
-        Download a zip of {orgName}&apos;s org home with secrets removed, plus API key metadata
-        (id, prefix, scopes, timestamps — never raw secrets, hashes, or salt) and the console audit
-        log view. Requires a fresh sign-in (within 5 minutes). Caps: 5,000 files and 100 MiB
+        Download a zip of {orgName}&apos;s org home with secrets removed, plus API key metadata (id,
+        prefix, scopes, timestamps — never raw secrets, hashes, or salt) and the console audit log
+        view. Requires a fresh sign-in (within 5 minutes). Caps: 5,000 files and 100 MiB
         uncompressed; larger orgs need a support-assisted export. Billing admins only. See the
         public data-handling page for what is and is not included.
       </p>
@@ -454,7 +480,25 @@ function ExportOrgDataSection({
   );
 }
 
-function AdvancedSection({ readOnly = false, orgName }: { readOnly?: boolean; orgName: string }) {
+function AdvancedSection({
+  readOnly = false,
+  orgName,
+  requireOrgVault,
+  onRequireOrgVaultChange,
+  onSaveRequireOrgVault,
+  saveBusy,
+  saveMessage,
+  saveError,
+}: {
+  readOnly?: boolean;
+  orgName: string;
+  requireOrgVault: boolean;
+  onRequireOrgVaultChange: (value: boolean) => void;
+  onSaveRequireOrgVault: (value: boolean) => Promise<void>;
+  saveBusy: boolean;
+  saveMessage: string | null;
+  saveError: string | null;
+}) {
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const enforcementOn =
@@ -464,6 +508,56 @@ function AdvancedSection({ readOnly = false, orgName }: { readOnly?: boolean; or
 
   return (
     <div className="space-y-4" data-testid="settings-advanced">
+      <section
+        className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
+        data-testid="settings-agent-chat-require-org-vault"
+      >
+        <h2 className="text-sm font-semibold text-slate-900">Agent Chat credentials</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          When enabled, coding-agent model API keys must come from this org&apos;s provider vault /
+          Connections. Host environment keys are never injected and never sent to a remote runner.
+          Self-hosted installs that rely on process env should leave this off (or set vault keys).
+          Deploy override:{" "}
+          <code className="rounded bg-slate-100 px-1 text-xs">
+            CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1
+          </code>
+          .
+        </p>
+        <label className="mt-4 flex items-start gap-3 text-sm text-slate-800">
+          <input
+            type="checkbox"
+            className="mt-1"
+            data-testid="settings-require-org-vault"
+            checked={requireOrgVault}
+            disabled={readOnly || saveBusy}
+            onChange={(event) => {
+              const next = event.target.checked;
+              onRequireOrgVaultChange(next);
+              void onSaveRequireOrgVault(next);
+            }}
+          />
+          <span>
+            Require org vault for Agent Chat model credentials
+            <span className="mt-0.5 block text-xs text-slate-500">
+              Fail closed when only host credentials would resolve.
+            </span>
+          </span>
+        </label>
+        {saveMessage ? (
+          <p className="mt-2 text-sm text-emerald-700" data-testid="settings-require-org-vault-ok">
+            {saveMessage}
+          </p>
+        ) : null}
+        {saveError ? (
+          <p
+            className="mt-2 text-sm text-destructive"
+            data-testid="settings-require-org-vault-error"
+          >
+            {saveError}
+          </p>
+        ) : null}
+      </section>
+
       <section
         className={cn(
           "rounded-xl border p-5 shadow-sm",
