@@ -113,7 +113,7 @@ async function runGit(
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-  extraEnv: NodeJS.ProcessEnv = {}
+  extraEnv: Record<string, string | undefined> = {}
 ): Promise<{ stdout: string; stderr: string }> {
   const bin = gitBin(env);
   const token = githubToken(env);
@@ -243,7 +243,7 @@ export const provisionAgentChatWorkspaceEffect = (input: {
     }
 
     let askPass: string | null = null;
-    const cloneEnv: NodeJS.ProcessEnv = {};
+    const cloneEnv: Record<string, string | undefined> = {};
     if (token && /^https:\/\//i.test(repo.cloneUrl)) {
       askPass = yield* Effect.tryPromise({
         try: () => writeAskPass(token),
