@@ -199,13 +199,13 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md).
 
-| ID  | Gap                           | Direction                                                                                                                                                                                        |
-| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| L1  | Real repository into session  | Runner provisions checkout when remote; `local_fallback` `git clone` into the session leaf; composer picks `owner/name` + ref. **Pending** until `cursor/agent-chat-repo-provision-f7e8` merges. |
-| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs. Parallel: `cursor/agent-chat-git-checkpoints-f7e8`.                                                             |
-| L3  | Model credentials per org     | Org vault over host env. Parallel: `cursor/agent-chat-org-model-secrets-f7e8`.                                                                                                                   |
+| ID  | Gap                           | Direction                                                                                                                                                                                                          |
+| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| L1  | Real repository into session  | Runner provisions checkout when remote; `local_fallback` `git clone` into the session leaf; composer picks `owner/name` + ref. **Pending** until `cursor/agent-chat-repo-provision-f7e8` merges.                   |
+| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs. Parallel: `cursor/agent-chat-git-checkpoints-f7e8`.                                                                               |
+| L3  | Model credentials per org     | Org vault over host env. Parallel: `cursor/agent-chat-org-model-secrets-f7e8`.                                                                                                                                     |
 | L4  | Governance enforcement        | Disclosure on `main`. Parallel `cursor/agent-chat-l4-mcp-inject-f7e8`: inject org ClawQL MCP into `local_fallback` `session/new` + journal real gate denies. Agent-native tools + remote runner MCP still partial. |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                  |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                                    |
 
 S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
 
