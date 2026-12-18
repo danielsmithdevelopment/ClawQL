@@ -152,6 +152,8 @@ Push on park, opening the exact thread, with approve and reject available there.
 
 **Done when:** parking a turn produces a notification that deep-links to that thread, and approving from the phone continues it.
 
+Park path calls `notifyAgentChatParkedEffect` (`agent-chat-push.ts`) → Expo push with `type: agent_chat_approval` and URL `/app/agent-chat/<sessionId>`. Mobile deep link + `app/agent-chat/[id].tsx` load the thread and expose Allow once / Reject.
+
 #### E3 Mobile thread view
 
 Work log, diff review, approve, reject and cancel. The existing app extends; no second app.

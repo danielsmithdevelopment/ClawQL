@@ -12,6 +12,7 @@ import "react-native-reanimated";
 import { SessionProvider, useSession } from "@/src/state/SessionContext";
 import {
   hrefForDeepLink,
+  parseAgentChatNotificationDataEffect,
   parseAppDeepLinkEffect,
   parseApprovalNotificationDataEffect,
 } from "@/src/services/push";
@@ -55,6 +56,15 @@ function RootNavigator() {
     const openReview = (id: string | null) => {
       if (id) router.push(`/review/${id}`);
     };
+    const openFromNotificationData = (data: unknown) => {
+      void Effect.runPromise(parseAgentChatNotificationDataEffect(data)).then((sessionId) => {
+        if (sessionId) {
+          router.push(`/agent-chat/${sessionId}` as Href);
+          return;
+        }
+        void Effect.runPromise(parseApprovalNotificationDataEffect(data)).then(openReview);
+      });
+    };
     const handleUrl = (url: string) => {
       void Effect.runPromise(parseAppDeepLinkEffect(url)).then((target) => {
         if (!target) return;
@@ -70,15 +80,11 @@ function RootNavigator() {
     let notifSub: { remove: () => void } | undefined;
     if (Platform.OS !== "web") {
       notifSub = Notifications.addNotificationResponseReceivedListener((response) => {
-        void Effect.runPromise(
-          parseApprovalNotificationDataEffect(response.notification.request.content.data)
-        ).then(openReview);
+        openFromNotificationData(response.notification.request.content.data);
       });
       void Notifications.getLastNotificationResponseAsync().then((response) => {
         if (!response) return;
-        void Effect.runPromise(
-          parseApprovalNotificationDataEffect(response.notification.request.content.data)
-        ).then(openReview);
+        openFromNotificationData(response.notification.request.content.data);
       });
     }
 
@@ -105,6 +111,7 @@ function RootNavigator() {
         <Stack.Screen name="sign-in" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="review/[id]" options={{ title: "Request" }} />
+        <Stack.Screen name="agent-chat/[id]" options={{ title: "Agent Chat" }} />
         <Stack.Screen name="policies/index" options={{ title: "Policies" }} />
         <Stack.Screen name="policies/[id]" options={{ title: "Policy" }} />
         <Stack.Screen name="spend" options={{ title: "Spend" }} />

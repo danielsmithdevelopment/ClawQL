@@ -326,8 +326,7 @@ export function decideReviewEffect(input: {
         status,
       };
     }
-    const needsWebAuthn =
-      input.decision === "approve" || input.decision === "retry_with_key";
+    const needsWebAuthn = input.decision === "approve" || input.decision === "retry_with_key";
     // Live approve requires a verified WebAuthn assertion (audit AA2). NFC attestation
     // strings alone are no longer accepted — fixture mode above still simulates NFC.
     let webauthnResponse: unknown | undefined;
@@ -341,7 +340,7 @@ export function decideReviewEffect(input: {
             reason:
               "device_bound_security_key_required — submit a WebAuthn assertion (NFC attestation alone is not verified)",
             status: 403,
-          }),
+          })
         );
       }
     }
@@ -1651,6 +1650,107 @@ export function markAllInboxReadEffect(
   });
 }
 
+export type MobileAgentChatPendingPermission = {
+  readonly id: string;
+  readonly prompt: string;
+  readonly createdAt: string;
+};
+
+export type MobileAgentChatSession = {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly providerLabel: string | null;
+  readonly reason: string | null;
+  readonly pendingPermission: MobileAgentChatPendingPermission | null;
+};
+
+const FIXTURE_AGENT_CHAT: MobileAgentChatSession = {
+  id: "acs_fixture_park",
+  title: "Fixture parked turn",
+  status: "waiting_approval",
+  providerLabel: "Cursor",
+  reason: null,
+  pendingPermission: {
+    id: "perm_fixture_park",
+    prompt: "Allow writing README.md?",
+    createdAt: "2026-12-18T00:00:00.000Z",
+  },
+};
+
+export function getAgentChatSessionEffect(
+  session: MobileSession,
+  sessionId: string
+): Effect.Effect<MobileAgentChatSession | null, MobileApiError> {
+  return Effect.gen(function* () {
+    const config = yield* loadMobileConfigEffect();
+    if (isFixtureSession(session, config.fixtureMode)) {
+      if (sessionId === FIXTURE_AGENT_CHAT.id || sessionId === "acs_fixture_park") {
+        return FIXTURE_AGENT_CHAT;
+      }
+      return null;
+    }
+    const res = yield* Effect.tryPromise({
+      try: async () => {
+        const r = await fetch(
+          `${config.apiBase}/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}`,
+          { headers: authHeaders(session) }
+        );
+        if (r.status === 404) return null;
+        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        const body = (await r.json()) as { session?: MobileAgentChatSession };
+        return body.session ?? null;
+      },
+      catch: (cause) =>
+        new MobileApiError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          status: (cause as { status?: number })?.status,
+        }),
+    });
+    return res;
+  });
+}
+
+export function decideAgentChatPermissionEffect(input: {
+  readonly session: MobileSession;
+  readonly permissionId: string;
+  readonly decision: "allow-once" | "reject-once";
+}): Effect.Effect<MobileAgentChatSession, MobileApiError> {
+  return Effect.gen(function* () {
+    const config = yield* loadMobileConfigEffect();
+    if (isFixtureSession(input.session, config.fixtureMode)) {
+      return {
+        ...FIXTURE_AGENT_CHAT,
+        status: input.decision === "allow-once" ? "working" : "blocked",
+        pendingPermission: null,
+        reason: input.decision === "allow-once" ? null : "A person rejected this action.",
+      };
+    }
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const r = await fetch(`${config.apiBase}/api/managed/agent-chat`, {
+          method: "POST",
+          headers: authHeaders(input.session),
+          body: JSON.stringify({
+            action: "decide_permission",
+            permissionId: input.permissionId,
+            decision: input.decision,
+          }),
+        });
+        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        const body = (await r.json()) as { session?: MobileAgentChatSession };
+        if (!body.session) throw new Error("missing_session");
+        return body.session;
+      },
+      catch: (cause) =>
+        new MobileApiError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          status: (cause as { status?: number })?.status,
+        }),
+    });
+  });
+}
+
 export function registerPushDeviceEffect(input: {
   session: MobileSession;
   token: string;
@@ -2071,6 +2171,15 @@ export class MobileApi extends Context.Service<
       session: MobileSession;
       prefs: NotificationPrefs;
     }) => Effect.Effect<NotificationPrefs, MobileApiError>;
+    readonly getAgentChatSession: (
+      session: MobileSession,
+      sessionId: string
+    ) => Effect.Effect<MobileAgentChatSession | null, MobileApiError>;
+    readonly decideAgentChatPermission: (input: {
+      readonly session: MobileSession;
+      readonly permissionId: string;
+      readonly decision: "allow-once" | "reject-once";
+    }) => Effect.Effect<MobileAgentChatSession, MobileApiError>;
     readonly registerPushDevice: (input: {
       session: MobileSession;
       token: string;
@@ -2147,6 +2256,8 @@ export const MobileApiLive = Layer.succeed(MobileApi, {
   revokeConnectedApp: revokeConnectedAppEffect,
   getNotificationPrefs: getNotificationPrefsEffect,
   setNotificationPrefs: setNotificationPrefsEffect,
+  getAgentChatSession: getAgentChatSessionEffect,
+  decideAgentChatPermission: decideAgentChatPermissionEffect,
   registerPushDevice: registerPushDeviceEffect,
   listPushDevices: listPushDevicesEffect,
   clearPushDevices: clearPushDevicesEffect,

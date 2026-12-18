@@ -41,6 +41,7 @@ import {
   resolveAgentPermission,
   waitForAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
+import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
 import {
   AGENT_CHAT_RULE,
   defaultPolicyForActivity,
@@ -588,6 +589,7 @@ export const sendAgentChatTurnEffect = (input: {
             })
           );
           if (parked) {
+            const prompt = permissionPrompt(request.params);
             const wormEntryId = await audit(
               input.orgId,
               input.actor,
@@ -595,7 +597,6 @@ export const sendAgentChatTurnEffect = (input: {
               permissionId,
               "warn"
             );
-            const prompt = permissionPrompt(request.params);
             const argumentsJson = JSON.stringify(request.params ?? null);
             const argumentDigest = permissionArgumentDigest(request.params ?? null);
             const withPark = appendAgentChatActivity(
@@ -627,6 +628,16 @@ export const sendAgentChatTurnEffect = (input: {
               },
               updatedAt: new Date().toISOString(),
             });
+            // Track E2: never block the park path on push delivery.
+            void Effect.runPromise(
+              notifyAgentChatParkedEffect({
+                orgId: input.orgId,
+                sessionId: sessionIdForPermission,
+                permissionId,
+                prompt,
+                env,
+              })
+            );
           }
           const outcome = await waitForAgentPermission({
             permissionId,

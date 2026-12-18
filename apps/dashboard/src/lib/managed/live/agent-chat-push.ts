@@ -1,0 +1,124 @@
+/**
+ * Track E2 — push when an Agent Chat turn parks for approval.
+ * Uses registered Expo push tokens; never fails the park path if push fails.
+ */
+import { Effect } from "effect";
+
+import { listManagedPushDevicesEffect } from "@/lib/managed/live/devices-push";
+
+export type AgentChatParkPushPayload = {
+  readonly type: "agent_chat_approval";
+  readonly sessionId: string;
+  readonly permissionId: string;
+  readonly url: string;
+};
+
+export type AgentChatParkPushMessage = {
+  readonly to: string;
+  readonly title: string;
+  readonly body: string;
+  readonly data: AgentChatParkPushPayload;
+  readonly sound: "default";
+};
+
+export function agentChatParkDeepLink(input: {
+  readonly apiBase: string;
+  readonly sessionId: string;
+}): string {
+  const base = input.apiBase.replace(/\/$/, "");
+  return `${base}/app/agent-chat/${encodeURIComponent(input.sessionId)}`;
+}
+
+export function buildAgentChatParkPushMessages(input: {
+  readonly tokens: readonly string[];
+  readonly sessionId: string;
+  readonly permissionId: string;
+  readonly prompt: string;
+  readonly apiBase: string;
+}): readonly AgentChatParkPushMessage[] {
+  const url = agentChatParkDeepLink({
+    apiBase: input.apiBase,
+    sessionId: input.sessionId,
+  });
+  const body = input.prompt.trim().slice(0, 140) || "A coding-agent turn is waiting on you.";
+  return input.tokens
+    .map((token) => token.trim())
+    .filter(Boolean)
+    .map((to) => ({
+      to,
+      title: "Agent Chat needs you",
+      body,
+      sound: "default" as const,
+      data: {
+        type: "agent_chat_approval" as const,
+        sessionId: input.sessionId,
+        permissionId: input.permissionId,
+        url,
+      },
+    }));
+}
+
+const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
+
+export const notifyAgentChatParkedEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly permissionId: string;
+  readonly prompt: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<{ readonly attempted: number; readonly skipped: string | null }, never> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (truthy(env.CLAWQL_PUSH_DISABLED) || truthy(env.CLAWQL_AGENT_CHAT_PUSH_DISABLED)) {
+      return { attempted: 0, skipped: "disabled" as const };
+    }
+    const listed = yield* listManagedPushDevicesEffect({
+      orgId: input.orgId,
+      env,
+    }).pipe(Effect.catch(() => Effect.succeed({ devices: [], source: "fixture" as const })));
+    const tokens = listed.devices.map((d) => d.token).filter(Boolean);
+    if (tokens.length === 0) {
+      return { attempted: 0, skipped: "no_devices" as const };
+    }
+    const apiBase =
+      env.CLAWQL_PUBLIC_APP_ORIGIN?.trim() ||
+      env.NEXT_PUBLIC_CLAWQL_APP_ORIGIN?.trim() ||
+      "https://cloud.clawql.com";
+    const messages = buildAgentChatParkPushMessages({
+      tokens,
+      sessionId: input.sessionId,
+      permissionId: input.permissionId,
+      prompt: input.prompt,
+      apiBase,
+    });
+    if (messages.length === 0) {
+      return { attempted: 0, skipped: "no_messages" as const };
+    }
+    const fetchImpl = input.fetchImpl ?? fetch;
+    yield* Effect.tryPromise({
+      try: async () => {
+        const res = await fetchImpl(EXPO_PUSH_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            ...(env.EXPO_ACCESS_TOKEN?.trim()
+              ? { Authorization: `Bearer ${env.EXPO_ACCESS_TOKEN.trim()}` }
+              : {}),
+          },
+          body: JSON.stringify(messages),
+        });
+        if (!res.ok) {
+          throw new Error(`Expo push HTTP ${res.status}`);
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.catch(() => Effect.void));
+    return { attempted: messages.length, skipped: null };
+  }).pipe(Effect.catch(() => Effect.succeed({ attempted: 0, skipped: "error" as const })));
+
+function truthy(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
