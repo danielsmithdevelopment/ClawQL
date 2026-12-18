@@ -38,6 +38,44 @@ export function removablePathsFromCheckpointChanges(
   return out;
 }
 
+/**
+ * After the irreversible restore, outcome seal must not abort journal sync.
+ * Retry once; on persistent failure degrade (caller records seal-failed).
+ */
+export const trySealRevertOutcomeEffect = (input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly intentId: string;
+  readonly outcomeText: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly wormEntryId: string | null; readonly sealFailed: boolean }, never> => {
+  const env = input.env ?? process.env;
+  const attempt = (): Effect.Effect<string, Error> => {
+    if (env.CLAWQL_AGENT_CHAT_REVERT_FAIL_OUTCOME_SEAL === "1") {
+      return Effect.fail(new Error("forced outcome seal failure"));
+    }
+    const outcomeId = `aud_${randomBytes(8).toString("hex")}`;
+    return appendManagedAuditChainEntryEffect({
+      entry: {
+        id: outcomeId,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actor,
+        action: "agent_chat.revert_turn",
+        outcome: `${input.outcomeText}; intent=${input.intentId}`,
+        tone: "ok",
+      },
+      env,
+    }).pipe(Effect.map((row) => row.id));
+  };
+
+  return attempt().pipe(
+    Effect.catch(() => attempt()),
+    Effect.map((wormEntryId) => ({ wormEntryId, sealFailed: false as const })),
+    Effect.catch(() => Effect.succeed({ wormEntryId: null, sealFailed: true as const }))
+  );
+};
+
 export const revertAgentChatTurnEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
@@ -129,28 +167,16 @@ export const revertAgentChatTurnEffect = (input: {
     const droppedTotal = decoded.dropped + applied.droppedUnsafe;
     const outcomeText = `${checkpoint.id}: restored ${applied.restored}, removed ${applied.removed}, skipped ${applied.skipped.length}, dropped_unsafe ${droppedTotal}`;
 
-    // Seal outcome with counts — write-ahead wants both halves.
-    const outcomeId = `aud_${randomBytes(8).toString("hex")}`;
-    yield* appendManagedAuditChainEntryEffect({
-      entry: {
-        id: outcomeId,
-        orgId: input.orgId,
-        time: clockTime(),
-        actor: input.actor,
-        action: "agent_chat.revert_turn",
-        outcome: outcomeText,
-        tone: "ok",
-      },
+    // After the irreversible act, obligation flips from refusing to recording.
+    // Retry outcome seal once; on persistent failure degrade — keep disk/journal aligned.
+    const outcomeSeal = yield* trySealRevertOutcomeEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      intentId,
+      outcomeText,
       env,
-    }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new Error(
-            `Revert applied but could not seal outcome (${cause instanceof Error ? cause.message : String(cause)}). Workspace may have been restored; inspect ${checkpoint.id}.`
-          )
-      )
-    );
-    const wormEntryId = outcomeId;
+    });
+    const wormEntryId = outcomeSeal.wormEntryId;
 
     const tip = yield* Effect.promise(() => snapshotWorkspace(workspace));
     yield* persistAgentChatTipSnapshotEffect({
@@ -184,6 +210,9 @@ export const revertAgentChatTurnEffect = (input: {
       droppedTotal > 0
         ? ` Dropped ${droppedTotal} unsafe snapshot key${droppedTotal === 1 ? "" : "s"} (absolute or ..).`
         : "";
+    const sealNote = outcomeSeal.sealFailed
+      ? ` Outcome audit seal failed after restore (intent ${intentId}); disk and journal stay aligned.`
+      : "";
 
     let next: AgentChatSession = {
       ...session,
@@ -199,8 +228,8 @@ export const revertAgentChatTurnEffect = (input: {
     next = appendAgentChatActivity(
       next,
       "status",
-      "Reverted text changes",
-      `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).${skippedNote}${droppedNote}`,
+      outcomeSeal.sealFailed ? "Reverted text changes (seal failed)" : "Reverted text changes",
+      `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).${skippedNote}${droppedNote}${sealNote}`,
       {
         wormEntryId,
         checkpointRef: checkpoint.id,
