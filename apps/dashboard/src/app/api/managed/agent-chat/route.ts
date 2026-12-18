@@ -19,6 +19,7 @@ import {
 } from "@/lib/managed/approve-webauthn";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
+import { requestOpenAgentChatPullRequestEffect } from "@/lib/managed/live/agent-chat-pr";
 import { revertAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-revert";
 import {
   decideAgentChatPermissionEffect,
@@ -346,6 +347,29 @@ export async function POST(req: Request) {
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Decision failed") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
+
+  if (body.action === "open_pull_request") {
+    if (!sessionCanApprove(auth.session)) {
+      return NextResponse.json({ error: "Approver role required" }, { status: 403 });
+    }
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      requestOpenAgentChatPullRequestEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not park pull request approval") },
         { status: 400 }
       );
     }

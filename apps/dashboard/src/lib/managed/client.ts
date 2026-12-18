@@ -402,6 +402,17 @@ export type ManagedAgentChatSession = {
   readonly runnerKind?: "remote" | "local_fallback" | null;
   /** Track D2: host label shown in the thread header. */
   readonly hostLabel?: string | null;
+  /** Track C4: pull request opened from this thread. */
+  readonly pullRequest?: {
+    readonly url: string;
+    readonly number: number | null;
+    readonly title: string;
+    readonly branch: string;
+    readonly base: string;
+    readonly body: string;
+    readonly comments: readonly { readonly author: string; readonly body: string }[];
+    readonly reviewers: readonly string[];
+  } | null;
 };
 
 export type ManagedAgentChatProvider = {
@@ -590,6 +601,24 @@ export async function decideManagedAgentPermission(input: {
   };
   if (!res.ok || !body.session) {
     throw new Error(body.error || `Decision failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function requestManagedAgentChatPullRequest(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "open_pull_request", sessionId: input.sessionId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Open pull request failed (${res.status})`);
   }
   return { session: body.session, source: "live" };
 }

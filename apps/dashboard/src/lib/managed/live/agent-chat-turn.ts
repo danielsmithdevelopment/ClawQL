@@ -54,6 +54,10 @@ import {
   resolveAgentPermission,
   waitForAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
+import {
+  executeOpenAgentChatPullRequestEffect,
+  parseOpenPullRequestArgs,
+} from "@/lib/managed/live/agent-chat-pr";
 import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
 import {
   AGENT_CHAT_RULE,
@@ -1352,7 +1356,20 @@ export const decideAgentChatPermissionEffect = (input: {
           result: decided,
         };
       },
-    });
+    }).pipe(
+      Effect.flatMap((decided) => {
+        if (input.decision !== "allow-once") return Effect.succeed(decided);
+        const openPrArgs = parseOpenPullRequestArgs(pending.argumentsJson);
+        if (!openPrArgs) return Effect.succeed(decided);
+        return executeOpenAgentChatPullRequestEffect({
+          session: decided,
+          args: openPrArgs,
+          orgId: input.orgId,
+          actor: input.actor,
+          env,
+        });
+      })
+    );
   });
 
 /**

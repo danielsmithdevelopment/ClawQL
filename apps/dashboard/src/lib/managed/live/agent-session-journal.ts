@@ -80,6 +80,46 @@ export type AgentChatSessionStatus = "working" | "waiting_approval" | "blocked" 
 /** Console ↔ runner host kind (Track D2). */
 export type AgentChatRunnerKind = "remote" | "local_fallback";
 
+/** Track C4 — pull request opened from an Agent Chat thread. */
+export type AgentChatPullRequest = {
+  readonly url: string;
+  readonly number: number | null;
+  readonly title: string;
+  readonly branch: string;
+  readonly base: string;
+  readonly body: string;
+  readonly comments: readonly { readonly author: string; readonly body: string }[];
+  readonly reviewers: readonly string[];
+};
+
+export function normalizeAgentChatPullRequest(raw: unknown): AgentChatPullRequest | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.url !== "string" || !row.url.trim()) return null;
+  return {
+    url: row.url.trim(),
+    number: typeof row.number === "number" && Number.isFinite(row.number) ? row.number : null,
+    title: typeof row.title === "string" ? row.title : "",
+    branch: typeof row.branch === "string" ? row.branch : "",
+    base: typeof row.base === "string" ? row.base : "main",
+    body: typeof row.body === "string" ? row.body : "",
+    comments: Array.isArray(row.comments)
+      ? row.comments
+          .filter((item) => item && typeof item === "object")
+          .map((item) => {
+            const comment = item as Record<string, unknown>;
+            return {
+              author: typeof comment.author === "string" ? comment.author : "",
+              body: typeof comment.body === "string" ? comment.body : "",
+            };
+          })
+      : [],
+    reviewers: Array.isArray(row.reviewers)
+      ? row.reviewers.filter((item): item is string => typeof item === "string")
+      : [],
+  };
+}
+
 export type AgentChatPendingPermission = {
   readonly id: string;
   readonly prompt: string;
@@ -125,6 +165,8 @@ export type AgentChatSession = {
   readonly runnerKind: AgentChatRunnerKind | null;
   /** Track D2: human-readable host label from session.started / local fallback. */
   readonly hostLabel: string | null;
+  /** Track C4: open pull request opened from this thread (null until shipped). */
+  readonly pullRequest?: AgentChatPullRequest | null;
 };
 
 type JournalFile = {
@@ -333,6 +375,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     })(),
     runnerKind: normalizeRunnerKind(row.runnerKind),
     hostLabel: normalizeOptionalString(row.hostLabel),
+    pullRequest: normalizeAgentChatPullRequest(row.pullRequest),
   };
 }
 
@@ -446,6 +489,7 @@ export function createAgentChatSession(input: {
     lastPermissionDecision: null,
     runnerKind: null,
     hostLabel: null,
+    pullRequest: null,
   };
 }
 
