@@ -40,6 +40,11 @@ import {
   waitForAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
 import {
+  AGENT_CHAT_RULE,
+  defaultPolicyForActivity,
+  taintLabelsForActivity,
+} from "@/lib/managed/live/agent-chat-governance";
+import {
   appendAgentChatActivity,
   appendAgentChatMessage,
   createAgentChatSession,
@@ -170,16 +175,21 @@ async function audit(
   action: string,
   outcome: string,
   tone: "ok" | "warn" | "danger"
-): Promise<void> {
-  await Effect.runPromise(
-    appendManagedAuditRuntimeEffect({
-      orgId,
-      actor,
-      action,
-      outcome,
-      tone,
-    })
-  ).catch(() => undefined);
+): Promise<string | null> {
+  try {
+    const id = await Effect.runPromise(
+      appendManagedAuditRuntimeEffect({
+        orgId,
+        actor,
+        action,
+        outcome,
+        tone,
+      })
+    );
+    return id.trim() ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 export const listAgentChatProvidersEffect = (
@@ -330,17 +340,30 @@ export const sendAgentChatTurnEffect = (input: {
     };
 
     if (!provider.available) {
-      const reason = provider.reason ?? `${provider.label} is not available on this server.`;
+      const reason =
+        provider.reason ?? `${provider.label} is not available on this server.`;
+      const wormEntryId = yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+      );
       const blocked = {
-        ...appendAgentChatMessage(session, "system", reason),
+        ...appendAgentChatActivity(
+          appendAgentChatMessage(session, "system", reason),
+          "status",
+          "Agent unavailable",
+          reason,
+          {
+            policyDecision: {
+              outcome: "blocked",
+              ruleId: AGENT_CHAT_RULE.unavailable,
+            },
+            wormEntryId,
+          }
+        ),
         status: "blocked" as const,
         reason,
         pendingPermission: null,
         updatedAt: new Date().toISOString(),
       };
-      yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
-      );
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, blocked),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -416,16 +439,28 @@ export const sendAgentChatTurnEffect = (input: {
     const launch = agents.find((agent) => agent.id === provider.id)?.launch;
     if (!launch) {
       const reason = `${provider.label} is not installed on this server.`;
+      const wormEntryId = yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+      );
       const blocked = {
-        ...appendAgentChatMessage(session, "system", reason),
+        ...appendAgentChatActivity(
+          appendAgentChatMessage(session, "system", reason),
+          "status",
+          "Agent unavailable",
+          reason,
+          {
+            policyDecision: {
+              outcome: "blocked",
+              ruleId: AGENT_CHAT_RULE.unavailable,
+            },
+            wormEntryId,
+          }
+        ),
         status: "blocked" as const,
         reason,
         pendingPermission: null,
         updatedAt: new Date().toISOString(),
       };
-      yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
-      );
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, blocked),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -492,10 +527,27 @@ export const sendAgentChatTurnEffect = (input: {
           getAgentChatSessionEffect({ id: sessionIdForPermission, orgId: input.orgId, env })
         );
         if (!current) return;
+        const detail = text || title;
+        const wormEntryId = await audit(
+          input.orgId,
+          input.actor,
+          kind === "thought" ? "agent_chat.thought" : "agent_chat.tool",
+          `${title}: ${detail.slice(0, 200)}`,
+          "ok"
+        );
+        const taintLabels = await taintLabelsForActivity({
+          workspace,
+          title,
+          detail,
+        });
         await saveSession(
           input.orgId,
           env,
-          appendAgentChatActivity(current, kind, title, text || title)
+          appendAgentChatActivity(current, kind, title, detail, {
+            policyDecision: defaultPolicyForActivity(kind),
+            taintLabels,
+            wormEntryId,
+          })
         );
       });
     };
@@ -533,25 +585,39 @@ export const sendAgentChatTurnEffect = (input: {
             })
           );
           if (parked) {
-            await saveSession(input.orgId, env, {
-              ...parked,
-              status: "waiting_approval",
-              pendingPermission: {
-                id: permissionId,
-                prompt: permissionPrompt(request.params),
-                createdAt: new Date().toISOString(),
-                argumentDigest: null,
-                wormEntryId: null,
-              },
-              updatedAt: new Date().toISOString(),
-            });
-            await audit(
+            const wormEntryId = await audit(
               input.orgId,
               input.actor,
               "agent_chat.permission_parked",
               permissionId,
               "warn"
             );
+            const prompt = permissionPrompt(request.params);
+            const withPark = appendAgentChatActivity(
+              parked,
+              "status",
+              "Permission parked",
+              prompt,
+              {
+                policyDecision: {
+                  outcome: "parked",
+                  ruleId: AGENT_CHAT_RULE.permissionPark,
+                },
+                wormEntryId,
+              }
+            );
+            await saveSession(input.orgId, env, {
+              ...withPark,
+              status: "waiting_approval",
+              pendingPermission: {
+                id: permissionId,
+                prompt,
+                createdAt: new Date().toISOString(),
+                argumentDigest: null,
+                wormEntryId,
+              },
+              updatedAt: new Date().toISOString(),
+            });
           }
           const outcome = await waitForAgentPermission(permissionId, permissionTimeoutMs(env));
           const after = await Effect.runPromise(
@@ -819,6 +885,15 @@ export const decideAgentChatPermissionEffect = (input: {
     };
 
     const resumed = resolveAgentPermission(input.permissionId, outcome);
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(
+        input.orgId,
+        input.actor,
+        "agent_chat.permission_decided",
+        `${input.permissionId}:${input.decision}`,
+        input.decision === "allow-once" ? "ok" : "warn"
+      )
+    );
 
     const updated = yield* mutateAgentChatJournalEffect({
       orgId: input.orgId,
@@ -829,7 +904,11 @@ export const decideAgentChatPermissionEffect = (input: {
           throw new Error("No parked permission with that id");
         }
         const nextStatus = resumed ? "working" : current.codingAgent ? "idle" : "blocked";
-        const decided = appendAgentChatMessage(
+        const decisionText =
+          input.decision === "allow-once"
+            ? "A person allowed this action once."
+            : "A person rejected this action.";
+        const withMessage = appendAgentChatMessage(
           {
             ...current,
             status: nextStatus,
@@ -840,9 +919,23 @@ export const decideAgentChatPermissionEffect = (input: {
             updatedAt: new Date().toISOString(),
           },
           "system",
-          input.decision === "allow-once"
-            ? "A person allowed this action once."
-            : "A person rejected this action."
+          decisionText
+        );
+        const decided = appendAgentChatActivity(
+          withMessage,
+          "status",
+          input.decision === "allow-once" ? "Permission allowed" : "Permission rejected",
+          decisionText,
+          {
+            policyDecision: {
+              outcome: input.decision === "allow-once" ? "allowed" : "blocked",
+              ruleId:
+                input.decision === "allow-once"
+                  ? AGENT_CHAT_RULE.permissionAllow
+                  : AGENT_CHAT_RULE.permissionReject,
+            },
+            wormEntryId,
+          }
         );
         return {
           sessions: replaceAgentChatSession(rows, decided),
@@ -850,15 +943,6 @@ export const decideAgentChatPermissionEffect = (input: {
         };
       },
     });
-    yield* Effect.promise(() =>
-      audit(
-        input.orgId,
-        input.actor,
-        "agent_chat.permission_decided",
-        `${input.permissionId}:${input.decision}`,
-        input.decision === "allow-once" ? "ok" : "warn"
-      )
-    );
     return updated;
   });
 

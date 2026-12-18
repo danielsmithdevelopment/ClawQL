@@ -20,6 +20,8 @@ Schema detail: [`../dashboard/cloud-agent-chat-journal-schema.md`](../dashboard/
 
 The highest-value work and the cheapest. Owns the thread view and the work log rows.
 
+Status: implementation on `cursor/agent-chat-governance-visible-f7e8` (stacks after M0).
+
 #### A1 A policy badge on every tool call
 
 Each work-log row shows allowed, parked or blocked, and names the rule that decided it. The badge opens the rule.
