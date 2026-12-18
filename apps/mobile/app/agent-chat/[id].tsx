@@ -188,10 +188,7 @@ export default function AgentChatThreadScreen() {
                 <Meta>Work log</Meta>
                 {activity.map((row) => (
                   <View key={row.id}>
-                    <Body>
-                      {row.title}
-                      {row.detail ? ` · ${row.detail}` : ""}
-                    </Body>
+                    <Body>{row.detail ? `${row.title} · ${row.detail}` : row.title}</Body>
                   </View>
                 ))}
               </Column>
@@ -204,9 +201,7 @@ export default function AgentChatThreadScreen() {
                 <Meta>Changes</Meta>
                 {changes.map((change) => (
                   <View key={`${change.path}:${change.status}`}>
-                    <Body>
-                      {change.status} · {change.path}
-                    </Body>
+                    <Body>{`${change.status} · ${change.path}`}</Body>
                     {change.diff ? (
                       <Meta testID={`agent-chat-change-diff-${change.path}`}>{change.diff}</Meta>
                     ) : null}

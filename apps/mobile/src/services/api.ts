@@ -1734,12 +1734,12 @@ function normalizeMobileAgentChatSession(raw: unknown): MobileAgentChatSession |
     row.pendingPermission && typeof row.pendingPermission === "object"
       ? (row.pendingPermission as Record<string, unknown>)
       : null;
-  const messages = Array.isArray(row.messages)
+  const messages: MobileAgentChatMessage[] = Array.isArray(row.messages)
     ? row.messages
         .filter((item) => item && typeof item === "object")
-        .map((item) => {
+        .map((item): MobileAgentChatMessage => {
           const msg = item as Record<string, unknown>;
-          const role =
+          const role: MobileAgentChatMessage["role"] =
             msg.role === "operator" || msg.role === "agent" || msg.role === "system"
               ? msg.role
               : "system";
@@ -1751,12 +1751,12 @@ function normalizeMobileAgentChatSession(raw: unknown): MobileAgentChatSession |
           };
         })
     : [];
-  const activity = Array.isArray(row.activity)
+  const activity: MobileAgentChatActivity[] = Array.isArray(row.activity)
     ? row.activity
         .filter((item) => item && typeof item === "object")
-        .map((item) => {
+        .map((item): MobileAgentChatActivity => {
           const act = item as Record<string, unknown>;
-          const kind =
+          const kind: MobileAgentChatActivity["kind"] =
             act.kind === "thought" ||
             act.kind === "tool" ||
             act.kind === "status" ||
@@ -1772,12 +1772,12 @@ function normalizeMobileAgentChatSession(raw: unknown): MobileAgentChatSession |
           };
         })
     : [];
-  const changes = Array.isArray(row.changes)
+  const changes: MobileAgentChatChange[] = Array.isArray(row.changes)
     ? row.changes
         .filter((item) => item && typeof item === "object")
-        .map((item) => {
+        .map((item): MobileAgentChatChange => {
           const change = item as Record<string, unknown>;
-          const status =
+          const status: MobileAgentChatChange["status"] =
             change.status === "added" ||
             change.status === "removed" ||
             change.status === "changed" ||
