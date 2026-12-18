@@ -405,6 +405,25 @@ export async function fetchManagedAgentChat(sessionId?: string): Promise<{
   return getJson(`/api/managed/agent-chat${qs}`);
 }
 
+export type ManagedAgentChatCheckpoint = {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly at: string;
+  readonly messageId: string | null;
+  readonly changes: readonly ManagedAgentChatChange[];
+};
+
+export async function fetchManagedAgentChatCheckpoint(input: {
+  sessionId: string;
+  checkpointRef: string;
+}): Promise<{ checkpoint: ManagedAgentChatCheckpoint; source: "live" }> {
+  const qs = new URLSearchParams({
+    sessionId: input.sessionId,
+    checkpointRef: input.checkpointRef,
+  });
+  return getJson(`/api/managed/agent-chat?${qs.toString()}`);
+}
+
 export async function sendManagedAgentChat(input: {
   prompt: string;
   sessionId?: string;
