@@ -11,24 +11,24 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 
 ## Session
 
-| Field                                       | Type                              | Owner track                             |
-| ------------------------------------------- | --------------------------------- | --------------------------------------- |
-| `status`                                    | enum above                        | E (labels / sort); others set lifecycle |
-| `pendingPermission`                         | object or null                    | B                                       |
-| `pendingPermission.argumentDigest`          | string \| null                    | B2                                      |
-| `pendingPermission.argumentsJson`           | string \| null                    | B2                                      |
-| `pendingPermission.decision`                | allow-once \| reject-once \| null | B1                                      |
-| `pendingPermission.decidedBy` / `decidedAt` | string \| null                    | B4                                      |
-| `pendingPermission.wormEntryId`             | string \| null                    | B4                                      |
-| `lastPermissionDecision`                    | object \| null                    | B1 (after pending cleared)              |
-| `checkpointRef`                             | string \| null                    | C1 (session tip)                        |
-| `runnerKind`                                | `remote` \| `local_fallback` \| null | D2 (host ownership)                  |
-| `hostLabel`                                 | string \| null                    | D2 (thread header badge)                |
-| `activity[]`                                | work-log events                   | A / C                                   |
-| `changes[].kind`                            | `text` \| `binary` \| `too_large` | C2                                      |
-| `changes[].renamedFrom`                     | string \| null                    | C2                                      |
-| `changes[].authoredBy`                      | `agent` \| `person` \| null       | C2                                      |
-| `changes[].status`                          | includes `renamed`                | C2                                      |
+| Field                                       | Type                                 | Owner track                             |
+| ------------------------------------------- | ------------------------------------ | --------------------------------------- |
+| `status`                                    | enum above                           | E (labels / sort); others set lifecycle |
+| `pendingPermission`                         | object or null                       | B                                       |
+| `pendingPermission.argumentDigest`          | string \| null                       | B2                                      |
+| `pendingPermission.argumentsJson`           | string \| null                       | B2                                      |
+| `pendingPermission.decision`                | allow-once \| reject-once \| null    | B1                                      |
+| `pendingPermission.decidedBy` / `decidedAt` | string \| null                       | B4                                      |
+| `pendingPermission.wormEntryId`             | string \| null                       | B4                                      |
+| `lastPermissionDecision`                    | object \| null                       | B1 (after pending cleared)              |
+| `checkpointRef`                             | string \| null                       | C1 (session tip)                        |
+| `runnerKind`                                | `remote` \| `local_fallback` \| null | D2 (host ownership)                     |
+| `hostLabel`                                 | string \| null                       | D2 (thread header badge)                |
+| `activity[]`                                | work-log events                      | A / C                                   |
+| `changes[].kind`                            | `text` \| `binary` \| `too_large`    | C2                                      |
+| `changes[].renamedFrom`                     | string \| null                       | C2                                      |
+| `changes[].authoredBy`                      | `agent` \| `person` \| null          | C2                                      |
+| `changes[].status`                          | includes `renamed`                   | C2                                      |
 
 ## Activity event (work-log row)
 
