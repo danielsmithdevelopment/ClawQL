@@ -58,6 +58,8 @@ Back them with the journal rather than a process map, so a pending approval surv
 
 **Done when:** park a turn, restart the server, approve from a second instance, and the original turn continues.
 
+**Landed (honesty):** the in-process waiter map is a fast path; `waitForAgentPermission` re-reads the journal after `clearAgentPermissionWaitersForTests()`, and allow/reject bind to `permissionArgumentDigest`. That proves **decision durability**, not **agent-process survival**. Clearing the Map in one Node process is not a real console restart: a real restart kills the child ACP process holding the coding agent, so the approval can resolve and be recorded while the agent itself is gone. The turn cannot actually continue until Track D moves process ownership to a remote runner (D2 host binding + D4 `session.attach`). Do not claim "survives restart" without that qualifier.
+
 #### B2 Bind approval to the exact arguments
 
 Record a digest of the arguments or diff at park time and re-check it at approve time. A changed request refuses and re-parks rather than proceeding.
@@ -134,11 +136,15 @@ Verify before start, fail closed when a workspace cannot be confirmed, re-verify
 
 **Done when:** a property test driving random start, interrupt, restart and close sequences never lets an agent run outside its own workspace.
 
+Local-fallback assert: `agent-chat-workspace-invariant.ts` realpath-confirms `Dashboard/agent-workspaces/<sessionId>` under the org home before ACP start and again before `newSession`. Orphan `working` journal rows with no in-process live turn are blocked (console restart honesty). Property harness: `agent-chat-workspace-invariant.property.test.ts`. Remote runner still owns worktree creation; the console only asserts the path it claims.
+
 #### D4 Sessions outlive the client
 
 Closing the browser or restarting the console must not kill a running thread. Reopening shows the same live session.
 
 **Done when:** close the tab mid-turn, reopen, and the turn is still running with its output intact.
+
+Browser-close path: HTTP `detach: true` keeps the turn in-process; the UI polls and never calls `stop_turn` on unmount. Reopen of a `remote` session posts `session.attach` (`attachConsoleRunnerSessionEffect` / `reattachAgentChatSessionEffect`). Honesty: a **console process** restart does not keep a local_fallback ACP alive — that requires a remote runner (never-build: no second runner in the web app).
 
 ## Track E — Attention and reach
 
