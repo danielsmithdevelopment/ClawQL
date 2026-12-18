@@ -11,14 +11,18 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 
 ## Session
 
-| Field                              | Type            | Owner track                             |
-| ---------------------------------- | --------------- | --------------------------------------- |
-| `status`                           | enum above      | E (labels / sort); others set lifecycle |
-| `pendingPermission`                | object or null  | B                                       |
-| `pendingPermission.argumentDigest` | string \| null  | B2                                      |
-| `pendingPermission.wormEntryId`    | string \| null  | B4                                      |
-| `checkpointRef`                    | string \| null  | C1 (session tip)                        |
-| `activity[]`                       | work-log events | A / C                                   |
+| Field                                       | Type                              | Owner track                             |
+| ------------------------------------------- | --------------------------------- | --------------------------------------- |
+| `status`                                    | enum above                        | E (labels / sort); others set lifecycle |
+| `pendingPermission`                         | object or null                    | B                                       |
+| `pendingPermission.argumentDigest`          | string \| null                    | B2                                      |
+| `pendingPermission.argumentsJson`           | string \| null                    | B2                                      |
+| `pendingPermission.decision`                | allow-once \| reject-once \| null | B1                                      |
+| `pendingPermission.decidedBy` / `decidedAt` | string \| null                    | B4                                      |
+| `pendingPermission.wormEntryId`             | string \| null                    | B4                                      |
+| `lastPermissionDecision`                    | object \| null                    | B1 (after pending cleared)              |
+| `checkpointRef`                             | string \| null                    | C1 (session tip)                        |
+| `activity[]`                                | work-log events                   | A / C                                   |
 
 ## Activity event (work-log row)
 

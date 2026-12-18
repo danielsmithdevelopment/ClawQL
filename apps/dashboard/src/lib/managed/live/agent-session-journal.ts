@@ -68,6 +68,12 @@ export type AgentChatPendingPermission = {
   readonly createdAt: string;
   readonly argumentDigest: string | null;
   readonly wormEntryId: string | null;
+  /** Canonical JSON of the parked request args (Track B2). */
+  readonly argumentsJson: string | null;
+  /** Set when a person decides; journal waiters poll this (Track B1). */
+  readonly decision: "allow-once" | "reject-once" | null;
+  readonly decidedBy: string | null;
+  readonly decidedAt: string | null;
 };
 
 export type AgentChatSession = {
@@ -89,6 +95,14 @@ export type AgentChatSession = {
   readonly changes: readonly AgentChatChange[];
   readonly queued: readonly AgentChatQueuedPrompt[];
   readonly checkpointRef: string | null;
+  /** Latest permission decision for journal waiters after pending is cleared (Track B1). */
+  readonly lastPermissionDecision: {
+    readonly id: string;
+    readonly decision: "allow-once" | "reject-once";
+    readonly decidedBy: string;
+    readonly decidedAt: string;
+    readonly argumentDigest: string | null;
+  } | null;
 };
 
 type JournalFile = {
@@ -179,12 +193,18 @@ function normalizePendingPermission(raw: unknown): AgentChatPendingPermission | 
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
   if (typeof row.id !== "string" || !row.id) return null;
+  const decision =
+    row.decision === "allow-once" || row.decision === "reject-once" ? row.decision : null;
   return {
     id: row.id,
     prompt: typeof row.prompt === "string" ? row.prompt : "",
     createdAt: typeof row.createdAt === "string" && row.createdAt ? row.createdAt : nowIso(),
     argumentDigest: normalizeOptionalString(row.argumentDigest),
     wormEntryId: normalizeOptionalString(row.wormEntryId),
+    argumentsJson: normalizeOptionalString(row.argumentsJson),
+    decision,
+    decidedBy: normalizeOptionalString(row.decidedBy),
+    decidedAt: normalizeOptionalString(row.decidedAt),
   };
 }
 
@@ -257,6 +277,20 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     changes,
     queued,
     checkpointRef: normalizeOptionalString(row.checkpointRef),
+    lastPermissionDecision: (() => {
+      const raw = row.lastPermissionDecision;
+      if (!raw || typeof raw !== "object") return null;
+      const item = raw as Record<string, unknown>;
+      if (typeof item.id !== "string" || !item.id) return null;
+      if (item.decision !== "allow-once" && item.decision !== "reject-once") return null;
+      return {
+        id: item.id,
+        decision: item.decision,
+        decidedBy: typeof item.decidedBy === "string" ? item.decidedBy : "",
+        decidedAt: typeof item.decidedAt === "string" ? item.decidedAt : nowIso(),
+        argumentDigest: normalizeOptionalString(item.argumentDigest),
+      };
+    })(),
   };
 }
 
@@ -367,6 +401,7 @@ export function createAgentChatSession(input: {
     changes: [],
     queued: [],
     checkpointRef: null,
+    lastPermissionDecision: null,
   };
 }
 

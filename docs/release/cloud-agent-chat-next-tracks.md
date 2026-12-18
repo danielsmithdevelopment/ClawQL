@@ -50,6 +50,8 @@ Counts of parked, blocked and flagged content for the session, at the top of the
 
 Governance that drops on restart is not governance. Owns the permission path and Review.
 
+Status: implementation on `cursor/agent-chat-approvals-hold-f7e8` (after Track A).
+
 #### B1 Move parked waiters out of process
 
 Back them with the journal rather than a process map, so a pending approval survives a restart and can be resolved from any instance. Today a restart resolves it as a rejection; that is safe but it kills the turn.
