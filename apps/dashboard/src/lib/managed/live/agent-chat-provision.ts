@@ -3,6 +3,10 @@
  *
  * Remote runners own clone/worktree. Local fallback clones into the already-asserted
  * session leaf using the same GitHub token path as Track C4 open-PR.
+ *
+ * Security: never trust a client-supplied cloneUrl. HTTPS URLs are derived from
+ * owner/name + an allowlisted host. file:// is only for the e2e harness double gate.
+ * Askpass (GitHub token) is only attached for allowlisted HTTPS hosts.
  */
 import { spawn } from "node:child_process";
 import { access, readdir, rm, writeFile } from "node:fs/promises";
@@ -24,37 +28,120 @@ export type AgentChatRepositoryBinding = {
 export type AgentChatRepositoryInput = {
   readonly fullName: string;
   readonly ref?: string | null;
+  /**
+   * Ignored for HTTPS (always derived). `file://` only when the e2e harness
+   * double gate is set — never from production API clients.
+   */
   readonly cloneUrl?: string | null;
 };
 
-const OWNER_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** Segment: alphanumerics, underscore, hyphen, single dots — not `..`. */
+const OWNER_OR_NAME_RE = /^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?$|^[A-Za-z0-9_]$/;
 const REF_RE = /^[A-Za-z0-9._/\-]+$/;
 
+const DEFAULT_GIT_HOST = "github.com";
+
+export function isE2eFileCloneAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV !== "production" && env.CLAWQL_E2E_HARNESS === "1";
+}
+
+/** Allowlisted clone hosts (default github.com). Comma-separated override. */
+export function allowedAgentChatGitHosts(env: NodeJS.ProcessEnv = process.env): readonly string[] {
+  const raw = env.CLAWQL_AGENT_CHAT_GIT_HOSTS?.trim();
+  if (!raw) return [DEFAULT_GIT_HOST];
+  const hosts = raw
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  return hosts.length > 0 ? hosts : [DEFAULT_GIT_HOST];
+}
+
+export function deriveHttpsCloneUrl(
+  owner: string,
+  name: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const host = allowedAgentChatGitHosts(env)[0] ?? DEFAULT_GIT_HOST;
+  return `https://${host}/${owner}/${name}.git`;
+}
+
+export function isAllowedHttpsCloneUrl(
+  cloneUrl: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  try {
+    const url = new URL(cloneUrl);
+    if (url.protocol !== "https:") return false;
+    if (url.username || url.password) return false;
+    if (url.port && url.port !== "443") return false;
+    const host = url.hostname.toLowerCase();
+    if (!allowedAgentChatGitHosts(env).includes(host)) return false;
+    // Path must be /owner/name.git exactly (no extra segments).
+    const path = url.pathname.replace(/\/$/, "");
+    const match = /^\/([^/]+)\/([^/]+?)(?:\.git)?$/.exec(path);
+    if (!match) return false;
+    return Boolean(match[1] && match[2] && !match[1].includes("..") && !match[2].includes(".."));
+  } catch {
+    return false;
+  }
+}
+
+function isSafeOwnerOrName(segment: string): boolean {
+  if (!segment || segment.includes("..") || segment.includes("/") || segment.includes("\\")) {
+    return false;
+  }
+  return OWNER_OR_NAME_RE.test(segment);
+}
+
 export function parseRepositoryFullName(raw: string): { owner: string; name: string } | null {
-  const trimmed = raw.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "");
-  if (!OWNER_NAME_RE.test(trimmed)) return null;
-  const [owner, name] = trimmed.split("/");
-  if (!owner || !name) return null;
+  const trimmed = raw
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "");
+  const parts = trimmed.split("/");
+  if (parts.length !== 2) return null;
+  const [owner, name] = parts;
+  if (!owner || !name || !isSafeOwnerOrName(owner) || !isSafeOwnerOrName(name)) return null;
   return { owner, name };
 }
 
 export function normalizeRepositoryInput(
-  input: AgentChatRepositoryInput | null | undefined
+  input: AgentChatRepositoryInput | null | undefined,
+  options?: { readonly env?: NodeJS.ProcessEnv }
 ): AgentChatRepositoryBinding | null {
   if (!input?.fullName?.trim()) return null;
+  const env = options?.env ?? process.env;
   const parsed = parseRepositoryFullName(input.fullName);
   if (!parsed) return null;
   const refRaw = (input.ref ?? "main").trim() || "main";
   if (!REF_RE.test(refRaw) || refRaw.includes("..")) return null;
-  const cloneUrl =
-    typeof input.cloneUrl === "string" && input.cloneUrl.trim()
-      ? input.cloneUrl.trim()
-      : `https://github.com/${parsed.owner}/${parsed.name}.git`;
-  if (!/^https:\/\//i.test(cloneUrl) && !/^file:\/\//i.test(cloneUrl)) return null;
-  if (cloneUrl.includes("@") && !/^file:/i.test(cloneUrl)) {
-    // Reject credential-bearing URLs in journal input.
+
+  const derived = deriveHttpsCloneUrl(parsed.owner, parsed.name, env);
+  const requested = typeof input.cloneUrl === "string" ? input.cloneUrl.trim() : "";
+
+  let cloneUrl = derived;
+  if (requested) {
+    if (/^file:\/\//i.test(requested)) {
+      if (isE2eFileCloneAllowed(env) && !requested.includes("..")) {
+        cloneUrl = requested;
+      } else {
+        // Outside the e2e gate (or journal reload without harness): keep the
+        // binding but drop file:// so cross-tenant paths cannot round-trip.
+        cloneUrl = derived;
+      }
+    } else if (/^https:\/\//i.test(requested)) {
+      // Never honor a client/journal HTTPS URL that differs from the derived allowlisted URL.
+      // (Prevents askpass token exfiltration to attacker hosts.)
+      cloneUrl = derived;
+    } else {
+      return null;
+    }
+  }
+
+  if (/^https:\/\//i.test(cloneUrl) && !isAllowedHttpsCloneUrl(cloneUrl, env)) {
     return null;
   }
+
   return {
     owner: parsed.owner,
     name: parsed.name,
@@ -66,7 +153,10 @@ export function normalizeRepositoryInput(
   };
 }
 
-export function normalizeAgentChatRepository(raw: unknown): AgentChatRepositoryBinding | null {
+export function normalizeAgentChatRepository(
+  raw: unknown,
+  options?: { readonly env?: NodeJS.ProcessEnv }
+): AgentChatRepositoryBinding | null {
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
   const fullName =
@@ -75,11 +165,15 @@ export function normalizeAgentChatRepository(raw: unknown): AgentChatRepositoryB
       : typeof row.owner === "string" && typeof row.name === "string"
         ? `${row.owner}/${row.name}`
         : "";
-  const base = normalizeRepositoryInput({
-    fullName,
-    ref: typeof row.ref === "string" ? row.ref : "main",
-    cloneUrl: typeof row.cloneUrl === "string" ? row.cloneUrl : null,
-  });
+  // Re-derive HTTPS from owner/name; file:// only if e2e gate still holds.
+  const base = normalizeRepositoryInput(
+    {
+      fullName,
+      ref: typeof row.ref === "string" ? row.ref : "main",
+      cloneUrl: typeof row.cloneUrl === "string" ? row.cloneUrl : null,
+    },
+    options
+  );
   if (!base) return null;
   return {
     ...base,
@@ -188,6 +282,17 @@ export const provisionAgentChatWorkspaceEffect = (input: {
     const repo = input.repository;
     const workspace = input.workspace;
     const token = githubToken(env);
+
+    // Defense in depth: refuse to clone or askpass for a non-allowlisted URL.
+    if (/^https:\/\//i.test(repo.cloneUrl) && !isAllowedHttpsCloneUrl(repo.cloneUrl, env)) {
+      return yield* Effect.fail(
+        new Error("Repository clone URL is not on the allowlisted git host.")
+      );
+    }
+    if (/^file:\/\//i.test(repo.cloneUrl) && !isE2eFileCloneAllowed(env)) {
+      return yield* Effect.fail(new Error("file:// clones are only allowed in the e2e harness."));
+    }
+
     const empty = yield* Effect.tryPromise({
       try: () => workspaceLooksEmpty(workspace),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -210,19 +315,28 @@ export const provisionAgentChatWorkspaceEffect = (input: {
         try: () => runGit(["remote", "get-url", "origin"], workspace, env),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }).pipe(Effect.orElseSucceed(() => ({ stdout: "", stderr: "" })));
-      const origin = remote.stdout.trim().replace(/\.git$/i, "");
+      const origin = remote.stdout.trim();
+      const originHttps = /^https:\/\//i.test(origin);
       const expected = repo.cloneUrl.replace(/\.git$/i, "");
-      if (origin && !origin.endsWith(`${repo.owner}/${repo.name}`) && origin !== expected) {
+      // Only enforce host/path match for HTTPS remotes (file:// fixtures stay local).
+      if (
+        originHttps &&
+        origin &&
+        !origin.replace(/\.git$/i, "").endsWith(`${repo.owner}/${repo.name}`) &&
+        origin.replace(/\.git$/i, "") !== expected
+      ) {
         return yield* Effect.fail(
           new Error(
             `Workspace already has origin ${origin || "(none)"}; expected ${repo.fullName}.`
           )
         );
       }
-      yield* Effect.tryPromise({
-        try: () => runGit(["fetch", "origin", repo.ref, "--depth", "1"], workspace, env),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      }).pipe(Effect.ignore);
+      if (originHttps) {
+        yield* Effect.tryPromise({
+          try: () => runGit(["fetch", "origin", repo.ref, "--depth", "1"], workspace, env),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(Effect.ignore);
+      }
       const head = yield* Effect.tryPromise({
         try: () => runGit(["rev-parse", "HEAD"], workspace, env),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -242,43 +356,36 @@ export const provisionAgentChatWorkspaceEffect = (input: {
       );
     }
 
-    let askPass: string | null = null;
-    const cloneEnv: Record<string, string | undefined> = {};
-    if (token && /^https:\/\//i.test(repo.cloneUrl)) {
-      askPass = yield* Effect.tryPromise({
-        try: () => writeAskPass(token),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      cloneEnv.GIT_ASKPASS = askPass;
-    }
-
-    const cleanupAskPass = Effect.tryPromise({
-      try: async () => {
-        if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
-      },
-      catch: () => new Error("askpass_cleanup"),
-    }).pipe(Effect.ignore);
-
-    // Clone into the asserted session leaf (must already be empty).
+    // Askpass + clone in one async scope so the token script cannot outlive the call
+    // (closes the write→clone interruption window).
     yield* Effect.tryPromise({
-      try: () =>
-        runGit(
-          [
-            "clone",
-            "--branch",
-            repo.ref,
-            "--single-branch",
-            "--depth",
-            "1",
-            repo.cloneUrl,
-            ".",
-          ],
-          workspace,
-          env,
-          cloneEnv
-        ),
+      try: async () => {
+        let askPass: string | null = null;
+        try {
+          if (token && isAllowedHttpsCloneUrl(repo.cloneUrl, env)) {
+            askPass = await writeAskPass(token);
+          }
+          await runGit(
+            [
+              "clone",
+              "--branch",
+              repo.ref,
+              "--single-branch",
+              "--depth",
+              "1",
+              repo.cloneUrl,
+              ".",
+            ],
+            workspace,
+            env,
+            askPass ? { GIT_ASKPASS: askPass } : {}
+          );
+        } finally {
+          if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
+        }
+      },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(Effect.ensuring(cleanupAskPass));
+    });
 
     const head = yield* Effect.tryPromise({
       try: () => runGit(["rev-parse", "HEAD"], workspace, env),
@@ -299,6 +406,7 @@ export type AgentChatRepoListItem = {
 
 /**
  * List repositories the org token can see (best-effort). Empty list when `gh`/token missing.
+ * cloneUrl in the response is always derived (never a third-party host from gh metadata).
  */
 export const listAgentChatRepositoriesEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
@@ -321,7 +429,7 @@ export const listAgentChatRepositoriesEffect = (input: {
               "--limit",
               String(limit),
               "--json",
-              "nameWithOwner,url,defaultBranchRef",
+              "nameWithOwner,defaultBranchRef",
             ],
             {
               env: { ...env, GH_TOKEN: token, GITHUB_TOKEN: token },
@@ -348,19 +456,16 @@ export const listAgentChatRepositoriesEffect = (input: {
     try {
       const parsed = JSON.parse(result.stdout) as Array<{
         nameWithOwner?: string;
-        url?: string;
         defaultBranchRef?: { name?: string };
       }>;
       return parsed
         .map((row) => {
           const fullName = typeof row.nameWithOwner === "string" ? row.nameWithOwner : "";
-          if (!parseRepositoryFullName(fullName)) return null;
+          const parsedName = parseRepositoryFullName(fullName);
+          if (!parsedName) return null;
           return {
             fullName,
-            cloneUrl:
-              typeof row.url === "string" && row.url.trim()
-                ? `${row.url.replace(/\/$/, "")}.git`
-                : `https://github.com/${fullName}.git`,
+            cloneUrl: deriveHttpsCloneUrl(parsedName.owner, parsedName.name, env),
             defaultBranch:
               typeof row.defaultBranchRef?.name === "string" && row.defaultBranchRef.name
                 ? row.defaultBranchRef.name

@@ -256,8 +256,6 @@ export function AgentChatPage() {
             ? {
                 fullName: repoFullName.trim(),
                 ref: repoRef.trim() || "main",
-                cloneUrl: repoChoices.find((row) => row.fullName === repoFullName.trim())
-                  ?.cloneUrl,
               }
             : null,
       });

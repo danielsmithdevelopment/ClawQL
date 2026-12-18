@@ -178,7 +178,8 @@ export async function POST(req: Request) {
     argumentDigest?: string | null;
     approvalProof?: ApprovalProofInput;
     checkpointRef?: string;
-    repository?: { fullName?: string; ref?: string; cloneUrl?: string } | null;
+    /** ADR 0021: fullName + ref only — never accept client cloneUrl (token/file SSRF). */
+    repository?: { fullName?: string; ref?: string } | null;
   };
 
   if (body.action === "revert_turn") {
@@ -405,9 +406,9 @@ export async function POST(req: Request) {
       ? {
           fullName: body.repository.fullName,
           ref: body.repository.ref ?? null,
-          cloneUrl: body.repository.cloneUrl ?? null,
         }
-      : null
+      : null,
+    { env: process.env }
   );
 
   const exit = await Effect.runPromiseExit(

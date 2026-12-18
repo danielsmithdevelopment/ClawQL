@@ -7,6 +7,8 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  deriveHttpsCloneUrl,
+  isAllowedHttpsCloneUrl,
   normalizeRepositoryInput,
   parseRepositoryFullName,
   provisionAgentChatWorkspaceEffect,
@@ -36,6 +38,12 @@ async function makeBareSource(): Promise<{ bare: string; cloneUrl: string }> {
   return { bare, cloneUrl: `file://${bare}` };
 }
 
+const e2eEnv: NodeJS.ProcessEnv = {
+  ...process.env,
+  NODE_ENV: "test",
+  CLAWQL_E2E_HARNESS: "1",
+};
+
 describe("agent-chat-provision", () => {
   const cleanups: string[] = [];
   afterEach(async () => {
@@ -44,38 +52,75 @@ describe("agent-chat-provision", () => {
     }
   });
 
-  it("parses owner/name and rejects traversal refs", () => {
+  it("parses owner/name and rejects traversal / client cloneUrl abuse", () => {
     expect(parseRepositoryFullName("acme/widgets")).toEqual({
       owner: "acme",
       name: "widgets",
     });
+    expect(parseRepositoryFullName("acme/../evil")).toBeNull();
+    expect(parseRepositoryFullName("../evil/repo")).toBeNull();
     expect(normalizeRepositoryInput({ fullName: "acme/widgets", ref: "main" })?.fullName).toBe(
       "acme/widgets"
     );
+    expect(normalizeRepositoryInput({ fullName: "acme/widgets", ref: "main" })?.cloneUrl).toBe(
+      "https://github.com/acme/widgets.git"
+    );
     expect(normalizeRepositoryInput({ fullName: "acme/widgets", ref: "../evil" })).toBeNull();
+
+    // Attacker HTTPS cloneUrl is ignored — derived allowlisted URL wins.
+    const ignoredAttacker = normalizeRepositoryInput({
+      fullName: "acme/widgets",
+      cloneUrl: "https://attacker.example/x.git",
+    });
+    expect(ignoredAttacker?.cloneUrl).toBe("https://github.com/acme/widgets.git");
+    expect(isAllowedHttpsCloneUrl("https://attacker.example/x.git")).toBe(false);
+
+    // Credential-bearing URL is not used; derived URL has no userinfo.
     expect(
       normalizeRepositoryInput({
         fullName: "acme/widgets",
         cloneUrl: "https://user:token@github.com/acme/widgets.git",
-      })
-    ).toBeNull();
+      })?.cloneUrl
+    ).toBe("https://github.com/acme/widgets.git");
+
+    // file:// without e2e harness is rewritten to the derived HTTPS URL (binding kept).
+    expect(
+      normalizeRepositoryInput(
+        { fullName: "acme/widgets", cloneUrl: "file:///tmp/other-org.git" },
+        { env: { ...process.env, NODE_ENV: "production", CLAWQL_E2E_HARNESS: "0" } }
+      )?.cloneUrl
+    ).toBe("https://github.com/acme/widgets.git");
   });
 
-  it("clones a real repository into an empty session workspace", async () => {
+  it("derives clone URLs from the allowlisted host only", () => {
+    expect(deriveHttpsCloneUrl("acme", "widgets")).toBe("https://github.com/acme/widgets.git");
+    expect(
+      deriveHttpsCloneUrl("acme", "widgets", {
+        ...process.env,
+        CLAWQL_AGENT_CHAT_GIT_HOSTS: "git.example.corp",
+      })
+    ).toBe("https://git.example.corp/acme/widgets.git");
+  });
+
+  it("clones a real repository into an empty session workspace via file:// e2e gate", async () => {
     const { cloneUrl } = await makeBareSource();
     const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-ws-"));
     cleanups.push(workspace);
-    const binding = normalizeRepositoryInput({
-      fullName: "acme/widgets",
-      ref: "main",
-      cloneUrl,
-    });
+    const binding = normalizeRepositoryInput(
+      {
+        fullName: "acme/widgets",
+        ref: "main",
+        cloneUrl,
+      },
+      { env: e2eEnv }
+    );
     expect(binding).not.toBeNull();
+    expect(binding!.cloneUrl.startsWith("file://")).toBe(true);
     const provisioned = await Effect.runPromise(
       provisionAgentChatWorkspaceEffect({
         workspace,
         repository: binding!,
-        env: process.env,
+        env: e2eEnv,
       })
     );
     expect(provisioned.headSha).toMatch(/^[0-9a-f]{7,40}$/i);
@@ -84,22 +129,49 @@ describe("agent-chat-provision", () => {
     expect(readme).toContain("fixture");
   });
 
+  it("refuses file:// provision outside the e2e harness", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-prod-"));
+    cleanups.push(workspace);
+    const binding = {
+      owner: "acme",
+      name: "widgets",
+      fullName: "acme/widgets",
+      ref: "main",
+      cloneUrl,
+      headSha: null,
+      provisionedAt: null,
+    };
+    await expect(
+      Effect.runPromise(
+        provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: binding,
+          env: { ...process.env, NODE_ENV: "production", CLAWQL_E2E_HARNESS: undefined },
+        })
+      )
+    ).rejects.toThrow(/e2e harness/i);
+  });
+
   it("refuses to overwrite a non-empty non-git workspace", async () => {
     const { cloneUrl } = await makeBareSource();
     const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-dirty-"));
     cleanups.push(workspace);
     await writeFile(join(workspace, "keep.txt"), "nope", "utf8");
-    const binding = normalizeRepositoryInput({
-      fullName: "acme/widgets",
-      ref: "main",
-      cloneUrl,
-    });
+    const binding = normalizeRepositoryInput(
+      {
+        fullName: "acme/widgets",
+        ref: "main",
+        cloneUrl,
+      },
+      { env: e2eEnv }
+    );
     await expect(
       Effect.runPromise(
         provisionAgentChatWorkspaceEffect({
           workspace,
           repository: binding!,
-          env: process.env,
+          env: e2eEnv,
         })
       )
     ).rejects.toThrow(/not empty/i);

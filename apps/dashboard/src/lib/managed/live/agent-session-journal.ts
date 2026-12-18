@@ -384,7 +384,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     runnerKind: normalizeRunnerKind(row.runnerKind),
     hostLabel: normalizeOptionalString(row.hostLabel),
     pullRequest: normalizeAgentChatPullRequest(row.pullRequest),
-    repository: normalizeAgentChatRepository(row.repository),
+    repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
   };
 }
 

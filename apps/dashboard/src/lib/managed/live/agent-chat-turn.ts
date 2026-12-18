@@ -73,6 +73,7 @@ import {
   type AgentChatRunnerHostBinding,
 } from "@/lib/managed/live/agent-chat-runner-host";
 import {
+  deriveHttpsCloneUrl,
   normalizeRepositoryInput,
   provisionAgentChatWorkspaceEffect,
   type AgentChatRepositoryInput,
@@ -497,7 +498,7 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("Choose who you are talking to and which model before sending.")
       );
     }
-    const requestedRepository = normalizeRepositoryInput(input.repository ?? null);
+    const requestedRepository = normalizeRepositoryInput(input.repository ?? null, { env });
     const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
@@ -788,7 +789,11 @@ export const sendAgentChatTurnEffect = (input: {
             provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
           }`
         ),
-        repository: provisioned,
+        // Persist allowlisted HTTPS cloneUrl in the journal — never file:// paths.
+        repository: {
+          ...provisioned,
+          cloneUrl: deriveHttpsCloneUrl(provisioned.owner, provisioned.name, env),
+        },
       };
       yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, session),

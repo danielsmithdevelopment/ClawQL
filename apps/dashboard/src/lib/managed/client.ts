@@ -505,7 +505,8 @@ export async function sendManagedAgentChat(input: {
   providerId: string;
   modelId: string;
   changeAgent?: boolean;
-  repository?: { fullName: string; ref?: string; cloneUrl?: string } | null;
+  /** fullName + ref only — server derives cloneUrl (never send a clone URL). */
+  repository?: { fullName: string; ref?: string } | null;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",

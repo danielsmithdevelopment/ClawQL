@@ -20,6 +20,9 @@ async function tempHome(): Promise<string> {
 
 function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
   const inherited = process.env.PATH ?? "";
+  // Journal normalize reads process.env — keep the e2e file:// gate visible there too.
+  process.env.CLAWQL_E2E_HARNESS = "1";
+  if (process.env.NODE_ENV === "production") process.env.NODE_ENV = "test";
   return {
     ...process.env,
     CLAWQL_HOME: home,
@@ -27,6 +30,8 @@ function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     // Prefer fixture CLIs, but keep system git/gh for ADR 0021 provisioning.
     PATH: pathEnv ? `${pathEnv}${delimiter}${inherited}` : inherited,
+    NODE_ENV: process.env.NODE_ENV === "production" ? "test" : process.env.NODE_ENV || "test",
+    CLAWQL_E2E_HARNESS: "1",
   };
 }
 
