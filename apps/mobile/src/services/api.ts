@@ -1656,6 +1656,27 @@ export type MobileAgentChatPendingPermission = {
   readonly createdAt: string;
 };
 
+export type MobileAgentChatMessage = {
+  readonly id: string;
+  readonly role: "operator" | "agent" | "system";
+  readonly text: string;
+  readonly at: string;
+};
+
+export type MobileAgentChatActivity = {
+  readonly id: string;
+  readonly kind: "thought" | "tool" | "status" | "reply";
+  readonly title: string;
+  readonly detail: string;
+  readonly at: string;
+};
+
+export type MobileAgentChatChange = {
+  readonly path: string;
+  readonly status: "added" | "removed" | "changed" | "renamed";
+  readonly diff: string;
+};
+
 export type MobileAgentChatSession = {
   readonly id: string;
   readonly title: string;
@@ -1663,6 +1684,9 @@ export type MobileAgentChatSession = {
   readonly providerLabel: string | null;
   readonly reason: string | null;
   readonly pendingPermission: MobileAgentChatPendingPermission | null;
+  readonly messages: readonly MobileAgentChatMessage[];
+  readonly activity: readonly MobileAgentChatActivity[];
+  readonly changes: readonly MobileAgentChatChange[];
 };
 
 const FIXTURE_AGENT_CHAT: MobileAgentChatSession = {
@@ -1676,7 +1700,116 @@ const FIXTURE_AGENT_CHAT: MobileAgentChatSession = {
     prompt: "Allow writing README.md?",
     createdAt: "2026-12-18T00:00:00.000Z",
   },
+  messages: [
+    {
+      id: "msg_fixture_op",
+      role: "operator",
+      text: "Update README",
+      at: "2026-12-18T00:00:00.000Z",
+    },
+  ],
+  activity: [
+    {
+      id: "act_fixture_1",
+      kind: "tool",
+      title: "Write",
+      detail: "README.md",
+      at: "2026-12-18T00:00:01.000Z",
+    },
+  ],
+  changes: [
+    {
+      path: "README.md",
+      status: "changed",
+      diff: "--- before\n+++ after\n+# Hello",
+    },
+  ],
 };
+
+function normalizeMobileAgentChatSession(raw: unknown): MobileAgentChatSession | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.id !== "string" || !row.id) return null;
+  const pending =
+    row.pendingPermission && typeof row.pendingPermission === "object"
+      ? (row.pendingPermission as Record<string, unknown>)
+      : null;
+  const messages: MobileAgentChatMessage[] = Array.isArray(row.messages)
+    ? row.messages
+        .filter((item) => item && typeof item === "object")
+        .map((item): MobileAgentChatMessage => {
+          const msg = item as Record<string, unknown>;
+          const role: MobileAgentChatMessage["role"] =
+            msg.role === "operator" || msg.role === "agent" || msg.role === "system"
+              ? msg.role
+              : "system";
+          return {
+            id: typeof msg.id === "string" ? msg.id : `msg_${Math.random().toString(16).slice(2)}`,
+            role,
+            text: typeof msg.text === "string" ? msg.text : "",
+            at: typeof msg.at === "string" ? msg.at : "",
+          };
+        })
+    : [];
+  const activity: MobileAgentChatActivity[] = Array.isArray(row.activity)
+    ? row.activity
+        .filter((item) => item && typeof item === "object")
+        .map((item): MobileAgentChatActivity => {
+          const act = item as Record<string, unknown>;
+          const kind: MobileAgentChatActivity["kind"] =
+            act.kind === "thought" ||
+            act.kind === "tool" ||
+            act.kind === "status" ||
+            act.kind === "reply"
+              ? act.kind
+              : "status";
+          return {
+            id: typeof act.id === "string" ? act.id : `act_${Math.random().toString(16).slice(2)}`,
+            kind,
+            title: typeof act.title === "string" ? act.title : "",
+            detail: typeof act.detail === "string" ? act.detail : "",
+            at: typeof act.at === "string" ? act.at : "",
+          };
+        })
+    : [];
+  const changes: MobileAgentChatChange[] = Array.isArray(row.changes)
+    ? row.changes
+        .filter((item) => item && typeof item === "object")
+        .map((item): MobileAgentChatChange => {
+          const change = item as Record<string, unknown>;
+          const status: MobileAgentChatChange["status"] =
+            change.status === "added" ||
+            change.status === "removed" ||
+            change.status === "changed" ||
+            change.status === "renamed"
+              ? change.status
+              : "changed";
+          return {
+            path: typeof change.path === "string" ? change.path : "",
+            status,
+            diff: typeof change.diff === "string" ? change.diff : "",
+          };
+        })
+    : [];
+  return {
+    id: row.id,
+    title: typeof row.title === "string" ? row.title : "Agent Chat",
+    status: typeof row.status === "string" ? row.status : "idle",
+    providerLabel: typeof row.providerLabel === "string" ? row.providerLabel : null,
+    reason: typeof row.reason === "string" ? row.reason : null,
+    pendingPermission:
+      pending && typeof pending.id === "string"
+        ? {
+            id: pending.id,
+            prompt: typeof pending.prompt === "string" ? pending.prompt : "",
+            createdAt: typeof pending.createdAt === "string" ? pending.createdAt : "",
+          }
+        : null,
+    messages,
+    activity,
+    changes,
+  };
+}
 
 export function getAgentChatSessionEffect(
   session: MobileSession,
@@ -1698,8 +1831,8 @@ export function getAgentChatSessionEffect(
         );
         if (r.status === 404) return null;
         if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
-        const body = (await r.json()) as { session?: MobileAgentChatSession };
-        return body.session ?? null;
+        const body = (await r.json()) as { session?: unknown };
+        return normalizeMobileAgentChatSession(body.session);
       },
       catch: (cause) =>
         new MobileApiError({
@@ -1738,9 +1871,60 @@ export function decideAgentChatPermissionEffect(input: {
           }),
         });
         if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
-        const body = (await r.json()) as { session?: MobileAgentChatSession };
-        if (!body.session) throw new Error("missing_session");
-        return body.session;
+        const body = (await r.json()) as { session?: unknown };
+        const next = normalizeMobileAgentChatSession(body.session);
+        if (!next) throw new Error("missing_session");
+        return next;
+      },
+      catch: (cause) =>
+        new MobileApiError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          status: (cause as { status?: number })?.status,
+        }),
+    });
+  });
+}
+
+export function stopAgentChatTurnEffect(input: {
+  readonly session: MobileSession;
+  readonly sessionId: string;
+}): Effect.Effect<MobileAgentChatSession, MobileApiError> {
+  return Effect.gen(function* () {
+    const config = yield* loadMobileConfigEffect();
+    if (isFixtureSession(input.session, config.fixtureMode)) {
+      return {
+        ...FIXTURE_AGENT_CHAT,
+        id: input.sessionId,
+        status: "idle",
+        pendingPermission: null,
+        reason: null,
+        activity: [
+          ...FIXTURE_AGENT_CHAT.activity,
+          {
+            id: "act_fixture_stop",
+            kind: "status" as const,
+            title: "Stopped",
+            detail: "A person stopped this turn.",
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+    }
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const r = await fetch(`${config.apiBase}/api/managed/agent-chat`, {
+          method: "POST",
+          headers: authHeaders(input.session),
+          body: JSON.stringify({
+            action: "stop_turn",
+            sessionId: input.sessionId,
+          }),
+        });
+        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        const body = (await r.json()) as { session?: unknown };
+        const next = normalizeMobileAgentChatSession(body.session);
+        if (!next) throw new Error("missing_session");
+        return next;
       },
       catch: (cause) =>
         new MobileApiError({
@@ -2180,6 +2364,10 @@ export class MobileApi extends Context.Service<
       readonly permissionId: string;
       readonly decision: "allow-once" | "reject-once";
     }) => Effect.Effect<MobileAgentChatSession, MobileApiError>;
+    readonly stopAgentChatTurn: (input: {
+      readonly session: MobileSession;
+      readonly sessionId: string;
+    }) => Effect.Effect<MobileAgentChatSession, MobileApiError>;
     readonly registerPushDevice: (input: {
       session: MobileSession;
       token: string;
@@ -2258,6 +2446,7 @@ export const MobileApiLive = Layer.succeed(MobileApi, {
   setNotificationPrefs: setNotificationPrefsEffect,
   getAgentChatSession: getAgentChatSessionEffect,
   decideAgentChatPermission: decideAgentChatPermissionEffect,
+  stopAgentChatTurn: stopAgentChatTurnEffect,
   registerPushDevice: registerPushDeviceEffect,
   listPushDevices: listPushDevicesEffect,
   clearPushDevices: clearPushDevicesEffect,

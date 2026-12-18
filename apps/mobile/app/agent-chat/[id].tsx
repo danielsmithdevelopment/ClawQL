@@ -1,6 +1,6 @@
 /**
- * Track E2 / E3 start — open a parked Agent Chat thread from a push deep link
- * and approve or reject without leaving the phone.
+ * Track E3 — follow an Agent Chat thread end-to-end on the phone:
+ * work log, file diffs, approve / reject, and cancel an in-flight turn.
  */
 import { Effect } from "effect";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -10,6 +10,7 @@ import { View } from "react-native";
 import {
   decideAgentChatPermissionEffect,
   getAgentChatSessionEffect,
+  stopAgentChatTurnEffect,
   type MobileAgentChatSession,
 } from "@/src/services/api";
 import { hapticErrorEffect, hapticSuccessEffect } from "@/src/services/device-ux";
@@ -83,9 +84,32 @@ export default function AgentChatThreadScreen() {
     }
   }
 
+  async function cancelTurn() {
+    if (!session || !thread) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await Effect.runPromise(
+        stopAgentChatTurnEffect({ session, sessionId: thread.id })
+      );
+      setThread(next);
+      setNote("Turn cancelled.");
+      await Effect.runPromise(hapticSuccessEffect());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not cancel the turn.");
+      await Effect.runPromise(hapticErrorEffect());
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const subtitle = [thread?.providerLabel ?? null, thread?.status ?? null]
     .filter(Boolean)
     .join(" · ");
+  const canCancel = thread?.status === "working" || thread?.status === "waiting_approval";
+  const messages = thread?.messages ?? [];
+  const activity = thread?.activity ?? [];
+  const changes = thread?.changes ?? [];
 
   return (
     <ScreenHost testID="agent-chat-thread">
@@ -127,15 +151,78 @@ export default function AgentChatThreadScreen() {
                 />
               </Column>
             </SurfaceCard>
-          ) : thread && !loading ? (
+          ) : null}
+
+          {canCancel ? (
+            <SecondaryButton
+              testID="agent-chat-cancel"
+              label={busy ? "Working…" : "Cancel turn"}
+              disabled={busy}
+              onPress={() => void cancelTurn()}
+            />
+          ) : null}
+
+          {messages.length > 0 ? (
+            <SurfaceCard testID="agent-chat-messages">
+              <Column spacing={space.sm}>
+                <Meta>Thread</Meta>
+                {messages.map((message) => (
+                  <View key={message.id}>
+                    <Meta>
+                      {message.role === "operator"
+                        ? "You"
+                        : message.role === "agent"
+                          ? "Agent"
+                          : "System"}
+                    </Meta>
+                    <Body>{message.text}</Body>
+                  </View>
+                ))}
+              </Column>
+            </SurfaceCard>
+          ) : null}
+
+          {activity.length > 0 ? (
+            <SurfaceCard testID="agent-chat-work-log">
+              <Column spacing={space.sm}>
+                <Meta>Work log</Meta>
+                {activity.map((row) => (
+                  <View key={row.id}>
+                    <Body>{row.detail ? `${row.title} · ${row.detail}` : row.title}</Body>
+                  </View>
+                ))}
+              </Column>
+            </SurfaceCard>
+          ) : null}
+
+          {changes.length > 0 ? (
+            <SurfaceCard testID="agent-chat-changes">
+              <Column spacing={space.sm}>
+                <Meta>Changes</Meta>
+                {changes.map((change) => (
+                  <View key={`${change.path}:${change.status}`}>
+                    <Body>{`${change.status} · ${change.path}`}</Body>
+                    {change.diff ? (
+                      <Meta testID={`agent-chat-change-diff-${change.path}`}>{change.diff}</Meta>
+                    ) : null}
+                  </View>
+                ))}
+              </Column>
+            </SurfaceCard>
+          ) : null}
+
+          {thread && !loading && !thread.pendingPermission && messages.length === 0 ? (
             <SurfaceCard>
               <Column spacing={space.sm}>
                 <Body>
                   {thread.reason ?? "Nothing is waiting on a person in this thread right now."}
                 </Body>
-                <SecondaryButton label="Back" onPress={() => router.back()} />
               </Column>
             </SurfaceCard>
+          ) : null}
+
+          {thread && !loading ? (
+            <SecondaryButton label="Back" onPress={() => router.back()} />
           ) : null}
         </Column>
       </ScreenScroll>

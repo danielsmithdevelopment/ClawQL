@@ -164,6 +164,8 @@ Work log, diff review, approve, reject and cancel. The existing app extends; no 
 
 **Done when:** a thread can be followed and resolved end to end from the phone.
 
+Mobile `app/agent-chat/[id].tsx` shows messages, work log, changes, Allow/Reject, and Cancel turn (`stopAgentChatTurnEffect`).
+
 #### E4 The privacy suite as a release gate
 
 Network-namespace capture across install, launch, a multi-agent session and quit; decoy credential files proving no reads with agents disabled; binary scanning for baked-in endpoints. This turns the never-build list from an intention into a test.
