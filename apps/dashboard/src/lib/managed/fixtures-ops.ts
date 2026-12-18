@@ -20,6 +20,8 @@ export type ReviewItem = {
   readonly idempotencyKey?: string;
   /** True when outcome_unknown is older than the attention threshold. */
   readonly needsOutcomeAttention?: boolean;
+  /** Agent Chat parked permission argument digest (Track B2 / B3). */
+  readonly argumentDigest?: string | null;
 };
 
 export const REVIEW_ITEMS: readonly ReviewItem[] = [
@@ -369,7 +371,8 @@ export const SKILLS_PROPOSED: readonly ProposedSkill[] = [
   {
     id: "contract-redline-check",
     name: "contract-redline-check",
-    description: "Compares a counterparty's redlines against your standard terms and lists what changed.",
+    description:
+      "Compares a counterparty's redlines against your standard terms and lists what changed.",
     attribution: "Proposed by legal-ops agent after 7 similar sessions. Read only.",
     canProve: true,
   },
@@ -449,7 +452,8 @@ export const SKILLS_RETIRED: readonly RetiredSkill[] = [
     keyGroup: "Operations",
     reasonLabel: "Re-review lapsed",
     reasonTone: "warn",
-    reasonDetail: "Due for its 90-day re-review on Sep 1, and nobody re-approved it within 14 days.",
+    reasonDetail:
+      "Due for its 90-day re-review on Sep 1, and nobody re-approved it within 14 days.",
     when: "Sep 15, by ClawQL",
     nextStep: "Re-review",
   },
@@ -1047,8 +1051,7 @@ export const WATCHED_SOURCE_DETAIL = {
       customer: "cus_…44",
     },
   ],
-  footer:
-    "Sent as one stream.changed event to 1 subscription: Ops dashboard, the live stream.",
+  footer: "Sent as one stream.changed event to 1 subscription: Ops dashboard, the live stream.",
 } as const;
 
 export type OntologyType = {
@@ -1183,7 +1186,8 @@ export const PIPELINE_DOCS: readonly PipelineDoc[] = [
 export const PIPELINE_DETAIL = {
   id: "pipe_globex",
   title: "Globex renewal.pdf",
-  subtitle: "Contracts pipeline, 14 pages. One field wasn't clear enough to store without a person.",
+  subtitle:
+    "Contracts pipeline, 14 pages. One field wasn't clear enough to store without a person.",
   steps: [
     { label: "Received", detail: "10:02:04", state: "done" as const },
     { label: "Converted", detail: "8 seconds · 14 pages to text", state: "done" as const },
@@ -1418,7 +1422,8 @@ export const ERASURE_JOB = {
     {
       id: "sessions",
       title: "Redacting session transcripts",
-      detail: "1 of 2 done. The second retried once after a timeout; finished steps aren't repeated.",
+      detail:
+        "1 of 2 done. The second retried once after a timeout; finished steps aren't repeated.",
       at: undefined,
       state: "running" as const,
     },
@@ -1463,10 +1468,23 @@ export const SETTINGS_NETWORK = {
 /** Settings → Data & privacy. */
 export const SETTINGS_PRIVACY = {
   retention: [
-    { label: "Audit log", help: "Can be extended, never shortened below 1 year.", value: "7 years" },
-    { label: "Session transcripts", help: "The steps behind each session in Sessions.", value: "90 days" },
+    {
+      label: "Audit log",
+      help: "Can be extended, never shortened below 1 year.",
+      value: "7 years",
+    },
+    {
+      label: "Session transcripts",
+      help: "The steps behind each session in Sessions.",
+      value: "90 days",
+    },
     { label: "Event payloads", help: "Kept for redelivery and stream replay.", value: "30 days" },
-    { label: "Memory and documents", help: "Kept until someone deletes or erases them.", value: "Until erased", locked: true },
+    {
+      label: "Memory and documents",
+      help: "Kept until someone deletes or erases them.",
+      value: "Until erased",
+      locked: true,
+    },
   ],
   redaction: [
     { label: "Email addresses", checked: true },

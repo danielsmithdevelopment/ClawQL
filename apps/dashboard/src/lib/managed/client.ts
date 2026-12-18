@@ -529,14 +529,60 @@ export async function stopManagedAgentChat(sessionId: string): Promise<{
   return { session: body.session, source: "live" };
 }
 
+async function webauthnAgentChatAllowAssertion(input: {
+  permissionId: string;
+}): Promise<{ method: "webauthn"; response: unknown }> {
+  const challengeRes = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "approve_challenge",
+      permissionId: input.permissionId,
+    }),
+  });
+  const challenged = (await challengeRes.json().catch(() => ({}))) as {
+    options?: Record<string, unknown>;
+    error?: string;
+  };
+  if (!challengeRes.ok || !challenged.options) {
+    throw new Error(challenged.error || `Passkey challenge failed (${challengeRes.status})`);
+  }
+  if (typeof window === "undefined" || !window.PublicKeyCredential) {
+    throw new Error("WebAuthn is not available in this browser");
+  }
+  const { startAuthentication } = await import("@simplewebauthn/browser");
+  const response = await startAuthentication({
+    optionsJSON: challenged.options as unknown as Parameters<
+      typeof startAuthentication
+    >[0]["optionsJSON"],
+  });
+  return { method: "webauthn", response };
+}
+
 export async function decideManagedAgentPermission(input: {
   permissionId: string;
   decision: "allow-once" | "reject-once";
+  prompt?: string;
+  argumentDigest?: string | null;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const { isHighTierPermissionPrompt } = await import("@/lib/managed/agent-chat-high-tier");
+  let approvalProof: { method: "webauthn"; response: unknown } | undefined;
+  if (input.decision === "allow-once" && input.prompt && isHighTierPermissionPrompt(input.prompt)) {
+    approvalProof = await webauthnAgentChatAllowAssertion({
+      permissionId: input.permissionId,
+    });
+  }
+
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "decide_permission", ...input }),
+    body: JSON.stringify({
+      action: "decide_permission",
+      permissionId: input.permissionId,
+      decision: input.decision,
+      argumentDigest: input.argumentDigest,
+      approvalProof,
+    }),
   });
   const body = (await res.json().catch(() => ({}))) as {
     session?: ManagedAgentChatSession;

@@ -72,6 +72,8 @@ The follow-on named in ADR 0020. Consequential agent-chat approvals take the sam
 
 **Done when:** a high-tier action cannot be approved without the challenge, on desktop and phone.
 
+**Shipped (desktop + browser WebAuthn):** `approve_challenge` on `/api/managed/agent-chat` binds the challenge to `argumentDigest` via the same `issueApproveChallengeEffect` / `verifyApproveAssertionEffect` path as mandate Review (`kind=agent_chat_permission`). High-tier `allow-once` refuses without a verified assertion (or e2e harness proof). The desktop client prompts WebAuthn before Allow. Phone uses the same browser path when WebAuthn is available.
+
 #### B4 Write the decision, with the approver
 
 Approve and reject both write to WORM and the journal, carrying who decided and against which digest.

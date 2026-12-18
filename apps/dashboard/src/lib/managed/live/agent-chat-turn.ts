@@ -572,8 +572,7 @@ export const sendAgentChatTurnEffect = (input: {
     session = withRunnerHost(session, host);
 
     if (!provider.available) {
-      const reason =
-        provider.reason ?? `${provider.label} is not available on this server.`;
+      const reason = provider.reason ?? `${provider.label} is not available on this server.`;
       const wormEntryId = yield* Effect.promise(() =>
         audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
       );
@@ -1207,6 +1206,8 @@ export const decideAgentChatPermissionEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly argumentDigest?: string | null;
   readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
+  /** Set by the API route after WebAuthn / e2e proof verify (Track B3). */
+  readonly approvalProofVerified?: boolean;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -1229,14 +1230,21 @@ export const decideAgentChatPermissionEffect = (input: {
       );
     }
 
-    if (
-      input.decision === "allow-once" &&
-      isHighTierPermissionPrompt(pending.prompt) &&
-      !input.approvalProof
-    ) {
-      return yield* Effect.fail(
-        new Error("Passkey required for this high-tier Agent Chat approval.")
-      );
+    const highTier = isHighTierPermissionPrompt(pending.prompt);
+    if (input.decision === "allow-once" && highTier) {
+      const verified =
+        input.approvalProofVerified === true ||
+        (env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY === "1" && Boolean(input.approvalProof));
+      if (!verified) {
+        return yield* Effect.fail(
+          new Error("Passkey required for this high-tier Agent Chat approval.")
+        );
+      }
+      if (!pending.argumentDigest) {
+        return yield* Effect.fail(
+          new Error("High-tier permission is missing an argument digest; refuse allow.")
+        );
+      }
     }
 
     const wormEntryId = yield* Effect.promise(() =>

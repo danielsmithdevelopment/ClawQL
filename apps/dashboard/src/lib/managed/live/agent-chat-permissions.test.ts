@@ -28,6 +28,8 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
     CLAWQL_MANAGED_MULTI_TENANT: "1",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "2000",
+    // Unit tests pass a shape-only proof; cryptographic verify runs in the route (B3).
+    CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: "1",
   };
 }
 
@@ -239,6 +241,70 @@ describe("agent chat durable permissions", () => {
           orgId: "org_live",
           actor: "dana@example.test",
           env,
+        })
+      )
+    ).rejects.toThrow(/Passkey required/);
+  });
+
+  it("refuses a shape-only proof when WebAuthn verify was not done", async () => {
+    const home = await tempHome();
+    const env = {
+      ...liveEnv(home),
+      CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: undefined,
+    };
+    delete env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY;
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = {
+            id: "acs_verify",
+            title: "Verify",
+            status: "waiting_approval" as const,
+            permissionPolicy: "approval-required" as const,
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            reason: null,
+            createdAt: "2026-12-17T08:00:00.000Z",
+            updatedAt: "2026-12-17T08:01:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: "perm_verify",
+              prompt: "Write src/app.ts",
+              createdAt: "2026-12-17T08:01:00.000Z",
+              argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+              wormEntryId: null,
+              argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+            lastPermissionDecision: null,
+            runnerKind: null,
+            hostLabel: null,
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: true };
+        },
+      })
+    );
+
+    await expect(
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId: "perm_verify",
+          decision: "allow-once",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+          approvalProof: { method: "webauthn", response: { test: true } },
         })
       )
     ).rejects.toThrow(/Passkey required/);
