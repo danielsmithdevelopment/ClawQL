@@ -87,6 +87,7 @@ import {
 import {
   decideManagedAgentPermission,
   fetchManagedAgentChat,
+  fetchManagedAgentChatCheckpoint,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -109,6 +110,10 @@ export function AgentChatPage() {
   const [loading, setLoading] = useState(true);
   const [composingNew, setComposingNew] = useState(false);
   const [openChange, setOpenChange] = useState<string | null>(null);
+  const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
+  const [checkpointChanges, setCheckpointChanges] = useState<
+    readonly ManagedAgentChatChange[] | null
+  >(null);
 
   const selected = composingNew
     ? null
@@ -257,12 +262,47 @@ export function AgentChatPage() {
     }
   }
 
-  const changes = selected?.changes ?? [];
   const activity = selected?.activity ?? [];
   const queued = selected?.queued ?? [];
+  const turnCheckpoints = turnCheckpointOptions(selected);
+  const changes =
+    checkpointView !== "latest" && checkpointChanges
+      ? checkpointChanges
+      : (selected?.changes ?? []);
   const openDiff = changes.find((change) => change.path === openChange) ?? changes[0] ?? null;
   const providerName = selectedProvider?.label ?? "Choose a provider";
   const modelName = boundModelId || "Choose a model";
+
+  useEffect(() => {
+    setCheckpointView("latest");
+    setCheckpointChanges(null);
+    setOpenChange(null);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selected || checkpointView === "latest") {
+      setCheckpointChanges(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchManagedAgentChatCheckpoint({
+      sessionId: selected.id,
+      checkpointRef: checkpointView,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setCheckpointChanges(res.checkpoint.changes);
+        setOpenChange(null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCheckpointChanges([]);
+        setError("Could not load that turn's checkpoint.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [checkpointView, selected]);
 
   return (
     <PageChrome
@@ -600,6 +640,27 @@ export function AgentChatPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               Files this thread changed in its workspace.
             </p>
+            {turnCheckpoints.length > 0 ? (
+              <label className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
+                <span>Turn</span>
+                <select
+                  data-testid="agent-chat-checkpoint-select"
+                  className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                  value={checkpointView}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCheckpointView(value === "latest" ? "latest" : value);
+                  }}
+                >
+                  <option value="latest">Latest turn</option>
+                  {turnCheckpoints.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {changes.length === 0 ? (
@@ -1005,6 +1066,26 @@ function sessionLabel(session: ManagedAgentChatSession): string {
   if (provider && model) return `${provider} · ${model}`;
   if (provider) return provider;
   return "Provider not recorded";
+}
+
+function turnCheckpointOptions(
+  session: ManagedAgentChatSession | null
+): readonly { id: string; label: string }[] {
+  if (!session) return [];
+  const rows: { id: string; label: string }[] = [];
+  const seen = new Set<string>();
+  for (const item of session.activity ?? []) {
+    const ref = item.checkpointRef?.trim();
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    const when = item.at ? new Date(item.at).toLocaleString() : ref;
+    rows.push({ id: ref, label: when });
+  }
+  const tip = session.checkpointRef?.trim();
+  if (tip && !seen.has(tip)) {
+    rows.push({ id: tip, label: "Session tip" });
+  }
+  return rows;
 }
 
 function statusLabel(status: ManagedAgentChatSession["status"]): string {

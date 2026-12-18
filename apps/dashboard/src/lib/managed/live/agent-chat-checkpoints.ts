@@ -1,0 +1,99 @@
+/**
+ * Per-turn workspace checkpoints for Cloud Agent Chat (Track C1).
+ * Durable under Dashboard/agent-checkpoints/<sessionId>/<ckptId>.json.
+ */
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { Effect } from "effect";
+
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+import type { AgentChatChange } from "@/lib/managed/live/agent-session-journal";
+
+export type AgentChatCheckpoint = {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly at: string;
+  readonly messageId: string | null;
+  readonly changes: readonly AgentChatChange[];
+};
+
+function newCheckpointId(): string {
+  return `ckpt_${randomBytes(6).toString("hex")}`;
+}
+
+const resolveCheckpointDirEffect = (input: {
+  readonly orgId?: string | null;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> =>
+  resolveManagedStorePathEffect({
+    orgId: input.orgId,
+    env: input.env,
+    segments: ["Dashboard", "agent-checkpoints", input.sessionId],
+  });
+
+export const persistAgentChatCheckpointEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly messageId?: string | null;
+  readonly changes: readonly AgentChatChange[];
+  readonly at?: string;
+}): Effect.Effect<AgentChatCheckpoint, Error> =>
+  Effect.gen(function* () {
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    });
+    const checkpoint: AgentChatCheckpoint = {
+      id: newCheckpointId(),
+      sessionId: input.sessionId,
+      at: input.at ?? new Date().toISOString(),
+      messageId: input.messageId ?? null,
+      changes: input.changes,
+    };
+    const path = join(dir, `${checkpoint.id}.json`);
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return checkpoint;
+  });
+
+export const getAgentChatCheckpointEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly checkpointId: string;
+}): Effect.Effect<AgentChatCheckpoint | null, Error> =>
+  Effect.gen(function* () {
+    const id = input.checkpointId.trim();
+    if (!id || id.includes("/") || id.includes("..") || !id.startsWith("ckpt_")) {
+      return null;
+    }
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    });
+    const path = join(dir, `${id}.json`);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          const raw = await readFile(path, "utf8");
+          const parsed = JSON.parse(raw) as AgentChatCheckpoint;
+          if (parsed.sessionId !== input.sessionId || parsed.id !== id) return null;
+          return parsed;
+        } catch {
+          return null;
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });

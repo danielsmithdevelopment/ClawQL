@@ -86,6 +86,8 @@ Snapshot the workspace at each turn boundary, hanging off the work log that alre
 
 **Done when:** the diff for one turn shows exactly what that turn changed, on a thread with several turns.
 
+Checkpoints persist under `Dashboard/agent-checkpoints/<sessionId>/` (`agent-chat-checkpoints.ts`). Each finished ACP turn writes a checkpoint, sets `session.checkpointRef`, and appends a work-log row. The Changes pane turn selector loads a prior turn via `?sessionId=&checkpointRef=`.
+
 #### C2 Diff panel modes
 
 Per turn, whole branch and unstaged; split and unified; hide whitespace; and a view of edits the person made themselves.

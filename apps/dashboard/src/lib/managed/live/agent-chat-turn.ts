@@ -26,6 +26,7 @@ import {
   liveTurnStopped,
   requestLiveStop,
 } from "@/lib/managed/live/agent-chat-runtime";
+import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { diffWorkspaceSnapshots, snapshotWorkspace } from "@/lib/managed/live/agent-chat-workspace";
 import {
   completeLocalChat,
@@ -53,6 +54,7 @@ import {
   listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
+  type AgentChatChange,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
@@ -732,14 +734,19 @@ export const sendAgentChatTurnEffect = (input: {
     const queued = latest.queued ?? [];
 
     if (stopped) {
-      const stopped = {
+      const stoppedBase = {
         ...appendAgentChatMessage(latest, "system", "A person stopped this turn."),
         status: "idle" as const,
         reason: null,
         pendingPermission: null,
-        changes,
         queued,
       };
+      const stopped = yield* attachTurnCheckpointEffect({
+        orgId: input.orgId,
+        env,
+        session: stoppedBase,
+        changes,
+      });
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, stopped),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -748,14 +755,19 @@ export const sendAgentChatTurnEffect = (input: {
 
     if ("failed" in turn) {
       const reason = `The coding agent did not finish: ${turn.message}`;
-      const blocked = {
+      const blockedBase = {
         ...appendAgentChatMessage(latest, "system", reason),
         status: "blocked" as const,
         reason,
         pendingPermission: null,
-        changes,
         queued,
       };
+      const blocked = yield* attachTurnCheckpointEffect({
+        orgId: input.orgId,
+        env,
+        session: blockedBase,
+        changes,
+      });
       yield* Effect.promise(() =>
         audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
       );
@@ -766,7 +778,7 @@ export const sendAgentChatTurnEffect = (input: {
     }
 
     const reply = visibleAgentReply(chunks.join(""), provider.id);
-    const finished = {
+    const finishedBase = {
       ...appendAgentChatMessage(
         latest,
         reply ? "agent" : "system",
@@ -775,9 +787,14 @@ export const sendAgentChatTurnEffect = (input: {
       status: "idle" as const,
       reason: null,
       pendingPermission: null,
-      changes,
       queued,
     };
+    const finished = yield* attachTurnCheckpointEffect({
+      orgId: input.orgId,
+      env,
+      session: finishedBase,
+      changes,
+    });
     yield* Effect.promise(() =>
       audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
     );
@@ -1015,6 +1032,43 @@ export const decideAgentChatPermissionEffect = (input: {
       },
     });
   });
+
+/**
+ * Persist a per-turn checkpoint (Track C1) and hang its id off the session tip
+ * and a work-log row so the Changes pane can show that turn's diff later.
+ */
+export function attachTurnCheckpointEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly session: AgentChatSession;
+  readonly changes: readonly AgentChatChange[];
+}): Effect.Effect<AgentChatSession, Error> {
+  return Effect.gen(function* () {
+    const lastMessage = input.session.messages[input.session.messages.length - 1] ?? null;
+    const checkpoint = yield* persistAgentChatCheckpointEffect({
+      orgId: input.orgId,
+      env: input.env,
+      sessionId: input.session.id,
+      messageId: lastMessage?.id ?? null,
+      changes: input.changes,
+    });
+    const withTip: AgentChatSession = {
+      ...input.session,
+      changes: [...input.changes],
+      checkpointRef: checkpoint.id,
+      updatedAt: new Date().toISOString(),
+    };
+    return appendAgentChatActivity(
+      withTip,
+      "status",
+      "Turn checkpoint",
+      input.changes.length === 0
+        ? "No file changes this turn."
+        : `${input.changes.length} file change${input.changes.length === 1 ? "" : "s"} this turn.`,
+      { checkpointRef: checkpoint.id }
+    );
+  });
+}
 
 export function agentWorkspaceHint(home: string, sessionId: string): string {
   return join(home, "Dashboard", "agent-workspaces", sessionId);
