@@ -199,13 +199,13 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md).
 
-| ID  | Gap                           | Direction                                                                                                                                                                                        |
-| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| L1  | Real repository into session  | Runner provisions checkout when remote; `local_fallback` `git clone` into the session leaf; composer picks `owner/name` + ref. **Pending** until `cursor/agent-chat-repo-provision-f7e8` merges. |
-| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs. Parallel: `cursor/agent-chat-git-checkpoints-f7e8`.                                                             |
-| L3  | Model credentials per org     | Org vault over host env. Parallel: `cursor/agent-chat-org-model-secrets-f7e8`.                                                                                                                   |
-| L4  | Governance enforcement        | Disclosure on `main`; gateway hooks/taint on ACP still partial.                                                                                                                                  |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                  |
+| ID  | Gap                           | Direction                                                                                                                                  |
+| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| L1  | Real repository into session  | **On `main` (ADR 0021).** ADR 0023 adds org registry + shared base; sessions materialize via CoW→worktree→copy (worktree primary on ext4). |
+| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs. Parallel: `cursor/agent-chat-git-checkpoints-f7e8`.       |
+| L3  | Model credentials per org     | Org vault over host env. Parallel: `cursor/agent-chat-org-model-secrets-f7e8`.                                                             |
+| L4  | Governance enforcement        | Disclosure on `main`; gateway hooks/taint on ACP still partial.                                                                            |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                            |
 
 S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
 
@@ -221,13 +221,13 @@ S / R / E residual buckets (session lifecycle, runner contract, privacy evidence
 
 Parallel tracks after M0–E cockpit:
 
-| ID  | Gap                           | Direction                                                                                                                             |
-| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| L1  | Real repository into session  | ADR 0021: runner provisions checkout when remote; local_fallback `git clone` into the session leaf; composer picks `owner/name` + ref |
-| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs                                                       |
-| L3  | Model credentials per org     | Org vault over host env                                                                                                               |
-| L4  | Governance enforcement        | Disclosure today; hooks/taint still partial                                                                                           |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                               |
+| ID  | Gap                           | Direction                                                                                                                  |
+| --- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | ADR 0021 on `main`; ADR 0023 org registry + shared-base materialization (worktree primary until Cloud volume supports CoW) |
+| L2  | Revert on real trees          | Git before-state (commit/stash ref) per turn; keep capped walk for non-git dirs                                            |
+| L3  | Model credentials per org     | Org vault over host env                                                                                                    |
+| L4  | Governance enforcement        | Disclosure today; hooks/taint still partial                                                                                |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                    |
 
 ## Standing rules for this work
 

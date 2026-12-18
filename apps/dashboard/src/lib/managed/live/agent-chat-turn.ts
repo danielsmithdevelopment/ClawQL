@@ -87,8 +87,14 @@ import {
   deriveHttpsCloneUrl,
   normalizeRepositoryInput,
   provisionAgentChatWorkspaceEffect,
+  type AgentChatRepositoryBinding,
   type AgentChatRepositoryInput,
 } from "@/lib/managed/live/agent-chat-provision";
+import { ensureAndMaterializeAgentChatRepositoryEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import {
+  findAgentChatRegisteredRepositoryByFullNameEffect,
+  getAgentChatRegisteredRepositoryEffect,
+} from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -551,6 +557,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly resume?: boolean;
   /** ADR 0021: repository to clone for a new coding-agent thread. */
   readonly repository?: AgentChatRepositoryInput | null;
+  /** ADR 0023: prefer a registered org repository when set. */
+  readonly repositoryId?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -569,6 +577,39 @@ export const sendAgentChatTurnEffect = (input: {
       );
     }
     const requestedRepository = normalizeRepositoryInput(input.repository ?? null, { env });
+    const repositoryId = input.repositoryId?.trim() || null;
+    let registered =
+      repositoryId != null
+        ? yield* getAgentChatRegisteredRepositoryEffect({
+            orgId: input.orgId,
+            repositoryId,
+            env,
+          })
+        : null;
+    if (!registered && requestedRepository) {
+      registered = yield* findAgentChatRegisteredRepositoryByFullNameEffect({
+        orgId: input.orgId,
+        fullName: requestedRepository.fullName,
+        env,
+      });
+    }
+    if (repositoryId && !registered) {
+      return yield* Effect.fail(new Error("Registered repository not found."));
+    }
+    const resolvedRepository: AgentChatRepositoryBinding | null = registered
+      ? {
+          owner: registered.owner,
+          name: registered.name,
+          fullName: registered.fullName,
+          ref: requestedRepository?.ref ?? registered.defaultRef,
+          cloneUrl: deriveHttpsCloneUrl(registered.owner, registered.name, env),
+          headSha: registered.baseState.headSha,
+          provisionedAt: null,
+          repositoryId: registered.id,
+          materialization: null,
+          baseHeadSha: registered.baseState.headSha,
+        }
+      : requestedRepository;
     const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
@@ -641,17 +682,17 @@ export const sendAgentChatTurnEffect = (input: {
         providerId: provider.id,
         providerLabel: provider.label,
         modelId,
-        repository: requestedRepository,
+        repository: resolvedRepository,
       });
-    if (provider.kind === "coding-agent" && !session.repository && !requestedRepository) {
+    if (provider.kind === "coding-agent" && !session.repository && !resolvedRepository) {
       return yield* Effect.fail(
         new Error(
           "Choose a repository (owner/name) and branch before starting a coding agent. Agent Chat clones a real checkout into the session workspace."
         )
       );
     }
-    if (!session.repository && requestedRepository) {
-      session = { ...session, repository: requestedRepository };
+    if (!session.repository && resolvedRepository) {
+      session = { ...session, repository: resolvedRepository };
     }
     session = {
       ...session,
@@ -841,11 +882,41 @@ export const sendAgentChatTurnEffect = (input: {
       workspaceLabel: confirmed.label,
     };
     if (session.repository) {
-      const provisioned = yield* provisionAgentChatWorkspaceEffect({
-        workspace,
-        repository: session.repository,
-        env,
-      });
+      let provisioned: AgentChatRepositoryBinding;
+      const registryId = session.repository.repositoryId?.trim() || registered?.id || null;
+      const registeredForProvision =
+        registryId != null
+          ? (registered ??
+            (yield* getAgentChatRegisteredRepositoryEffect({
+              orgId: input.orgId,
+              repositoryId: registryId,
+              env,
+            })))
+          : null;
+      if (registeredForProvision) {
+        const materialized = yield* ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId: input.orgId,
+          registered: registeredForProvision,
+          workspace,
+          ref: session.repository.ref,
+          env,
+          cloneUrlOverride: session.repository.cloneUrl,
+        });
+        provisioned = materialized.repository;
+      } else {
+        const legacy = yield* provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: session.repository,
+          env,
+        });
+        provisioned = {
+          ...legacy,
+          materialization: "clone",
+          repositoryId: null,
+          baseHeadSha: null,
+        };
+      }
+      const strategyNote = provisioned.materialization ? ` · ${provisioned.materialization}` : "";
       session = {
         ...appendAgentChatActivity(
           session,
@@ -853,7 +924,7 @@ export const sendAgentChatTurnEffect = (input: {
           "Repository ready",
           `${provisioned.fullName}@${provisioned.ref}${
             provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
-          }${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
+          }${strategyNote}${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
         ),
         // Persist allowlisted HTTPS cloneUrl in the journal — never file:// paths.
         repository: {
@@ -1606,12 +1677,7 @@ export function attachTurnCheckpointEffect(input: {
     if (input.beforeGitRef && input.workspace) {
       yield* Effect.tryPromise({
         try: () =>
-          anchorGitCheckpointRef(
-            input.workspace!,
-            checkpoint.id,
-            input.beforeGitRef!,
-            input.env
-          ),
+          anchorGitCheckpointRef(input.workspace!, checkpoint.id, input.beforeGitRef!, input.env),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }).pipe(Effect.ignore);
     }

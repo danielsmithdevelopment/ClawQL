@@ -94,6 +94,7 @@ import {
   type AgentChatDiffLayout,
 } from "@/lib/managed/agent-chat-diff-view";
 import {
+  addManagedAgentChatRepository,
   archiveManagedAgentChatSession,
   decideManagedAgentPermission,
   deleteManagedAgentChatSession,
@@ -110,6 +111,7 @@ import {
   type ManagedAgentChatChange,
   type ManagedAgentChatDiffScope,
   type ManagedAgentChatProvider,
+  type ManagedAgentChatRepository,
   type ManagedAgentChatSession,
 } from "@/lib/managed/client";
 import { cn } from "@/lib/utils";
@@ -121,9 +123,9 @@ export function AgentChatPage() {
   const [modelId, setModelId] = useState("");
   const [repoFullName, setRepoFullName] = useState("");
   const [repoRef, setRepoRef] = useState("main");
-  const [repoChoices, setRepoChoices] = useState<
-    readonly { fullName: string; defaultBranch: string; cloneUrl: string }[]
-  >([]);
+  const [repoId, setRepoId] = useState<string | null>(null);
+  const [repoChoices, setRepoChoices] = useState<readonly ManagedAgentChatRepository[]>([]);
+  const [addingRepo, setAddingRepo] = useState(false);
   const [changeAgent, setChangeAgent] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -200,12 +202,17 @@ export function AgentChatPage() {
       .then((res) => {
         if (cancelled) return;
         setRepoChoices(res.repositories ?? []);
-        const first = res.repositories?.[0];
-        if (first) {
-          setRepoFullName((current) => current || first.fullName);
+        const firstRegistered =
+          (res.repositories ?? []).find((row) => row.source === "registry") ??
+          (res.repositories ?? [])[0];
+        if (firstRegistered) {
+          setRepoFullName((current) => current || firstRegistered.fullName);
           setRepoRef((current) =>
-            current && current !== "main" ? current : first.defaultBranch || "main"
+            current && current !== "main" ? current : firstRegistered.defaultBranch || "main"
           );
+          if (firstRegistered.id) {
+            setRepoId((current) => current || firstRegistered.id || null);
+          }
         }
       })
       .catch(() => undefined);
@@ -372,6 +379,7 @@ export function AgentChatPage() {
                 ref: repoRef.trim() || "main",
               }
             : null,
+        repositoryId: composingNew && repositoryReady ? repoId : null,
       });
       setDraft("");
       setComposingNew(false);
@@ -779,9 +787,10 @@ export function AgentChatPage() {
                     {selected.repository.headSha
                       ? ` · ${selected.repository.headSha.slice(0, 7)}`
                       : ""}
-                    {selected.repository.refreshNote
-                      ? ` · ${selected.repository.refreshNote}`
+                    {selected.repository.materialization
+                      ? ` · ${selected.repository.materialization}`
                       : ""}
+                    {selected.repository.refreshNote ? ` · ${selected.repository.refreshNote}` : ""}
                   </p>
                 ) : selected.workspaceLabel ? (
                   <p
@@ -930,11 +939,20 @@ export function AgentChatPage() {
                       setRepoFullName(value);
                       const match = repoChoices.find((row) => row.fullName === value.trim());
                       if (match?.defaultBranch) setRepoRef(match.defaultBranch);
+                      setRepoId(match?.id ?? null);
                     }}
                   />
                   <datalist id="agent-chat-repo-choices">
                     {repoChoices.map((row) => (
-                      <option key={row.fullName} value={row.fullName} />
+                      <option
+                        key={row.id ?? `${row.source}-${row.fullName}`}
+                        value={row.fullName}
+                        label={
+                          row.source === "registry"
+                            ? `${row.fullName} (org)`
+                            : `${row.fullName} (add)`
+                        }
+                      />
                     ))}
                   </datalist>
                   <label className="sr-only" htmlFor="agent-chat-repo-ref">
@@ -948,6 +966,34 @@ export function AgentChatPage() {
                     value={repoRef}
                     onChange={(event) => setRepoRef(event.target.value)}
                   />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="agent-chat-add-repository"
+                    disabled={addingRepo || !repositoryReady}
+                    onClick={() => {
+                      void (async () => {
+                        setAddingRepo(true);
+                        setError(null);
+                        try {
+                          const res = await addManagedAgentChatRepository({
+                            fullName: repoFullName.trim(),
+                            defaultRef: repoRef.trim() || "main",
+                          });
+                          setRepoId(res.repository.id);
+                          const listed = await fetchManagedAgentChatRepositories();
+                          setRepoChoices(listed.repositories ?? []);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Could not add repository");
+                        } finally {
+                          setAddingRepo(false);
+                        }
+                      })();
+                    }}
+                  >
+                    {addingRepo ? "Adding…" : repoId ? "Registered" : "Add to org"}
+                  </Button>
                 </div>
               ) : null}
               <label className="sr-only" htmlFor="agent-chat-composer">
