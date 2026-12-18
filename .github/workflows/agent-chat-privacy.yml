@@ -1,0 +1,87 @@
+# Track E4 — Cloud Agent Chat privacy suite (release gate companion)
+# Binary scan + decoy credential path probe. Netns multi-agent capture remains phased.
+
+name: Agent Chat privacy (E4)
+
+on:
+  pull_request:
+    paths:
+      - "scripts/security/agent-chat-privacy/**"
+      - "scripts/security/agent-chat-privacy.e2e.test.ts"
+      - "scripts/security/c15-*"
+      - "scripts/release/git-release-tag.sh"
+      - "apps/dashboard/src/lib/managed/agent-chat-privacy.test.ts"
+      - "apps/dashboard/src/lib/managed/live/agent-chat-*.ts"
+      - "apps/dashboard/src/lib/managed/agent-chat-*.ts"
+      - "apps/dashboard/src/components/managed/AgentChatPage.tsx"
+      - "apps/dashboard/src/app/agent-chat/**"
+      - "apps/dashboard/src/app/api/managed/agent-chat/**"
+      - "packages/clawql-agents/**"
+      - "docs/release/cloud-agent-chat-never-build.md"
+      - "docs/release/cloud-agent-chat-next-tracks.md"
+      - "docs/release/agent-chat-privacy-suite-results.md"
+      - ".github/workflows/agent-chat-privacy.yml"
+      - "package.json"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/security/agent-chat-privacy/**"
+      - "scripts/security/agent-chat-privacy.e2e.test.ts"
+      - "scripts/security/c15-*"
+      - "scripts/release/git-release-tag.sh"
+      - "apps/dashboard/src/lib/managed/agent-chat-privacy.test.ts"
+      - "apps/dashboard/src/lib/managed/live/agent-chat-*.ts"
+      - "apps/dashboard/src/lib/managed/agent-chat-*.ts"
+      - "apps/dashboard/src/components/managed/AgentChatPage.tsx"
+      - "apps/dashboard/src/app/agent-chat/**"
+      - "apps/dashboard/src/app/api/managed/agent-chat/**"
+      - "packages/clawql-agents/**"
+      - "docs/release/cloud-agent-chat-never-build.md"
+      - "docs/release/cloud-agent-chat-next-tracks.md"
+      - "docs/release/agent-chat-privacy-suite-results.md"
+      - ".github/workflows/agent-chat-privacy.yml"
+      - "package.json"
+  workflow_dispatch:
+
+concurrency:
+  group: agent-chat-privacy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-suite:
+    name: Agent Chat privacy suite (E4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install strace (optional openat audit)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq strace || true
+
+      - name: Install dependencies
+        run: npm ci
+
+      # clawql-agents DTS needs clawql-audit (and its deps) built first — same order as CI.
+      - name: Build clawql-agents dist (binary scan target)
+        run: |
+          npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents
+
+      - name: Privacy suite + e2e wrapper
+        run: npm run test:agent-chat-privacy
+
+      - name: Upload results artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: agent-chat-privacy-suite-results
+          path: docs/release/agent-chat-privacy-suite-results.md
+          if-no-files-found: warn

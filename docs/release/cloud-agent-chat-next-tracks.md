@@ -182,6 +182,10 @@ Network-namespace capture across install, launch, a multi-agent session and quit
 
 **Done when:** a release cannot be tagged while the suite is red, and results publish beside the release notes.
 
+Status: **shipped as a release gate (partial coverage).** Suite: `npm run test:agent-chat-privacy` → `scripts/security/agent-chat-privacy/`. Hard gate in `scripts/release/git-release-tag.sh`. Results: [`agent-chat-privacy-suite-results.md`](./agent-chat-privacy-suite-results.md). CI: `.github/workflows/agent-chat-privacy.yml`.
+
+Still phased: full netns capture across install → launch → multi-agent session → quit (packet layer). Today's netns step is an optional inventory-only smoke via `c15-netns-enter.sh`.
+
 ## Running these in parallel
 
 - **M0 is serial.** One agent, merged before anything else starts. It is the only contended file set.
