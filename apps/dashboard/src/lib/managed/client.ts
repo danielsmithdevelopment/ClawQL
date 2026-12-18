@@ -423,6 +423,10 @@ export type ManagedAgentChatSession = {
     readonly headSha: string | null;
     readonly provisionedAt: string | null;
   } | null;
+  /** Soft-archive timestamp; omitted or null when active. */
+  readonly archivedAt?: string | null;
+  /** Soft-delete timestamp; list/get hide these rows. */
+  readonly deletedAt?: string | null;
 };
 
 export type ManagedAgentChatRepository = {
@@ -440,14 +444,78 @@ export type ManagedAgentChatProvider = {
   readonly reason: string | null;
 };
 
-export async function fetchManagedAgentChat(sessionId?: string): Promise<{
+export async function fetchManagedAgentChat(
+  sessionId?: string,
+  opts?: { readonly includeArchived?: boolean }
+): Promise<{
   sessions?: ManagedAgentChatSession[];
   session?: ManagedAgentChatSession;
   providers: ManagedAgentChatProvider[];
   source: "live";
 }> {
-  const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
-  return getJson(`/api/managed/agent-chat${qs}`);
+  const qs = new URLSearchParams();
+  if (sessionId) qs.set("sessionId", sessionId);
+  if (opts?.includeArchived) qs.set("includeArchived", "1");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return getJson(`/api/managed/agent-chat${suffix}`);
+}
+
+async function postManagedAgentChatAction(input: {
+  readonly action: string;
+  readonly sessionId: string;
+  readonly title?: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `${input.action} failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function renameManagedAgentChatSession(input: {
+  sessionId: string;
+  title: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  return postManagedAgentChatAction({
+    action: "rename_session",
+    sessionId: input.sessionId,
+    title: input.title,
+  });
+}
+
+export async function archiveManagedAgentChatSession(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  return postManagedAgentChatAction({
+    action: "archive_session",
+    sessionId: input.sessionId,
+  });
+}
+
+export async function deleteManagedAgentChatSession(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  return postManagedAgentChatAction({
+    action: "delete_session",
+    sessionId: input.sessionId,
+  });
+}
+
+export async function forkManagedAgentChatSession(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  return postManagedAgentChatAction({
+    action: "fork_session",
+    sessionId: input.sessionId,
+  });
 }
 
 export type ManagedAgentChatCheckpoint = {

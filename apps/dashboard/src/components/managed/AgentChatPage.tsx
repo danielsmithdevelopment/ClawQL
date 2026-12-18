@@ -11,6 +11,7 @@ import {
   FileIcon,
   FolderIcon,
   Loader2Icon,
+  MoreHorizontalIcon,
   ShieldIcon,
   WrenchIcon,
 } from "lucide-react";
@@ -93,10 +94,14 @@ import {
   type AgentChatDiffLayout,
 } from "@/lib/managed/agent-chat-diff-view";
 import {
+  archiveManagedAgentChatSession,
   decideManagedAgentPermission,
+  deleteManagedAgentChatSession,
   fetchManagedAgentChat,
   fetchManagedAgentChatDiff,
   fetchManagedAgentChatRepositories,
+  forkManagedAgentChatSession,
+  renameManagedAgentChatSession,
   requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
@@ -135,31 +140,37 @@ export function AgentChatPage() {
   const [scopedChanges, setScopedChanges] = useState<readonly ManagedAgentChatChange[] | null>(
     null
   );
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
 
   const selected = composingNew
     ? null
     : (sessions.find((session) => session.id === selectedId) ?? null);
 
-  const reload = useCallback(async (sessionId?: string | null) => {
-    const res = await fetchManagedAgentChat(sessionId ?? undefined);
-    setProviders(res.providers ?? []);
-    if (res.session) {
-      setSessions((prev) => {
-        const rest = prev.filter((session) => session.id !== res.session?.id);
-        return sortAgentChatSessionsByAttention(res.session ? [res.session, ...rest] : rest);
-      });
-      setSelectedId(res.session.id);
-      return res.session;
-    }
-    const next = sortAgentChatSessionsByAttention(res.sessions ?? []);
-    setSessions(next);
-    setSelectedId((current) => current ?? next[0]?.id ?? null);
-    return next[0] ?? null;
-  }, []);
+  const reload = useCallback(
+    async (sessionId?: string | null) => {
+      const res = await fetchManagedAgentChat(sessionId ?? undefined, { includeArchived });
+      setProviders(res.providers ?? []);
+      if (res.session) {
+        setSessions((prev) => {
+          const rest = prev.filter((session) => session.id !== res.session?.id);
+          return sortAgentChatSessionsByAttention(res.session ? [res.session, ...rest] : rest);
+        });
+        setSelectedId(res.session.id);
+        return res.session;
+      }
+      const next = sortAgentChatSessionsByAttention(res.sessions ?? []);
+      setSessions(next);
+      setSelectedId((current) => current ?? next[0]?.id ?? null);
+      return next[0] ?? null;
+    },
+    [includeArchived]
+  );
 
   useEffect(() => {
     let cancelled = false;
-    void fetchManagedAgentChat()
+    void fetchManagedAgentChat(undefined, { includeArchived })
       .then((res) => {
         if (cancelled) return;
         const listed = sortAgentChatSessionsByAttention(res.sessions ?? []);
@@ -172,7 +183,10 @@ export function AgentChatPage() {
         const initial = ready ?? fallback;
         setProviderId(initial?.id ?? "");
         setModelId(initial?.models[0] ?? "");
-        setSelectedId(listed[0]?.id ?? null);
+        setSelectedId((current) => {
+          if (current && listed.some((session) => session.id === current)) return current;
+          return listed[0]?.id ?? null;
+        });
         setComposingNew(listed.length === 0);
         setLoading(false);
       })
@@ -189,14 +203,16 @@ export function AgentChatPage() {
         const first = res.repositories?.[0];
         if (first) {
           setRepoFullName((current) => current || first.fullName);
-          setRepoRef((current) => (current && current !== "main" ? current : first.defaultBranch || "main"));
+          setRepoRef((current) =>
+            current && current !== "main" ? current : first.defaultBranch || "main"
+          );
         }
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [includeArchived]);
 
   const selectedRunning = selected?.status === "working" || selected?.status === "waiting_approval";
   const selectedHostBadge = selected ? formatAgentChatHostBadge(selected) : null;
@@ -208,12 +224,113 @@ export function AgentChatPage() {
     if (!selectedId || (!selectedRunning && !anyRunning && !busy)) return;
     const timer = window.setInterval(() => {
       void reload(selectedId).catch(() => undefined);
-      void fetchManagedAgentChat()
+      void fetchManagedAgentChat(undefined, { includeArchived })
         .then((res) => setSessions(sortAgentChatSessionsByAttention(res.sessions ?? [])))
         .catch(() => undefined);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [anyRunning, busy, reload, selectedId, selectedRunning]);
+  }, [anyRunning, busy, includeArchived, reload, selectedId, selectedRunning]);
+
+  async function onRenameSession(session: ManagedAgentChatSession, title: string) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await renameManagedAgentChatSession({ sessionId: session.id, title });
+      setSessions((prev) =>
+        sortAgentChatSessionsByAttention([
+          res.session,
+          ...prev.filter((row) => row.id !== res.session.id),
+        ])
+      );
+      setRenamingId(null);
+      setRenameDraft("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not rename the thread");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onArchiveSession(session: ManagedAgentChatSession) {
+    if (busy) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(`Archive "${session.title}"? It will leave the default thread list.`)
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await archiveManagedAgentChatSession({ sessionId: session.id });
+      if (includeArchived) {
+        setSessions((prev) =>
+          sortAgentChatSessionsByAttention([
+            res.session,
+            ...prev.filter((row) => row.id !== res.session.id),
+          ])
+        );
+      } else {
+        setSessions((prev) => prev.filter((row) => row.id !== session.id));
+        if (selectedId === session.id) {
+          setSelectedId(null);
+          setComposingNew(true);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not archive the thread");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onDeleteSession(session: ManagedAgentChatSession) {
+    if (busy) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Delete "${session.title}"? The thread is hidden from lists; journal and audit rows stay on disk.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteManagedAgentChatSession({ sessionId: session.id });
+      setSessions((prev) => prev.filter((row) => row.id !== session.id));
+      if (selectedId === session.id) {
+        setSelectedId(null);
+        setComposingNew(true);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete the thread");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onForkSession(session: ManagedAgentChatSession) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await forkManagedAgentChatSession({ sessionId: session.id });
+      setSessions((prev) =>
+        sortAgentChatSessionsByAttention([
+          res.session,
+          ...prev.filter((row) => row.id !== res.session.id),
+        ])
+      );
+      setSelectedId(res.session.id);
+      setComposingNew(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not fork the thread");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
@@ -231,10 +348,7 @@ export function AgentChatPage() {
   // Unavailable agents stay sendable so ADR 0020 can journal a blocked thread
   // with the install reason instead of a silent disabled composer.
   const canSend = Boolean(
-    boundProviderId &&
-      boundModelId &&
-      selectedProvider &&
-      (!needsRepository || repositoryReady)
+    boundProviderId && boundModelId && selectedProvider && (!needsRepository || repositoryReady)
   );
   const anyProviderAvailable = providers.some((provider) => provider.available);
   const threadLocked = Boolean(selected?.providerId) && !composingNew && !changeAgent;
@@ -444,7 +558,7 @@ export function AgentChatPage() {
 
       <div className="grid min-h-[36rem] gap-3 xl:h-[min(74vh,52rem)] xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
         <aside className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
-          <div className="flex items-center justify-between px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5">
             <h2 className="text-sm font-medium">Threads</h2>
             <Button
               type="button"
@@ -461,6 +575,19 @@ export function AgentChatPage() {
               New
             </Button>
           </div>
+          <label className="flex items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              className="size-3.5 rounded border"
+              data-testid="agent-chat-include-archived"
+              checked={includeArchived}
+              onChange={(event) => {
+                setLoading(true);
+                setIncludeArchived(event.target.checked);
+              }}
+            />
+            Show archived
+          </label>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
             {loading ? (
               <p className="px-2 py-6 text-sm text-muted-foreground">Loading threads</p>
@@ -478,36 +605,141 @@ export function AgentChatPage() {
             ) : (
               <ul className="flex flex-col gap-1">
                 {sessions.map((session) => (
-                  <li key={session.id}>
-                    <button
-                      type="button"
-                      data-testid={`agent-chat-session-${session.id}`}
-                      onClick={() => {
-                        setComposingNew(false);
-                        setChangeAgent(false);
-                        setSelectedId(session.id);
-                      }}
-                      className={cn(
-                        "w-full rounded-lg px-2.5 py-2 text-left",
-                        selected?.id === session.id ? "bg-muted" : "hover:bg-muted/60"
-                      )}
-                    >
-                      <p className="truncate text-sm font-medium">{session.title}</p>
-                      <p
-                        className="mt-0.5 truncate text-xs text-muted-foreground"
-                        data-testid={`agent-chat-session-label-${session.id}`}
+                  <li key={session.id} className="group relative">
+                    {renamingId === session.id ? (
+                      <form
+                        className="flex flex-col gap-1 rounded-lg bg-muted px-2.5 py-2"
+                        data-testid={`agent-chat-rename-form-${session.id}`}
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void onRenameSession(session, renameDraft);
+                        }}
                       >
-                        {sessionLabel(session)}
-                      </p>
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        {statusLabel(session.status)}
-                        {session.repository
-                          ? ` · ${session.repository.fullName}`
-                          : session.workspaceLabel
-                            ? ` · ${session.workspaceLabel}`
-                            : ""}
-                      </p>
-                    </button>
+                        <input
+                          autoFocus
+                          className="w-full rounded-md border bg-background px-2 py-1 text-sm"
+                          data-testid={`agent-chat-rename-input-${session.id}`}
+                          value={renameDraft}
+                          maxLength={120}
+                          onChange={(event) => setRenameDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape") {
+                              setRenamingId(null);
+                              setRenameDraft("");
+                            }
+                          }}
+                        />
+                        <div className="flex gap-1">
+                          <Button type="submit" size="sm" disabled={busy || !renameDraft.trim()}>
+                            Save
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setRenamingId(null);
+                              setRenameDraft("");
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div
+                        className={cn(
+                          "flex items-start gap-1 rounded-lg",
+                          selected?.id === session.id ? "bg-muted" : "hover:bg-muted/60"
+                        )}
+                      >
+                        <button
+                          type="button"
+                          data-testid={`agent-chat-session-${session.id}`}
+                          onClick={() => {
+                            setComposingNew(false);
+                            setChangeAgent(false);
+                            setSelectedId(session.id);
+                          }}
+                          className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                        >
+                          <p className="truncate text-sm font-medium">
+                            {session.title}
+                            {session.archivedAt ? (
+                              <span className="ml-1 text-xs font-normal text-muted-foreground">
+                                (archived)
+                              </span>
+                            ) : null}
+                          </p>
+                          <p
+                            className="mt-0.5 truncate text-xs text-muted-foreground"
+                            data-testid={`agent-chat-session-label-${session.id}`}
+                          >
+                            {sessionLabel(session)}
+                          </p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {statusLabel(session.status)}
+                            {session.repository
+                              ? ` · ${session.repository.fullName}`
+                              : session.workspaceLabel
+                                ? ` · ${session.workspaceLabel}`
+                                : ""}
+                          </p>
+                        </button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger
+                            type="button"
+                            className={cn(
+                              buttonVariants({ variant: "ghost", size: "icon-sm" }),
+                              "mt-1 mr-1 shrink-0 opacity-70 group-hover:opacity-100"
+                            )}
+                            data-testid={`agent-chat-session-menu-${session.id}`}
+                            aria-label="Thread actions"
+                            disabled={busy}
+                          >
+                            <MoreHorizontalIcon className="size-4" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuItem
+                              data-testid={`agent-chat-rename-${session.id}`}
+                              onSelect={() => {
+                                setRenamingId(session.id);
+                                setRenameDraft(session.title);
+                              }}
+                            >
+                              Rename
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              data-testid={`agent-chat-fork-${session.id}`}
+                              onSelect={() => {
+                                void onForkSession(session);
+                              }}
+                            >
+                              Fork
+                            </DropdownMenuItem>
+                            {!session.archivedAt ? (
+                              <DropdownMenuItem
+                                data-testid={`agent-chat-archive-${session.id}`}
+                                onSelect={() => {
+                                  void onArchiveSession(session);
+                                }}
+                              >
+                                Archive
+                              </DropdownMenuItem>
+                            ) : null}
+                            <DropdownMenuItem
+                              data-testid={`agent-chat-delete-${session.id}`}
+                              className="text-destructive focus:text-destructive"
+                              onSelect={() => {
+                                void onDeleteSession(session);
+                              }}
+                            >
+                              Delete
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>

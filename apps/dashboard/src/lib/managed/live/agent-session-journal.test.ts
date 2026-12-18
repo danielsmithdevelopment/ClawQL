@@ -5,9 +5,17 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  archiveAgentChatSessionEffect,
+  deleteAgentChatSessionEffect,
+  forkAgentChatSessionEffect,
+  normalizeAgentChatSessionTitle,
+  renameAgentChatSessionEffect,
+} from "./agent-chat-session-lifecycle";
+import {
   AGENT_CHAT_JOURNAL_VERSION,
   appendAgentChatActivity,
   createAgentChatSession,
+  getAgentChatSessionEffect,
   listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
   normalizeAgentChatSession,
@@ -280,5 +288,167 @@ describe("agent session journal schema v2", () => {
     );
     const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
     expect(listed.map((s) => s.id)).toEqual(["acs_wait", "acs_done"]);
+  });
+
+  it("normalizes missing archivedAt/deletedAt to null", () => {
+    const session = normalizeAgentChatSession({
+      id: "acs_lifecycle",
+      title: "Lifecycle",
+      status: "idle",
+      permissionPolicy: "approval-required",
+      codingAgent: null,
+      providerId: null,
+      providerLabel: null,
+      modelId: null,
+      reason: null,
+      createdAt: "2026-12-18T08:00:00.000Z",
+      updatedAt: "2026-12-18T08:00:00.000Z",
+      messages: [],
+      pendingPermission: null,
+    });
+    expect(session.archivedAt).toBeNull();
+    expect(session.deletedAt).toBeNull();
+  });
+
+  it("hides archived and deleted from the default list", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const base = createAgentChatSession({
+      title: "Keep",
+      codingAgent: null,
+      providerId: null,
+      providerLabel: null,
+      modelId: null,
+    });
+    const archived = {
+      ...createAgentChatSession({
+        title: "Archived",
+        codingAgent: null,
+        providerId: null,
+        providerLabel: null,
+        modelId: null,
+      }),
+      id: "acs_archived",
+      archivedAt: "2026-12-18T09:00:00.000Z",
+    };
+    const deleted = {
+      ...createAgentChatSession({
+        title: "Deleted",
+        codingAgent: null,
+        providerId: null,
+        providerLabel: null,
+        modelId: null,
+      }),
+      id: "acs_deleted",
+      deletedAt: "2026-12-18T09:30:00.000Z",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: () => ({
+          sessions: [base, archived, deleted],
+          result: true,
+        }),
+      })
+    );
+
+    const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+    expect(listed.map((s) => s.id)).toEqual([base.id]);
+
+    const withArchived = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId: "org_live", env, includeArchived: true })
+    );
+    expect(withArchived.map((s) => s.id).sort()).toEqual([base.id, "acs_archived"].sort());
+
+    const gotArchived = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: "acs_archived", orgId: "org_live", env })
+    );
+    expect(gotArchived?.id).toBe("acs_archived");
+
+    const gotDeleted = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: "acs_deleted", orgId: "org_live", env })
+    );
+    expect(gotDeleted).toBeNull();
+  });
+
+  it("renames, archives, deletes, and forks with activity audit rows", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    expect(normalizeAgentChatSessionTitle("  Hello   world  ")).toBe("Hello world");
+    expect(normalizeAgentChatSessionTitle("   ")).toBeNull();
+
+    const created = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = createAgentChatSession({
+            title: "Original",
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+          });
+          return { sessions: replaceAgentChatSession(sessions, next), result: next };
+        },
+      })
+    );
+
+    const renamed = await Effect.runPromise(
+      renameAgentChatSessionEffect({
+        sessionId: created.id,
+        title: " Renamed thread ",
+        orgId: "org_live",
+        actor: "ops@example.com",
+        env,
+      })
+    );
+    expect(renamed.title).toBe("Renamed thread");
+    expect(renamed.activity.some((row) => row.title === "Renamed thread")).toBe(true);
+
+    const archived = await Effect.runPromise(
+      archiveAgentChatSessionEffect({
+        sessionId: created.id,
+        orgId: "org_live",
+        actor: "ops@example.com",
+        env,
+      })
+    );
+    expect(archived.archivedAt).toBeTruthy();
+    const defaultList = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId: "org_live", env })
+    );
+    expect(defaultList).toHaveLength(0);
+
+    const forked = await Effect.runPromise(
+      forkAgentChatSessionEffect({
+        sessionId: created.id,
+        orgId: "org_live",
+        actor: "ops@example.com",
+        env,
+      })
+    );
+    expect(forked.id).not.toBe(created.id);
+    expect(forked.title).toBe("Renamed thread (copy)");
+    expect(forked.archivedAt).toBeNull();
+    expect(forked.deletedAt).toBeNull();
+
+    await Effect.runPromise(
+      deleteAgentChatSessionEffect({
+        sessionId: created.id,
+        orgId: "org_live",
+        actor: "ops@example.com",
+        env,
+      })
+    );
+    const afterDelete = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId: "org_live", env, includeArchived: true })
+    );
+    expect(afterDelete.map((s) => s.id)).toEqual([forked.id]);
+    const gotDeleted = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: created.id, orgId: "org_live", env })
+    );
+    expect(gotDeleted).toBeNull();
   });
 });

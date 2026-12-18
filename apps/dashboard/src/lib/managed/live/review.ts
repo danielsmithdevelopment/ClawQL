@@ -184,6 +184,7 @@ export const listManagedReviewEffect = (
         const chatSessions = yield* listAgentChatSessionsEffect({
           orgId: input.orgId,
           env,
+          includeArchived: true,
         }).pipe(Effect.catch(() => Effect.succeed([])));
         for (const session of chatSessions) {
           const pending = session.pendingPermission;
