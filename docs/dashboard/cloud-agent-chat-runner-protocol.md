@@ -40,14 +40,15 @@ Every message is an envelope:
 
 ## Console → runner (`direction: console_to_runner`)
 
-| `event.type`        | Purpose                                                                                                                             |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `event.type`        | Purpose                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021) and `modelSecretRefs` (ADR 0022) |
-| `session.prompt`    | Operator text (optional `queued`)                                                                                                   |
-| `session.cancel`    | Cancel in-flight work                                                                                                               |
-| `session.close`     | End the session                                                                                                                     |
-| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                                   |
-| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                        |
+| `session.prompt`    | Operator text (optional `queued`)                                                                                             |
+| `session.cancel`    | Cancel in-flight work                                                                                                         |
+| `session.close`     | End the session                                                                                                               |
+| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                             |
+| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                  |
+
 ## Runner → console (`direction: runner_to_console`)
 
 | `event.type`         | Purpose                                     |

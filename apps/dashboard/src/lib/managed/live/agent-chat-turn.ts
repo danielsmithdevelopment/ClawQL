@@ -601,11 +601,7 @@ export const sendAgentChatTurnEffect = (input: {
         modelId,
         repository: requestedRepository,
       });
-    if (
-      provider.kind === "coding-agent" &&
-      !session.repository &&
-      !requestedRepository
-    ) {
+    if (provider.kind === "coding-agent" && !session.repository && !requestedRepository) {
       return yield* Effect.fail(
         new Error(
           "Choose a repository (owner/name) and branch before starting a coding agent. Agent Chat clones a real checkout into the session workspace."
