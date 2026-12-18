@@ -23,10 +23,18 @@ import {
   type AgentChatRepositoryBinding,
 } from "@/lib/managed/live/agent-chat-provision";
 import {
+  deleteAllClawqlWorktreeCheckpointRefs,
+  isLinkedGitWorktree,
+  listGitWorktreePaths,
+} from "@/lib/managed/live/agent-chat-git-checkpoint";
+import { markAgentChatCheckpointsUnrevertibleEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import {
   resolveAgentChatRepoBaseDirEffect,
   updateAgentChatRepositoryBaseStateEffect,
   type AgentChatRegisteredRepository,
 } from "@/lib/managed/live/agent-chat-repository-registry";
+import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 
 export type AgentChatMaterializationResult = {
   readonly repository: AgentChatRepositoryBinding;
@@ -441,5 +449,118 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
       strategy,
       baseHeadSha: base.headSha,
       cowSupported,
+    };
+  });
+
+export type TeardownSessionWorktreeResult = {
+  readonly deletedAnchorIds: readonly string[];
+  readonly markedCheckpointIds: readonly string[];
+  readonly removed: boolean;
+};
+
+/**
+ * Explicit worktree teardown (ADR 0023 Consequences): enumerate and delete
+ * per-worktree checkpoint anchors, mark journal checkpoints unrevertible, then
+ * `git worktree remove`. Never rely on silent prune for this coupling.
+ */
+export const teardownSessionWorktreeEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly workspace: string;
+  readonly baseDir: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<TeardownSessionWorktreeResult, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const linked = yield* Effect.promise(() => isLinkedGitWorktree(input.workspace));
+    if (!linked) {
+      return { deletedAnchorIds: [], markedCheckpointIds: [], removed: false };
+    }
+    const deletedAnchorIds = yield* Effect.tryPromise({
+      try: () => deleteAllClawqlWorktreeCheckpointRefs(input.workspace, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const markedCheckpointIds = yield* markAgentChatCheckpointsUnrevertibleEffect({
+      orgId: input.orgId,
+      env,
+      sessionId: input.sessionId,
+      reason: "worktree teardown deleted per-worktree checkpoint anchors",
+      checkpointIds: deletedAnchorIds.length > 0 ? deletedAnchorIds : undefined,
+    });
+    yield* Effect.tryPromise({
+      try: () => runGit(["worktree", "remove", "--force", input.workspace], input.baseDir, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return {
+      deletedAnchorIds,
+      markedCheckpointIds,
+      removed: true,
+    };
+  });
+
+export type EvictAgentChatRepositoryBaseResult = {
+  readonly repositoryId: string;
+  readonly baseDir: string;
+  readonly deleted: boolean;
+};
+
+/**
+ * Delete `Dashboard/repo-bases/<id>` only when no linked worktree still points
+ * at it and no live session journal still binds the repositoryId.
+ */
+export const evictAgentChatRepositoryBaseEffect = (input: {
+  readonly orgId: string;
+  readonly repositoryId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<EvictAgentChatRepositoryBaseResult, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (!/^repo_[0-9a-f]+$/i.test(input.repositoryId)) {
+      return yield* Effect.fail(new Error("Invalid repository id"));
+    }
+    const baseDir = yield* resolveAgentChatRepoBaseDirEffect({
+      orgId: input.orgId,
+      repositoryId: input.repositoryId,
+      env,
+    });
+    const worktrees = yield* Effect.promise(() => listGitWorktreePaths(baseDir, env));
+    if (worktrees.length > 0) {
+      return yield* Effect.fail(
+        new Error(
+          `Refuse to evict base while ${worktrees.length} worktree(s) still point at it. Tear down session leaves first.`
+        )
+      );
+    }
+    const sessions = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
+    const liveBound = sessions.filter(
+      (session) => !session.deletedAt && session.repository?.repositoryId === input.repositoryId
+    );
+    if (liveBound.length > 0) {
+      return yield* Effect.fail(
+        new Error(
+          `Refuse to evict base while ${liveBound.length} session(s) still bind this repository. Remove or rebind those threads first.`
+        )
+      );
+    }
+    yield* Effect.tryPromise({
+      try: () => rm(baseDir, { recursive: true, force: true }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.repository.evict_base",
+      outcome: `Evicted base ${input.repositoryId} at ${baseDir}`,
+      tone: "warn",
+    }).pipe(Effect.ignore);
+    return {
+      repositoryId: input.repositoryId,
+      baseDir,
+      deleted: true,
     };
   });

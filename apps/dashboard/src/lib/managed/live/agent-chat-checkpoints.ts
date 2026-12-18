@@ -3,7 +3,7 @@
  * Durable under Dashboard/agent-checkpoints/<sessionId>/<ckptId>.json.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { Effect } from "effect";
@@ -34,6 +34,11 @@ export type AgentChatCheckpoint = {
   readonly beforeFilesTruncated?: boolean;
   /** True when the change list hit WORKSPACE_DIFF_MAX_CHANGES (40) / git soft cap. */
   readonly changesTruncated?: boolean;
+  /**
+   * Set when the git anchor was explicitly deleted (e.g. worktree teardown).
+   * Revert must refuse git restore for these rows — the stash object is gone.
+   */
+  readonly unrevertibleReason?: string | null;
 };
 
 function newCheckpointId(): string {
@@ -123,4 +128,85 @@ export const getAgentChatCheckpointEffect = (input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+  });
+
+export const listAgentChatCheckpointsEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+}): Effect.Effect<readonly AgentChatCheckpoint[], Error> =>
+  Effect.gen(function* () {
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    });
+    return yield* Effect.tryPromise({
+      try: async () => {
+        let names: string[] = [];
+        try {
+          names = await readdir(dir);
+        } catch {
+          return [];
+        }
+        const out: AgentChatCheckpoint[] = [];
+        for (const name of names) {
+          if (!name.endsWith(".json") || !name.startsWith("ckpt_")) continue;
+          try {
+            const raw = await readFile(join(dir, name), "utf8");
+            const parsed = JSON.parse(raw) as AgentChatCheckpoint;
+            if (parsed.sessionId === input.sessionId && parsed.id) out.push(parsed);
+          } catch {
+            /* skip corrupt */
+          }
+        }
+        return out;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/**
+ * After worktree teardown deleted per-worktree git anchors, clear `beforeGitRef`
+ * and stamp `unrevertibleReason` so revert cannot chase a dangling sha.
+ */
+export const markAgentChatCheckpointsUnrevertibleEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly reason: string;
+  readonly checkpointIds?: readonly string[];
+}): Effect.Effect<readonly string[], Error> =>
+  Effect.gen(function* () {
+    const reason = input.reason.trim() || "checkpoint anchors deleted";
+    const listed = yield* listAgentChatCheckpointsEffect({
+      orgId: input.orgId,
+      env: input.env,
+      sessionId: input.sessionId,
+    });
+    const allow = input.checkpointIds
+      ? new Set(input.checkpointIds.map((id) => id.trim()).filter(Boolean))
+      : null;
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    });
+    const marked: string[] = [];
+    for (const row of listed) {
+      if (allow && !allow.has(row.id)) continue;
+      if (!row.beforeGitRef && row.unrevertibleReason) continue;
+      const next: AgentChatCheckpoint = {
+        ...row,
+        beforeGitRef: null,
+        unrevertibleReason: reason,
+      };
+      yield* Effect.tryPromise({
+        try: () =>
+          writeFile(join(dir, `${row.id}.json`), `${JSON.stringify(next, null, 2)}\n`, "utf8"),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      marked.push(row.id);
+    }
+    return marked;
   });

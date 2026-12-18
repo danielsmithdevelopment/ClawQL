@@ -1,6 +1,7 @@
 /**
  * Agent Chat session lifecycle — rename, archive, soft-delete (launch gap S1).
  * Soft markers only; journal rows and WORM stay on disk.
+ * Soft-delete of a worktree leaf explicitly tears down checkpoint anchors (ADR 0023).
  */
 import { randomBytes } from "node:crypto";
 
@@ -8,6 +9,9 @@ import { Effect } from "effect";
 
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
+import { teardownSessionWorktreeEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
@@ -240,7 +244,7 @@ export const deleteAgentChatSessionEffect = (input: {
       tone: "warn",
       env: input.env,
     });
-    return yield* mutateAgentChatJournalEffect({
+    const deleted = yield* mutateAgentChatJournalEffect({
       orgId: input.orgId,
       env: input.env,
       mutate: (sessions) => {
@@ -267,6 +271,60 @@ export const deleteAgentChatSessionEffect = (input: {
         return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },
     });
+
+    // ADR 0023: soft-delete is journal-only, but a linked worktree leaf must not
+    // linger for silent prune — delete anchors, mark checkpoints, then remove.
+    const repositoryId = deleted.repository?.repositoryId?.trim() ?? "";
+    const materialization = deleted.repository?.materialization ?? null;
+    if (repositoryId && materialization === "worktree") {
+      const workspace = yield* resolveManagedStorePathEffect({
+        orgId: input.orgId,
+        env: input.env,
+        segments: ["Dashboard", "agent-workspaces", deleted.id],
+      }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+      const baseDir = yield* resolveAgentChatRepoBaseDirEffect({
+        orgId: input.orgId,
+        repositoryId,
+        env: input.env,
+      });
+      const torn = yield* teardownSessionWorktreeEffect({
+        orgId: input.orgId,
+        sessionId: deleted.id,
+        workspace,
+        baseDir,
+        env: input.env,
+      }).pipe(
+        Effect.catchAll(() =>
+          Effect.succeed({
+            deletedAnchorIds: [] as readonly string[],
+            markedCheckpointIds: [] as readonly string[],
+            removed: false,
+          })
+        )
+      );
+      if (torn.removed || torn.deletedAnchorIds.length > 0) {
+        return yield* mutateAgentChatJournalEffect({
+          orgId: input.orgId,
+          env: input.env,
+          mutate: (sessions) => {
+            const current = sessions.find((session) => session.id === deleted.id);
+            if (!current) {
+              throw new Error("Session not found");
+            }
+            const detail =
+              torn.deletedAnchorIds.length > 0
+                ? `Removed worktree leaf; cleared ${torn.deletedAnchorIds.length} checkpoint anchor(s)`
+                : "Removed worktree leaf";
+            const next = appendAgentChatActivity(current, "status", "Worktree torn down", detail, {
+              wormEntryId,
+            });
+            return { sessions: replaceAgentChatSession(sessions, next), result: next };
+          },
+        });
+      }
+    }
+
+    return deleted;
   });
 
 /** Optional: fork copies messages/activity into a new idle thread (workspace not cloned). */
