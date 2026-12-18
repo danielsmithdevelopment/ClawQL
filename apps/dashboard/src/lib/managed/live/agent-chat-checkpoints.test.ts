@@ -36,8 +36,8 @@ describe("Agent Chat turn checkpoints (C1)", () => {
         sessionId: "acs_demo",
         messageId: "msg_1",
         changes: [
-          { path: "a.txt", status: "added", diff: "--- before\n+++ after\n+hello" },
-          { path: "b.txt", status: "changed", diff: "--- before\n+++ after\n-old\n+new" },
+          { path: "a.txt", status: "added", diff: "--- before\n+++ after\n+hello", kind: "text", renamedFrom: null, authoredBy: "agent" },
+          { path: "b.txt", status: "changed", diff: "--- before\n+++ after\n-old\n+new", kind: "text", renamedFrom: null, authoredBy: "agent" },
         ],
       })
     );
@@ -99,7 +99,7 @@ describe("Agent Chat turn checkpoints (C1)", () => {
         orgId: "org_live",
         env,
         session,
-        changes: [{ path: "one.txt", status: "added", diff: "+one" }],
+        changes: [{ path: "one.txt", status: "added", diff: "+one", kind: "text", renamedFrom: null, authoredBy: "agent" }],
       })
     );
     expect(turn1.checkpointRef).toBeTruthy();
@@ -123,7 +123,7 @@ describe("Agent Chat turn checkpoints (C1)", () => {
         orgId: "org_live",
         env,
         session: turn2Base,
-        changes: [{ path: "two.txt", status: "added", diff: "+two" }],
+        changes: [{ path: "two.txt", status: "added", diff: "+two", kind: "text", renamedFrom: null, authoredBy: "agent" }],
       })
     );
     expect(turn2.checkpointRef).not.toBe(turn1.checkpointRef);

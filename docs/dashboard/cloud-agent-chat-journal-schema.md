@@ -23,6 +23,10 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 | `lastPermissionDecision`                    | object \| null                    | B1 (after pending cleared)              |
 | `checkpointRef`                             | string \| null                    | C1 (session tip)                        |
 | `activity[]`                                | work-log events                   | A / C                                   |
+| `changes[].kind`                            | `text` \| `binary` \| `too_large` | C2                                      |
+| `changes[].renamedFrom`                     | string \| null                    | C2                                      |
+| `changes[].authoredBy`                      | `agent` \| `person` \| null       | C2                                      |
+| `changes[].status`                          | includes `renamed`                | C2                                      |
 
 ## Activity event (work-log row)
 

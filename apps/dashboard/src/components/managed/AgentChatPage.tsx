@@ -86,13 +86,19 @@ import {
   TraceTitle,
 } from "@/components/ui/trace";
 import {
+  changeStatusLabel,
+  prepareDiffLines,
+  type AgentChatDiffLayout,
+} from "@/lib/managed/agent-chat-diff-view";
+import {
   decideManagedAgentPermission,
   fetchManagedAgentChat,
-  fetchManagedAgentChatCheckpoint,
+  fetchManagedAgentChatDiff,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
   type ManagedAgentChatChange,
+  type ManagedAgentChatDiffScope,
   type ManagedAgentChatProvider,
   type ManagedAgentChatSession,
 } from "@/lib/managed/client";
@@ -112,9 +118,13 @@ export function AgentChatPage() {
   const [composingNew, setComposingNew] = useState(false);
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
-  const [checkpointChanges, setCheckpointChanges] = useState<
-    readonly ManagedAgentChatChange[] | null
-  >(null);
+  const [diffScope, setDiffScope] = useState<ManagedAgentChatDiffScope>("turn");
+  const [diffLayout, setDiffLayout] = useState<AgentChatDiffLayout>("unified");
+  const [hideWhitespace, setHideWhitespace] = useState(false);
+  const [personOnly, setPersonOnly] = useState(false);
+  const [scopedChanges, setScopedChanges] = useState<readonly ManagedAgentChatChange[] | null>(
+    null
+  );
 
   const selected = composingNew
     ? null
@@ -267,44 +277,46 @@ export function AgentChatPage() {
   const activity = selected?.activity ?? [];
   const queued = selected?.queued ?? [];
   const turnCheckpoints = turnCheckpointOptions(selected);
-  const changes =
-    checkpointView !== "latest" && checkpointChanges
-      ? checkpointChanges
-      : (selected?.changes ?? []);
+  const changes = scopedChanges ?? selected?.changes ?? [];
   const openDiff = changes.find((change) => change.path === openChange) ?? changes[0] ?? null;
   const providerName = selectedProvider?.label ?? "Choose a provider";
   const modelName = boundModelId || "Choose a model";
 
   useEffect(() => {
     setCheckpointView("latest");
-    setCheckpointChanges(null);
+    setDiffScope("turn");
+    setScopedChanges(null);
     setOpenChange(null);
+    setPersonOnly(false);
   }, [selectedId]);
 
   useEffect(() => {
-    if (!selected || checkpointView === "latest") {
-      setCheckpointChanges(null);
+    if (!selected) {
+      setScopedChanges(null);
       return;
     }
     let cancelled = false;
-    void fetchManagedAgentChatCheckpoint({
+    void fetchManagedAgentChatDiff({
       sessionId: selected.id,
-      checkpointRef: checkpointView,
+      scope: diffScope,
+      checkpointRef: diffScope === "turn" && checkpointView !== "latest" ? checkpointView : undefined,
+      hideWhitespace,
+      personOnly,
     })
       .then((res) => {
         if (cancelled) return;
-        setCheckpointChanges(res.checkpoint.changes);
+        setScopedChanges(res.changes);
         setOpenChange(null);
       })
       .catch(() => {
         if (cancelled) return;
-        setCheckpointChanges([]);
-        setError("Could not load that turn's checkpoint.");
+        setScopedChanges([]);
+        setError("Could not load that diff view.");
       });
     return () => {
       cancelled = true;
     };
-  }, [checkpointView, selected]);
+  }, [checkpointView, diffScope, hideWhitespace, personOnly, selected]);
 
   return (
     <PageChrome
@@ -642,27 +654,76 @@ export function AgentChatPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               Files this thread changed in its workspace.
             </p>
-            {turnCheckpoints.length > 0 ? (
-              <label className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
-                <span>Turn</span>
+            <div className="mt-2 flex flex-col gap-2" data-testid="agent-chat-diff-modes">
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                <span>Scope</span>
                 <select
-                  data-testid="agent-chat-checkpoint-select"
+                  data-testid="agent-chat-diff-scope"
                   className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                  value={checkpointView}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    setCheckpointView(value === "latest" ? "latest" : value);
-                  }}
+                  value={diffScope}
+                  onChange={(event) =>
+                    setDiffScope(event.target.value as ManagedAgentChatDiffScope)
+                  }
                 >
-                  <option value="latest">Latest turn</option>
-                  {turnCheckpoints.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
+                  <option value="turn">Per turn</option>
+                  <option value="branch">Whole branch</option>
+                  <option value="unstaged">Unstaged</option>
                 </select>
               </label>
-            ) : null}
+              {diffScope === "turn" && turnCheckpoints.length > 0 ? (
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  <span>Turn</span>
+                  <select
+                    data-testid="agent-chat-checkpoint-select"
+                    className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                    value={checkpointView}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setCheckpointView(value === "latest" ? "latest" : value);
+                    }}
+                  >
+                    <option value="latest">Latest turn</option>
+                    {turnCheckpoints.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                <span>Layout</span>
+                <select
+                  data-testid="agent-chat-diff-layout"
+                  className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                  value={diffLayout}
+                  onChange={(event) =>
+                    setDiffLayout(event.target.value as AgentChatDiffLayout)
+                  }
+                >
+                  <option value="unified">Unified</option>
+                  <option value="split">Split</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  data-testid="agent-chat-diff-hide-whitespace"
+                  checked={hideWhitespace}
+                  onChange={(event) => setHideWhitespace(event.target.checked)}
+                />
+                Hide whitespace
+              </label>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  data-testid="agent-chat-diff-person-only"
+                  checked={personOnly}
+                  onChange={(event) => setPersonOnly(event.target.checked)}
+                />
+                Person edits only
+              </label>
+            </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {changes.length === 0 ? (
@@ -676,7 +737,7 @@ export function AgentChatPage() {
                 onOpen={setOpenChange}
               />
             )}
-            {openDiff ? <ChangeDiff change={openDiff} /> : null}
+            {openDiff ? <ChangeDiff change={openDiff} layout={diffLayout} /> : null}
           </div>
         </aside>
       </div>
@@ -1002,30 +1063,59 @@ function FileRow({
     >
       <FileIcon className="size-3.5 shrink-0" />
       <span className="truncate">
-        {change.status} · {fileName(change.path)}
+        {changeStatusLabel(change.status, change.renamedFrom)} · {fileName(change.path)}
+        {change.kind && change.kind !== "text" ? ` · ${change.kind}` : ""}
+        {change.authoredBy === "person" ? " · person" : ""}
       </span>
     </button>
   );
 }
 
-function ChangeDiff({ change }: { change: ManagedAgentChatChange }) {
-  const lines = change.diff.replace(/\n$/, "").split("\n");
+function ChangeDiff({
+  change,
+  layout,
+}: {
+  change: ManagedAgentChatChange;
+  layout: AgentChatDiffLayout;
+}) {
+  const lines = prepareDiffLines(change.diff.replace(/\n$/, ""), {
+    layout,
+    kind: change.kind ?? "text",
+  });
   return (
-    <CodeBlock size="sm" className="mt-3 max-h-80">
+    <CodeBlock size="sm" className="mt-3 max-h-80" data-testid="agent-chat-change-diff">
       <CodeBlockHeader>
         <CodeBlockTitle>
-          {change.status} · {change.path}
+          {changeStatusLabel(change.status, change.renamedFrom)} · {change.path}
         </CodeBlockTitle>
         <CodeBlockActions>
           <CodeBlockCopyButton value={change.diff} />
         </CodeBlockActions>
       </CodeBlockHeader>
       <CodeBlockContent lineNumbers>
-        {lines.map((line, index) => (
-          <CodeBlockLine key={index} variant={diffVariant(line)}>
-            {line}
-          </CodeBlockLine>
-        ))}
+        {layout === "split"
+          ? lines.map((line, index) => (
+              <CodeBlockLine key={index} variant="default">
+                <span className="grid grid-cols-2 gap-2">
+                  <span className={line.left !== undefined && line.right === undefined ? "text-destructive" : undefined}>
+                    {line.left ?? (line.kind === "meta" || line.kind === "placeholder" ? line.text : "")}
+                  </span>
+                  <span className={line.right !== undefined && line.left === undefined ? "text-emerald-700" : undefined}>
+                    {line.right ?? (line.kind === "meta" || line.kind === "placeholder" ? line.text : "")}
+                  </span>
+                </span>
+              </CodeBlockLine>
+            ))
+          : lines.map((line, index) => (
+              <CodeBlockLine
+                key={index}
+                variant={
+                  line.kind === "add" ? "added" : line.kind === "remove" ? "removed" : "default"
+                }
+              >
+                {line.text}
+              </CodeBlockLine>
+            ))}
       </CodeBlockContent>
     </CodeBlock>
   );
@@ -1054,12 +1144,6 @@ function groupChanges(changes: readonly ManagedAgentChatChange[]) {
 function fileName(path: string): string {
   const slash = path.lastIndexOf("/");
   return slash === -1 ? path : path.slice(slash + 1);
-}
-
-function diffVariant(line: string): "added" | "removed" | "default" {
-  if (line.startsWith("+") && !line.startsWith("+++")) return "added";
-  if (line.startsWith("-") && !line.startsWith("---")) return "removed";
-  return "default";
 }
 
 function sessionLabel(session: ManagedAgentChatSession): string {

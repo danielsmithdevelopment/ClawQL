@@ -1,0 +1,175 @@
+/**
+ * Track C2 — Agent Chat diff scopes (per turn / whole branch / unstaged).
+ * Snapshot-based; does not shell out to git inside the console.
+ */
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { Effect } from "effect";
+
+import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import {
+  deserializeWorkspaceSnapshot,
+  diffWorkspaceSnapshots,
+  hideWhitespaceInDiff,
+  serializeWorkspaceSnapshot,
+  snapshotWorkspace,
+  type WorkspaceSnapshot,
+} from "@/lib/managed/live/agent-chat-workspace";
+import {
+  getAgentChatSessionEffect,
+  normalizeAgentChatChange,
+  type AgentChatChange,
+} from "@/lib/managed/live/agent-session-journal";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+export type AgentChatDiffScope = "turn" | "branch" | "unstaged";
+
+export type AgentChatDiffModeResult = {
+  readonly scope: AgentChatDiffScope;
+  readonly changes: readonly AgentChatChange[];
+};
+
+const tipSnapshotFile = (dir: string) => join(dir, "tip-snapshot.json");
+
+export const persistAgentChatTipSnapshotEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly snapshot: WorkspaceSnapshot;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const dir = yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      env: input.env,
+      segments: ["Dashboard", "agent-checkpoints", input.sessionId],
+    }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+    const path = tipSnapshotFile(dir);
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(
+          path,
+          `${JSON.stringify(
+            {
+              sessionId: input.sessionId,
+              at: new Date().toISOString(),
+              files: serializeWorkspaceSnapshot(input.snapshot),
+            },
+            null,
+            2
+          )}\n`,
+          "utf8"
+        );
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+export const readAgentChatTipSnapshotEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+}): Effect.Effect<WorkspaceSnapshot | null, Error> =>
+  Effect.gen(function* () {
+    const dir = yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      env: input.env,
+      segments: ["Dashboard", "agent-checkpoints", input.sessionId],
+    }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+    const path = tipSnapshotFile(dir);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          const raw = JSON.parse(await readFile(path, "utf8")) as {
+            sessionId?: unknown;
+            files?: unknown;
+          };
+          if (raw.sessionId !== input.sessionId) return null;
+          return deserializeWorkspaceSnapshot(raw.files);
+        } catch {
+          return null;
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+function tagPersonEdits(
+  tip: WorkspaceSnapshot | null,
+  live: WorkspaceSnapshot,
+  agentPaths: ReadonlySet<string>
+): AgentChatChange[] {
+  const before = tip ?? new Map();
+  const changes = diffWorkspaceSnapshots(before, live);
+  return changes.map((change) =>
+    agentPaths.has(change.path) || (change.renamedFrom && agentPaths.has(change.renamedFrom))
+      ? { ...change, authoredBy: change.authoredBy ?? ("agent" as const) }
+      : { ...change, authoredBy: "person" as const }
+  );
+}
+
+export const listAgentChatDiffEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly scope: AgentChatDiffScope;
+  readonly checkpointRef?: string | null;
+  readonly hideWhitespace?: boolean;
+  readonly personOnly?: boolean;
+}): Effect.Effect<AgentChatDiffModeResult, Error> =>
+  Effect.gen(function* () {
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!session) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+
+    let changes: readonly AgentChatChange[] = [];
+
+    if (input.scope === "turn") {
+      if (input.checkpointRef) {
+        const checkpoint = yield* getAgentChatCheckpointEffect({
+          sessionId: input.sessionId,
+          checkpointId: input.checkpointRef,
+          orgId: input.orgId,
+          env: input.env,
+        });
+        changes = (checkpoint?.changes ?? []).map((row) => normalizeAgentChatChange(row));
+      } else {
+        changes = (session.changes ?? []).map((row) => normalizeAgentChatChange(row));
+      }
+    } else {
+      const workspace = yield* resolveManagedStorePathEffect({
+        orgId: input.orgId,
+        env: input.env,
+        segments: ["Dashboard", "agent-workspaces", input.sessionId],
+      }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+      const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
+      if (input.scope === "branch") {
+        changes = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" });
+      } else {
+        const tip = yield* readAgentChatTipSnapshotEffect({
+          sessionId: input.sessionId,
+          orgId: input.orgId,
+          env: input.env,
+        });
+        const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
+        changes = tagPersonEdits(tip, live, agentPaths);
+      }
+    }
+
+    if (input.personOnly) {
+      changes = changes.filter((row) => row.authoredBy === "person");
+    }
+    if (input.hideWhitespace) {
+      changes = changes.map((row) =>
+        row.kind === "text" ? { ...row, diff: hideWhitespaceInDiff(row.diff) } : row
+      );
+    }
+
+    return { scope: input.scope, changes };
+  });
