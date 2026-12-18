@@ -1,5 +1,5 @@
 /**
- * ADR 0021 — resolve Agent Chat coding-agent model credentials from the org
+ * ADR 0022 — resolve Agent Chat coding-agent model credentials from the org
  * provider vault (and Connections materialization), falling back to host env.
  *
  * Never logs secret values. Remote runners get opaque refs only.
@@ -27,7 +27,7 @@ export const AGENT_CHAT_MODEL_ENV_KEYS = [
 
 export type AgentChatModelEnvKey = (typeof AGENT_CHAT_MODEL_ENV_KEYS)[number];
 
-/** Canonical vault property names (PROVIDER_VAULT_KEY_CATALOG / ADR 0021). */
+/** Canonical vault property names (PROVIDER_VAULT_KEY_CATALOG / ADR 0022). */
 export const AGENT_CHAT_MODEL_VAULT_BY_ENV: Readonly<
   Record<AgentChatModelEnvKey, string>
 > = {
@@ -130,7 +130,7 @@ function pickModelEnv(envMap: Record<string, string>): Record<string, string> {
   return out;
 }
 
-/** Map org vault properties → model env keys (catalog + ADR 0021 hard map). */
+/** Map org vault properties → model env keys (catalog + ADR 0022 hard map). */
 function modelEnvFromVaultData(vaultData: Record<string, string>): Record<string, string> {
   const fromCatalog = pickModelEnv(vaultProviderDataToEnv(vaultData));
   const out: Record<string, string> = { ...fromCatalog };

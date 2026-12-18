@@ -64,7 +64,7 @@ Every message is an envelope:
 
 `runnerKind` is `remote` when a runner owns the process, or `local_fallback` when the console falls back to a local CLI (Track D2 labels this in the UI).
 
-### `session.start` model secret refs (ADR 0021)
+### `session.start` model secret refs (ADR 0022)
 
 Optional `modelSecretRefs: { envKey, ref }[]` carries **opaque** handles only:
 

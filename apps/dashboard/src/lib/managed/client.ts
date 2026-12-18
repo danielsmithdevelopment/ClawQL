@@ -438,7 +438,7 @@ export type ManagedAgentChatProvider = {
   readonly available: boolean;
   readonly models: readonly string[];
   readonly reason: string | null;
-  /** ADR 0021 — org vault vs host env (never secret values). */
+  /** ADR 0022 — org vault vs host env (never secret values). */
   readonly credentialSource?: "org_vault" | "host_env" | "none" | null;
 };
 

@@ -310,7 +310,7 @@ const runRemoteRunnerTurnEffect = (input: {
               ref: session.repository.ref,
             }
           : null,
-        // ADR 0021: opaque refs only — never raw host/org secret values.
+        // ADR 0022: opaque refs only — never raw host/org secret values.
         ...(secrets && secrets.modelSecretRefs.length > 0
           ? { modelSecretRefs: [...secrets.modelSecretRefs] }
           : {}),
@@ -912,7 +912,7 @@ export const sendAgentChatTurnEffect = (input: {
             })
           )
         : { NODE_ENV: env.NODE_ENV };
-    // Org vault values override host env for allowlisted model keys (ADR 0021).
+    // Org vault values override host env for allowlisted model keys (ADR 0022).
     const launchEnv: NodeJS.ProcessEnv = {
       ...piEnv,
       ...modelSecrets.localFallbackEnv,

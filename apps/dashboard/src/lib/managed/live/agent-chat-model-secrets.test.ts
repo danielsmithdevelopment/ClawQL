@@ -6,7 +6,7 @@ import {
   resolveModelSecretPrecedence,
 } from "./agent-chat-model-secrets";
 
-describe("agent-chat-model-secrets precedence (ADR 0021)", () => {
+describe("agent-chat-model-secrets precedence (ADR 0022)", () => {
   it("prefers org vault over host env for the same key", () => {
     const resolved = resolveModelSecretPrecedence({
       orgId: "org_a",

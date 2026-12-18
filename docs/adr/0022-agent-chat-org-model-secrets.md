@@ -1,8 +1,8 @@
-# ADR 0021: Agent Chat model credentials from per-org vault secrets
+# ADR 0022: Agent Chat model credentials from per-org vault secrets
 
 - Status: Accepted
 - Date: 2026-12-18
-- Related: [ADR 0020 Cloud Agent Chat](./0020-cloud-agent-chat-harvest.md), [local provider vault](../getting-started/local-provider-vault.md), [vault provider secrets](../deployment/vault-provider-secrets.md), [console ↔ runner protocol](../dashboard/cloud-agent-chat-runner-protocol.md)
+- Related: [ADR 0020 Cloud Agent Chat](./0020-cloud-agent-chat-harvest.md), [ADR 0021 repository provisioning](./0021-agent-chat-repository-provisioning.md) (lands separately), [local provider vault](../getting-started/local-provider-vault.md), [vault provider secrets](../deployment/vault-provider-secrets.md), [console ↔ runner protocol](../dashboard/cloud-agent-chat-runner-protocol.md)
 
 ## Context
 

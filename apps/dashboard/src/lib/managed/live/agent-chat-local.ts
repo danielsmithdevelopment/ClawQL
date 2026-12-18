@@ -14,7 +14,7 @@ export type AgentChatProvider = {
   readonly available: boolean;
   readonly models: readonly string[];
   readonly reason: string | null;
-  /** ADR 0021 — where model API keys for this provider come from (never secret values). */
+  /** ADR 0022 — where model API keys for this provider come from (never secret values). */
   readonly credentialSource?: AgentChatCredentialSource | null;
 };
 
