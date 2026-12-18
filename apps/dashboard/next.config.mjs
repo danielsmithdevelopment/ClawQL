@@ -43,14 +43,21 @@ const nextConfig = {
   /** Monorepo: trace file inclusion from repo root when multiple lockfiles exist. */
   outputFileTracingRoot: path.join(__dirname, "../.."),
   // Externalize workspace packages so Next does not webpack their AWS/Effect graphs.
-  // Do not list `effect` here — Next may auto-transpile it and rejects the conflict.
+  // Also externalize `effect`: Next's `__barrel_optimize__` for Effect only re-exports
+  // a subset of combinators (e.g. catchAll / either missing), which has broken
+  // production anti-demo builds mid-fix. Keep the full Effect surface on the server.
   serverExternalPackages: [
     "clawql-agents",
     "clawql-api",
     "clawql-auth",
     "clawql-core",
     "clawql-payments",
+    "effect",
   ],
+  experimental: {
+    // Do not add `effect` here — barrel-optimize is what strips combinators.
+    optimizePackageImports: ["lucide-react"],
+  },
   async headers() {
     if (!securityHeadersEnabled()) return [];
     /** @type {{ key: string, value: string }[]} */
