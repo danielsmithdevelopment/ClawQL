@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 
 import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
@@ -29,12 +30,14 @@ const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
 };
 
 export function AuditPage() {
+  const searchParams = useSearchParams();
+  const entryFromQuery = searchParams.get("entry")?.trim() || null;
   const [view, setView] = useState<View>("log");
   const [entries, setEntries] = useState<ManagedAuditApiEntry[]>([]);
   const [incident, setIncident] = useState<ManagedAuditApiIncident | null>(null);
   const [chain, setChain] = useState<ManagedAuditApiChain>(UNVERIFIED_CHAIN);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(entryFromQuery);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
@@ -48,7 +51,11 @@ export function AuditPage() {
         setIncident(res.incident);
         setChain(res.chain ?? UNVERIFIED_CHAIN);
         setSource(res.source);
-        setSelectedId(res.entries[0]?.id ?? null);
+        const preferred =
+          entryFromQuery && res.entries.some((entry) => entry.id === entryFromQuery)
+            ? entryFromQuery
+            : (res.entries[0]?.id ?? null);
+        setSelectedId(preferred);
         setLoadError(null);
       })
       .catch((err: unknown) => {
@@ -62,7 +69,7 @@ export function AuditPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [entryFromQuery]);
 
   async function onVerifyChainNow() {
     if (verifying || source !== "live") return;
