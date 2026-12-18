@@ -12,9 +12,11 @@ import {
   applyWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
   snapshotWorkspace,
+  WORKSPACE_DIFF_MAX_CHANGES,
   WORKSPACE_SNAPSHOT_MAX_FILES,
 } from "@/lib/managed/live/agent-chat-workspace";
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
@@ -76,6 +78,13 @@ export const revertAgentChatTurnEffect = (input: {
         )
       );
     }
+    if (checkpoint.changesTruncated) {
+      return yield* Effect.fail(
+        new Error(
+          `This checkpoint's change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap and is incomplete. Revert refused — added paths beyond the cap would be left behind without saying so.`
+        )
+      );
+    }
 
     const workspace = yield* resolveManagedStorePathEffect({
       orgId: input.orgId,
@@ -83,13 +92,13 @@ export const revertAgentChatTurnEffect = (input: {
       segments: ["Dashboard", "agent-workspaces", session.id],
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-    // Seal first (fail closed). An irreversible restore must not proceed unsealed.
-    // Durable hash chain is the seal of record — do not soft-catch.
-    const sealed = yield* appendManagedAuditChainEntryEffect({
+    // Seal intent first (fail closed). An irreversible restore must not proceed unsealed.
+    const intentId = `aud_${randomBytes(8).toString("hex")}`;
+    yield* appendManagedAuditChainEntryEffect({
       entry: {
-        id: `aud_${randomBytes(8).toString("hex")}`,
+        id: intentId,
         orgId: input.orgId,
-        time: new Date().toISOString().slice(11, 19),
+        time: clockTime(),
         actor: input.actor,
         action: "agent_chat.revert_turn",
         outcome: `${checkpoint.id}: sealing before workspace restore`,
@@ -104,7 +113,6 @@ export const revertAgentChatTurnEffect = (input: {
           )
       )
     );
-    const wormEntryId = sealed.id;
 
     const decoded = deserializeWorkspaceSnapshot(checkpoint.beforeFiles, {
       root: workspace,
@@ -117,6 +125,32 @@ export const revertAgentChatTurnEffect = (input: {
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+
+    const droppedTotal = decoded.dropped + applied.droppedUnsafe;
+    const outcomeText = `${checkpoint.id}: restored ${applied.restored}, removed ${applied.removed}, skipped ${applied.skipped.length}, dropped_unsafe ${droppedTotal}`;
+
+    // Seal outcome with counts — write-ahead wants both halves.
+    const outcomeId = `aud_${randomBytes(8).toString("hex")}`;
+    yield* appendManagedAuditChainEntryEffect({
+      entry: {
+        id: outcomeId,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actor,
+        action: "agent_chat.revert_turn",
+        outcome: outcomeText,
+        tone: "ok",
+      },
+      env,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new Error(
+            `Revert applied but could not seal outcome (${cause instanceof Error ? cause.message : String(cause)}). Workspace may have been restored; inspect ${checkpoint.id}.`
+          )
+      )
+    );
+    const wormEntryId = outcomeId;
 
     const tip = yield* Effect.promise(() => snapshotWorkspace(workspace));
     yield* persistAgentChatTipSnapshotEffect({
@@ -146,6 +180,10 @@ export const revertAgentChatTurnEffect = (input: {
               : ""
           }.`
         : "";
+    const droppedNote =
+      droppedTotal > 0
+        ? ` Dropped ${droppedTotal} unsafe snapshot key${droppedTotal === 1 ? "" : "s"} (absolute or ..).`
+        : "";
 
     let next: AgentChatSession = {
       ...session,
@@ -162,7 +200,7 @@ export const revertAgentChatTurnEffect = (input: {
       next,
       "status",
       "Reverted text changes",
-      `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).${skippedNote}`,
+      `Restored workspace from ${checkpoint.id} (${applied.restored} files written, ${applied.removed} removed).${skippedNote}${droppedNote}`,
       {
         wormEntryId,
         checkpointRef: checkpoint.id,
