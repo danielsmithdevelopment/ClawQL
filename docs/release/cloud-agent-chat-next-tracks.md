@@ -148,6 +148,8 @@ Working, waiting on approval, blocked, done, idle — on every thread row, with 
 
 **Done when:** with several threads running, the one waiting on a person is always at the top without filtering.
 
+Sort lives in `apps/dashboard/src/lib/managed/live/agent-chat-attention.ts` (journal list + client sidebar). Rank: `waiting_approval` → `blocked` → `working` → `idle` → `done`.
+
 #### E2 A parked approval reaches the phone
 
 Push on park, opening the exact thread, with approve and reject available there.

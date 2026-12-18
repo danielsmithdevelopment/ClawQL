@@ -8,9 +8,20 @@ import { randomBytes } from "node:crypto";
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
+import {
+  AGENT_CHAT_ATTENTION_RANK,
+  compareAgentChatSessionsByAttention,
+  sortAgentChatSessionsByAttention,
+} from "@/lib/managed/live/agent-chat-attention";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 export const AGENT_CHAT_JOURNAL_VERSION = 2 as const;
+
+export {
+  AGENT_CHAT_ATTENTION_RANK,
+  compareAgentChatSessionsByAttention,
+  sortAgentChatSessionsByAttention,
+};
 
 export type AgentChatMessageRole = "operator" | "agent" | "system";
 
@@ -55,12 +66,7 @@ export type AgentChatQueuedPrompt = {
 };
 
 /** Canonical session lifecycle for attention sorting (Track E). */
-export type AgentChatSessionStatus =
-  | "working"
-  | "waiting_approval"
-  | "blocked"
-  | "done"
-  | "idle";
+export type AgentChatSessionStatus = "working" | "waiting_approval" | "blocked" | "done" | "idle";
 
 /** Console ↔ runner host kind (Track D2). */
 export type AgentChatRunnerKind = "remote" | "local_fallback";
@@ -350,7 +356,7 @@ export const listAgentChatSessionsEffect = (input: {
       try: () => readJournal(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return [...journal.sessions].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return sortAgentChatSessionsByAttention(journal.sessions);
   });
 
 export const getAgentChatSessionEffect = (input: {

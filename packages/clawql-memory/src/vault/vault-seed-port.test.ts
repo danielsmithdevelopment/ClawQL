@@ -1,5 +1,5 @@
-import { access, readFile } from "node:fs/promises";
-import { mkdtempSync, rmSync } from "node:fs";
+import { access, readFile, rm } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClawQLApi, createHandoffSkillPlugin } from "clawql-api";
@@ -10,15 +10,18 @@ describe("MemoryVaultSeedLive", () => {
   const previousVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
   let vaultDir: string | undefined;
 
-  afterEach(() => {
+  afterEach(async () => {
+    // Clear the env first so a deferred seed write stops targeting this dir.
     if (previousVault === undefined) {
       delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
     } else {
       process.env.CLAWQL_OBSIDIAN_VAULT_PATH = previousVault;
     }
     if (vaultDir) {
-      rmSync(vaultDir, { recursive: true, force: true });
+      const dir = vaultDir;
       vaultDir = undefined;
+      // Async seed may still create files during cleanup; retry ENOTEMPTY.
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
