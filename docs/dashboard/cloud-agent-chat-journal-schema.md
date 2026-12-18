@@ -33,6 +33,10 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 | `changes[].renamedFrom`                     | string \| null                       | C2                                      |
 | `changes[].authoredBy`                      | `agent` \| `person` \| null          | C2                                      |
 | `changes[].status`                          | includes `renamed`                   | C2                                      |
+| `archivedAt`                                | string \| null                       | S1 (soft-archive; hidden from default list) |
+| `deletedAt`                                 | string \| null                       | S1 (soft-delete; excluded from list + get)  |
+
+Missing `archivedAt` / `deletedAt` on load normalize to `null`. List defaults hide archived and deleted; `?includeArchived=1` returns archived rows. Soft-delete does not wipe journal or WORM rows.
 
 ## Activity event (work-log row)
 

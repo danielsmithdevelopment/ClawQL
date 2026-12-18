@@ -175,6 +175,10 @@ export type AgentChatSession = {
   readonly pullRequest?: AgentChatPullRequest | null;
   /** ADR 0021: connected repository checkout for this thread. */
   readonly repository: AgentChatRepositoryBinding | null;
+  /** Soft-archive timestamp; hidden from the default session list. */
+  readonly archivedAt: string | null;
+  /** Soft-delete timestamp; hidden from list and direct get. */
+  readonly deletedAt: string | null;
 };
 
 type JournalFile = {
@@ -385,6 +389,8 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     hostLabel: normalizeOptionalString(row.hostLabel),
     pullRequest: normalizeAgentChatPullRequest(row.pullRequest),
     repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
+    archivedAt: normalizeOptionalString(row.archivedAt),
+    deletedAt: normalizeOptionalString(row.deletedAt),
   };
 }
 
@@ -421,9 +427,22 @@ async function writeJournal(path: string, journal: JournalFile): Promise<void> {
   });
 }
 
+export function isAgentChatSessionListed(
+  session: AgentChatSession,
+  opts: { readonly includeArchived?: boolean; readonly includeDeleted?: boolean } = {}
+): boolean {
+  if (session.deletedAt && !opts.includeDeleted) return false;
+  if (session.archivedAt && !opts.includeArchived) return false;
+  return true;
+}
+
 export const listAgentChatSessionsEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  /** When true, include soft-archived sessions. Deleted sessions stay hidden unless includeDeleted. */
+  readonly includeArchived?: boolean;
+  /** Test / recovery only — default list never returns soft-deleted rows. */
+  readonly includeDeleted?: boolean;
 }): Effect.Effect<readonly AgentChatSession[], Error> =>
   Effect.gen(function* () {
     const path = yield* resolveAgentSessionJournalPathEffect(input);
@@ -431,7 +450,13 @@ export const listAgentChatSessionsEffect = (input: {
       try: () => readJournal(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return sortAgentChatSessionsByAttention(journal.sessions);
+    const visible = journal.sessions.filter((session) =>
+      isAgentChatSessionListed(session, {
+        includeArchived: input.includeArchived === true,
+        includeDeleted: input.includeDeleted === true,
+      })
+    );
+    return sortAgentChatSessionsByAttention(visible);
   });
 
 export const getAgentChatSessionEffect = (input: {
@@ -439,7 +464,8 @@ export const getAgentChatSessionEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession | null, Error> =>
-  listAgentChatSessionsEffect(input).pipe(
+  // Archived threads stay openable by id; soft-deleted threads are gone from get.
+  listAgentChatSessionsEffect({ ...input, includeArchived: true }).pipe(
     Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null)
   );
 
@@ -501,6 +527,8 @@ export function createAgentChatSession(input: {
     hostLabel: null,
     pullRequest: null,
     repository: input.repository ?? null,
+    archivedAt: null,
+    deletedAt: null,
   };
 }
 

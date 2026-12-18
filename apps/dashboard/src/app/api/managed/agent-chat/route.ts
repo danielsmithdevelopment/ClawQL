@@ -33,6 +33,12 @@ import {
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
 import {
+  archiveAgentChatSessionEffect,
+  deleteAgentChatSessionEffect,
+  forkAgentChatSessionEffect,
+  renameAgentChatSessionEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
   getAgentChatSessionEffect,
   listAgentChatSessionsEffect,
 } from "@/lib/managed/live/agent-session-journal";
@@ -62,6 +68,7 @@ export async function GET(req: Request) {
   const hideWhitespace = url.searchParams.get("hideWhitespace") === "1";
   const personOnly = url.searchParams.get("personOnly") === "1";
   const listRepos = url.searchParams.get("listRepos") === "1";
+  const includeArchived = url.searchParams.get("includeArchived") === "1";
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
   );
@@ -142,7 +149,10 @@ export async function GET(req: Request) {
   }
 
   const exit = await Effect.runPromiseExit(
-    listAgentChatSessionsEffect({ orgId: auth.session.orgId })
+    listAgentChatSessionsEffect({
+      orgId: auth.session.orgId,
+      includeArchived,
+    })
   );
   if (exit._tag === "Failure") {
     return NextResponse.json(
@@ -180,7 +190,89 @@ export async function POST(req: Request) {
     checkpointRef?: string;
     /** ADR 0021: fullName + ref only — never accept client cloneUrl (token/file SSRF). */
     repository?: { fullName?: string; ref?: string } | null;
+    title?: string;
   };
+
+  if (body.action === "rename_session") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      renameAgentChatSessionEffect({
+        sessionId: body.sessionId.trim(),
+        title: body.title ?? "",
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not rename the session") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
+
+  if (body.action === "archive_session") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      archiveAgentChatSessionEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not archive the session") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
+
+  if (body.action === "delete_session") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      deleteAgentChatSessionEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not delete the session") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
+
+  if (body.action === "fork_session") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      forkAgentChatSessionEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not fork the session") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
 
   if (body.action === "revert_turn") {
     if (!body.sessionId?.trim() || !body.checkpointRef?.trim()) {
@@ -233,7 +325,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "permissionId is required" }, { status: 400 });
     }
     const listed = await Effect.runPromise(
-      listAgentChatSessionsEffect({ orgId: auth.session.orgId })
+      listAgentChatSessionsEffect({ orgId: auth.session.orgId, includeArchived: true })
     );
     const current = listed.find((row) => row.pendingPermission?.id === body.permissionId?.trim());
     const pending = current?.pendingPermission;
@@ -299,7 +391,7 @@ export async function POST(req: Request) {
     }
 
     const listed = await Effect.runPromise(
-      listAgentChatSessionsEffect({ orgId: auth.session.orgId })
+      listAgentChatSessionsEffect({ orgId: auth.session.orgId, includeArchived: true })
     );
     const current = listed.find((row) => row.pendingPermission?.id === body.permissionId?.trim());
     const pending = current?.pendingPermission;

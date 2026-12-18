@@ -1289,7 +1289,11 @@ export const decideAgentChatPermissionEffect = (input: {
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const listed = yield* listAgentChatSessionsEffect({ orgId: input.orgId, env });
+    const listed = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
     const current = listed.find((row) => row.pendingPermission?.id === input.permissionId);
     if (!current || !current.pendingPermission) {
       return yield* Effect.fail(new Error("No parked permission with that id"));

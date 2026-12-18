@@ -1,0 +1,233 @@
+/**
+ * Agent Chat session lifecycle — rename, archive, soft-delete (launch gap S1).
+ * Soft markers only; journal rows and WORM stay on disk.
+ */
+import { randomBytes } from "node:crypto";
+
+import { Effect } from "effect";
+
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
+import {
+  appendAgentChatActivity,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+  type AgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
+
+const TITLE_MAX = 120;
+
+export function normalizeAgentChatSessionTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const title = raw.trim().replace(/\s+/g, " ").slice(0, TITLE_MAX);
+  return title.length > 0 ? title : null;
+}
+
+function newAuditId(): string {
+  return `aud_${randomBytes(8).toString("hex")}`;
+}
+
+const sealLifecycleAuditEffect = (input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly tone?: "ok" | "warn" | "danger" | "neutral";
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string | null, never> =>
+  appendManagedAuditChainEntryEffect({
+    entry: {
+      id: newAuditId(),
+      orgId: input.orgId,
+      time: clockTime(),
+      actor: input.actor,
+      action: input.action,
+      outcome: input.outcome,
+      tone: input.tone ?? "ok",
+    },
+    env: input.env,
+  }).pipe(
+    Effect.map((row) => row.id),
+    Effect.catch(() => Effect.succeed(null))
+  );
+
+export const renameAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const title = normalizeAgentChatSessionTitle(input.title);
+    if (!title) {
+      return yield* Effect.fail(new Error("title is required"));
+    }
+    const wormEntryId = yield* sealLifecycleAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.rename_session",
+      outcome: `session=${input.sessionId}; title=${title}`,
+      env: input.env,
+    });
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current || current.deletedAt) {
+          throw new Error("Session not found");
+        }
+        const previous = current.title;
+        let next: AgentChatSession = {
+          ...current,
+          title,
+          updatedAt: new Date().toISOString(),
+        };
+        next = appendAgentChatActivity(next, "status", "Renamed thread", `From "${previous}" to "${title}"`, {
+          wormEntryId,
+        });
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    });
+  });
+
+export const archiveAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const wormEntryId = yield* sealLifecycleAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.archive_session",
+      outcome: `session=${input.sessionId}`,
+      env: input.env,
+    });
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current || current.deletedAt) {
+          throw new Error("Session not found");
+        }
+        if (current.archivedAt) {
+          return { sessions, result: current };
+        }
+        const at = new Date().toISOString();
+        let next: AgentChatSession = {
+          ...current,
+          archivedAt: at,
+          updatedAt: at,
+        };
+        next = appendAgentChatActivity(next, "status", "Archived thread", "Hidden from the default thread list", {
+          wormEntryId,
+        });
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    });
+  });
+
+export const deleteAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const wormEntryId = yield* sealLifecycleAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.delete_session",
+      outcome: `session=${input.sessionId}`,
+      tone: "warn",
+      env: input.env,
+    });
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current || current.deletedAt) {
+          throw new Error("Session not found");
+        }
+        const at = new Date().toISOString();
+        let next: AgentChatSession = {
+          ...current,
+          deletedAt: at,
+          archivedAt: current.archivedAt ?? at,
+          updatedAt: at,
+        };
+        next = appendAgentChatActivity(next, "status", "Deleted thread", "Soft-deleted; hidden from lists", {
+          wormEntryId,
+        });
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    });
+  });
+
+/** Optional: fork copies messages/activity into a new idle thread (workspace not cloned). */
+export const forkAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const wormEntryId = yield* sealLifecycleAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.fork_session",
+      outcome: `from=${input.sessionId}`,
+      env: input.env,
+    });
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current || current.deletedAt) {
+          throw new Error("Session not found");
+        }
+        const at = new Date().toISOString();
+        const forkedId = `acs_${randomBytes(6).toString("hex")}`;
+        let forked: AgentChatSession = {
+          ...current,
+          id: forkedId,
+          title: normalizeAgentChatSessionTitle(`${current.title} (copy)`) ?? "Agent Chat session (copy)",
+          status: "idle",
+          pendingPermission: null,
+          lastPermissionDecision: null,
+          queued: [],
+          reason: null,
+          createdAt: at,
+          updatedAt: at,
+          archivedAt: null,
+          deletedAt: null,
+          checkpointRef: null,
+          pullRequest: null,
+        };
+        forked = appendAgentChatActivity(
+          forked,
+          "status",
+          "Forked thread",
+          `Copied from ${current.id}`,
+          { wormEntryId }
+        );
+        const source = appendAgentChatActivity(
+          current,
+          "status",
+          "Forked to new thread",
+          `Created ${forkedId}`,
+          { wormEntryId }
+        );
+        return {
+          sessions: [forked, ...replaceAgentChatSession(sessions, source)],
+          result: forked,
+        };
+      },
+    });
+  });
