@@ -26,15 +26,9 @@ export function permissionArgumentDigest(input: unknown): string {
   return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
 }
 
-export function isHighTierPermissionPrompt(prompt: string): boolean {
-  return /\b(write|edit|delete|rm|bash|shell|exec|apply_patch|create_file|remove)\b/i.test(
-    prompt
-  );
-}
+export { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
 
-export function outcomeFromDecision(
-  decision: "allow-once" | "reject-once"
-): AcpPermissionOutcome {
+export function outcomeFromDecision(decision: "allow-once" | "reject-once"): AcpPermissionOutcome {
   return { outcome: "selected", optionId: decision };
 }
 
@@ -70,9 +64,12 @@ export async function waitForAgentPermission(input: {
       resolve(outcome);
     };
 
-    const timeout = setTimeout(() => {
-      finish({ outcome: "selected", optionId: "reject-once" });
-    }, Math.max(50, timeoutMs));
+    const timeout = setTimeout(
+      () => {
+        finish({ outcome: "selected", optionId: "reject-once" });
+      },
+      Math.max(50, timeoutMs)
+    );
 
     waiters.set(permissionId, {
       resolve: (outcome) => finish(outcome),

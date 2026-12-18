@@ -64,7 +64,9 @@ const listPendingSourceIdsEffect = (home?: string): Effect.Effect<readonly strin
   });
 
 function mapRiskOverridesToPolicies(
-  overrides: Readonly<Record<string, { readonly policy: string; readonly level?: string; readonly reason: string }>>,
+  overrides: Readonly<
+    Record<string, { readonly policy: string; readonly level?: string; readonly reason: string }>
+  >
 ): ApprovalPolicyRow[] {
   return Object.entries(overrides).map(([id, override]) => {
     const blocked = override.policy === "block";
@@ -87,7 +89,7 @@ export const listManagedReviewEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<{
   readonly items: ReviewItem[];
   readonly policies: ApprovalPolicyRow[];
@@ -196,6 +198,7 @@ export const listManagedReviewEffect = (
             listMeta: `${session.title}, ${relativeTime(pending.createdAt)}`,
             statusLine: "Waiting on a person",
             statusTone: "warn",
+            argumentDigest: pending.argumentDigest ?? null,
           });
         }
 
@@ -213,7 +216,7 @@ export const listManagedReviewEffect = (
       }).pipe(Effect.catch(() => Effect.succeed("")));
       if (home) {
         const config = yield* readOperationRiskConfigEffect(home).pipe(
-          Effect.catch(() => Effect.succeed({ overrides: {} as Record<string, never> })),
+          Effect.catch(() => Effect.succeed({ overrides: {} as Record<string, never> }))
         );
         policies = mapRiskOverridesToPolicies(config.overrides ?? {});
       }
@@ -242,7 +245,10 @@ export const decideManagedReviewEffect = (input: {
   readonly operatorId: string;
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ readonly ok: true; readonly id: string; readonly status: string }, ManagedReviewError> =>
+}): Effect.Effect<
+  { readonly ok: true; readonly id: string; readonly status: string },
+  ManagedReviewError
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const home = yield* resolveDashboardManagedHomeEffect({

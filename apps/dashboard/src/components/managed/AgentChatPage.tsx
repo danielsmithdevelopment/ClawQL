@@ -24,6 +24,7 @@ import {
   ruleHref,
   taintAlertCopy,
 } from "@/lib/managed/agent-chat-governance-view";
+import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -257,12 +258,18 @@ export function AgentChatPage() {
   }
 
   async function onDecide(decision: "allow-once" | "reject-once") {
-    const permissionId = selected?.pendingPermission?.id;
+    const pending = selected?.pendingPermission;
+    const permissionId = pending?.id;
     if (!permissionId || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await decideManagedAgentPermission({ permissionId, decision });
+      const res = await decideManagedAgentPermission({
+        permissionId,
+        decision,
+        prompt: pending.prompt,
+        argumentDigest: pending.argumentDigest,
+      });
       setSessions((prev) => [
         res.session,
         ...prev.filter((session) => session.id !== res.session.id),
@@ -301,7 +308,8 @@ export function AgentChatPage() {
     void fetchManagedAgentChatDiff({
       sessionId: selected.id,
       scope: diffScope,
-      checkpointRef: diffScope === "turn" && checkpointView !== "latest" ? checkpointView : undefined,
+      checkpointRef:
+        diffScope === "turn" && checkpointView !== "latest" ? checkpointView : undefined,
       hideWhitespace,
       personOnly,
     })
@@ -488,7 +496,9 @@ export function AgentChatPage() {
                   data-testid="agent-chat-allow-once"
                   onClick={() => void onDecide("allow-once")}
                 >
-                  Allow once
+                  {isHighTierPermissionPrompt(selected.pendingPermission.prompt)
+                    ? "Allow once with passkey"
+                    : "Allow once"}
                 </Button>
                 <Button
                   type="button"
@@ -707,9 +717,7 @@ export function AgentChatPage() {
                   data-testid="agent-chat-diff-layout"
                   className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
                   value={diffLayout}
-                  onChange={(event) =>
-                    setDiffLayout(event.target.value as AgentChatDiffLayout)
-                  }
+                  onChange={(event) => setDiffLayout(event.target.value as AgentChatDiffLayout)}
                 >
                   <option value="unified">Unified</option>
                   <option value="split">Split</option>
@@ -839,11 +847,7 @@ function CopyReply({ text }: { text: string }) {
 function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
   const summary = governanceSummaryFromSession(session);
   const total =
-    summary.parked +
-    summary.blocked +
-    summary.flagged +
-    summary.allowed +
-    summary.outsideGateway;
+    summary.parked + summary.blocked + summary.flagged + summary.allowed + summary.outsideGateway;
   if (total === 0 && !session.pendingPermission) return null;
   return (
     <div
@@ -912,7 +916,10 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
   const badge = policyBadgeLabel(row.policyDecision);
   const taintCopy = taintAlertCopy(row.taintLabels);
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-testid="agent-chat-row-gov">
+    <div
+      className="mt-1 flex flex-wrap items-center gap-2 text-xs"
+      data-testid="agent-chat-row-gov"
+    >
       {badge && row.policyDecision ? (
         <Link
           href={ruleHref(row.policyDecision.ruleId)}
@@ -1121,11 +1128,25 @@ function ChangeDiff({
           ? lines.map((line, index) => (
               <CodeBlockLine key={index} variant="default">
                 <span className="grid grid-cols-2 gap-2">
-                  <span className={line.left !== undefined && line.right === undefined ? "text-destructive" : undefined}>
-                    {line.left ?? (line.kind === "meta" || line.kind === "placeholder" ? line.text : "")}
+                  <span
+                    className={
+                      line.left !== undefined && line.right === undefined
+                        ? "text-destructive"
+                        : undefined
+                    }
+                  >
+                    {line.left ??
+                      (line.kind === "meta" || line.kind === "placeholder" ? line.text : "")}
                   </span>
-                  <span className={line.right !== undefined && line.left === undefined ? "text-emerald-700" : undefined}>
-                    {line.right ?? (line.kind === "meta" || line.kind === "placeholder" ? line.text : "")}
+                  <span
+                    className={
+                      line.right !== undefined && line.left === undefined
+                        ? "text-emerald-700"
+                        : undefined
+                    }
+                  >
+                    {line.right ??
+                      (line.kind === "meta" || line.kind === "placeholder" ? line.text : "")}
                   </span>
                 </span>
               </CodeBlockLine>

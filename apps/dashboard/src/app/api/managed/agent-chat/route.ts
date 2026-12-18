@@ -1,9 +1,22 @@
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
-import { requireManagedOrgSession, sessionCanApprove } from "@/lib/api-auth";
+import {
+  isE2eApprovalProof,
+  isWebAuthnApprovalProof,
+  requireManagedOrgSession,
+  sessionCanApprove,
+  type ApprovalProofInput,
+} from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
+import {
+  issueApproveChallengeEffect,
+  originFromRequest,
+  rpIdFromRequest,
+  verifyApproveAssertionEffect,
+} from "@/lib/managed/approve-webauthn";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
@@ -19,6 +32,8 @@ import {
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
+
+const AGENT_CHAT_PERMISSION_KIND = "agent_chat_permission";
 
 function managedOnly(): NextResponse | null {
   if (!isManagedConsole()) {
@@ -136,6 +151,8 @@ export async function POST(req: Request) {
     permissionId?: string;
     decision?: "allow-once" | "reject-once";
     changeAgent?: boolean;
+    argumentDigest?: string | null;
+    approvalProof?: ApprovalProofInput;
   };
 
   if (body.action === "stop_turn") {
@@ -157,6 +174,60 @@ export async function POST(req: Request) {
     return NextResponse.json({ session: exit.value, source: "live" });
   }
 
+  if (body.action === "approve_challenge") {
+    if (!sessionCanApprove(auth.session)) {
+      return NextResponse.json({ error: "Approver role required" }, { status: 403 });
+    }
+    if (!body.permissionId?.trim()) {
+      return NextResponse.json({ error: "permissionId is required" }, { status: 400 });
+    }
+    const listed = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId: auth.session.orgId })
+    );
+    const current = listed.find((row) => row.pendingPermission?.id === body.permissionId?.trim());
+    const pending = current?.pendingPermission;
+    if (!pending) {
+      return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
+    }
+    if (!isHighTierPermissionPrompt(pending.prompt)) {
+      return NextResponse.json(
+        { error: "Passkey challenge is only issued for high-tier Agent Chat permissions" },
+        { status: 400 }
+      );
+    }
+    const changeHash = (pending.argumentDigest ?? "").trim();
+    if (!changeHash) {
+      return NextResponse.json(
+        { error: "High-tier permission is missing an argument digest" },
+        { status: 400 }
+      );
+    }
+    const exit = await Effect.runPromiseExit(
+      issueApproveChallengeEffect({
+        userId: auth.session.userId,
+        reviewId: pending.id,
+        kind: AGENT_CHAT_PERMISSION_KIND,
+        decision: "allow-once",
+        changeHash,
+        rpId: rpIdFromRequest(req),
+        orgId: auth.session.orgId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      const reason = effectExitFailureMessage(exit);
+      const msg = reason.includes("no_passkey")
+        ? "Register a passkey before approving"
+        : "Could not issue approval challenge";
+      return NextResponse.json({ error: msg, detail: reason }, { status: 403 });
+    }
+    return NextResponse.json({
+      options: exit.value.options,
+      challenge: exit.value.challenge,
+      changeHash,
+      argumentDigest: changeHash,
+    });
+  }
+
   if (body.action === "decide_permission") {
     if (!sessionCanApprove(auth.session)) {
       return NextResponse.json({ error: "Approver role required" }, { status: 403 });
@@ -170,12 +241,70 @@ export async function POST(req: Request) {
         { status: 400 }
       );
     }
+
+    const listed = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId: auth.session.orgId })
+    );
+    const current = listed.find((row) => row.pendingPermission?.id === body.permissionId?.trim());
+    const pending = current?.pendingPermission;
+    if (!pending) {
+      return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
+    }
+
+    let approvalProofVerified = false;
+    if (body.decision === "allow-once" && isHighTierPermissionPrompt(pending.prompt)) {
+      const changeHash = (pending.argumentDigest ?? "").trim();
+      if (!changeHash) {
+        return NextResponse.json(
+          { error: "High-tier permission is missing an argument digest" },
+          { status: 400 }
+        );
+      }
+      if (isE2eApprovalProof(body.approvalProof)) {
+        approvalProofVerified = true;
+      } else if (isWebAuthnApprovalProof(body.approvalProof)) {
+        const verifyExit = await Effect.runPromiseExit(
+          verifyApproveAssertionEffect({
+            userId: auth.session.userId,
+            reviewId: pending.id,
+            kind: AGENT_CHAT_PERMISSION_KIND,
+            decision: "allow-once",
+            changeHash,
+            response: body.approvalProof.response,
+            rpId: rpIdFromRequest(req),
+            origin: originFromRequest(req),
+            orgId: auth.session.orgId,
+          })
+        );
+        if (verifyExit._tag === "Failure") {
+          return NextResponse.json(
+            { error: "Passkey assertion failed", detail: "webauthn_verify_failed" },
+            { status: 403 }
+          );
+        }
+        approvalProofVerified = true;
+      } else {
+        return NextResponse.json(
+          {
+            error:
+              "Passkey required — request an approve_challenge and submit a WebAuthn assertion",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     const exit = await Effect.runPromiseExit(
       decideAgentChatPermissionEffect({
         permissionId: body.permissionId.trim(),
         decision: body.decision,
         orgId: auth.session.orgId,
         actor: auth.session.email || auth.session.userId,
+        argumentDigest: body.argumentDigest ?? pending.argumentDigest,
+        approvalProof: isWebAuthnApprovalProof(body.approvalProof)
+          ? { method: "webauthn", response: body.approvalProof.response }
+          : null,
+        approvalProofVerified,
       })
     );
     if (exit._tag === "Failure") {
