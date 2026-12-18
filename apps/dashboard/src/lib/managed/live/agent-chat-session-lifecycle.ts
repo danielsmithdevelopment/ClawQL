@@ -294,13 +294,11 @@ export const deleteAgentChatSessionEffect = (input: {
         baseDir,
         env: input.env,
       }).pipe(
-        Effect.catchAll(() =>
-          Effect.succeed({
-            deletedAnchorIds: [] as readonly string[],
-            markedCheckpointIds: [] as readonly string[],
-            removed: false,
-          })
-        )
+        Effect.orElseSucceed(() => ({
+          deletedAnchorIds: [] as readonly string[],
+          markedCheckpointIds: [] as readonly string[],
+          removed: false,
+        }))
       );
       if (torn.removed || torn.deletedAnchorIds.length > 0) {
         return yield* mutateAgentChatJournalEffect({
