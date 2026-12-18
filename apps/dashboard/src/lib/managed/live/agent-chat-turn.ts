@@ -3,7 +3,6 @@
  * Starts the chosen coding agent over its official ACP command when it can be launched.
  * Missing CLIs and failed turns stay blocked with the agent's reason. No made-up reply.
  */
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -25,9 +24,15 @@ import {
   attachLiveCancel,
   beginLiveTurn,
   endLiveTurn,
+  hasLiveTurn,
   liveTurnStopped,
   requestLiveStop,
 } from "@/lib/managed/live/agent-chat-runtime";
+import {
+  assertSessionWorkspaceEffect,
+  orphanWorkingAfterRestart,
+  sessionWorkspaceLabel,
+} from "@/lib/managed/live/agent-chat-workspace-invariant";
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
@@ -55,6 +60,7 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
+  attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
   resolveAgentChatRunnerHostEffect,
   type AgentChatRunnerHostBinding,
@@ -72,7 +78,6 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
-import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 const PROMPT_LIMIT = 8_000;
 
@@ -268,7 +273,7 @@ const runRemoteRunnerTurnEffect = (input: {
       at,
       event: {
         type: "session.start",
-        workspaceRoot: session.workspaceLabel ?? `agent-workspaces/${session.id}`,
+        workspaceRoot: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
         hostPreference: "runner",
@@ -477,7 +482,7 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* Effect.fail(new Error("Unknown provider"));
     }
 
-    const existing = input.sessionId
+    let existing = input.sessionId
       ? yield* getAgentChatSessionEffect({
           id: input.sessionId,
           orgId: input.orgId,
@@ -496,27 +501,43 @@ export const sendAgentChatTurnEffect = (input: {
     if (!modelAllowed) {
       return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
     }
-    if (
-      !input.resume &&
-      existing &&
-      (existing.status === "working" || existing.status === "waiting_approval")
-    ) {
-      const queued = {
-        ...existing,
-        queued: [
-          ...(existing.queued ?? []),
-          {
-            id: `q_${Date.now().toString(16)}`,
-            text: prompt,
-            at: new Date().toISOString(),
-          },
-        ],
-        updatedAt: new Date().toISOString(),
-      };
-      return yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, queued),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    if (existing) {
+      const orphan = orphanWorkingAfterRestart({
+        status: existing.status,
+        liveTurnPresent: hasLiveTurn(existing.id),
       });
+      if (orphan.orphan && orphan.reason) {
+        existing = {
+          ...appendAgentChatMessage(existing, "system", orphan.reason),
+          status: "blocked",
+          reason: orphan.reason,
+          updatedAt: new Date().toISOString(),
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, existing!),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      } else if (
+        !input.resume &&
+        (existing.status === "working" || existing.status === "waiting_approval")
+      ) {
+        const queued = {
+          ...existing,
+          queued: [
+            ...(existing.queued ?? []),
+            {
+              id: `q_${Date.now().toString(16)}`,
+              text: prompt,
+              at: new Date().toISOString(),
+            },
+          ],
+          updatedAt: new Date().toISOString(),
+        };
+        return yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, queued),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      }
     }
 
     let session =
@@ -540,7 +561,7 @@ export const sendAgentChatTurnEffect = (input: {
     }
     session = {
       ...session,
-      workspaceLabel: session.workspaceLabel ?? `agent-workspaces/${session.id}`,
+      workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
       activity: session.activity ?? [],
       changes: session.changes ?? [],
       queued: session.queued ?? [],
@@ -703,15 +724,18 @@ export const sendAgentChatTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    const workspace = yield* resolveManagedStorePathEffect({
+    const confirmed = yield* assertSessionWorkspaceEffect({
       orgId: input.orgId,
-      segments: ["Dashboard", "agent-workspaces", session.id],
+      sessionId: session.id,
       env,
-    }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
-    yield* Effect.tryPromise({
-      try: () => mkdir(workspace, { recursive: true }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      workspaceLabel: session.workspaceLabel,
+      createIfMissing: true,
     });
+    const workspace = confirmed.workspaceAbs;
+    session = {
+      ...session,
+      workspaceLabel: confirmed.label,
+    };
     const before = yield* Effect.promise(() => snapshotWorkspace(workspace));
     beginLiveTurn(session.id);
 
@@ -898,7 +922,20 @@ export const sendAgentChatTurnEffect = (input: {
                 if (method) {
                   yield* acp.authenticate(method);
                 }
-                const created = yield* acp.newSession({ cwd: workspace });
+                // Re-verify before each ACP session (Track D3 fail-closed).
+                const recheck = yield* assertSessionWorkspaceEffect({
+                  orgId: input.orgId,
+                  sessionId: session.id,
+                  env,
+                  workspaceLabel: session.workspaceLabel,
+                  createIfMissing: false,
+                });
+                if (recheck.workspaceAbs !== workspace) {
+                  return yield* Effect.fail(
+                    new Error("Workspace changed underfoot; refusing to start the agent.")
+                  );
+                }
+                const created = yield* acp.newSession({ cwd: recheck.workspaceAbs });
                 attachLiveCancel(session.id, async () => {
                   await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
                   await Effect.runPromise(acp.close()).catch(() => undefined);
@@ -1089,6 +1126,44 @@ function drainQueuedPrompt(
     );
   });
 }
+
+/**
+ * Track D4 — when the browser reopens a remote-runner thread, reattach so the
+ * turn keeps running on the runner. Local fallback cannot survive a console
+ * process restart (never-build: no second runner); attach is a no-op there.
+ */
+export const reattachAgentChatSessionEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly lastSeq?: number | null;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    let session = input.session;
+    if (session.runnerKind !== "remote") return session;
+    if (session.status !== "working" && session.status !== "waiting_approval") {
+      return session;
+    }
+    const host = yield* resolveAgentChatRunnerHostEffect({ env });
+    if (host.runnerKind !== "remote" || !host.runnerBaseUrl) {
+      return session;
+    }
+    const envelopes = yield* attachConsoleRunnerSessionEffect({
+      baseUrl: host.runnerBaseUrl,
+      sessionId: session.id,
+      lastSeq: input.lastSeq ?? null,
+      env,
+    });
+    for (const envelope of envelopes) {
+      session = applyRunnerEnvelopeToSession(session, envelope);
+    }
+    session = withRunnerHost(session, host);
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
 
 export const stopAgentChatTurnEffect = (input: {
   readonly sessionId: string;

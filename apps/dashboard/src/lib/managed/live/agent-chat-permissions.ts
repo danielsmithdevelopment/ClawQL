@@ -117,8 +117,13 @@ export function clearAgentPermissionWaitersForTests(): void {
   waiters.clear();
 }
 
+/**
+ * How long a parked permission waits for a person before fail-closed reject-once.
+ * Default 30 minutes — long enough for E2 push + a short context switch; still
+ * fail-closed. Override with CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS (ms, >= 50).
+ */
 export function permissionTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = Number(env.CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS ?? "");
   if (Number.isFinite(raw) && raw >= 50) return raw;
-  return 5 * 60_000;
+  return 30 * 60_000;
 }
