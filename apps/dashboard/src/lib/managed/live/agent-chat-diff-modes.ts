@@ -1,6 +1,7 @@
 /**
  * Track C2 — Agent Chat diff scopes (per turn / whole branch / unstaged).
- * Snapshot-based; does not shell out to git inside the console.
+ * Turn scope serves the checkpoint's recorded change list (populated via git
+ * diff when the workspace had `.git`). Branch/unstaged still use snapshots.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";

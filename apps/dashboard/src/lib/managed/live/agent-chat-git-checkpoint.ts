@@ -4,23 +4,33 @@
  * When the session workspace is a git repo, capture an anonymous stash object
  * (or HEAD when clean) at turn start and restore with `git restore` — not
  * `reset --hard` — so tracked files survive the ≤200-file walk cap.
- * Untracked turn additions stay scoped to checkpoint-recorded added/renamed paths.
+ * Untracked turn additions are removed via `git status --porcelain` minus the
+ * pre-turn untracked set (never a blind `git clean`).
+ *
+ * Changes pane: prefer `git diff` against the before-ref so monorepo turns are
+ * not capped by the 40-change / 200-file walk.
  *
  * Git ops run only inside the already-asserted session workspace path (ADR 0020).
  */
 import { execFile } from "node:child_process";
-import { access, unlink } from "node:fs/promises";
+import { access, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { Effect } from "effect";
 
 import { isSafeWorkspaceRelativePath } from "@/lib/managed/live/agent-chat-workspace";
+import type { AgentChatChange } from "@/lib/managed/live/agent-session-journal";
 
 const execFileAsync = promisify(execFile);
 
 /** Object name from `git rev-parse` / `git stash create` (40 or 64 hex). */
 const GIT_OBJECT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/** Soft display cap for git-backed change lists (walk path stays at 40). */
+export const GIT_DIFF_MAX_CHANGES = 500;
+
+const MAX_DIFF_BYTES = 64_000;
 
 function gitBin(env: NodeJS.ProcessEnv | undefined): string {
   return env?.CLAWQL_AGENT_CHAT_GIT_BIN?.trim() || "git";
@@ -69,13 +79,58 @@ export async function captureGitBeforeRef(
   root: string,
   env?: NodeJS.ProcessEnv
 ): Promise<string | null> {
+  const state = await captureGitBeforeState(root, env);
+  return state?.beforeGitRef ?? null;
+}
+
+export type GitBeforeState = {
+  readonly beforeGitRef: string;
+  /** Untracked paths present before the turn (porcelain `??`). */
+  readonly beforeUntrackedPaths: readonly string[];
+};
+
+/** List untracked paths (`??`) via porcelain — uncapped relative to the change-list soft cap. */
+export async function listGitUntrackedPaths(
+  root: string,
+  env?: NodeJS.ProcessEnv
+): Promise<string[]> {
+  if (!(await workspaceHasGitDir(root))) return [];
+  try {
+    const { stdout } = await runGit(env, root, ["status", "--porcelain", "-uall"]);
+    const out: string[] = [];
+    for (const line of stdout.split("\n")) {
+      if (!line.startsWith("?? ")) continue;
+      const path = line.slice(3).trim();
+      if (!path || path.endsWith("/")) continue;
+      if (!isSafeWorkspaceRelativePath(path, root)) continue;
+      out.push(path);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Capture before-ref + the pre-turn untracked set so revert can delete only
+ * turn-introduced untracked files (porcelain delta), not a blind clean.
+ */
+export async function captureGitBeforeState(
+  root: string,
+  env?: NodeJS.ProcessEnv
+): Promise<GitBeforeState | null> {
   if (!(await workspaceHasGitDir(root))) return null;
   try {
+    let beforeGitRef: string | null = null;
     const stash = (await runGit(env, root, ["stash", "create"])).stdout.trim();
-    if (stash && isSafeGitObjectName(stash)) return stash;
-    const head = (await runGit(env, root, ["rev-parse", "HEAD"])).stdout.trim();
-    if (head && isSafeGitObjectName(head)) return head;
-    return null;
+    if (stash && isSafeGitObjectName(stash)) beforeGitRef = stash;
+    else {
+      const head = (await runGit(env, root, ["rev-parse", "HEAD"])).stdout.trim();
+      if (head && isSafeGitObjectName(head)) beforeGitRef = head;
+    }
+    if (!beforeGitRef) return null;
+    const beforeUntrackedPaths = await listGitUntrackedPaths(root, env);
+    return { beforeGitRef, beforeUntrackedPaths };
   } catch {
     return null;
   }
@@ -84,26 +139,176 @@ export async function captureGitBeforeRef(
 export const captureGitBeforeRefEffect = (
   root: string,
   env?: NodeJS.ProcessEnv
-): Effect.Effect<string | null, never> =>
-  Effect.promise(() => captureGitBeforeRef(root, env));
+): Effect.Effect<string | null, never> => Effect.promise(() => captureGitBeforeRef(root, env));
+
+function truncateDiffText(text: string): { text: string; kind: "text" | "too_large" } {
+  if (Buffer.byteLength(text, "utf8") <= MAX_DIFF_BYTES) {
+    return { text, kind: "text" };
+  }
+  return {
+    text: `[diff truncated — exceeds ${MAX_DIFF_BYTES} bytes]`,
+    kind: "too_large",
+  };
+}
+
+async function gitDiffText(
+  env: NodeJS.ProcessEnv | undefined,
+  root: string,
+  ref: string,
+  path: string
+): Promise<{ text: string; kind: "text" | "binary" | "too_large" }> {
+  try {
+    const { stdout } = await runGit(env, root, ["diff", "--no-color", ref, "--", path]);
+    if (!stdout.trim()) {
+      // Untracked or empty — synthesize from worktree when present.
+      try {
+        const body = await readFile(join(root, path), "utf8");
+        const synthesized = `--- /dev/null\n+++ b/${path}\n${body
+          .split("\n")
+          .map((line) => `+${line}`)
+          .join("\n")}`;
+        return truncateDiffText(synthesized);
+      } catch {
+        return { text: `(no diff for ${path})`, kind: "text" };
+      }
+    }
+    return truncateDiffText(stdout);
+  } catch {
+    return { text: `(binary or unreadable: ${path})`, kind: "binary" };
+  }
+}
+
+export type GitDiffResult = {
+  readonly changes: readonly AgentChatChange[];
+  readonly truncated: boolean;
+};
+
+/**
+ * Diff the live worktree (+ untracked) against a captured before-ref.
+ * Prefer this over the file-walk snapshot for the Changes pane on git workspaces.
+ */
+export async function diffAgainstGitRef(
+  root: string,
+  beforeGitRef: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly authoredBy?: AgentChatChange["authoredBy"];
+    readonly maxChanges?: number;
+  } = {}
+): Promise<GitDiffResult> {
+  const ref = beforeGitRef.trim();
+  if (!isSafeGitObjectName(ref)) {
+    throw new Error("Checkpoint git ref is not a safe object name.");
+  }
+  if (!(await workspaceHasGitDir(root))) {
+    throw new Error("Workspace is not a git repository; cannot diff against beforeGitRef.");
+  }
+
+  const authoredBy = options.authoredBy ?? "agent";
+  const maxChanges = options.maxChanges ?? GIT_DIFF_MAX_CHANGES;
+  const changes: AgentChatChange[] = [];
+
+  const nameStatus = (
+    await runGit(options.env, root, ["diff", "--name-status", "--find-renames", ref])
+  ).stdout;
+  for (const rawLine of nameStatus.split("\n")) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const parts = line.split("\t");
+    const code = parts[0] ?? "";
+    if (code.startsWith("R") || code.startsWith("C")) {
+      const from = parts[1]?.trim() ?? "";
+      const to = parts[2]?.trim() ?? "";
+      if (!to || !isSafeWorkspaceRelativePath(to, root)) continue;
+      const diff = await gitDiffText(options.env, root, ref, to);
+      changes.push({
+        path: to,
+        status: "renamed",
+        diff: diff.text,
+        kind: diff.kind,
+        renamedFrom: from || null,
+        authoredBy,
+      });
+      continue;
+    }
+    const path = parts[1]?.trim() ?? "";
+    if (!path || !isSafeWorkspaceRelativePath(path, root)) continue;
+    if (code.startsWith("A")) {
+      const diff = await gitDiffText(options.env, root, ref, path);
+      changes.push({
+        path,
+        status: "added",
+        diff: diff.text,
+        kind: diff.kind,
+        renamedFrom: null,
+        authoredBy,
+      });
+    } else if (code.startsWith("D")) {
+      changes.push({
+        path,
+        status: "removed",
+        diff: `(removed ${path})`,
+        kind: "text",
+        renamedFrom: null,
+        authoredBy,
+      });
+    } else if (code.startsWith("M") || code.startsWith("T")) {
+      const diff = await gitDiffText(options.env, root, ref, path);
+      changes.push({
+        path,
+        status: "changed",
+        diff: diff.text,
+        kind: diff.kind,
+        renamedFrom: null,
+        authoredBy,
+      });
+    }
+  }
+
+  // Untracked files are invisible to `git diff <ref>` — surface as additions.
+  const untracked = await listGitUntrackedPaths(root, options.env);
+  const seen = new Set(changes.map((c) => c.path));
+  for (const path of untracked) {
+    if (seen.has(path)) continue;
+    const diff = await gitDiffText(options.env, root, ref, path);
+    changes.push({
+      path,
+      status: "added",
+      diff: diff.text,
+      kind: diff.kind,
+      renamedFrom: null,
+      authoredBy,
+    });
+  }
+
+  const truncated = changes.length > maxChanges;
+  return {
+    changes: changes.slice(0, maxChanges),
+    truncated,
+  };
+}
 
 export type ApplyGitBeforeRefResult = {
   readonly restoredTracked: boolean;
   readonly removed: number;
   readonly droppedUnsafe: number;
   readonly mode: "git_restore";
+  /** True when removals came from porcelain delta vs beforeUntrackedPaths. */
+  readonly removedViaPorcelain: boolean;
 };
 
 /**
  * Restore tracked files from a captured object via
- * `git restore --source=<ref> --worktree --staged .`, then unlink only
- * checkpoint-recorded additions / rename targets (never a blind clean).
+ * `git restore --source=<ref> --worktree --staged .`, then unlink turn
+ * additions. Prefer porcelain untracked minus `beforeUntrackedPaths` when
+ * that set was captured; otherwise fall back to checkpoint `removeOnly`.
  */
 export async function applyGitBeforeRef(
   root: string,
   beforeGitRef: string,
   options: {
     readonly removeOnly?: ReadonlySet<string> | readonly string[];
+    readonly beforeUntrackedPaths?: readonly string[] | null;
     readonly env?: NodeJS.ProcessEnv;
   } = {}
 ): Promise<ApplyGitBeforeRefResult> {
@@ -115,23 +320,24 @@ export async function applyGitBeforeRef(
     throw new Error("Workspace is not a git repository; cannot restore from beforeGitRef.");
   }
 
-  await runGit(options.env, root, [
-    "restore",
-    `--source=${ref}`,
-    "--worktree",
-    "--staged",
-    ".",
-  ]);
+  await runGit(options.env, root, ["restore", `--source=${ref}`, "--worktree", "--staged", "."]);
 
-  const removeOnly = options.removeOnly
-    ? options.removeOnly instanceof Set
-      ? options.removeOnly
-      : new Set(options.removeOnly)
-    : null;
+  let removePaths: Set<string> | null = null;
+  let removedViaPorcelain = false;
+  if (options.beforeUntrackedPaths) {
+    const before = new Set(options.beforeUntrackedPaths);
+    const now = await listGitUntrackedPaths(root, options.env);
+    removePaths = new Set(now.filter((path) => !before.has(path)));
+    removedViaPorcelain = true;
+  } else if (options.removeOnly) {
+    removePaths =
+      options.removeOnly instanceof Set ? options.removeOnly : new Set(options.removeOnly);
+  }
+
   let removed = 0;
   let droppedUnsafe = 0;
-  if (removeOnly) {
-    for (const path of removeOnly) {
+  if (removePaths) {
+    for (const path of removePaths) {
       if (!isSafeWorkspaceRelativePath(path, root)) {
         droppedUnsafe += 1;
         continue;
@@ -150,5 +356,6 @@ export async function applyGitBeforeRef(
     removed,
     droppedUnsafe,
     mode: "git_restore",
+    removedViaPorcelain,
   };
 }
