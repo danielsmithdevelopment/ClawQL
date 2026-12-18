@@ -40,15 +40,14 @@ Every message is an envelope:
 
 ## Console → runner (`direction: console_to_runner`)
 
-| `event.type`        | Purpose                                                                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021) and `modelSecretRefs` (org vault ADR) |
-| `session.prompt`    | Operator text (optional `queued`)                                                                                                    |
-| `session.cancel`    | Cancel in-flight work                                                                                                                |
-| `session.close`     | End the session                                                                                                                      |
-| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                                    |
-| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                         |
-
+| `event.type`        | Purpose                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021) and `modelSecretRefs` (ADR 0022) |
+| `session.prompt`    | Operator text (optional `queued`)                                                                                                   |
+| `session.cancel`    | Cancel in-flight work                                                                                                               |
+| `session.close`     | End the session                                                                                                                     |
+| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                                   |
+| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                        |
 ## Runner → console (`direction: runner_to_console`)
 
 | `event.type`         | Purpose                                     |
@@ -68,10 +67,10 @@ Every message is an envelope:
 
 Optional `modelSecretRefs: { envKey, ref }[]` carries **opaque** handles only:
 
-| `ref` shape | Meaning |
-| ----------- | ------- |
+| `ref` shape                                | Meaning                                           |
+| ------------------------------------------ | ------------------------------------------------- |
 | `clawql:org-vault:<orgId>:<vaultProperty>` | Resolve from the org provider vault / Connections |
-| `clawql:host-env:<ENV_KEY>` | Runner may use its own host env for that key |
+| `clawql:host-env:<ENV_KEY>`                | Runner may use its own host env for that key      |
 
 Never put raw API key values on the wire. `local_fallback` injects values in-process and does not use this field.
 

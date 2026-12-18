@@ -17,27 +17,27 @@ Agent Chat must prefer those org vault values for coding-agent model logins, wit
 
 ## Decision
 
-| Topic | Rule |
-| ----- | ---- |
-| Catalog | Coding-agent model keys are first-class provider-vault catalog entries (`openaiApiKey` → `OPENAI_API_KEY`, `anthropicApiKey` → `ANTHROPIC_API_KEY`, …). Same import/UI path as other provider secrets. |
-| Precedence | For each allowlisted model env key: **org vault** (Connections materialization overrides `providers.json` for the same property) → else **host env** → else absent. |
-| `local_fallback` | Console resolves secrets server-side and injects values only into the ACP child env via the existing allowlist (`filterAcpChildEnv` extras). Never log secret values. |
-| Remote runner | `session.start` carries **opaque secret refs** (`clawql:org-vault:<orgId>:<vaultProperty>` or `clawql:host-env:<ENV_KEY>`), never raw host env values. The runner resolves refs in its own trust boundary. |
-| Honesty | Provider availability surfaces a non-secret reason: **Credentials: org vault** or **Credentials: using host credentials**. Absence of both is not claimed as a vault miss when the agent still uses its own CLI login. |
-| Non-goals (this slice) | HashiCorp ESO sync of the new catalog rows; auto-creating Connection accounts; reading Cursor/Claude/Codex app credential files. |
+| Topic                  | Rule                                                                                                                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Catalog                | Coding-agent model keys are first-class provider-vault catalog entries (`openaiApiKey` → `OPENAI_API_KEY`, `anthropicApiKey` → `ANTHROPIC_API_KEY`, …). Same import/UI path as other provider secrets.                 |
+| Precedence             | For each allowlisted model env key: **org vault** (Connections materialization overrides `providers.json` for the same property) → else **host env** → else absent.                                                    |
+| `local_fallback`       | Console resolves secrets server-side and injects values only into the ACP child env via the existing allowlist (`filterAcpChildEnv` extras). Never log secret values.                                                  |
+| Remote runner          | `session.start` carries **opaque secret refs** (`clawql:org-vault:<orgId>:<vaultProperty>` or `clawql:host-env:<ENV_KEY>`), never raw host env values. The runner resolves refs in its own trust boundary.             |
+| Honesty                | Provider availability surfaces a non-secret reason: **Credentials: org vault** or **Credentials: using host credentials**. Absence of both is not claimed as a vault miss when the agent still uses its own CLI login. |
+| Non-goals (this slice) | HashiCorp ESO sync of the new catalog rows; auto-creating Connection accounts; reading Cursor/Claude/Codex app credential files.                                                                                       |
 
 ### Org vault key → coding-agent env
 
-| Vault property | Env key | Typical agents |
-| -------------- | ------- | -------------- |
-| `openaiApiKey` | `OPENAI_API_KEY` | Codex, Pi (API), OpenCode |
-| `anthropicApiKey` | `ANTHROPIC_API_KEY` | Claude Code |
-| `claudeApiKey` | `CLAUDE_API_KEY` | Claude Code (alias) |
-| `codexApiKey` | `CODEX_API_KEY` | Codex |
-| `geminiApiKey` | `GEMINI_API_KEY` | Gemini CLI |
-| `googleApiKey` | `GOOGLE_API_KEY` | Gemini CLI |
-| `xaiApiKey` | `XAI_API_KEY` | Grok Build |
-| `cursorApiKey` | `CURSOR_API_KEY` | Cursor agent |
+| Vault property    | Env key             | Typical agents            |
+| ----------------- | ------------------- | ------------------------- |
+| `openaiApiKey`    | `OPENAI_API_KEY`    | Codex, Pi (API), OpenCode |
+| `anthropicApiKey` | `ANTHROPIC_API_KEY` | Claude Code               |
+| `claudeApiKey`    | `CLAUDE_API_KEY`    | Claude Code (alias)       |
+| `codexApiKey`     | `CODEX_API_KEY`     | Codex                     |
+| `geminiApiKey`    | `GEMINI_API_KEY`    | Gemini CLI                |
+| `googleApiKey`    | `GOOGLE_API_KEY`    | Gemini CLI                |
+| `xaiApiKey`       | `XAI_API_KEY`       | Grok Build                |
+| `cursorApiKey`    | `CURSOR_API_KEY`    | Cursor agent              |
 
 ## Consequences
 
