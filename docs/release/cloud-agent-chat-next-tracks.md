@@ -104,6 +104,8 @@ Roll a conversation back, optionally restoring files. Record the revert in the j
 
 **Done when:** revert then re-run leaves no orphaned files, and the revert itself appears in Audit.
 
+Whole-turn slice: checkpoints store `beforeFiles`; `revert_turn` restores text files, deletes post-turn additions, truncates journal after the tip message, writes `agent_chat.revert_turn` to the audit feed, and shows **Revert this turn** in the Changes pane (`data-testid="agent-chat-revert-turn"`). Binary/too_large paths are skipped honestly. Mid-message revert without a checkpoint remains deferred.
+
 #### C4 Commit, push, open a pull request
 
 One action, with a generated description, plus a view of the pull request's comments and reviewers.

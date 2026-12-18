@@ -488,6 +488,28 @@ export async function sendManagedAgentChat(input: {
   return { session: body.session, source: "live" };
 }
 
+export async function revertManagedAgentChatTurn(input: {
+  sessionId: string;
+  checkpointRef: string;
+}): Promise<{
+  session: ManagedAgentChatSession;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "revert_turn", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Revert failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
 export async function stopManagedAgentChat(sessionId: string): Promise<{
   session: ManagedAgentChatSession;
   source: "live";

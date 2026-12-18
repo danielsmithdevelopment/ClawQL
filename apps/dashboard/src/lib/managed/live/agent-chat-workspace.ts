@@ -3,8 +3,8 @@
  * Compares files before and after a turn. Does not read credential files.
  */
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 
 import type { AgentChatChange, AgentChatChangeAuthor } from "@/lib/managed/live/agent-session-journal";
 
@@ -243,4 +243,48 @@ export function deserializeWorkspaceSnapshot(
     map.set(path, { hash, text, kind });
   }
   return map;
+}
+
+export type ApplyWorkspaceSnapshotResult = {
+  readonly restored: number;
+  readonly removed: number;
+  readonly skipped: readonly string[];
+};
+
+/**
+ * Restore text files from a before-snapshot and delete paths that appeared after.
+ * Binary / too_large entries cannot be reconstructed — they are listed in skipped.
+ */
+export async function applyWorkspaceSnapshot(
+  root: string,
+  before: WorkspaceSnapshot
+): Promise<ApplyWorkspaceSnapshotResult> {
+  const live = await snapshotWorkspace(root);
+  const skipped: string[] = [];
+  let restored = 0;
+  let removed = 0;
+
+  for (const [path, entry] of before) {
+    if (entry.kind !== "text") {
+      skipped.push(path);
+      continue;
+    }
+    const full = join(root, path);
+    await mkdir(dirname(full), { recursive: true });
+    await writeFile(full, entry.text, "utf8");
+    restored += 1;
+  }
+
+  for (const path of live.keys()) {
+    if (before.has(path)) continue;
+    const full = join(root, path);
+    try {
+      await unlink(full);
+      removed += 1;
+    } catch {
+      // Already gone.
+    }
+  }
+
+  return { restored, removed, skipped };
 }
