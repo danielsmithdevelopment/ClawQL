@@ -423,6 +423,7 @@ export type ManagedAgentChatSession = {
     readonly headSha: string | null;
     readonly provisionedAt: string | null;
     readonly refreshNote?: string | null;
+    readonly teardownNote?: string | null;
     readonly repositoryId?: string | null;
     readonly materialization?: "cow" | "worktree" | "copy" | "clone" | null;
     readonly baseHeadSha?: string | null;

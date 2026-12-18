@@ -287,6 +287,8 @@ export const deleteAgentChatSessionEffect = (input: {
         repositoryId,
         env: input.env,
       });
+      // Integrity path: never substitute a zero value for teardown failure —
+      // "nothing to tear down" and "teardown threw" must stay distinguishable.
       const torn = yield* teardownSessionWorktreeEffect({
         orgId: input.orgId,
         sessionId: deleted.id,
@@ -294,12 +296,45 @@ export const deleteAgentChatSessionEffect = (input: {
         baseDir,
         env: input.env,
       }).pipe(
-        Effect.orElseSucceed(() => ({
-          deletedAnchorIds: [] as readonly string[],
-          markedCheckpointIds: [] as readonly string[],
-          removed: false,
-        }))
+        Effect.map((result) => ({ ...result, failed: false as const })),
+        Effect.catch((cause) =>
+          Effect.succeed({
+            deletedAnchorIds: [] as readonly string[],
+            markedCheckpointIds: [] as readonly string[],
+            removed: false,
+            failed: true as const,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          })
+        )
       );
+      if (torn.failed) {
+        const teardownNote = "worktree teardown failed; leaf and checkpoint anchors may remain";
+        return yield* mutateAgentChatJournalEffect({
+          orgId: input.orgId,
+          env: input.env,
+          mutate: (sessions) => {
+            const current = sessions.find((session) => session.id === deleted.id);
+            if (!current) {
+              throw new Error("Session not found");
+            }
+            const withNote: AgentChatSession = {
+              ...current,
+              repository: current.repository
+                ? { ...current.repository, teardownNote }
+                : current.repository,
+              updatedAt: new Date().toISOString(),
+            };
+            const next = appendAgentChatActivity(
+              withNote,
+              "status",
+              "Worktree teardown failed",
+              `${teardownNote}${torn.detail ? ` (${torn.detail})` : ""}`,
+              { wormEntryId }
+            );
+            return { sessions: replaceAgentChatSession(sessions, next), result: next };
+          },
+        });
+      }
       if (torn.removed || torn.deletedAnchorIds.length > 0) {
         return yield* mutateAgentChatJournalEffect({
           orgId: input.orgId,
@@ -313,7 +348,13 @@ export const deleteAgentChatSessionEffect = (input: {
               torn.deletedAnchorIds.length > 0
                 ? `Removed worktree leaf; cleared ${torn.deletedAnchorIds.length} checkpoint anchor(s)`
                 : "Removed worktree leaf";
-            const next = appendAgentChatActivity(current, "status", "Worktree torn down", detail, {
+            const cleared: AgentChatSession = {
+              ...current,
+              repository: current.repository
+                ? { ...current.repository, teardownNote: null }
+                : current.repository,
+            };
+            const next = appendAgentChatActivity(cleared, "status", "Worktree torn down", detail, {
               wormEntryId,
             });
             return { sessions: replaceAgentChatSession(sessions, next), result: next };

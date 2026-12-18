@@ -791,6 +791,9 @@ export function AgentChatPage() {
                       ? ` · ${selected.repository.materialization}`
                       : ""}
                     {selected.repository.refreshNote ? ` · ${selected.repository.refreshNote}` : ""}
+                    {selected.repository.teardownNote
+                      ? ` · ${selected.repository.teardownNote}`
+                      : ""}
                   </p>
                 ) : selected.workspaceLabel ? (
                   <p
