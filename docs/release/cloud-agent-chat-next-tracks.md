@@ -50,6 +50,8 @@ Counts of parked, blocked and flagged content for the session, at the top of the
 
 Governance that drops on restart is not governance. Owns the permission path and Review.
 
+Status: implementation on `cursor/agent-chat-approvals-hold-f7e8` (after Track A).
+
 #### B1 Move parked waiters out of process
 
 Back them with the journal rather than a process map, so a pending approval survives a restart and can be resolved from any instance. Today a restart resolves it as a rejection; that is safe but it kills the turn.
@@ -84,6 +86,8 @@ Snapshot the workspace at each turn boundary, hanging off the work log that alre
 
 **Done when:** the diff for one turn shows exactly what that turn changed, on a thread with several turns.
 
+Checkpoints persist under `Dashboard/agent-checkpoints/<sessionId>/` (`agent-chat-checkpoints.ts`). Each finished ACP turn writes a checkpoint, sets `session.checkpointRef`, and appends a work-log row. The Changes pane turn selector loads a prior turn via `?sessionId=&checkpointRef=`.
+
 #### C2 Diff panel modes
 
 Per turn, whole branch and unstaged; split and unified; hide whitespace; and a view of edits the person made themselves.
@@ -111,6 +115,8 @@ The guard against the expensive mistake: rebuilding the runner inside the consol
 One typed event stream the console speaks to a runner, schema defined once and generated for both sides, so the console and the runner cannot drift.
 
 **Done when:** the console compiles against the generated schema and a conformance suite runs in both repositories.
+
+Schema + fixtures: [`../dashboard/cloud-agent-chat-runner-protocol.md`](../dashboard/cloud-agent-chat-runner-protocol.md) · Effect Schema in `packages/clawql-agents/src/console-runner/` · JSON Schema `packages/clawql-agents/schemas/console-runner-session.protocol.v1.json`.
 
 #### D2 Prefer the runner, label the fallback
 

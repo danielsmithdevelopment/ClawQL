@@ -258,3 +258,51 @@ export type {
   PreparedCodingAgentStack,
   ResolveCodingAgentRouteInput,
 } from "./runner/index.js";
+
+/**
+ * Console ↔ runner session protocol (Track D1).
+ * Console and runner share one typed envelope; JSON Schema is generated under
+ * `schemas/console-runner-session.protocol.v1.json`.
+ */
+export {
+  ActivityKindSchema,
+  CONFORMANCE_FIXTURES,
+  CONSOLE_RUNNER_SESSION_PROTOCOL_SCHEMA_PATH,
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  ChangeStatusSchema,
+  ConsoleRunnerSessionStatusSchema,
+  ConsoleToRunnerEnvelopeSchema,
+  ConsoleToRunnerEventSchema,
+  HighTierProofSchema,
+  MessageRoleSchema,
+  PermissionOutcomeSchema,
+  PolicyDecisionSchema,
+  PolicyOutcomeSchema,
+  RunnerKindSchema,
+  RunnerToConsoleEnvelopeSchema,
+  RunnerToConsoleEventSchema,
+  SessionEnvelopeSchema,
+  assertConformanceFixtureRoundTrips,
+  buildConsoleRunnerSessionJsonSchemaDocument,
+  decodeSessionEnvelopeEffect,
+  decodeSessionEnvelopeSync,
+  encodeSessionEnvelopeSync,
+} from "./console-runner/index.js";
+export type {
+  ActivityKind,
+  ChangeStatus,
+  ConformanceFixture,
+  ConsoleRunnerSessionStatus,
+  ConsoleToRunnerEnvelope,
+  ConsoleToRunnerEvent,
+  DecodeSessionEnvelopeError,
+  HighTierProof,
+  MessageRole,
+  PermissionOutcome,
+  PolicyDecision,
+  PolicyOutcome,
+  RunnerKind,
+  RunnerToConsoleEnvelope,
+  RunnerToConsoleEvent,
+  SessionEnvelope,
+} from "./console-runner/index.js";

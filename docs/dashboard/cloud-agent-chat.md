@@ -2,7 +2,7 @@
 
 Managed Cloud shows Agent Chat at `/agent-chat`. This is a ClawQL console surface. It is not the self-hosted OpenClaw chat panel.
 
-Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-journal-schema.md`](./cloud-agent-chat-journal-schema.md). Next work tracks: [`../release/cloud-agent-chat-next-tracks.md`](../release/cloud-agent-chat-next-tracks.md).
+Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-journal-schema.md`](./cloud-agent-chat-journal-schema.md). Console ↔ runner session protocol (Track D1): [`cloud-agent-chat-runner-protocol.md`](./cloud-agent-chat-runner-protocol.md). Next work tracks: [`../release/cloud-agent-chat-next-tracks.md`](../release/cloud-agent-chat-next-tracks.md).
 
 ## What a person sees
 

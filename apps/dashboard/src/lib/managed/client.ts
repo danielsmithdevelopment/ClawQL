@@ -378,12 +378,23 @@ export type ManagedAgentChatSession = {
     readonly createdAt: string;
     readonly argumentDigest?: string | null;
     readonly wormEntryId?: string | null;
+    readonly argumentsJson?: string | null;
+    readonly decision?: "allow-once" | "reject-once" | null;
+    readonly decidedBy?: string | null;
+    readonly decidedAt?: string | null;
   } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
   readonly changes?: readonly ManagedAgentChatChange[];
   readonly queued?: readonly ManagedAgentChatQueuedPrompt[];
   readonly checkpointRef?: string | null;
+  readonly lastPermissionDecision?: {
+    readonly id: string;
+    readonly decision: "allow-once" | "reject-once";
+    readonly decidedBy: string;
+    readonly decidedAt: string;
+    readonly argumentDigest?: string | null;
+  } | null;
 };
 
 export type ManagedAgentChatProvider = {
@@ -403,6 +414,25 @@ export async function fetchManagedAgentChat(sessionId?: string): Promise<{
 }> {
   const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
   return getJson(`/api/managed/agent-chat${qs}`);
+}
+
+export type ManagedAgentChatCheckpoint = {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly at: string;
+  readonly messageId: string | null;
+  readonly changes: readonly ManagedAgentChatChange[];
+};
+
+export async function fetchManagedAgentChatCheckpoint(input: {
+  sessionId: string;
+  checkpointRef: string;
+}): Promise<{ checkpoint: ManagedAgentChatCheckpoint; source: "live" }> {
+  const qs = new URLSearchParams({
+    sessionId: input.sessionId,
+    checkpointRef: input.checkpointRef,
+  });
+  return getJson(`/api/managed/agent-chat?${qs.toString()}`);
 }
 
 export async function sendManagedAgentChat(input: {
