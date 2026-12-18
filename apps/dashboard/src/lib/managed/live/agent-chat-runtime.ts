@@ -28,6 +28,11 @@ export function liveTurnStopped(sessionId: string): boolean {
   return live.get(sessionId)?.stop === true;
 }
 
+/** True while a turn is registered in this process (Track D3/D4 restart detect). */
+export function hasLiveTurn(sessionId: string): boolean {
+  return live.has(sessionId);
+}
+
 export async function requestLiveStop(sessionId: string): Promise<boolean> {
   const current = live.get(sessionId);
   if (!current) return false;

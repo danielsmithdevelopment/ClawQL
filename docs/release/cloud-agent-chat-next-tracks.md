@@ -134,6 +134,8 @@ Verify before start, fail closed when a workspace cannot be confirmed, re-verify
 
 **Done when:** a property test driving random start, interrupt, restart and close sequences never lets an agent run outside its own workspace.
 
+Local-fallback assert: `agent-chat-workspace-invariant.ts` realpath-confirms `Dashboard/agent-workspaces/<sessionId>` under the org home before ACP start and again before `newSession`. Orphan `working` journal rows with no in-process live turn are blocked (console restart honesty). Property harness: `agent-chat-workspace-invariant.property.test.ts`. Remote runner still owns worktree creation; the console only asserts the path it claims.
+
 #### D4 Sessions outlive the client
 
 Closing the browser or restarting the console must not kill a running thread. Reopening shows the same live session.
