@@ -9,7 +9,22 @@ import { delimiter, join } from "node:path";
 import { Effect } from "effect";
 
 export type OfficialCodingAgentId =
-  "claude" | "codex" | "cursor" | "opencode" | "pi" | "grok" | "antigravity" | "gemini" | "kiro";
+  | "claude"
+  | "codex"
+  | "cursor"
+  | "opencode"
+  | "pi"
+  | "grok"
+  | "antigravity"
+  | "gemini"
+  | "kiro"
+  | "copilot"
+  | "goose"
+  | "cline"
+  | "qwen"
+  | "muse"
+  | "fx"
+  | "droid";
 
 export type OfficialCodingAgent = {
   readonly id: OfficialCodingAgentId;
@@ -92,6 +107,55 @@ const OFFICIAL: readonly CatalogRow[] = [
     label: "Kiro",
     binaries: ["kiro-cli"],
     args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "copilot",
+    label: "Copilot CLI",
+    binaries: ["copilot"],
+    args: ["--acp"],
+    npxPackage: null,
+  },
+  {
+    id: "goose",
+    label: "Goose",
+    binaries: ["goose"],
+    args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "cline",
+    label: "Cline",
+    binaries: ["cline"],
+    args: ["--acp"],
+    npxPackage: null,
+  },
+  {
+    id: "qwen",
+    label: "Qwen Code",
+    binaries: ["qwen"],
+    args: ["--acp"],
+    npxPackage: null,
+  },
+  {
+    id: "muse",
+    label: "Muse Code",
+    binaries: ["muse"],
+    args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "fx",
+    label: "fx",
+    binaries: ["fx"],
+    args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "droid",
+    label: "Droid",
+    binaries: ["droid"],
+    args: ["exec", "--output-format", "acp"],
     npxPackage: null,
   },
 ];

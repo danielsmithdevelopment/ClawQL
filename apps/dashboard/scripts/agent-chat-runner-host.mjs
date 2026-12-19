@@ -14,7 +14,11 @@ if (!token) {
 }
 
 const AGENTS = {
-  claude: { binaries: ["claude-agent-acp"], args: [], npx: "@agentclientprotocol/claude-agent-acp" },
+  claude: {
+    binaries: ["claude-agent-acp"],
+    args: [],
+    npx: "@agentclientprotocol/claude-agent-acp",
+  },
   codex: { binaries: ["codex-acp"], args: [], npx: "@agentclientprotocol/codex-acp" },
   cursor: { binaries: ["agent", "cursor-agent"], args: ["acp"], npx: null },
   opencode: { binaries: ["opencode"], args: ["acp"], npx: null },
@@ -23,6 +27,13 @@ const AGENTS = {
   antigravity: { binaries: ["agy"], args: ["acp"], npx: null },
   gemini: { binaries: ["gemini"], args: ["--acp"], npx: null },
   kiro: { binaries: ["kiro-cli"], args: ["acp"], npx: null },
+  copilot: { binaries: ["copilot"], args: ["--acp"], npx: null },
+  goose: { binaries: ["goose"], args: ["acp"], npx: null },
+  cline: { binaries: ["cline"], args: ["--acp"], npx: null },
+  qwen: { binaries: ["qwen"], args: ["--acp"], npx: null },
+  muse: { binaries: ["muse"], args: ["acp"], npx: null },
+  fx: { binaries: ["fx"], args: ["acp"], npx: null },
+  droid: { binaries: ["droid"], args: ["exec", "--output-format", "acp"], npx: null },
 };
 
 async function findExecutable(names) {
@@ -50,8 +61,7 @@ async function resolveLaunch(codingAgent) {
   if (!row.npx) return null;
   const npx = await findExecutable(["npx"]);
   if (!npx) return null;
-  const args =
-    codingAgent === "grok" ? ["-y", row.npx, "agent", "stdio"] : ["-y", row.npx];
+  const args = codingAgent === "grok" ? ["-y", row.npx, "agent", "stdio"] : ["-y", row.npx];
   return { command: npx, args };
 }
 
