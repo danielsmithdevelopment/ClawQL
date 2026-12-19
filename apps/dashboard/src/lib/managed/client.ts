@@ -560,6 +560,8 @@ export async function fetchManagedAgentChatDiff(input: {
 }): Promise<{
   scope: ManagedAgentChatDiffScope;
   changes: readonly ManagedAgentChatChange[];
+  truncated?: boolean;
+  fallbackNote?: string | null;
   source: "live";
 }> {
   const qs = new URLSearchParams({
