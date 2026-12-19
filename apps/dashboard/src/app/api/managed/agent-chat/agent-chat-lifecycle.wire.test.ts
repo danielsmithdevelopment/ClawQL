@@ -245,6 +245,28 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     }
   });
 
+  it("refuses a non-admin set_repository_mcp", async () => {
+    const token = "tok-s1-member-mcp";
+    stub.users.set(token, {
+      id: "user-member",
+      email: "member@example.com",
+      app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
+      user_metadata: {},
+    });
+    const { POST } = await import("./route");
+    const res = await POST(
+      agentChatRequest(token, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "set_repository_mcp",
+          repositoryId: "repo_aaaaaaaaaaaa",
+          mcpServers: [{ name: "acme-tools", url: "https://mcp.example.test/mcp" }],
+        }),
+      })
+    );
+    expect(res.status).toBe(403);
+  });
+
   it("refuses a non-admin add_repository (ACR-12)", async () => {
     const token = "tok-s1-member-repo";
     stub.users.set(token, {

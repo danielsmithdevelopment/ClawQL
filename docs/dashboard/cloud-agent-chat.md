@@ -21,6 +21,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Dictate uses the browser speech API and appends the transcript to the composer. It does nothing when the browser has no speech recognition.
 - Kiro appears in the picker and is selectable only when `kiro-cli` is on `PATH`.
 - Setup and check commands are stored on the org repository. They are never read from the checkout. A check passes only when that command exits 0.
+- An org admin can store per-repository MCP servers (name plus URL or command) and skill paths. Those entries are admin-recorded and never read from the checkout. On turn start the console injects them alongside the ClawQL gateway. A customer-attached MCP server is labeled **Outside gateway** unless its traffic actually passes through the ClawQL gateway. This console does not proxy customer servers, so it does not claim gateway enforcement for them. Skill paths attach only when they stay inside the session workspace or an admin allowlist; path escape is refused. Skills stay nav-hidden for launch.
 - A Command pane runs one shell command for an org admin. It uses `bash -c` on the host, outside the gateway, waits up to 120 seconds, and keeps the first 8,000 characters of output. It is not an interactive terminal. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
 - The URL pane shows an http or https address a person typed. It does not start a server or list servers the thread started.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
@@ -62,6 +63,8 @@ Parked approvals are journal-backed: any console instance can allow or reject ag
 
 ## Governance on the work log (honesty)
 
+Per-repository customer MCP servers, when configured, are injected on the same turn. The work log records **Customer MCP attached** and labels that server **Outside gateway**. The console does not claim NativeToolGate enforcement for a server the gateway never saw.
+
 When `CLAWQL_MANAGED_GATEWAY_URL` and turn-token signing material are set, the console injects the org ClawQL MCP endpoint into ACP `session/new`. On `local_fallback` that happens in-process. When `CLAWQL_AGENT_CHAT_RUNNER_URL` points at a reachable runner, the same servers ride on `session.start`. ClawQL tools the coding agent calls then hit NativeToolGate / Panguard on the gateway. The work log records **ClawQL MCP attached** or **ClawQL MCP skipped** for that turn. Gate denies that surface in tool detail JSON become real **Blocked** / **Parked** badges — never a synthetic Allowed. A successful ClawQL tool row stays **Outside gateway**. The wrap may stamp `toolName` onto an `ok: true` JSON result after NativeToolGate allows the call, but that receipt is not a stored gateway decision and is not shown as Allowed. Gateway WORM ids are not yet copied onto the ACP row. Agent-native Edit/Bash stay **Outside gateway**.
 
 Without that gateway URL + token, coding-agent tools started over ACP do **not** pass through ClawQL's MCP gateway, so ordinary tool rows have no policy decision (**Outside gateway**). Badges for Allowed, Parked, and Blocked appear only when something actually decided (permission park, person approve/reject, gate deny, or agent unavailable).
@@ -76,4 +79,6 @@ When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those label
 - An "Allowed" badge on an ACP tool call, including a ClawQL success whose receipt names the tool. Allow stays uncorrelated until a gateway decision id is attached.
 - Gateway WORM ids correlated onto ACP tool rows.
 - Governance enforcement on agent-native Edit/Bash.
+- NativeToolGate enforcement on a customer-attached MCP server whose traffic never passed through the ClawQL gateway.
+- An org-scoped Skills inventory page. Skills stay nav-hidden for launch.
 - A `local_fallback` turn surviving a console restart. Only a reachable runner owns the ACP child.

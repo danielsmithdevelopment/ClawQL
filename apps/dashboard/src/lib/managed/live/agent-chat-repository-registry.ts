@@ -20,7 +20,16 @@ import {
   mutateAgentChatJournalEffect,
 } from "@/lib/managed/live/agent-session-journal";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import {
+  normalizeProjectMcpServers,
+  normalizeSkillPathList,
+  parseProjectMcpServersInput,
+  parseSkillPathListInput,
+  type AgentChatProjectMcpServer,
+} from "@/lib/managed/live/agent-chat-project-mcp-config";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+export type { AgentChatProjectMcpServer };
 
 export const AGENT_CHAT_REPO_REGISTRY_VERSION = 1 as const;
 
@@ -47,6 +56,12 @@ export type AgentChatRegisteredRepository = {
   readonly setupCommand: string | null;
   /** Org-stored check command. A pass is this command's exit status. */
   readonly checkCommand: string | null;
+  /** Admin-recorded MCP servers for this repository. Never read from the checkout. */
+  readonly mcpServers: readonly AgentChatProjectMcpServer[];
+  /** Admin-recorded skill paths. Never read from the checkout. */
+  readonly skillPaths: readonly string[];
+  /** Admin-recorded absolute skill allowlist prefixes. */
+  readonly skillAllowlist: readonly string[];
 };
 
 type RegistryFile = {
@@ -133,6 +148,9 @@ function normalizeRegistered(
     baseState: normalizeBaseState(row.baseState),
     setupCommand: normalizeStoredCommand(row.setupCommand),
     checkCommand: normalizeStoredCommand(row.checkCommand),
+    mcpServers: normalizeProjectMcpServers(row.mcpServers),
+    skillPaths: normalizeSkillPathList(row.skillPaths),
+    skillAllowlist: normalizeSkillPathList(row.skillAllowlist),
   };
 }
 
@@ -280,6 +298,9 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
       baseState: emptyBaseState(),
       setupCommand: null,
       checkCommand: null,
+      mcpServers: [],
+      skillPaths: [],
+      skillAllowlist: [],
     };
     yield* Effect.tryPromise({
       try: () =>
@@ -452,6 +473,79 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
       actor: input.actor,
       action: "agent_chat.repository.commands",
       outcome: `Stored commands for ${existing.fullName}`,
+      tone: "ok",
+    }).pipe(Effect.ignore);
+    return next;
+  });
+
+export const updateAgentChatRepositoryProjectMcpEffect = (input: {
+  readonly orgId: string;
+  readonly repositoryId: string;
+  readonly mcpServers?: unknown;
+  readonly skillPaths?: unknown;
+  readonly skillAllowlist?: unknown;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatRegisteredRepository, Error> =>
+  Effect.gen(function* () {
+    if (!REPOSITORY_ID_RE.test(input.repositoryId)) {
+      return yield* Effect.fail(new Error("Invalid repository id"));
+    }
+    const env = input.env ?? process.env;
+    const path = yield* resolveAgentChatRepositoryRegistryPathEffect({
+      orgId: input.orgId,
+      env,
+    });
+    const file = yield* Effect.tryPromise({
+      try: () => readRegistry(path, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const existing = file.repositories.find((row) => row.id === input.repositoryId);
+    if (!existing) {
+      return yield* Effect.fail(new Error("Repository not found in registry"));
+    }
+    let mcpServers = existing.mcpServers;
+    let skillPaths = existing.skillPaths;
+    let skillAllowlist = existing.skillAllowlist;
+    try {
+      if (input.mcpServers !== undefined) {
+        mcpServers = parseProjectMcpServersInput(input.mcpServers);
+      }
+      if (input.skillPaths !== undefined) {
+        skillPaths = parseSkillPathListInput(input.skillPaths, "skill paths");
+      }
+      if (input.skillAllowlist !== undefined) {
+        skillAllowlist = parseSkillPathListInput(input.skillAllowlist, "skill allowlist paths");
+        for (const prefix of skillAllowlist) {
+          if (!prefix.startsWith("/")) {
+            return yield* Effect.fail(new Error("Skill allowlist paths must be absolute."));
+          }
+        }
+      }
+    } catch (cause) {
+      return yield* Effect.fail(cause instanceof Error ? cause : new Error(String(cause)));
+    }
+    const next: AgentChatRegisteredRepository = {
+      ...existing,
+      mcpServers,
+      skillPaths,
+      skillAllowlist,
+    };
+    yield* Effect.tryPromise({
+      try: () =>
+        writeRegistry(path, {
+          ...file,
+          repositories: file.repositories.map((row) =>
+            row.id === input.repositoryId ? next : row
+          ),
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.repository.mcp",
+      outcome: `Stored MCP servers and skill paths for ${existing.fullName}`,
       tone: "ok",
     }).pipe(Effect.ignore);
     return next;

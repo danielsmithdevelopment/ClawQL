@@ -40,14 +40,14 @@ Every message is an envelope:
 
 ## Console → runner (`direction: console_to_runner`)
 
-| `event.type`        | Purpose                                                                                                                                                                     |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021), `modelSecretRefs` (ADR 0022), and `mcpServers` for per-turn ClawQL MCP inject |
-| `session.prompt`    | Operator text (optional `queued`)                                                                                                                                           |
-| `session.cancel`    | Cancel in-flight work                                                                                                                                                       |
-| `session.close`     | End the session                                                                                                                                                             |
-| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                                                                           |
-| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                                                                |
+| `event.type`        | Purpose                                                                                                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021), `modelSecretRefs` (ADR 0022), `mcpServers` for per-turn ClawQL and customer MCP inject, and `additionalDirectories` for admin-recorded skill paths |
+| `session.prompt`    | Operator text (optional `queued`)                                                                                                                                                                                                                |
+| `session.cancel`    | Cancel in-flight work                                                                                                                                                                                                                            |
+| `session.close`     | End the session                                                                                                                                                                                                                                  |
+| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                                                                                                                                                |
+| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                                                                                                                                     |
 
 ## Runner → console (`direction: runner_to_console`)
 

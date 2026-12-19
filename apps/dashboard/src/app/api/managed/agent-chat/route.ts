@@ -37,6 +37,7 @@ import {
   listAgentChatRegisteredRepositoriesEffect,
   removeAgentChatRegisteredRepositoryEffect,
   updateAgentChatRepositoryCommandsEffect,
+  updateAgentChatRepositoryProjectMcpEffect,
 } from "@/lib/managed/live/agent-chat-repository-registry";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
@@ -168,6 +169,9 @@ export async function GET(req: Request) {
       baseStatus: row.baseState.status,
       setupCommand: row.setupCommand,
       checkCommand: row.checkCommand,
+      mcpServers: row.mcpServers,
+      skillPaths: row.skillPaths,
+      skillAllowlist: row.skillAllowlist,
       source: "registry" as const,
     }));
     const discovered = await Effect.runPromise(
@@ -326,6 +330,9 @@ export async function POST(req: Request) {
     title?: string;
     setupCommand?: string | null;
     checkCommand?: string | null;
+    mcpServers?: unknown;
+    skillPaths?: unknown;
+    skillAllowlist?: unknown;
     command?: string;
     kind?: "setup" | "check" | "shell";
     path?: string;
@@ -377,6 +384,31 @@ export async function POST(req: Request) {
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not store repository commands") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ repository: exit.value, source: "live" });
+  }
+
+  if (body.action === "set_repository_mcp") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    if (!body.repositoryId?.trim()) {
+      return NextResponse.json({ error: "repositoryId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      updateAgentChatRepositoryProjectMcpEffect({
+        orgId: admin.session.orgId,
+        repositoryId: body.repositoryId.trim(),
+        mcpServers: body.mcpServers,
+        skillPaths: body.skillPaths,
+        skillAllowlist: body.skillAllowlist,
+        actor: admin.session.email || admin.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not store repository MCP servers") },
         { status: 400 }
       );
     }

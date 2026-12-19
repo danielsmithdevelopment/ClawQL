@@ -107,6 +107,7 @@ import {
   fetchManagedAgentChatRunners,
   forkManagedAgentChatSession,
   setManagedAgentChatRepositoryCommands,
+  setManagedAgentChatRepositoryMcp,
   renameManagedAgentChatSession,
   requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
@@ -169,6 +170,10 @@ export function AgentChatPage() {
   >([]);
   const [setupCommand, setSetupCommand] = useState("");
   const [checkCommand, setCheckCommand] = useState("");
+  const [mcpName, setMcpName] = useState("");
+  const [mcpUrlOrCommand, setMcpUrlOrCommand] = useState("");
+  const [skillPathsText, setSkillPathsText] = useState("");
+  const [skillAllowlistText, setSkillAllowlistText] = useState("");
   const [runnerLabel, setRunnerLabel] = useState("");
   const [runnerUrl, setRunnerUrl] = useState("");
 
@@ -1642,6 +1647,73 @@ export function AgentChatPage() {
               />
               <Button type="submit" size="sm" variant="outline">
                 Save commands
+              </Button>
+            </form>
+          ) : null}
+          {canRunShell && selected?.repository?.repositoryId ? (
+            <form
+              className="flex flex-col gap-1 border-t p-2"
+              data-testid="agent-chat-repo-mcp"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const repositoryId = selected.repository?.repositoryId;
+                if (!repositoryId) return;
+                const target = mcpUrlOrCommand.trim();
+                const mcpServers =
+                  mcpName.trim() && target
+                    ? [
+                        target.startsWith("http://") || target.startsWith("https://")
+                          ? { name: mcpName.trim(), url: target }
+                          : { name: mcpName.trim(), command: target },
+                      ]
+                    : [];
+                void setManagedAgentChatRepositoryMcp({
+                  repositoryId,
+                  mcpServers,
+                  skillPaths: skillPathsText
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .filter(Boolean),
+                  skillAllowlist: skillAllowlistText
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .filter(Boolean),
+                }).catch((err: unknown) => {
+                  setError(err instanceof Error ? err.message : "Could not store MCP servers");
+                });
+              }}
+            >
+              <p className="text-xs text-muted-foreground">
+                Customer MCP servers stay Outside gateway. ClawQL does not enforce NativeToolGate on
+                a server the gateway never saw. Commands and skill paths are stored by the org and
+                never read from the checkout. Skills stay hidden from launch nav.
+              </p>
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="MCP server name"
+                value={mcpName}
+                onChange={(event) => setMcpName(event.target.value)}
+              />
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="MCP URL or command"
+                value={mcpUrlOrCommand}
+                onChange={(event) => setMcpUrlOrCommand(event.target.value)}
+              />
+              <textarea
+                className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
+                placeholder="Skill paths, one per line"
+                value={skillPathsText}
+                onChange={(event) => setSkillPathsText(event.target.value)}
+              />
+              <textarea
+                className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
+                placeholder="Absolute skill allowlist prefixes, one per line"
+                value={skillAllowlistText}
+                onChange={(event) => setSkillAllowlistText(event.target.value)}
+              />
+              <Button type="submit" size="sm" variant="outline">
+                Save MCP and skills
               </Button>
             </form>
           ) : null}
