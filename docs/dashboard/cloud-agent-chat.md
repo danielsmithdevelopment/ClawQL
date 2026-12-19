@@ -28,7 +28,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 
 ## Repositories (ADR 0021 / 0023)
 
-Coding-agent threads need a real checkout. Org repositories live in `Dashboard/repositories.json`; an admin **Add to org** registers `owner/name` once. The console keeps one base under `Dashboard/repo-bases/<repoId>` and materializes each session leaf from that base (CoW when the volume supports reflink, otherwise `git worktree`, otherwise a plain copy). After that, named include paths stored on the org repository are copied from the base into the leaf when those files exist. This copies named files. It does not run repository scripts. Unregistered `owner/name` still uses the ADR 0021 per-thread shallow clone. The thread shows which strategy ran — it never claims CoW on a volume that cannot do it.
+Coding-agent threads need a real checkout. Org repositories live in `Dashboard/repositories.json`; an admin **Add to org** registers `owner/name` once. The console keeps one base under `Dashboard/repo-bases/<repoId>` and materializes each session leaf from that base (CoW when the volume supports reflink, otherwise `git worktree`, otherwise a plain copy). After that, named include paths stored on the org repository are copied from the base into the leaf when those files exist. This copies named files. It does not run repository scripts. When files are copied, the thread records the paths and says they can contain secrets the agent can read. Unregistered `owner/name` still uses the ADR 0021 per-thread shallow clone. The thread shows which strategy ran — it never claims CoW on a volume that cannot do it.
 
 ## What the server does
 

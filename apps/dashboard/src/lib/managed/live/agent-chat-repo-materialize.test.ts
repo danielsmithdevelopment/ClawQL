@@ -473,6 +473,7 @@ describe("agent-chat-repo-materialize", () => {
       })
     );
     expect(result.strategy).toBe("worktree");
+    expect(result.includedPaths).toEqual([".env.local"]);
     expect(await readFile(join(workspace, ".env.local"), "utf8")).toBe("FROM_BASE=1\n");
     await expect(readFile(join(workspace, "not-listed.env"), "utf8")).rejects.toThrow();
   });

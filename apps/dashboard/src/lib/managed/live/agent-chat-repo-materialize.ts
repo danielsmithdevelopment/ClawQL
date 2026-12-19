@@ -62,6 +62,7 @@ export type AgentChatMaterializationResult = {
   readonly strategy: AgentChatMaterializationStrategy;
   readonly baseHeadSha: string | null;
   readonly cowSupported: boolean;
+  readonly includedPaths: readonly string[];
 };
 
 function gitBin(env: NodeJS.ProcessEnv): string {
@@ -467,7 +468,7 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
       })) ?? registered;
     // Worktree leaves do not inherit untracked / gitignored files from the base.
     // Copy only org-stored relative paths. Never read a list from the checkout.
-    yield* copyAgentChatIncludePathsEffect({
+    const includedPaths = yield* copyAgentChatIncludePathsEffect({
       baseDir: base.baseDir,
       workspace: input.workspace,
       includePaths: latestRegistered.includePaths,
@@ -497,6 +498,7 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
       strategy,
       baseHeadSha: base.headSha,
       cowSupported,
+      includedPaths,
     };
   });
 

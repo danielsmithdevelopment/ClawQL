@@ -968,6 +968,14 @@ export const sendAgentChatTurnEffect = (input: {
           cloneUrlOverride: session.repository.cloneUrl,
         });
         provisioned = materialized.repository;
+        if (materialized.includedPaths.length > 0) {
+          session = appendAgentChatActivity(
+            session,
+            "status",
+            "Copied local files into the workspace",
+            `Copied ${materialized.includedPaths.join(", ")} from the org base. These files can contain secrets, and the agent can read them.`
+          );
+        }
       } else {
         const legacy = yield* provisionAgentChatWorkspaceEffect({
           workspace,
