@@ -65,6 +65,15 @@ export const SessionRepositorySchema = Schema.Struct({
 });
 export type SessionRepository = typeof SessionRepositorySchema.Type;
 
+/** ACP mcpServers entry forwarded on session.start (L4 remote inject). */
+export const SessionMcpServerSchema = Schema.Struct({
+  name: Schema.String,
+  url: Schema.optionalKey(Schema.String),
+  transport: Schema.optionalKey(Schema.String),
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+export type SessionMcpServer = typeof SessionMcpServerSchema.Type;
+
 /**
  * Opaque model-credential handle for remote runners (ADR 0022).
  * Never carries the secret value — only a ref the runner resolves.
@@ -79,6 +88,8 @@ export type ModelSecretRef = typeof ModelSecretRefSchema.Type;
 export const ConsoleToRunnerEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("session.start"),
+    /** Org that owns this runner session. Attach and control must match it. */
+    orgId: Schema.String,
     workspaceRoot: Schema.String,
     codingAgent: Schema.NullOr(Schema.String),
     modelId: Schema.NullOr(Schema.String),
@@ -86,6 +97,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     repository: Schema.optionalKey(Schema.NullOr(SessionRepositorySchema)),
     /** ADR 0022: opaque org/host secret refs — never raw credential values. */
     modelSecretRefs: Schema.optionalKey(Schema.Array(ModelSecretRefSchema)),
+    /** Per-turn ClawQL MCP servers for ACP session/new. */
+    mcpServers: Schema.optionalKey(Schema.Array(SessionMcpServerSchema)),
   }),
   Schema.Struct({
     type: Schema.Literal("session.prompt"),

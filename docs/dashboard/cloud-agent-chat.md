@@ -48,22 +48,24 @@ Sessions (`/sessions`) reads the same journal.
 
 Parked approvals are journal-backed: any console instance can allow or reject against the stored `argumentDigest`, and the in-process waiter map is only a fast path. That is durable **decision** state, not durable **agent** state.
 
-- After a console process restart, the journal still holds the pending permission and a person can decide it. The child ACP / coding-agent process that was waiting on that decision is gone on `local_fallback`, so the turn does not continue until a remote runner owns the process (Track D).
+- After a console process restart, the journal still holds the pending permission and a person can decide it. On `local_fallback` the child ACP process is gone, so the turn does not continue. When `CLAWQL_AGENT_CHAT_RUNNER_URL` points at a reachable runner, that runner owns the ACP child and `session.attach` can catch up.
 - The restart unit test clears the in-process waiter map and then approves; it does **not** kill an ACP child. Treat "survives restart" claims as decision durability only until D4 + a reachable runner.
 - Timeout without a person decision still resolves as `reject-once` (fail closed). Default park timeout is 30 minutes (`CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS`); raise it when push-to-phone latency needs more headroom.
 
 ## Governance on the work log (honesty)
 
-When `CLAWQL_MANAGED_GATEWAY_URL` and a bearer token (`CLAWQL_AGENT_CHAT_MCP_TOKEN` or `CLAWQL_MCP_TOKEN`) are set, `local_fallback` injects the org ClawQL MCP endpoint into ACP `session/new`. ClawQL tools the coding agent calls then hit NativeToolGate / Panguard on the gateway. The work log records **ClawQL MCP attached** or **ClawQL MCP skipped** for that turn. Gate denies that surface in tool detail JSON become real **Blocked** / **Parked** badges — never a synthetic Allowed. Successful ClawQL tool rows and agent-native Edit/Bash stay **Outside gateway** until a later slice correlates allow/WORM ids back onto the ACP row. Remote `session.start` does not yet carry `mcpServers`.
+When `CLAWQL_MANAGED_GATEWAY_URL` and turn-token signing material are set, the console injects the org ClawQL MCP endpoint into ACP `session/new`. On `local_fallback` that happens in-process. When `CLAWQL_AGENT_CHAT_RUNNER_URL` points at a reachable runner, the same servers ride on `session.start`. ClawQL tools the coding agent calls then hit NativeToolGate / Panguard on the gateway. The work log records **ClawQL MCP attached** or **ClawQL MCP skipped** for that turn. Gate denies that surface in tool detail JSON become real **Blocked** / **Parked** badges — never a synthetic Allowed. A successful ClawQL tool row stays **Outside gateway**. The wrap may stamp `toolName` onto an `ok: true` JSON result after NativeToolGate allows the call, but that receipt is not a stored gateway decision and is not shown as Allowed. Gateway WORM ids are not yet copied onto the ACP row. Agent-native Edit/Bash stay **Outside gateway**.
 
 Without that gateway URL + token, coding-agent tools started over ACP do **not** pass through ClawQL's MCP gateway, so ordinary tool rows have no policy decision (**Outside gateway**). Badges for Allowed, Parked, and Blocked appear only when something actually decided (permission park, person approve/reject, gate deny, or agent unavailable).
 
-Injection alerts from path-scraped file bodies are labeled **Heuristic** until C18/C19 taint labels are attached on this path. A surface may only display a decision that something actually decided.
+When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those labels are shown as gateway taint. A turn token also binds the MCP request session to the Agent Chat journal session so those labels accumulate on that chat. Path-scraped file bodies stay labeled **Heuristic**. A surface may only display a decision that something actually decided.
 
 ## Not claimed
 
 - Cursor and Antigravity stay unavailable until `agent` / `cursor-agent` or `agy` is installed.
 - Claude Code, Codex, Grok Build, and Gemini CLI can start here and still need that agent's own login or API key before a model answers.
 - Self-hosted dashboard chat is documented in [`agent-chat.md`](./agent-chat.md).
-- An "Allowed" badge on an ACP tool call that never hit the gateway (including ClawQL MCP successes that are not yet correlated).
-- Governance enforcement on agent-native Edit/Bash, or on remote-runner turns before `mcpServers` is on `session.start`.
+- An "Allowed" badge on an ACP tool call, including a ClawQL success whose receipt names the tool. Allow stays uncorrelated until a gateway decision id is attached.
+- Gateway WORM ids correlated onto ACP tool rows.
+- Governance enforcement on agent-native Edit/Bash.
+- A `local_fallback` turn surviving a console restart. Only a reachable runner owns the ACP child.

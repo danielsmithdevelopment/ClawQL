@@ -82,6 +82,7 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
+  gatewayTaintLabelsFromText,
   policyDecisionForAcpToolActivity,
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
@@ -89,6 +90,7 @@ import {
 import {
   attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
+  postRemoteRunnerControlEffect,
   resolveAgentChatRunnerHostEffect,
   type AgentChatRunnerHostBinding,
 } from "@/lib/managed/live/agent-chat-runner-host";
@@ -321,6 +323,12 @@ const runRemoteRunnerTurnEffect = (input: {
         )
       );
     }
+    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+      orgId: orgId || input.orgId || "",
+      sessionId: session.id,
+      actorSub: undefined,
+      env: input.env,
+    });
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -329,6 +337,7 @@ const runRemoteRunnerTurnEffect = (input: {
       at,
       event: {
         type: "session.start",
+        orgId: orgId || input.orgId || "",
         workspaceRoot: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
@@ -344,10 +353,12 @@ const runRemoteRunnerTurnEffect = (input: {
         ...(secrets && secrets.modelSecretRefs.length > 0
           ? { modelSecretRefs: [...secrets.modelSecretRefs] }
           : {}),
+        ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
+      orgId: orgId || input.orgId || "",
       envelope: startEnvelope,
       env: input.env,
     });
@@ -362,8 +373,8 @@ const runRemoteRunnerTurnEffect = (input: {
     session = appendAgentChatActivity(
       session,
       "status",
-      "ClawQL MCP skipped",
-      "ClawQL MCP not attached — remote runner session.start does not carry mcpServers today. NativeToolGate stays off for this turn; agent-native Edit/Bash stay Outside gateway."
+      mcpInjection.attached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
+      publicMcpInjectionNote(mcpInjection)
     );
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),
@@ -384,6 +395,7 @@ const runRemoteRunnerTurnEffect = (input: {
     };
     const replies = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
+      orgId: orgId || input.orgId || "",
       envelope: promptEnvelope,
       env: input.env,
     });
@@ -1068,11 +1080,14 @@ export const sendAgentChatTurnEffect = (input: {
           `${title}: ${detail.slice(0, 200)}`,
           "ok"
         );
-        const taintLabels = await taintLabelsForActivity({
-          workspace,
-          title,
-          detail,
-        });
+        const gatewayTaint = mcpAttached ? gatewayTaintLabelsFromText(detail) : null;
+        const taintLabels =
+          gatewayTaint ??
+          (await taintLabelsForActivity({
+            workspace,
+            title,
+            detail,
+          }));
         await saveSession(
           input.orgId,
           env,
@@ -1515,6 +1530,7 @@ export const reattachAgentChatSessionEffect = (input: {
     const envelopes = yield* attachConsoleRunnerSessionEffect({
       baseUrl: host.runnerBaseUrl,
       sessionId: session.id,
+      orgId: input.orgId?.trim() || "",
       lastSeq: input.lastSeq ?? null,
       env,
     });
@@ -1535,6 +1551,19 @@ export const stopAgentChatTurnEffect = (input: {
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (existing?.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: input.sessionId,
+        orgId: input.orgId,
+        event: { type: "session.cancel" },
+        env,
+      });
+    }
     const stopped = yield* Effect.promise(() => requestLiveStop(input.sessionId));
     const session = yield* getAgentChatSessionEffect({
       id: input.sessionId,
@@ -1615,6 +1644,21 @@ export const decideAgentChatPermissionEffect = (input: {
           new Error("High-tier permission is missing an argument digest; refuse allow.")
         );
       }
+    }
+
+    if (current.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: current.id,
+        orgId: input.orgId,
+        event: {
+          type: "permission.decide",
+          permissionId: input.permissionId,
+          outcome: input.decision,
+          argumentDigest: pending.argumentDigest ?? null,
+          highTierProof: null,
+        },
+        env,
+      });
     }
 
     const wormEntryId = yield* Effect.promise(() =>
