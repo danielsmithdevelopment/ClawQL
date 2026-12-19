@@ -137,7 +137,9 @@ class CdpClient {
     number,
     { resolve: (value: CdpResult) => void; reject: (error: Error) => void }
   >();
-  private readonly listeners = new Set<(method: string, params: CdpResult) => void>();
+  private readonly listeners = new Set<
+    (method: string, params: CdpResult, sessionId?: string) => void
+  >();
   private readonly socket: WebSocket;
 
   constructor(url: string) {
@@ -150,6 +152,7 @@ class CdpClient {
         params?: CdpResult;
         result?: CdpResult;
         error?: { message?: string };
+        sessionId?: string;
       };
       try {
         parsed = JSON.parse(raw) as typeof parsed;
@@ -158,7 +161,10 @@ class CdpClient {
       }
       if (typeof parsed.id !== "number") {
         if (typeof parsed.method === "string") {
-          for (const listener of this.listeners) listener(parsed.method, parsed.params ?? {});
+          const sessionId = typeof parsed.sessionId === "string" ? parsed.sessionId : undefined;
+          for (const listener of this.listeners) {
+            listener(parsed.method, parsed.params ?? {}, sessionId);
+          }
         }
         return;
       }
@@ -202,9 +208,15 @@ class CdpClient {
     });
   }
 
-  async send(method: string, params: Record<string, unknown> = {}): Promise<CdpResult> {
+  async send(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string
+  ): Promise<CdpResult> {
     const id = this.nextId++;
-    const payload = JSON.stringify({ id, method, params });
+    const payload = JSON.stringify(
+      sessionId ? { id, method, params, sessionId } : { id, method, params }
+    );
     const result = new Promise<CdpResult>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
     });
@@ -212,7 +224,7 @@ class CdpClient {
     return result;
   }
 
-  onEvent(listener: (method: string, params: CdpResult) => void): void {
+  onEvent(listener: (method: string, params: CdpResult, sessionId?: string) => void): void {
     this.listeners.add(listener);
   }
 
@@ -247,6 +259,26 @@ export async function resolveHostedChromiumPath(
     }
   }
   return null;
+}
+
+function continueOrBlockPausedRequest(cdp: CdpClient, params: CdpResult, sessionId?: string): void {
+  const requestId = typeof params.requestId === "string" ? params.requestId : "";
+  const request = params.request as { url?: string } | undefined;
+  const target = typeof request?.url === "string" ? request.url : "";
+  if (!requestId) return;
+  if (hostedBrowserRequestAllowed(target)) {
+    void cdp.send("Fetch.continueRequest", { requestId }, sessionId).catch(() => undefined);
+    return;
+  }
+  void cdp
+    .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, sessionId)
+    .catch(() => undefined);
+}
+
+function pageTargetId(pageWs: string): string {
+  const id = new URL(pageWs).pathname.split("/").filter(Boolean).at(-1) ?? "";
+  if (!id) throw new Error(BROWSER_UNAVAILABLE_MESSAGE);
+  return id;
 }
 
 function waitForDebuggerUrl(child: ChildProcess): Promise<string> {
@@ -300,6 +332,7 @@ export class HostedBrowserSession {
   readonly sessionId: string;
   private child: ChildProcess | null = null;
   private cdp: CdpClient | null = null;
+  private browserCdp: CdpClient | null = null;
   private profileDir: string | null = null;
   private unavailableReason: string | null = null;
   currentUrl: string | null = null;
@@ -360,26 +393,35 @@ export class HostedBrowserSession {
     try {
       const browserWs = await waitForDebuggerUrl(child);
       const pageWs = await pageWebSocketUrl(browserWs);
+      const primaryTargetId = pageTargetId(pageWs);
       const cdp = new CdpClient(pageWs);
+      const browserCdp = new CdpClient(browserWs);
       await cdp.open();
+      await browserCdp.open();
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
       await cdp.send("DOM.enable");
       cdp.onEvent((method, params) => {
         if (method !== "Fetch.requestPaused") return;
-        const requestId = typeof params.requestId === "string" ? params.requestId : "";
-        const request = params.request as { url?: string } | undefined;
-        const target = typeof request?.url === "string" ? request.url : "";
-        if (!requestId) return;
-        if (hostedBrowserRequestAllowed(target)) {
-          void cdp.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
-          return;
-        }
-        void cdp
-          .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
-          .catch(() => undefined);
+        continueOrBlockPausedRequest(cdp, params);
       });
       await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+      let attachChain = Promise.resolve();
+      browserCdp.onEvent((method, params, sessionId) => {
+        if (method === "Fetch.requestPaused") {
+          continueOrBlockPausedRequest(browserCdp, params, sessionId);
+          return;
+        }
+        if (method !== "Target.attachedToTarget") return;
+        attachChain = attachChain
+          .then(() => this.prepareAttachedTarget(browserCdp, params, primaryTargetId))
+          .catch(() => undefined);
+      });
+      await browserCdp.send("Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+      });
       await cdp.send("Emulation.setDeviceMetricsOverride", {
         width: HOSTED_BROWSER_VIEWPORT.width,
         height: HOSTED_BROWSER_VIEWPORT.height,
@@ -387,6 +429,7 @@ export class HostedBrowserSession {
         mobile: false,
       });
       this.cdp = cdp;
+      this.browserCdp = browserCdp;
       this.unavailableReason = null;
       this.currentUrl = "about:blank";
       return this.status();
@@ -395,6 +438,25 @@ export class HostedBrowserSession {
       await this.close();
       this.unavailableReason = BROWSER_UNAVAILABLE_MESSAGE;
       return this.status();
+    }
+  }
+
+  /** Pause is already on. Enable interception, then let the target run. */
+  private async prepareAttachedTarget(
+    browser: CdpClient,
+    params: CdpResult,
+    primaryTargetId: string
+  ): Promise<void> {
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+    const info = (params.targetInfo ?? {}) as CdpResult;
+    const type = typeof info.type === "string" ? info.type : "";
+    const targetId = typeof info.targetId === "string" ? info.targetId : "";
+    if (!sessionId) return;
+    if ((type === "page" || type === "iframe") && targetId !== primaryTargetId) {
+      await browser.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId);
+    }
+    if (params.waitingForDebugger === true) {
+      await browser.send("Runtime.runIfWaitingForDebugger", {}, sessionId);
     }
   }
 
@@ -602,6 +664,8 @@ export class HostedBrowserSession {
   async close(): Promise<void> {
     this.cdp?.close();
     this.cdp = null;
+    this.browserCdp?.close();
+    this.browserCdp = null;
     if (this.child && this.child.exitCode === null) {
       this.child.kill("SIGTERM");
       await new Promise((resolve) => setTimeout(resolve, 150));

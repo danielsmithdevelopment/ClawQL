@@ -1,4 +1,7 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +10,99 @@ import {
   hostedBrowserRequestAllowed,
   resolveHostedChromiumPath,
 } from "./hosted-browser.js";
+
+/** Debug port of the hosted Chromium that currently has this page open. */
+async function debugPortForPage(pageUrl: string): Promise<number> {
+  for (const pid of readdirSync("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+    let command: string;
+    try {
+      command = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    } catch {
+      continue;
+    }
+    if (!command.includes("clawql-hosted-browser-")) continue;
+    const dir = command
+      .split("\0")
+      .find((part) => part.startsWith("--user-data-dir="))
+      ?.slice("--user-data-dir=".length);
+    if (!dir) continue;
+    let port: number;
+    try {
+      port = Number(readFileSync(join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]);
+    } catch {
+      continue;
+    }
+    if (!port) continue;
+    const list = (await fetch(`http://127.0.0.1:${port}/json/list`, {
+      signal: AbortSignal.timeout(1000),
+    }).then((res) => res.json())) as Array<{
+      url?: string;
+    }>;
+    if (list.some((row) => row.url === pageUrl)) return port;
+  }
+  throw new Error("No hosted Chromium debug port for that page.");
+}
+
+/** Attach to the popup page and record why its later request failed. */
+async function popupRequestFailures(debugPort: number, secretUrl: string): Promise<string[]> {
+  const deadline = Date.now() + 5000;
+  let popupWs = "";
+  while (Date.now() < deadline && !popupWs) {
+    const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
+      signal: AbortSignal.timeout(1000),
+    }).then((res) => res.json())) as Array<{ url?: string; webSocketDebuggerUrl?: string }>;
+    popupWs = list.find((row) => row.url?.includes("/popup"))?.webSocketDebuggerUrl ?? "";
+    if (!popupWs) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (!popupWs) throw new Error("The page did not open a popup.");
+  const socket = new WebSocket(popupWs);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", () => reject(new Error("popup debugger open failed")), {
+      once: true,
+    });
+  });
+  const failures: string[] = [];
+  const requestUrls = new Map<string, string>();
+  let nextId = 1;
+  const pending = new Map<number, () => void>();
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number;
+      method?: string;
+      params?: { requestId?: string; request?: { url?: string }; errorText?: string };
+    };
+    if (typeof message.id === "number") {
+      pending.get(message.id)?.();
+      pending.delete(message.id);
+      return;
+    }
+    if (message.method === "Network.requestWillBeSent" && message.params?.requestId) {
+      requestUrls.set(message.params.requestId, message.params.request?.url ?? "");
+    }
+    if (message.method === "Network.loadingFailed") {
+      const url = requestUrls.get(message.params?.requestId ?? "") ?? "";
+      failures.push(`${url} ${message.params?.errorText ?? ""}`);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => reject(new Error("Network.enable timed out")), 3000);
+    pending.set(id, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.send(JSON.stringify({ id, method: "Network.enable", params: {} }));
+  });
+  const waitUntil = Date.now() + 5000;
+  while (Date.now() < waitUntil) {
+    if (failures.some((row) => row.includes(secretUrl))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  socket.close();
+  return failures;
+}
 
 describe("hosted browser session lifecycle", () => {
   it("allows loopback page requests and refuses metadata and external hosts", () => {
@@ -126,6 +222,98 @@ describe("hosted browser session lifecycle", () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(text).toContain("blocked-ip|blocked-name|local-ok");
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  }, 20_000);
+
+  it("intercepts requests from a window the page opens", async () => {
+    const chromium = await resolveHostedChromiumPath(process.env);
+    expect(chromium).toBeTruthy();
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
+    expect(lan).toBeTruthy();
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(`${req.headers.host ?? ""}${req.url ?? ""}`);
+      if (req.url === "/popup") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(`<!doctype html><html><body>
+          <script>
+            setTimeout(() => {
+              Promise.all([
+                fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
+                fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
+              ]).then((parts) => {
+                if (window.opener) window.opener.postMessage(parts.join("|"), "*");
+              });
+            }, 1500);
+          </script>
+        </body></html>`);
+        return;
+      }
+      if (req.url === "/secret" || req.url === "/same") {
+        res.writeHead(200, {
+          "content-type": "text/plain",
+          "access-control-allow-origin": "*",
+        });
+        res.end(req.url === "/same" ? "local-ok" : "SECRET-OK");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><html><body style="margin:0">
+        <button id="go" style="position:absolute;left:20px;top:20px;width:160px;height:40px">open</button>
+        <p id="out" style="position:absolute;left:20px;top:80px">pending</p>
+        <script>
+          window.addEventListener("message", (event) => {
+            document.getElementById("out").textContent = "msg:" + event.data;
+          });
+          document.getElementById("go").onclick = () => { window.open("/popup", "p"); };
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const session = new HostedBrowserSession("acs_browser_popup");
+    try {
+      const started = await session.start(process.env);
+      expect(started.running).toBe(true);
+      const pageUrl = `http://127.0.0.1:${address.port}/`;
+      await session.navigate(pageUrl);
+      const debugPort = await debugPortForPage(pageUrl);
+      await session.input({
+        kind: "click",
+        x: 40,
+        y: 40,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
+      const secretUrl = `http://${lan}:${address.port}/secret`;
+      const failures = await popupRequestFailures(debugPort, secretUrl);
+      const deadline = Date.now() + 8000;
+      let text = "";
+      while (Date.now() < deadline) {
+        const capture = await session.captureAt({
+          x: 30,
+          y: 90,
+          frameWidth: 1280,
+          frameHeight: 800,
+        });
+        text = capture.html;
+        if (text.includes("msg:lan-blocked|local-ok")) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(text).toContain("msg:lan-blocked|local-ok");
+      expect(text).not.toContain("SECRET-OK");
+      expect(hits.some((hit) => hit.includes(`${lan}:`) && hit.includes("/secret"))).toBe(false);
+      expect(
+        failures.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+      ).toBe(true);
     } finally {
       await session.close();
       await new Promise<void>((resolve, reject) =>
