@@ -199,13 +199,13 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md).
 
-| ID  | Gap                           | Direction                                                                                                                                                                                                  |
-| --- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| L1  | Real repository into session  | **On `main` (#1783 / ADR 0021).** This PR (ADR 0023): org registry + shared base; sessions materialize via CoW→worktree→copy (worktree primary on ext4).                                                   |
-| L2  | Revert on real trees          | **On `main` (#1784 / #1791).** Git before-state + anchored checkpoint refs; capped walk remains for non-git / untracked.                                                                                   |
-| L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                                        |
-| L4  | Governance enforcement        | Disclosure + per-turn mint/compose verify on `main` (#1794) for **`local_fallback` only** (generic OAuth refuses turn JWTs); allow/WORM correlation + remote `mcpServers` still partial.                   |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                            |
+| ID  | Gap                           | Direction                                                                                                                                                                                |
+| --- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | **On `main` (#1783 / ADR 0021).** This PR (ADR 0023): org registry + shared base; sessions materialize via CoW→worktree→copy (worktree primary on ext4).                                 |
+| L2  | Revert on real trees          | **On `main` (#1784 / #1791).** Git before-state + anchored checkpoint refs; capped walk remains for non-git / untracked.                                                                 |
+| L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                      |
+| L4  | Governance enforcement        | Disclosure + per-turn mint/compose verify on `main` (#1794) for **`local_fallback` only** (generic OAuth refuses turn JWTs); allow/WORM correlation + remote `mcpServers` still partial. |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                          |
 
 S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
 
