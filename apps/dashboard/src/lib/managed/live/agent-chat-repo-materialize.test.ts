@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -28,6 +28,7 @@ import {
   addAgentChatRegisteredRepositoryEffect,
   listAgentChatRegisteredRepositoriesEffect,
   resolveAgentChatRepoBaseDirEffect,
+  updateAgentChatRepositoryIncludePathsEffect,
 } from "./agent-chat-repository-registry";
 import {
   createAgentChatSession,
@@ -412,5 +413,129 @@ describe("agent-chat-repo-materialize", () => {
       })
     );
     expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
+  });
+
+  it("copies org include paths from the base into a new worktree leaf", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-include-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_include_mat";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    await Effect.runPromise(
+      updateAgentChatRepositoryIncludePathsEffect({
+        orgId,
+        repositoryId: registered.id,
+        includePaths: [".env.local"],
+        actor: "admin",
+        env,
+      })
+    );
+
+    await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId,
+        registered,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    const baseDir = await Effect.runPromise(
+      resolveAgentChatRepoBaseDirEffect({ orgId, repositoryId: registered.id, env })
+    );
+    await writeFile(join(baseDir, ".env.local"), "FROM_BASE=1\n", "utf8");
+    await writeFile(join(baseDir, "not-listed.env"), "secret\n", "utf8");
+
+    const workspace = join(home, "leaf-include");
+    await mkdir(workspace, { recursive: true });
+    const result = await Effect.runPromise(
+      ensureAndMaterializeAgentChatRepositoryEffect({
+        orgId,
+        registered,
+        workspace,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    expect(result.strategy).toBe("worktree");
+    expect(await readFile(join(workspace, ".env.local"), "utf8")).toBe("FROM_BASE=1\n");
+    await expect(readFile(join(workspace, "not-listed.env"), "utf8")).rejects.toThrow();
+  });
+
+  it("rejects include path escape when materializing a session leaf", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-include-bad-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_include_bad";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    await Effect.runPromise(
+      updateAgentChatRepositoryIncludePathsEffect({
+        orgId,
+        repositoryId: registered.id,
+        includePaths: [".env.local"],
+        actor: "admin",
+        env,
+      })
+    );
+    await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId,
+        registered,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    const baseDir = await Effect.runPromise(
+      resolveAgentChatRepoBaseDirEffect({ orgId, repositoryId: registered.id, env })
+    );
+    const outside = join(home, "outside-secret");
+    await writeFile(outside, "stolen\n", "utf8");
+    await symlink(outside, join(baseDir, ".env.local"));
+
+    const workspace = join(home, "leaf-bad");
+    await mkdir(workspace, { recursive: true });
+    await expect(
+      Effect.runPromise(
+        ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId,
+          registered,
+          workspace,
+          env,
+          cloneUrlOverride: cloneUrl,
+        })
+      )
+    ).rejects.toThrow(/stay inside/);
+    await expect(readFile(join(workspace, ".env.local"), "utf8")).rejects.toThrow();
   });
 });
