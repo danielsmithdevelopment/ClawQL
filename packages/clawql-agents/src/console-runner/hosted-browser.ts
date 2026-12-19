@@ -63,6 +63,27 @@ export function hostedBrowserPort(url: URL): number {
   return Number(url.port || (url.protocol === "https:" ? "443" : "80"));
 }
 
+/** Non-loopback names do not resolve. IP literals still need the request interceptor. */
+export const HOSTED_BROWSER_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
+
+export function hostedBrowserRequestAllowed(raw: string): boolean {
+  const value = raw.trim();
+  if (
+    value === "about:blank" ||
+    value.startsWith("data:") ||
+    value.startsWith("blob:") ||
+    value.startsWith("about:")
+  ) {
+    return true;
+  }
+  try {
+    confineHostedBrowserUrl(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const HOSTED_BROWSER_VIEWPORT = { width: 1280, height: 800 } as const;
 
 export type HostedBrowserStatus = {
@@ -116,19 +137,31 @@ class CdpClient {
     number,
     { resolve: (value: CdpResult) => void; reject: (error: Error) => void }
   >();
+  private readonly listeners = new Set<(method: string, params: CdpResult) => void>();
   private readonly socket: WebSocket;
 
   constructor(url: string) {
     this.socket = new WebSocket(url);
     this.socket.addEventListener("message", (event) => {
       const raw = typeof event.data === "string" ? event.data : String(event.data);
-      let parsed: { id?: number; result?: CdpResult; error?: { message?: string } };
+      let parsed: {
+        id?: number;
+        method?: string;
+        params?: CdpResult;
+        result?: CdpResult;
+        error?: { message?: string };
+      };
       try {
         parsed = JSON.parse(raw) as typeof parsed;
       } catch {
         return;
       }
-      if (typeof parsed.id !== "number") return;
+      if (typeof parsed.id !== "number") {
+        if (typeof parsed.method === "string") {
+          for (const listener of this.listeners) listener(parsed.method, parsed.params ?? {});
+        }
+        return;
+      }
       const waiter = this.pending.get(parsed.id);
       if (!waiter) return;
       this.pending.delete(parsed.id);
@@ -177,6 +210,10 @@ class CdpClient {
     });
     this.socket.send(payload);
     return result;
+  }
+
+  onEvent(listener: (method: string, params: CdpResult) => void): void {
+    this.listeners.add(listener);
   }
 
   close(): void {
@@ -307,6 +344,7 @@ export class HostedBrowserSession {
         "--disable-sync",
         "--disable-extensions",
         "--no-proxy-server",
+        `--host-resolver-rules=${HOSTED_BROWSER_RESOLVER_RULES}`,
         `--user-data-dir=${this.profileDir}`,
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",
@@ -327,6 +365,21 @@ export class HostedBrowserSession {
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
       await cdp.send("DOM.enable");
+      cdp.onEvent((method, params) => {
+        if (method !== "Fetch.requestPaused") return;
+        const requestId = typeof params.requestId === "string" ? params.requestId : "";
+        const request = params.request as { url?: string } | undefined;
+        const target = typeof request?.url === "string" ? request.url : "";
+        if (!requestId) return;
+        if (hostedBrowserRequestAllowed(target)) {
+          void cdp.send("Fetch.continueRequest", { requestId }).catch(() => undefined);
+          return;
+        }
+        void cdp
+          .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
+          .catch(() => undefined);
+      });
+      await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
       await cdp.send("Emulation.setDeviceMetricsOverride", {
         width: HOSTED_BROWSER_VIEWPORT.width,
         height: HOSTED_BROWSER_VIEWPORT.height,

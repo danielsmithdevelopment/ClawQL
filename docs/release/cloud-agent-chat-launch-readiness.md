@@ -67,6 +67,8 @@ Residual claim buckets that sit beside L1–L5 (same Dec 2026 readiness pass). L
 - A hosted browser when Chromium cannot start on the runner, or when no runner is reachable. The console then says the browser is unavailable. It does not present an iframe as a browser.
 - Discovery of servers that did not start with a working directory inside the session workspace.
 - Hosted-browser navigation to any address other than a discovered loopback port for that session workspace. A typed or posted URL is not a way around that list.
+- A hosted browser that starts the person's app. It only reaches a server already listening, and only when that process working directory is the session workspace. It does not start that server.
+- Hosted-browser page requests to a host other than `127.0.0.1`, including cloud metadata addresses.
 - Agent-to-agent delegation. Copy for another agent forks the thread and a person chooses the next agent.
 - Parked turns or coding-agent processes that **survive a console process restart** on `local_fallback`. Decision durability is not process survival. Say turns survive restart only for a deployment whose runner URL is actually running.
 - **Full** workspace restore (binaries, uncapped trees) from revert. Git revert can remove untracked files the turn introduced when the pre-turn untracked set was recorded; a capped fallback can still leave additions behind.
