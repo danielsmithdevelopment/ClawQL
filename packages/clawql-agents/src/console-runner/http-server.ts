@@ -13,6 +13,7 @@ import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
+import { ConsoleRunnerPtyRegistry } from "./pty.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
@@ -119,11 +120,105 @@ export function assertConsoleRunnerBindAllowed(host: string, authToken: string |
   }
 }
 
+type PtyActionBody = {
+  readonly action?: string;
+  readonly sessionId?: string;
+  readonly workspaceRoot?: string;
+  readonly data?: string;
+  readonly cols?: number;
+  readonly rows?: number;
+  readonly afterSeq?: number;
+};
+
+async function authenticateRunnerRequest(
+  req: IncomingMessage,
+  authToken: string,
+  env: NodeJS.ProcessEnv
+): Promise<{ orgId: string; sessionId: string } | null> {
+  if (!authToken || !secretsEqual(bearerToken(req), authToken)) return null;
+  const credentialHeader = req.headers["x-clawql-runner-credential"];
+  const credential = typeof credentialHeader === "string" ? credentialHeader.trim() : "";
+  try {
+    const claims = await Effect.runPromise(
+      validateAgentChatRunnerTokenEffect({ bearerToken: credential, env })
+    );
+    const orgId = claims.orgId?.trim() ?? "";
+    const sessionId = claims.sessionId?.trim() ?? "";
+    if (!orgId || !sessionId) return null;
+    return { orgId, sessionId };
+  } catch {
+    return null;
+  }
+}
+
+function requestPath(req: IncomingMessage): string {
+  try {
+    return new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+  } catch {
+    return req.url ?? "";
+  }
+}
+
+function handlePtyAction(
+  ptys: ConsoleRunnerPtyRegistry,
+  body: PtyActionBody,
+  env: NodeJS.ProcessEnv
+): { status: number; body: unknown } {
+  const sessionId = body.sessionId?.trim() ?? "";
+  if (!sessionId) return { status: 400, body: { error: "sessionId is required" } };
+  const action = body.action?.trim() ?? "";
+  try {
+    if (action === "create") {
+      const snap = ptys.create({
+        sessionId,
+        workspaceRoot: body.workspaceRoot ?? "",
+        cols: body.cols,
+        rows: body.rows,
+        env,
+      });
+      return { status: 200, body: snap };
+    }
+    if (action === "attach" || action === "scrollback") {
+      return { status: 200, body: ptys.attach(sessionId) };
+    }
+    if (action === "input") {
+      if (typeof body.data !== "string") {
+        return { status: 400, body: { error: "data is required" } };
+      }
+      return { status: 200, body: ptys.input(sessionId, body.data) };
+    }
+    if (action === "resize") {
+      return {
+        status: 200,
+        body: ptys.resize(sessionId, body.cols ?? 80, body.rows ?? 24),
+      };
+    }
+    if (action === "read") {
+      return { status: 200, body: ptys.read(sessionId, body.afterSeq ?? 0) };
+    }
+    if (action === "status") {
+      return { status: 200, body: ptys.snapshot(sessionId) ?? { alive: false, sessionId } };
+    }
+    if (action === "close") {
+      ptys.close(sessionId);
+      return { status: 200, body: { ok: true, sessionId } };
+    }
+    return { status: 400, body: { error: "unknown_pty_action" } };
+  } catch (error) {
+    return {
+      status: 400,
+      body: { error: error instanceof Error ? error.message : "pty_failed" },
+    };
+  }
+}
+
 export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): {
   readonly server: Server;
   readonly sessions: Map<string, LiveSession>;
+  readonly ptys: ConsoleRunnerPtyRegistry;
 } {
   const sessions = new Map<string, LiveSession>();
+  const ptys = new ConsoleRunnerPtyRegistry();
   const hostLabel = options.hostLabel?.trim() || `runner@${hostname()}`;
   const authToken = options.authToken.trim();
   const env = options.env ?? process.env;
@@ -131,28 +226,34 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
   const server = createServer((req, res) => {
     void (async () => {
       try {
-        if (req.method === "GET" && req.url === "/health") {
+        const path = requestPath(req);
+        if (req.method === "GET" && path === "/health") {
           writeJson(res, 200, { ok: true, hostLabel });
           return;
         }
-        if (req.method !== "POST" || req.url !== "/v1/session") {
+        if (req.method === "POST" && path === "/v1/pty") {
+          const claims = await authenticateRunnerRequest(req, authToken, env);
+          if (!claims) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const body = (await readJson(req)) as PtyActionBody;
+          if ((body.sessionId ?? "").trim() !== claims.sessionId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const result = handlePtyAction(ptys, body, env);
+          writeJson(res, result.status, result.body);
+          return;
+        }
+        if (req.method !== "POST" || path !== "/v1/session") {
           writeJson(res, 404, { error: "not_found" });
           return;
         }
         // Authenticate before reading or parsing the envelope. The body can
         // carry a turn-token MCP bearer, and attach replays session envelopes.
-        if (!authToken || !secretsEqual(bearerToken(req), authToken)) {
-          writeJson(res, 401, { error: "unauthorized" });
-          return;
-        }
-        const credentialHeader = req.headers["x-clawql-runner-credential"];
-        const credential = typeof credentialHeader === "string" ? credentialHeader.trim() : "";
-        let claims: { orgId?: string; sessionId?: string };
-        try {
-          claims = await Effect.runPromise(
-            validateAgentChatRunnerTokenEffect({ bearerToken: credential, env })
-          );
-        } catch {
+        const claims = await authenticateRunnerRequest(req, authToken, env);
+        if (!claims) {
           writeJson(res, 401, { error: "unauthorized" });
           return;
         }
@@ -167,6 +268,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
         }
         const replies = await handleConsoleEvent(
           sessions,
+          ptys,
           options,
           hostLabel,
           envelope,
@@ -181,11 +283,16 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
     })();
   });
 
-  return { server, sessions };
+  server.on("close", () => {
+    ptys.closeAll();
+  });
+
+  return { server, sessions, ptys };
 }
 
 async function handleConsoleEvent(
   sessions: Map<string, LiveSession>,
+  ptys: ConsoleRunnerPtyRegistry,
   options: ConsoleRunnerServerOptions,
   hostLabel: string,
   envelope: SessionEnvelope,
@@ -297,6 +404,7 @@ async function handleConsoleEvent(
 
   if (event.type === "session.close") {
     if (session.closeAcp) await session.closeAcp();
+    ptys.close(session.sessionId);
     sessions.delete(session.sessionId);
     return [
       runnerEnvelope(session, {

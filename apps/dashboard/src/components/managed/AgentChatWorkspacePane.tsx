@@ -2,14 +2,18 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 
+import { AgentChatTerminal } from "@/components/managed/AgentChatTerminal";
 import { Button } from "@/components/ui/button";
 import {
+  decideManagedAgentChatTerminal,
+  fetchManagedAgentChatTerminal,
   fetchManagedAgentChatWorkspaceFile,
   fetchManagedAgentChatWorkspaceFiles,
   runManagedAgentChatWorkspaceCommand,
   setManagedAgentChatPreviewUrl,
   writeManagedAgentChatWorkspaceFile,
   type ManagedAgentChatSession,
+  type ManagedAgentChatTerminalStatus,
 } from "@/lib/managed/client";
 
 type Pane = "changes" | "files" | "terminal" | "preview";
@@ -32,9 +36,9 @@ export function AgentChatWorkspacePane({
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [editor, setEditor] = useState("");
-  const [shell, setShell] = useState("");
   const [previewDraft, setPreviewDraft] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [terminal, setTerminal] = useState<ManagedAgentChatTerminalStatus | null>(null);
   const preview = previewDraft ?? session?.previewUrl ?? "";
 
   useEffect(() => {
@@ -53,6 +57,32 @@ export function AgentChatWorkspacePane({
       cancelled = true;
     };
   }, [pane, session]);
+
+  useEffect(() => {
+    if (!session || pane !== "terminal" || !canRunShell) return;
+    let cancelled = false;
+    void fetchManagedAgentChatTerminal(session.id)
+      .then((status) => {
+        if (!cancelled) setTerminal(status);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setTerminal({
+            available: false,
+            reason:
+              error instanceof Error
+                ? error.message
+                : "The terminal is unavailable because the console runner is not reachable.",
+            approval: "required",
+            pty: null,
+            hostLabel: null,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canRunShell, pane, session]);
 
   const result = session?.lastCommandResult ?? null;
 
@@ -73,7 +103,7 @@ export function AgentChatWorkspacePane({
               : item === "files"
                 ? "Files"
                 : item === "terminal"
-                  ? "Command"
+                  ? "Terminal"
                   : "URL"}
           </Button>
         ))}
@@ -138,46 +168,76 @@ export function AgentChatWorkspacePane({
       {pane === "terminal" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-limits">
-            One command at a time. It runs with bash -c, waits up to 120 seconds, and keeps the
-            first 8,000 characters of output. There is no interactive terminal and no stdin.
+            Interactive terminal on the console runner. The working directory is this session
+            workspace. Run setup and Run checks still record that command&apos;s exit status.
           </p>
           {canRunShell ? null : (
             <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
-              Shell commands are limited to org admins. They run on the host, outside the gateway,
-              and each invocation is journaled and sealed on the audit chain.
+              The terminal is limited to org admins. It runs on the runner, outside the gateway,
+              and opening it still requires approval.
             </p>
           )}
-          {canRunShell ? (
-            <form
-              className="flex gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!session || !shell.trim()) return;
-                void runManagedAgentChatWorkspaceCommand({
-                  sessionId: session.id,
-                  command: shell.trim(),
-                  kind: "shell",
-                })
-                  .then((next) => {
-                    onSession(next);
-                    setNote(null);
-                  })
-                  .catch((error: unknown) => {
-                    setNote(error instanceof Error ? error.message : "Command failed");
-                  });
-              }}
-            >
-              <input
-                data-testid="agent-chat-terminal-input"
-                className="h-8 flex-1 rounded-md border bg-background px-2 font-mono text-sm"
-                value={shell}
-                onChange={(event) => setShell(event.target.value)}
-                placeholder="Command"
-              />
-              <Button type="submit" size="sm" disabled={!session}>
-                Run
-              </Button>
-            </form>
+          {canRunShell && terminal && !terminal.available ? (
+            <p className="text-sm text-muted-foreground" data-testid="agent-chat-terminal-unavailable">
+              {terminal.reason ??
+                "The terminal is unavailable because the console runner is not reachable."}
+            </p>
+          ) : null}
+          {canRunShell && terminal?.available && terminal.approval !== "allowed" ? (
+            <div className="flex flex-col gap-2" data-testid="agent-chat-terminal-approval">
+              <p className="text-sm text-muted-foreground">
+                Approval is required before the terminal starts. Allow once or reject.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="agent-chat-terminal-allow"
+                  disabled={!session || terminal.approval === "rejected"}
+                  onClick={() => {
+                    if (!session) return;
+                    void decideManagedAgentChatTerminal({
+                      sessionId: session.id,
+                      decision: "allow-once",
+                    })
+                      .then(setTerminal)
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not allow terminal");
+                      });
+                  }}
+                >
+                  Allow once
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-terminal-reject"
+                  disabled={!session}
+                  onClick={() => {
+                    if (!session) return;
+                    void decideManagedAgentChatTerminal({
+                      sessionId: session.id,
+                      decision: "reject-once",
+                    })
+                      .then(setTerminal)
+                      .catch((error: unknown) => {
+                        setNote(
+                          error instanceof Error ? error.message : "Could not reject terminal"
+                        );
+                      });
+                  }}
+                >
+                  Reject
+                </Button>
+              </div>
+              {terminal.approval === "rejected" ? (
+                <p className="text-sm text-muted-foreground">The terminal was rejected.</p>
+              ) : null}
+            </div>
+          ) : null}
+          {canRunShell && terminal?.available && terminal.approval === "allowed" && session ? (
+            <AgentChatTerminal sessionId={session.id} />
           ) : null}
           <div className="flex gap-2">
             <Button
@@ -228,7 +288,7 @@ export function AgentChatWorkspacePane({
             </p>
           )}
           {result?.output ? (
-            <pre className="min-h-0 flex-1 overflow-auto rounded-md bg-muted p-2 text-xs">
+            <pre className="max-h-32 overflow-auto rounded-md bg-muted p-2 text-xs">
               {result.output}
             </pre>
           ) : null}

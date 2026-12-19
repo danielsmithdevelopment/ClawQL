@@ -6,7 +6,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 
 ## What a person sees
 
-- A thread workspace: thread list, transcript with a work log, and a side panel with Changes, Files, Command, and URL.
+- A thread workspace: thread list, transcript with a work log, and a side panel with Changes, Files, Terminal, and URL.
 - The transcript uses the dashboard chat pieces: message rows, a scrolling transcript, reasoning and tool traces, and a queue for follow-ups that wait while a turn is running.
 - The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. On a Local model thread, the next turn sends the selected model. A coding-agent turn starts an ACP session and then shows the model that agent reports; the picker does not pass the selected model into that session. Copy for another agent forks the thread and opens the agent picker. It does not send the work to another agent.
 - Permission requests appear as a confirmation row with Allow once and Reject.
@@ -21,7 +21,8 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Dictate uses the browser speech API and appends the transcript to the composer. It does nothing when the browser has no speech recognition.
 - Kiro appears in the picker and is selectable only when `kiro-cli` is on `PATH`.
 - Setup and check commands are stored on the org repository. They are never read from the checkout. A check passes only when that command exits 0.
-- A Command pane runs one shell command for an org admin. It uses `bash -c` on the host, outside the gateway, waits up to 120 seconds, and keeps the first 8,000 characters of output. It is not an interactive terminal. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
+- A Terminal pane is an interactive shell for an org admin. The PTY process is owned by the console runner, not by Next.js. The browser uses xterm.js for create, attach, input, resize, and scrollback. The working directory is the session workspace. Approval is required before the PTY starts: Allow once or Reject. There is no automatic allow. The terminal stays outside the gateway. A terminal exists only when the runner is reachable. If the runner is unreachable, the UI says the terminal is unavailable and does not fall back to a one-shot `bash -c` box.
+- Run setup and Run checks stay the recorded-exit-status mechanism. They use the stored repository command, wait up to 120 seconds, and keep the first 8,000 characters of output. A check passes only when that command exits 0.
 - The URL pane shows an http or https address a person typed. It does not start a server or list servers the thread started.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
 
@@ -77,3 +78,4 @@ When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those label
 - Gateway WORM ids correlated onto ACP tool rows.
 - Governance enforcement on agent-native Edit/Bash.
 - A `local_fallback` turn surviving a console restart. Only a reachable runner owns the ACP child.
+- An interactive terminal when the console runner is unreachable. The Terminal pane then says the terminal is unavailable.

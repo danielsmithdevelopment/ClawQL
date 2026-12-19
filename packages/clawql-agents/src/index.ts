@@ -288,6 +288,9 @@ export {
   assertConsoleRunnerBindAllowed,
   createConsoleRunnerServer,
   resolveConsoleRunnerBindHost,
+  ConsoleRunnerPtyRegistry,
+  assertPtyWorkspace,
+  createConsoleRunnerPtyEffect,
   buildConsoleRunnerSessionJsonSchemaDocument,
   decodeSessionEnvelopeEffect,
   decodeSessionEnvelopeSync,
@@ -314,4 +317,5 @@ export type {
   SessionMcpServer,
   ConsoleRunnerLaunch,
   ConsoleRunnerServerOptions,
+  ConsoleRunnerPtySnapshot,
 } from "./console-runner/index.js";
