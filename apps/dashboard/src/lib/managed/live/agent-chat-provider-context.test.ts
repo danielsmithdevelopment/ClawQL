@@ -352,7 +352,7 @@ describe("agent chat provider and model context", { timeout: 30_000 }, () => {
     }
   });
 
-  it("carries prior conversation on a coding-agent model picker change without inventing a switch", async () => {
+  it("does not treat a coding-agent follow-up as a model switch when the picker still says Agent default", async () => {
     const home = await tempHome();
     const bin = join(home, "bin");
     await mkdir(bin, { recursive: true });
@@ -414,9 +414,8 @@ describe("agent chat provider and model context", { timeout: 30_000 }, () => {
       prompt?: { type?: string; text?: string }[];
     };
     const promptText = (promptParams.prompt ?? []).map((block) => block.text ?? "").join("\n");
-    expect(promptText).toContain("remember the token zebra");
-    expect(promptText).toContain("still-fake");
-    expect(promptText).toContain("what token did I name?");
+    expect(promptText).toBe("what token did I name?");
+    expect(promptText).not.toContain("remember the token zebra");
     expect(second.modelId).toBe("fake/model");
     expect(second.modelId).not.toBe("Agent default");
   });

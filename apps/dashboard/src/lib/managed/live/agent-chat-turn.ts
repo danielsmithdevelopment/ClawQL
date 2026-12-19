@@ -750,11 +750,15 @@ export const sendAgentChatTurnEffect = (input: {
     const hadConversation = Boolean(
       existing?.messages?.some((message) => message.role === "operator" || message.role === "agent")
     );
+    // A coding-agent picker value is not the model the agent runs. Comparing it
+    // with the model the agent reported would treat an ordinary follow-up as a switch.
+    const localModelChanged =
+      provider.kind === "local" && priorModelId != null && priorModelId !== modelId;
     const carryContext =
       hadConversation &&
       (input.changeAgent === true ||
         (priorProviderId != null && priorProviderId !== providerId) ||
-        (priorModelId != null && priorModelId !== modelId));
+        localModelChanged);
     const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
     if (!modelAllowed) {
       return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
