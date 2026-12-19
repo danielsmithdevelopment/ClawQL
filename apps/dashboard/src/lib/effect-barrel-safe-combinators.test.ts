@@ -1,11 +1,13 @@
 /**
  * Next auto-transpiles `effect` and its `__barrel_optimize__` only re-exports a
  * subset (no `catchAll` / `either`). Integrity and cleanup paths must recover
- * with the combinators below — see `next.config.mjs` serverExternalPackages note.
+ * with barrel-safe combinators (`catch`, `orElseSucceed`, …) — see
+ * `next.config.mjs` serverExternalPackages note.
  *
- * This file is the executable companion to that comment: if a needed export is
- * missing from the Effect namespace we import, CI fails instead of a production
- * recovery branch throwing `X is not a function`.
+ * Vitest loads the full `effect` package from Node, so a `typeof Effect.x`
+ * check cannot observe barrel stripping. The guard here is source scan (+
+ * dashboard ESLint) plus a behavioral recovery exercise — not a Next build
+ * simulation.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -13,24 +15,15 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-/** Recovery / integrity combinators actually used under apps/dashboard/src. */
-const BARREL_SAFE_RECOVERY = [
-  "catch",
-  "catchTag",
-  "orElseSucceed",
-  "mapError",
-  "tapError",
-] as const;
-
 /** Names Next's barrel optimize has stripped; do not recover with these. */
 const BARREL_UNSAFE = ["catchAll", "either"] as const;
 
-function walkTsFiles(dir: string, out: string[] = []): string[] {
+function walkNonTestTsFiles(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     if (name === "node_modules" || name === ".next") continue;
     const path = join(dir, name);
     const st = statSync(path);
-    if (st.isDirectory()) walkTsFiles(path, out);
+    if (st.isDirectory()) walkNonTestTsFiles(path, out);
     else if (/\.(ts|tsx)$/.test(name) && !name.endsWith(".test.ts") && !name.endsWith(".test.tsx")) {
       out.push(path);
     }
@@ -38,13 +31,28 @@ function walkTsFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-describe("Effect barrel-safe recovery combinators (dashboard)", () => {
-  it("exposes the recovery set as functions on the Effect namespace", () => {
-    for (const name of BARREL_SAFE_RECOVERY) {
-      expect(typeof Effect[name], `Effect.${name}`).toBe("function");
+/** Catch Effect.x, named imports from effect*, and `const { x } = Effect`. */
+function findBarrelUnsafeHits(text: string, file: string): string[] {
+  const hits: string[] = [];
+  for (const name of BARREL_UNSAFE) {
+    if (new RegExp(`\\bEffect\\.${name}\\b`).test(text)) {
+      hits.push(`${file}: Effect.${name}`);
     }
-  });
+    if (
+      new RegExp(
+        `import\\s*(?:type\\s*)?\\{[^}]*\\b${name}\\b[^}]*\\}\\s*from\\s*["']effect(?:\\/[^"']*)?["']`
+      ).test(text)
+    ) {
+      hits.push(`${file}: named import ${name} from effect`);
+    }
+    if (new RegExp(`\\{[^}]*\\b${name}\\b[^}]*\\}\\s*=\\s*Effect\\b`).test(text)) {
+      hits.push(`${file}: destructure ${name} from Effect`);
+    }
+  }
+  return hits;
+}
 
+describe("Effect barrel-safe recovery (dashboard)", () => {
   it("exercises catch + orElseSucceed on a failure path", async () => {
     const recovered = await Effect.runPromise(
       Effect.fail(new Error("forced")).pipe(
@@ -60,16 +68,28 @@ describe("Effect barrel-safe recovery combinators (dashboard)", () => {
     expect(fallback).toBe("from-orElseSucceed");
   });
 
-  it("does not call Effect.catchAll / Effect.either in dashboard sources", () => {
+  it("bans catchAll / either under Effect., named effect imports, and Effect destructure", () => {
     const root = join(__dirname, "..");
     const hits: string[] = [];
-    for (const file of walkTsFiles(root)) {
-      const text = readFileSync(file, "utf8");
-      for (const name of BARREL_UNSAFE) {
-        const re = new RegExp(`\\bEffect\\.${name}\\b`);
-        if (re.test(text)) hits.push(`${file}: Effect.${name}`);
-      }
+    for (const file of walkNonTestTsFiles(root)) {
+      hits.push(...findBarrelUnsafeHits(readFileSync(file, "utf8"), file));
     }
     expect(hits).toEqual([]);
+  });
+
+  it("scanner catches namespace, named-import, and destructure shapes", () => {
+    expect(findBarrelUnsafeHits(`Effect.catchAll(() => Effect.void)`, "a.ts")).toEqual([
+      "a.ts: Effect.catchAll",
+    ]);
+    expect(findBarrelUnsafeHits(`import { catchAll } from "effect"`, "b.ts")).toEqual([
+      "b.ts: named import catchAll from effect",
+    ]);
+    expect(findBarrelUnsafeHits(`import { either } from "effect/Effect"`, "c.ts")).toEqual([
+      "c.ts: named import either from effect",
+    ]);
+    expect(findBarrelUnsafeHits(`const { catchAll } = Effect`, "d.ts")).toEqual([
+      "d.ts: destructure catchAll from Effect",
+    ]);
+    expect(findBarrelUnsafeHits(`Effect.catch(() => Effect.void)`, "ok.ts")).toEqual([]);
   });
 });
