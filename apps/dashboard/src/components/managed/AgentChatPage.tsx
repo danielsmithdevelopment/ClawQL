@@ -796,7 +796,7 @@ export function AgentChatPage() {
                             <DropdownMenuContent align="end" className="w-44">
                               <DropdownMenuItem
                                 data-testid={`agent-chat-rename-${session.id}`}
-                                onSelect={() => {
+                                onClick={() => {
                                   setRenamingId(session.id);
                                   setRenameDraft(session.title);
                                 }}
@@ -805,7 +805,7 @@ export function AgentChatPage() {
                               </DropdownMenuItem>
                               <DropdownMenuItem
                                 data-testid={`agent-chat-fork-${session.id}`}
-                                onSelect={() => {
+                                onClick={() => {
                                   void onForkSession(session);
                                 }}
                               >
@@ -814,7 +814,7 @@ export function AgentChatPage() {
                               {!session.archivedAt ? (
                                 <DropdownMenuItem
                                   data-testid={`agent-chat-archive-${session.id}`}
-                                  onSelect={() => {
+                                  onClick={() => {
                                     void onArchiveSession(session);
                                   }}
                                 >
@@ -824,7 +824,7 @@ export function AgentChatPage() {
                               <DropdownMenuItem
                                 data-testid={`agent-chat-delete-${session.id}`}
                                 className="text-destructive focus:text-destructive"
-                                onSelect={() => {
+                                onClick={() => {
                                   void onDeleteSession(session);
                                 }}
                               >
