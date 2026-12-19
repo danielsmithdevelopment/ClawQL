@@ -11,6 +11,7 @@ import {
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
 import { loadManagedUsageLimitsEffect } from "@/lib/managed/live/usage-limits";
+import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 
 export type ManagedUsagePlan = {
@@ -277,6 +278,15 @@ export const loadManagedUsageEffect = (
         try: () => inferenceSpendUsd(env),
         catch: () => 0,
       }).pipe(Effect.catch(() => Effect.succeed(0)));
+      const agentChatUsage = yield* Effect.tryPromise({
+        try: () => readAgentChatUsage(orgId, env),
+        catch: () => ({ sessions: [] }),
+      }).pipe(Effect.catch(() => Effect.succeed({ sessions: [] })));
+      const agentChatTurns = agentChatUsage.sessions.reduce((sum, row) => sum + row.turns, 0);
+      const agentChatTokens = agentChatUsage.sessions.reduce(
+        (sum, row) => sum + row.promptTokens + row.completionTokens,
+        0
+      );
       const monthSpent = (spentFromWorm > 0 ? spentFromWorm : 0) + inferenceSpent;
       const planId = org?.planId ?? "";
       const planName = titleCasePlan(planId);
@@ -312,7 +322,12 @@ export const loadManagedUsageEffect = (
             : "No billing cycle linked yet",
           members:
             memberCount > 0 ? `${memberCount} seat${memberCount === 1 ? "" : "s"}` : "No seats yet",
-          modelUsage: "Inference billed on usage after included credits",
+          modelUsage:
+            agentChatTurns > 0
+              ? `Agent Chat metered ${agentChatTurns} turn${agentChatTurns === 1 ? "" : "s"}${
+                  agentChatTokens > 0 ? ` · ${agentChatTokens} tokens` : ""
+                }. Inference billed on usage after included credits.`
+              : "Inference billed on usage after included credits",
           included: MANAGED_LAUNCH_INCLUDED_SURFACES,
           auditRetention: "1 year included · extendable in Data & privacy",
           creditBalance,

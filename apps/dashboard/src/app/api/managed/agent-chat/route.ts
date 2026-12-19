@@ -41,6 +41,7 @@ import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
   reattachAgentChatSessionEffect,
+  reconcileOrphanAgentChatSessionsEffect,
   sendAgentChatTurnEffect,
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
@@ -171,6 +172,18 @@ export async function GET(req: Request) {
   }
 
   if (sessionId) {
+    const reconciled = await Effect.runPromiseExit(
+      reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId })
+    );
+    if (reconciled._tag === "Failure") {
+      return NextResponse.json(
+        {
+          error: "Could not refresh Agent Chat session",
+          detail: effectExitFailureMessage(reconciled),
+        },
+        { status: 500 }
+      );
+    }
     const exit = await Effect.runPromiseExit(
       getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId }).pipe(
         Effect.flatMap((session) => {
@@ -193,6 +206,16 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
     return NextResponse.json({ session: exit.value, providers, source: "live" });
+  }
+
+  const reconciled = await Effect.runPromiseExit(
+    reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId })
+  );
+  if (reconciled._tag === "Failure") {
+    return NextResponse.json(
+      { error: "Could not refresh Agent Chat sessions", detail: effectExitFailureMessage(reconciled) },
+      { status: 500 }
+    );
   }
 
   const exit = await Effect.runPromiseExit(
