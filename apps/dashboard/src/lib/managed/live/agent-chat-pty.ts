@@ -2,7 +2,12 @@
  * Console view of the runner-owned Agent Chat PTY.
  * The Next.js process never spawns the interactive shell.
  */
+import { randomBytes } from "node:crypto";
+
 import { Effect } from "effect";
+
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
 
 import {
   AgentChatSessionForbiddenError,
@@ -45,16 +50,34 @@ export type AgentChatTerminalStatus = {
 
 type ApprovalState = "pending" | "allow-once" | "reject-once";
 
-const approvals = new Map<string, ApprovalState>();
+type ApprovalRecord = {
+  readonly state: ApprovalState;
+  readonly actorUserId: string;
+  readonly expiresAt: number;
+};
+
+/** Allow once covers one admin, one thread, for 15 minutes. */
+export const AGENT_CHAT_TERMINAL_ALLOW_ONCE_MS = 15 * 60 * 1000;
+
+const approvals = new Map<string, ApprovalRecord>();
 
 function approvalKey(orgId: string, sessionId: string): string {
   return `${orgId}:${sessionId}`;
 }
 
-function currentApproval(orgId: string, sessionId: string): AgentChatTerminalStatus["approval"] {
-  const state = approvals.get(approvalKey(orgId, sessionId));
-  if (state === "allow-once") return "allowed";
-  if (state === "reject-once") return "rejected";
+function currentApproval(
+  orgId: string,
+  sessionId: string,
+  actorUserId: string
+): AgentChatTerminalStatus["approval"] {
+  const record = approvals.get(approvalKey(orgId, sessionId));
+  if (!record || record.actorUserId !== actorUserId) return "required";
+  if (record.expiresAt <= Date.now()) {
+    approvals.delete(approvalKey(orgId, sessionId));
+    return "required";
+  }
+  if (record.state === "allow-once") return "allowed";
+  if (record.state === "reject-once") return "rejected";
   return "required";
 }
 
@@ -161,6 +184,7 @@ async function journalTerminal(input: {
   readonly detail: string;
   readonly outcome: "allowed" | "blocked";
   readonly env?: NodeJS.ProcessEnv;
+  readonly wormEntryId?: string | null;
 }): Promise<void> {
   await Effect.runPromise(
     mutateAgentChatJournalEffect({
@@ -171,6 +195,7 @@ async function journalTerminal(input: {
         if (!current) throw new Error("Session not found");
         const next = appendAgentChatActivity(current, "status", input.title, input.detail, {
           policyDecision: { outcome: input.outcome, ruleId: null },
+          wormEntryId: input.wormEntryId ?? null,
         });
         return {
           sessions: sessions.map((session) => (session.id === input.sessionId ? next : session)),
@@ -195,7 +220,7 @@ export async function readAgentChatTerminalStatus(input: {
     return {
       available: false,
       reason: AGENT_CHAT_TERMINAL_UNAVAILABLE,
-      approval: currentApproval(input.orgId, input.sessionId),
+      approval: currentApproval(input.orgId, input.sessionId, input.actorUserId),
       pty: null,
       hostLabel: null,
     };
@@ -218,7 +243,7 @@ export async function readAgentChatTerminalStatus(input: {
   return {
     available: true,
     reason: null,
-    approval: currentApproval(input.orgId, input.sessionId),
+    approval: currentApproval(input.orgId, input.sessionId, input.actorUserId),
     pty,
     hostLabel: runner.hostLabel,
   };
@@ -238,14 +263,18 @@ export async function decideAgentChatTerminal(input: {
   if (!runner) {
     throw new Error(AGENT_CHAT_TERMINAL_UNAVAILABLE);
   }
-  approvals.set(approvalKey(input.orgId, input.sessionId), input.decision);
+  approvals.set(approvalKey(input.orgId, input.sessionId), {
+    state: input.decision,
+    actorUserId: input.actorUserId,
+    expiresAt: Date.now() + AGENT_CHAT_TERMINAL_ALLOW_ONCE_MS,
+  });
   await journalTerminal({
     orgId: input.orgId,
     sessionId: input.sessionId,
     title: input.decision === "allow-once" ? "Terminal allowed" : "Terminal rejected",
     detail:
       input.decision === "allow-once"
-        ? "A person allowed the interactive terminal once."
+        ? "A person allowed the interactive terminal once for this admin and this thread, for 15 minutes."
         : "A person rejected the interactive terminal.",
     outcome: input.decision === "allow-once" ? "allowed" : "blocked",
     env,
@@ -279,7 +308,7 @@ async function requireAllowedRunner(input: {
   await loadSession({ ...input, env });
   const runner = await resolveReachableRunner(env);
   if (!runner) throw new Error(AGENT_CHAT_TERMINAL_UNAVAILABLE);
-  if (currentApproval(input.orgId, input.sessionId) !== "allowed") {
+  if (currentApproval(input.orgId, input.sessionId, input.actorUserId) !== "allowed") {
     throw new Error("Approval is required before the terminal starts.");
   }
   const confirmed = await Effect.runPromise(
@@ -319,6 +348,29 @@ export async function createAgentChatTerminal(input: {
   );
   const snap = asSnapshot(raw, input.sessionId);
   if (!snap) throw new Error("Runner did not return a PTY.");
+  const worm = await Effect.runPromise(
+    appendManagedAuditChainEntryEffect({
+      env: ready.env,
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actorUserId,
+        action: "agent_chat.terminal",
+        outcome: `Started PTY ${snap.ptyId} for session ${input.sessionId}`,
+        tone: "warn",
+      },
+    })
+  );
+  await journalTerminal({
+    orgId: input.orgId,
+    sessionId: input.sessionId,
+    title: "Terminal session started",
+    detail: `PTY ${snap.ptyId} is outside the gateway.`,
+    outcome: "allowed",
+    env: ready.env,
+    wormEntryId: worm.id,
+  });
   return snap;
 }
 

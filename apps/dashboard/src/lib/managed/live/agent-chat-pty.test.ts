@@ -16,6 +16,7 @@ import {
 } from "./agent-chat-pty";
 import {
   createAgentChatSession,
+  getAgentChatSessionEffect,
   mutateAgentChatJournalEffect,
 } from "./agent-session-journal";
 
@@ -132,6 +133,19 @@ describe("agent chat runner PTY", () => {
       });
       expect(created.alive).toBe(true);
       expect(created.cwd).toContain(session.id);
+      await expect(
+        attachAgentChatTerminal({
+          orgId: "org_live",
+          sessionId: session.id,
+          actorUserId: "user_other_admin",
+          isAdmin: true,
+          env,
+        })
+      ).rejects.toThrow(/Approval is required/);
+      const journaled = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: session.id, orgId: "org_live", env })
+      );
+      expect(journaled?.activity.some((row) => row.title === "Terminal session started")).toBe(true);
 
       await writeAgentChatTerminalInput({
         orgId: "org_live",
