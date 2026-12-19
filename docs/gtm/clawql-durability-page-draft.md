@@ -30,7 +30,7 @@ Most agent frameworks handle neither at the infrastructure level; they rely on e
 
 ## What we measured
 
-On ClawQL's lab build of the `celld` runtime (version 0.6.3 plus ClawQL's fixes), on one host, in celld's default fleet durability mode (two nodes with disk replicas on that host, Cloudflare R2 as the fleet bucket), against a mock upstream service:
+On ClawQL's lab build of the `celld` runtime (version 0.6.3 plus ClawQL's fixes), on one host, in celld's default fleet durability mode (two nodes with disk replicas on that host, Cloudflare R2 as the fleet bucket), against a mock upstream service. Streams CI, labs, and Helm still pin celld v0.4.0. These 0.6.3 numbers are a lab remeasure, not the pinned baseline:
 
 | Measurement                                                              | Result                                                                         |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |

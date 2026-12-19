@@ -97,7 +97,8 @@ export default function Page() {
       <p>
         On ClawQL&apos;s lab build of the <code>celld</code> runtime (version 0.6.3 plus ClawQL&apos;s fixes), on one
         host, in celld&apos;s default fleet durability mode (two nodes with disk replicas on that host, Cloudflare R2 as
-        the fleet bucket), against a mock upstream service:
+        the fleet bucket), against a mock upstream service. Streams CI, labs, and Helm still pin celld v0.4.0. These
+        0.6.3 numbers are a lab remeasure, not the pinned baseline:
       </p>
       <div className="overflow-x-auto">
         <table>
