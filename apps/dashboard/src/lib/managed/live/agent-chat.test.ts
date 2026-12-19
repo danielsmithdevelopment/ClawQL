@@ -517,6 +517,46 @@ describe("cloud agent chat journal", () => {
     ).toBe(true);
   });
 
+  it("does not treat a detached turn as a console restart, and records clone failure", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "should-not-run" }), "utf8");
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "clone a missing repo",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository: {
+          fullName: "clawql-launch-private/missing-repo",
+          ref: "main",
+        },
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("working");
+
+    const deadline = Date.now() + 15_000;
+    let latest = first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((row) => row.id === first.id) ?? latest;
+      if (latest.status !== "working") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(latest.status).not.toBe("working");
+    expect(latest.messages.some((row) => row.text.includes("Console restarted"))).toBe(false);
+    expect(
+      `${latest.reason ?? ""} ${latest.messages.map((row) => row.text).join(" ")}`
+    ).toMatch(/clone|repository|not found|failed/i);
+  });
+
   it("survives a tab close mid-turn without stop_turn (Track D4)", async () => {
     const home = await tempHome();
     const bin = join(home, "bin");

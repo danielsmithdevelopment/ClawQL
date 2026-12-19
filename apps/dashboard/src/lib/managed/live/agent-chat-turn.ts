@@ -670,7 +670,7 @@ export const sendAgentChatTurnEffect = (input: {
     if (!modelAllowed) {
       return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
     }
-    if (existing) {
+    if (existing && input.resume !== true) {
       const orphan = orphanWorkingAfterRestart({
         status: existing.status,
         liveTurnPresent: hasLiveTurn(existing.id),
@@ -788,6 +788,10 @@ export const sendAgentChatTurnEffect = (input: {
         reason: null,
         updatedAt: new Date().toISOString(),
       };
+      // Register before the journal says working. The detached resume starts
+      // immediately; without this, orphanWorkingAfterRestart treats the turn
+      // as a console restart and the provision error can be swallowed.
+      beginLiveTurn(running.id);
       yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, running),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -800,7 +804,28 @@ export const sendAgentChatTurnEffect = (input: {
           sessionId: running.id,
           prompt,
         })
-      ).catch(() => undefined);
+      ).catch((cause: unknown) => {
+        const reason = cause instanceof Error ? cause.message : String(cause);
+        void Effect.runPromise(
+          getAgentChatSessionEffect({
+            id: running.id,
+            orgId: input.orgId,
+            env,
+          })
+        )
+          .then((current) => {
+            if (!current || current.status !== "working") return;
+            const blocked = {
+              ...appendAgentChatMessage(current, "system", reason),
+              status: "blocked" as const,
+              reason,
+              updatedAt: new Date().toISOString(),
+            };
+            return saveSession(input.orgId, env, blocked);
+          })
+          .catch(() => undefined)
+          .finally(() => endLiveTurn(running.id));
+      });
       return running;
     }
 
