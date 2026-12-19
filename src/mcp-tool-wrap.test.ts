@@ -113,9 +113,20 @@ describe("wrapRegisteredMcpToolHandler", () => {
       ],
     }));
     const result = await wrapped({ query: "x" });
-    const body = JSON.parse(result.content[0]?.text ?? "{}") as { toolName?: string; ok?: boolean };
+    const text = result.content[0]?.text ?? "";
+    expect(text).toContain('"sessionIfcLabels"');
+    const body = JSON.parse(text) as { toolName?: string; ok?: boolean };
     expect(body.ok).toBe(true);
     expect(body.toolName).toBe("memory_recall");
+
+    const pretty = stampSuccessfulClawqlToolReceipt("memory_recall", {
+      content: [{ type: "text" as const, text: '{\n  "ok": true,\n  "hits": []\n}' }],
+    });
+    expect(pretty.content[0]?.text).toContain('"ok": true');
+    expect(JSON.parse(pretty.content[0]?.text ?? "{}")).toMatchObject({
+      ok: true,
+      toolName: "memory_recall",
+    });
 
     const denied = stampSuccessfulClawqlToolReceipt("memory_recall", {
       content: [

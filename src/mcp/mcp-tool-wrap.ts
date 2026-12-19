@@ -57,10 +57,17 @@ export function stampSuccessfulClawqlToolReceipt<TResult>(
     const body = parsed as Record<string, unknown>;
     if (body.ok !== true) return result;
     if (typeof body.toolName === "string" && body.toolName.trim()) return result;
+    // Keep the handler's JSON text. Re-serializing drops spacing that callers
+    // and tests match, including `"ok": true`.
+    const end = text.trimEnd();
+    if (!end.endsWith("}")) return result;
+    const prefix = end.slice(0, -1).trimEnd();
+    const comma = prefix.endsWith("{") ? "" : ",";
+    const stamped = `${prefix}${comma}"toolName":${JSON.stringify(toolName)}}${text.slice(end.length)}`;
     const nextContent = [...rec.content];
     nextContent[0] = {
       ...(first as object),
-      text: JSON.stringify({ ...body, toolName }),
+      text: stamped,
     };
     return { ...rec, content: nextContent } as TResult;
   } catch {
