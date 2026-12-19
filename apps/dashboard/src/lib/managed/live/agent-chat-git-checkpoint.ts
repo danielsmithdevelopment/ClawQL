@@ -282,18 +282,57 @@ async function hashUntrackedPaths(
   return hashes;
 }
 
-/** List untracked paths (`??`) via porcelain — uncapped relative to the change-list soft cap. */
+function splitGitNul(stdout: string): string[] {
+  const parts = stdout.split("\0");
+  if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+  return parts;
+}
+
+/**
+ * Parse `git diff --name-status -z`. NUL records keep the raw path, including
+ * spaces, tabs, and non-ASCII, so callers never see `core.quotePath` escapes.
+ */
+export function parseGitNameStatusZ(stdout: string): Array<{
+  readonly code: string;
+  readonly path: string;
+  readonly renamedFrom: string | null;
+}> {
+  const tokens = splitGitNul(stdout);
+  const out: Array<{ code: string; path: string; renamedFrom: string | null }> = [];
+  for (let i = 0; i < tokens.length;) {
+    const code = tokens[i++] ?? "";
+    if (!code) continue;
+    if (code.startsWith("R") || code.startsWith("C")) {
+      const from = tokens[i++] ?? "";
+      const to = tokens[i++] ?? "";
+      if (to) out.push({ code, path: to, renamedFrom: from || null });
+      continue;
+    }
+    const path = tokens[i++] ?? "";
+    if (path) out.push({ code, path, renamedFrom: null });
+  }
+  return out;
+}
+
+/** List untracked paths (`??`) via porcelain `-z` — uncapped relative to the change-list soft cap. */
 export async function listGitUntrackedPaths(
   root: string,
   env?: NodeJS.ProcessEnv
 ): Promise<string[]> {
   if (!(await workspaceHasGitDir(root))) return [];
   try {
-    const { stdout } = await runGit(env, root, ["status", "--porcelain", "-uall"]);
+    const { stdout } = await runGit(env, root, ["status", "--porcelain", "-uall", "-z"]);
+    const tokens = splitGitNul(stdout);
     const out: string[] = [];
-    for (const line of stdout.split("\n")) {
-      if (!line.startsWith("?? ")) continue;
-      const path = line.slice(3).trim();
+    for (let i = 0; i < tokens.length; i += 1) {
+      const entry = tokens[i] ?? "";
+      // Rename/copy records carry a second path token.
+      if (entry.startsWith("R") || entry.startsWith("C")) {
+        i += 1;
+        continue;
+      }
+      if (!entry.startsWith("?? ")) continue;
+      const path = entry.slice(3);
       if (!path || path.endsWith("/")) continue;
       if (!isSafeWorkspaceRelativePath(path, root)) continue;
       out.push(path);
@@ -406,16 +445,12 @@ export async function diffAgainstGitRef(
   const changes: AgentChatChange[] = [];
 
   const nameStatus = (
-    await runGit(options.env, root, ["diff", "--name-status", "--find-renames", ref])
+    await runGit(options.env, root, ["diff", "--name-status", "-z", "--find-renames", ref])
   ).stdout;
-  for (const rawLine of nameStatus.split("\n")) {
-    const line = rawLine.trimEnd();
-    if (!line) continue;
-    const parts = line.split("\t");
-    const code = parts[0] ?? "";
+  for (const row of parseGitNameStatusZ(nameStatus)) {
+    const code = row.code;
     if (code.startsWith("R") || code.startsWith("C")) {
-      const from = parts[1]?.trim() ?? "";
-      const to = parts[2]?.trim() ?? "";
+      const to = row.path;
       if (!to || !isSafeWorkspaceRelativePath(to, root)) continue;
       const diff = await gitDiffText(options.env, root, ref, to);
       changes.push({
@@ -423,12 +458,12 @@ export async function diffAgainstGitRef(
         status: "renamed",
         diff: diff.text,
         kind: diff.kind,
-        renamedFrom: from || null,
+        renamedFrom: row.renamedFrom,
         authoredBy,
       });
       continue;
     }
-    const path = parts[1]?.trim() ?? "";
+    const path = row.path;
     if (!path || !isSafeWorkspaceRelativePath(path, root)) continue;
     if (code.startsWith("A")) {
       const diff = await gitDiffText(options.env, root, ref, path);
@@ -541,7 +576,15 @@ export async function diffTurnWorkspace(input: {
     }
   }
   const walk = diffWorkspaceSnapshots(input.before, input.after, { authoredBy });
-  return { changes: walk.changes, truncated: walk.truncated, source: "walk", fallbackNote: null };
+  const gitWorkspace = await workspaceHasGitDir(input.workspace);
+  return {
+    changes: walk.changes,
+    truncated: walk.truncated,
+    source: "walk",
+    // A git workspace with no before-ref means capture failed. Say so; a
+    // silent walk looks like a complete non-git diff.
+    fallbackNote: gitWorkspace ? "Git before-state was unavailable; used the file walk." : null,
+  };
 }
 
 async function gitDiffWorktreeText(
@@ -581,14 +624,10 @@ async function collectGitNameStatusChanges(input: {
   readonly baseRef?: string | null;
 }): Promise<AgentChatChange[]> {
   const changes: AgentChatChange[] = [];
-  for (const rawLine of input.nameStatus.split("\n")) {
-    const line = rawLine.trimEnd();
-    if (!line) continue;
-    const parts = line.split("\t");
-    const code = parts[0] ?? "";
+  for (const row of parseGitNameStatusZ(input.nameStatus)) {
+    const code = row.code;
     if (code.startsWith("R") || code.startsWith("C")) {
-      const from = parts[1]?.trim() ?? "";
-      const to = parts[2]?.trim() ?? "";
+      const to = row.path;
       if (!to || !isSafeWorkspaceRelativePath(to, input.root)) continue;
       const diff = await gitDiffWorktreeText(input.env, input.root, to, input.baseRef);
       changes.push({
@@ -596,12 +635,12 @@ async function collectGitNameStatusChanges(input: {
         status: "renamed",
         diff: diff.text,
         kind: diff.kind,
-        renamedFrom: from || null,
+        renamedFrom: row.renamedFrom,
         authoredBy: input.authoredBy,
       });
       continue;
     }
-    const path = parts[1]?.trim() ?? "";
+    const path = row.path;
     if (!path || !isSafeWorkspaceRelativePath(path, input.root)) continue;
     if (code.startsWith("A")) {
       const diff = await gitDiffWorktreeText(input.env, input.root, path, input.baseRef);
@@ -679,8 +718,9 @@ export async function diffGitUnstaged(
     throw new Error("Workspace is not a git repository; cannot list unstaged changes.");
   }
   const authoredBy = options.authoredBy ?? "agent";
-  const nameStatus = (await runGit(options.env, root, ["diff", "--name-status", "--find-renames"]))
-    .stdout;
+  const nameStatus = (
+    await runGit(options.env, root, ["diff", "--name-status", "-z", "--find-renames"])
+  ).stdout;
   const changes = await collectGitNameStatusChanges({
     env: options.env,
     root,
@@ -734,7 +774,7 @@ export async function diffGitBranch(
     throw new Error("Could not resolve a branch base ref.");
   }
   const nameStatus = (
-    await runGit(options.env, root, ["diff", "--name-status", "--find-renames", base])
+    await runGit(options.env, root, ["diff", "--name-status", "-z", "--find-renames", base])
   ).stdout;
   const changes = await collectGitNameStatusChanges({
     env: options.env,

@@ -11,11 +11,11 @@ import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import {
+  captureWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
   diffWorkspaceSnapshots,
   hideWhitespaceInDiff,
   serializeWorkspaceSnapshot,
-  snapshotWorkspace,
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
 import {
@@ -36,6 +36,8 @@ export type AgentChatDiffModeResult = {
   readonly scope: AgentChatDiffScope;
   readonly changes: readonly AgentChatChange[];
   readonly truncated: boolean;
+  /** Set when a git workspace fell back to the file walk. */
+  readonly fallbackNote: string | null;
 };
 
 const tipSnapshotFile = (dir: string) => join(dir, "tip-snapshot.json");
@@ -107,14 +109,57 @@ function tagPersonEdits(
   tip: WorkspaceSnapshot | null,
   live: WorkspaceSnapshot,
   agentPaths: ReadonlySet<string>
-): AgentChatChange[] {
+): { readonly changes: AgentChatChange[]; readonly truncated: boolean } {
   const before = tip ?? new Map();
-  const { changes } = diffWorkspaceSnapshots(before, live);
-  return changes.map((change) =>
-    agentPaths.has(change.path) || (change.renamedFrom && agentPaths.has(change.renamedFrom))
-      ? { ...change, authoredBy: change.authoredBy ?? ("agent" as const) }
-      : { ...change, authoredBy: "person" as const }
+  const walk = diffWorkspaceSnapshots(before, live);
+  return {
+    truncated: walk.truncated,
+    changes: walk.changes.map((change) =>
+      agentPaths.has(change.path) || (change.renamedFrom && agentPaths.has(change.renamedFrom))
+        ? { ...change, authoredBy: change.authoredBy ?? ("agent" as const) }
+        : { ...change, authoredBy: "person" as const }
+    ),
+  };
+}
+
+async function walkDiffFallback(input: {
+  readonly workspace: string;
+  readonly scope: "branch" | "unstaged";
+  readonly sessionId: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly agentPaths: ReadonlySet<string>;
+  readonly reason: string | null;
+}): Promise<{
+  readonly changes: AgentChatChange[];
+  readonly truncated: boolean;
+  readonly fallbackNote: string | null;
+}> {
+  const live = await captureWorkspaceSnapshot(input.workspace);
+  const fallbackNote = input.reason
+    ? `Git diff failed (${input.reason}); used the file walk.`
+    : null;
+  if (input.scope === "branch") {
+    const walk = diffWorkspaceSnapshots(new Map(), live.files, { authoredBy: "agent" });
+    return {
+      changes: walk.changes,
+      truncated: live.truncated || walk.truncated,
+      fallbackNote,
+    };
+  }
+  const tip = await Effect.runPromise(
+    readAgentChatTipSnapshotEffect({
+      sessionId: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    })
   );
+  const tagged = tagPersonEdits(tip, live.files, input.agentPaths);
+  return {
+    changes: tagged.changes,
+    truncated: live.truncated || tagged.truncated,
+    fallbackNote,
+  };
 }
 
 export const listAgentChatDiffEffect = (input: {
@@ -138,6 +183,7 @@ export const listAgentChatDiffEffect = (input: {
 
     let changes: readonly AgentChatChange[] = [];
     let truncated = false;
+    let fallbackNote: string | null = null;
 
     if (input.scope === "turn") {
       if (input.checkpointRef) {
@@ -170,55 +216,56 @@ export const listAgentChatDiffEffect = (input: {
       }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
       const hasGit = yield* Effect.promise(() => workspaceHasGitDir(workspace));
       if (hasGit) {
-        try {
-          const git =
+        const attempted = yield* Effect.tryPromise({
+          try: () =>
             input.scope === "branch"
-              ? yield* Effect.promise(() =>
-                  diffGitBranch(workspace, { env: input.env, authoredBy: "agent" })
-                )
-              : yield* Effect.promise(() =>
-                  diffGitUnstaged(workspace, { env: input.env, authoredBy: "agent" })
-                );
-          truncated = git.truncated;
+              ? diffGitBranch(workspace, { env: input.env, authoredBy: "agent" })
+              : diffGitUnstaged(workspace, { env: input.env, authoredBy: "agent" }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        }).pipe(
+          Effect.map((git) => ({ ok: true as const, git })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error }))
+        );
+        if (attempted.ok) {
+          truncated = attempted.git.truncated;
           const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
-          changes = git.changes.map((row) =>
+          changes = attempted.git.changes.map((row) =>
             input.scope === "unstaged" &&
             !agentPaths.has(row.path) &&
             !(row.renamedFrom && agentPaths.has(row.renamedFrom))
               ? { ...row, authoredBy: "person" as const }
               : row
           );
-        } catch {
-          const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
-          if (input.scope === "branch") {
-            const walk = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" });
-            changes = walk.changes;
-            truncated = walk.truncated;
-          } else {
-            const tip = yield* readAgentChatTipSnapshotEffect({
+        } else {
+          const walked = yield* Effect.promise(() =>
+            walkDiffFallback({
+              workspace,
+              scope: input.scope === "branch" ? "branch" : "unstaged",
               sessionId: input.sessionId,
               orgId: input.orgId,
               env: input.env,
-            });
-            const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
-            changes = tagPersonEdits(tip, live, agentPaths);
-          }
+              agentPaths: new Set((session.changes ?? []).map((row) => row.path)),
+              reason: attempted.error.message,
+            })
+          );
+          changes = walked.changes;
+          truncated = walked.truncated;
+          fallbackNote = walked.fallbackNote;
         }
       } else {
-        const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
-        if (input.scope === "branch") {
-          const walk = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" });
-          changes = walk.changes;
-          truncated = walk.truncated;
-        } else {
-          const tip = yield* readAgentChatTipSnapshotEffect({
+        const walked = yield* Effect.promise(() =>
+          walkDiffFallback({
+            workspace,
+            scope: input.scope === "branch" ? "branch" : "unstaged",
             sessionId: input.sessionId,
             orgId: input.orgId,
             env: input.env,
-          });
-          const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
-          changes = tagPersonEdits(tip, live, agentPaths);
-        }
+            agentPaths: new Set((session.changes ?? []).map((row) => row.path)),
+            reason: null,
+          })
+        );
+        changes = walked.changes;
+        truncated = walked.truncated;
       }
     }
 
@@ -231,5 +278,5 @@ export const listAgentChatDiffEffect = (input: {
       );
     }
 
-    return { scope: input.scope, changes, truncated };
+    return { scope: input.scope, changes, truncated, fallbackNote };
   });

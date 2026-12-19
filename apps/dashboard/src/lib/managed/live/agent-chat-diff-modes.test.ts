@@ -190,4 +190,58 @@ describe("agent chat diff modes (Track C2)", () => {
     );
     expect(unstaged.changes.some((row) => row.path === "person.txt")).toBe(true);
   });
+
+  it("records a walk fallback and snapshot truncation when git diff fails", async () => {
+    const home = await tempHome();
+    const env = {
+      ...liveEnv(home),
+      CLAWQL_AGENT_CHAT_GIT_BIN: "/bin/false",
+    };
+    let session = createAgentChatSession({
+      title: "Git fallback",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "tiny",
+    });
+    session = { ...session, workspaceLabel: `agent-workspaces/${session.id}` };
+    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await execFileAsync("git", ["init"], { cwd: workspace });
+    for (let i = 0; i < 210; i += 1) {
+      await writeFile(join(workspace, `f${i}.txt`), `n${i}\n`, "utf8");
+    }
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: [...sessions.filter((row) => row.id !== session.id), session],
+          result: session,
+        }),
+      })
+    );
+
+    const unstaged = await Effect.runPromise(
+      listAgentChatDiffEffect({
+        orgId: "org_live",
+        env,
+        sessionId: session.id,
+        scope: "unstaged",
+      })
+    );
+    expect(unstaged.fallbackNote).toMatch(/Git diff failed/);
+    expect(unstaged.truncated).toBe(true);
+
+    const branch = await Effect.runPromise(
+      listAgentChatDiffEffect({
+        orgId: "org_live",
+        env,
+        sessionId: session.id,
+        scope: "branch",
+      })
+    );
+    expect(branch.fallbackNote).toMatch(/Git diff failed/);
+    expect(branch.truncated).toBe(true);
+  });
 });

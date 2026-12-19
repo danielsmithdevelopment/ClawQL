@@ -287,4 +287,45 @@ describe("git-backed Changes + porcelain remove", () => {
     });
     expect(diff.changes[0]?.diff).toContain("diff truncated");
   });
+
+  it("keeps raw paths when git would otherwise quote them", async () => {
+    const root = await initRepo();
+    await execFileAsync("git", ["config", "core.quotePath", "true"], { cwd: root });
+    const before = await captureGitBeforeState(root);
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(join(root, "src", "café.ts"), "export const n = 1;\n", "utf8");
+    await writeFile(join(root, "src", "has space.ts"), "export const n = 2;\n", "utf8");
+    const untracked = await listGitUntrackedPaths(root);
+    expect(untracked.sort()).toEqual(["src/café.ts", "src/has space.ts"]);
+    const diff = await diffTurnWorkspace({
+      workspace: root,
+      before: await snapshotWorkspace(root),
+      after: await snapshotWorkspace(root),
+      beforeGitRef: before!.beforeGitRef,
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
+    expect(diff.source).toBe("git");
+    expect(diff.changes.map((row) => row.path).sort()).toEqual(["src/café.ts", "src/has space.ts"]);
+    await execFileAsync("git", ["add", "src/café.ts", "src/has space.ts"], { cwd: root });
+    await execFileAsync("git", ["commit", "-m", "quoted"], { cwd: root });
+    await writeFile(join(root, "src", "café.ts"), "export const n = 3;\n", "utf8");
+    const unstaged = await diffGitUnstaged(root);
+    expect(unstaged.changes.some((row) => row.path === "src/café.ts")).toBe(true);
+  });
+
+  it("records a walk fallback when a git workspace has no before-ref", async () => {
+    const root = await initRepo();
+    const beforeSnap = await snapshotWorkspace(root);
+    await writeFile(join(root, "tracked.txt"), "v2\n", "utf8");
+    const afterSnap = await snapshotWorkspace(root);
+    const diff = await diffTurnWorkspace({
+      workspace: root,
+      before: beforeSnap,
+      after: afterSnap,
+      beforeGitRef: null,
+    });
+    expect(diff.source).toBe("walk");
+    expect(diff.fallbackNote).toMatch(/before-state was unavailable/);
+  });
 });
