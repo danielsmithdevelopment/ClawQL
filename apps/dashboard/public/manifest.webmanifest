@@ -1,0 +1,24 @@
+{
+  "name": "ClawQL Cloud",
+  "short_name": "ClawQL",
+  "description": "Managed ClawQL console — Agent Chat, Review, Sessions, and org controls.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#eef0f4",
+  "theme_color": "#12182b",
+  "icons": [
+    {
+      "src": "/brand/clawql-mark-192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/clawql-mark.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any"
+    }
+  ]
+}
