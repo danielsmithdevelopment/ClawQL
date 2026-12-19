@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { effectCauseFailNodes } from "@/lib/effect-exit-message";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import {
   cancelPasskeyRecoveryEffect,
@@ -169,17 +170,9 @@ function walkRecoveryError(cause: unknown): PasskeyRecoveryError | null {
       const hit = walkRecoveryError((cause as { failure: unknown }).failure);
       if (hit) return hit;
     }
-    if ("failures" in cause && Array.isArray((cause as { failures: unknown[] }).failures)) {
-      for (const failure of (cause as { failures: unknown[] }).failures) {
-        const hit = walkRecoveryError(failure);
-        if (hit) return hit;
-      }
-    }
-    if ("reasons" in cause && Array.isArray((cause as { reasons: unknown[] }).reasons)) {
-      for (const reason of (cause as { reasons: unknown[] }).reasons) {
-        const hit = walkRecoveryError(reason);
-        if (hit) return hit;
-      }
+    for (const node of effectCauseFailNodes(cause)) {
+      const hit = walkRecoveryError(node);
+      if (hit) return hit;
     }
   }
   return null;
