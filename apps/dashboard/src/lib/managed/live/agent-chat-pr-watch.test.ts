@@ -194,8 +194,10 @@ describe("Agent Chat pull request check watch", () => {
     expect(watched.pullRequest?.checks?.conclusion).toBe("failure");
     expect(watched.pullRequest?.checks?.failed).toEqual(["lint", "unit"]);
     expect(watched.queued).toHaveLength(1);
-    expect(watched.queued[0]?.text).toContain("lint");
-    expect(watched.queued[0]?.text).toContain("unit");
+    expect(watched.queued[0]?.text).toContain('"lint"');
+    expect(watched.queued[0]?.text).toContain('"unit"');
+    expect(watched.queued[0]?.text).toMatch(/^heuristic:/);
+    expect(watched.queued[0]?.text).toMatch(/untrusted data/);
     expect(watched.queued[0]?.text).toMatch(/approval/i);
     expect(watched.pendingPermission).toBeNull();
     expect(watched.permissionPolicy).toBe("approval-required");
