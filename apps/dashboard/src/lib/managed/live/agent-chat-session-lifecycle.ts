@@ -498,13 +498,19 @@ export function childRepositoryConflict(input: {
 }): string | null {
   if (!input.session.parentSessionId?.trim()) return null;
   const bound = input.session.repository;
-  if (!bound) return null;
   const requestedId = input.repositoryId?.trim() || "";
+  const requestedName = input.requestedFullName?.trim() || "";
+  // An unbound child must not pick a repository on its first send.
+  if (!bound) {
+    if (requestedId || requestedName) {
+      return "A child thread stays on the parent repository. It cannot choose a repository.";
+    }
+    return null;
+  }
   const boundId = bound.repositoryId?.trim() || "";
   if (requestedId && boundId && requestedId !== boundId) {
     return "A child thread stays on the parent repository. It cannot choose a different repository.";
   }
-  const requestedName = input.requestedFullName?.trim() || "";
   if (requestedName && requestedName !== bound.fullName) {
     return "A child thread stays on the parent repository. It cannot choose a different repository.";
   }
@@ -541,6 +547,11 @@ export const delegateAgentChatSessionEffect = (input: {
     } catch (error) {
       return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
+    if (!existing.repository?.fullName?.trim()) {
+      return yield* Effect.fail(
+        new Error("Start a child thread only from a parent that has a repository.")
+      );
+    }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -555,6 +566,9 @@ export const delegateAgentChatSessionEffect = (input: {
         const current = sessions.find((session) => session.id === input.sessionId);
         if (!current || current.deletedAt) {
           throw new Error("Session not found");
+        }
+        if (!current.repository?.fullName?.trim()) {
+          throw new Error("Start a child thread only from a parent that has a repository.");
         }
         const at = new Date().toISOString();
         const childId = `acs_${randomBytes(6).toString("hex")}`;

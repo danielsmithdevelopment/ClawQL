@@ -908,14 +908,16 @@ export function AgentChatPage() {
                               >
                                 Rename
                               </DropdownMenuItem>
-                              <DropdownMenuItem
-                                data-testid={`agent-chat-delegate-${session.id}`}
-                                onClick={() => {
-                                  void onDelegateSession(session);
-                                }}
-                              >
-                                Start child thread
-                              </DropdownMenuItem>
+                              {session.repository ? (
+                                <DropdownMenuItem
+                                  data-testid={`agent-chat-delegate-${session.id}`}
+                                  onClick={() => {
+                                    void onDelegateSession(session);
+                                  }}
+                                >
+                                  Start child thread
+                                </DropdownMenuItem>
+                              ) : null}
                               <DropdownMenuItem
                                 data-testid={`agent-chat-fork-${session.id}`}
                                 onClick={() => {

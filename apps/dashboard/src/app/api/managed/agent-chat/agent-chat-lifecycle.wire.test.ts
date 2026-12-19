@@ -89,7 +89,10 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     });
   }
 
-  async function seedSession(title = "Lifecycle seed"): Promise<string> {
+  async function seedSession(
+    title = "Lifecycle seed",
+    repository: Parameters<typeof createAgentChatSession>[0]["repository"] = null
+  ): Promise<string> {
     const saved = await Effect.runPromise(
       mutateAgentChatJournalEffect({
         orgId: ORG,
@@ -100,6 +103,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
             providerId: "cursor",
             providerLabel: "Cursor",
             modelId: "Agent default",
+            repository,
             createdByUserId: "user-s1",
           });
           return { sessions: replaceAgentChatSession(sessions, next), result: next };
@@ -180,7 +184,18 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
   it("starts a child thread from the parent", async () => {
     const token = "tok-s1-delegate";
     register(token);
-    const sessionId = await seedSession("Parent");
+    const sessionId = await seedSession("Parent", {
+      owner: "acme",
+      name: "widgets",
+      fullName: "acme/widgets",
+      ref: "main",
+      cloneUrl: "https://github.com/acme/widgets.git",
+      headSha: null,
+      provisionedAt: null,
+      repositoryId: "repo_abc123",
+      materialization: null,
+      baseHeadSha: null,
+    });
     const { POST } = await import("./route");
     const res = await POST(
       agentChatRequest(token, {

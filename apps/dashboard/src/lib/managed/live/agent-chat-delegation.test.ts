@@ -106,6 +106,85 @@ describe("agent chat child delegation", () => {
     expect(otherOrg).toBeNull();
   });
 
+  it("refuses a child thread when the parent has no repository", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const parent = createAgentChatSession({
+      title: "Unbound parent",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local model",
+      modelId: "qwen2.5:0.5b",
+      createdByUserId: "user_ops",
+    });
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, parent),
+          result: parent,
+        }),
+      })
+    );
+    await expect(
+      Effect.runPromise(
+        delegateAgentChatSessionEffect({
+          sessionId: parent.id,
+          orgId: "org_live",
+          actor: "ops@example.com",
+          actorUserId: "user_ops",
+          isAdmin: false,
+          env,
+        })
+      )
+    ).rejects.toThrow(/parent that has a repository/);
+  });
+
+  it("refuses an unbound child send that names a repository", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const child = createAgentChatSession({
+      title: "Unbound child",
+      codingAgent: "Cursor",
+      providerId: "cursor",
+      providerLabel: "Cursor",
+      modelId: "Agent default",
+      parentSessionId: "acs_parent_unbound",
+      createdByUserId: "user_ops",
+    });
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, child),
+          result: child,
+        }),
+      })
+    );
+    expect(
+      childRepositoryConflict({
+        session: child,
+        requestedFullName: "other/repo",
+      })
+    ).toMatch(/cannot choose a repository/);
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Bind this child to a repository",
+          sessionId: child.id,
+          providerId: "cursor",
+          modelId: "Agent default",
+          orgId: "org_live",
+          actor: "ops@example.com",
+          repository: { fullName: "other/repo", ref: "main" },
+          env,
+        })
+      )
+    ).rejects.toThrow(/cannot choose a repository/);
+  });
+
   it("refuses a child send that names a different repository", async () => {
     const home = await tempHome();
     const env = liveEnv(home);
