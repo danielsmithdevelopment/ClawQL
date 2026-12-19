@@ -413,7 +413,7 @@ export type ManagedAgentChatSession = {
     readonly comments: readonly { readonly author: string; readonly body: string }[];
     readonly reviewers: readonly string[];
   } | null;
-  /** ADR 0021: repository checkout bound to this thread. */
+  /** ADR 0021 / 0023: repository checkout bound to this thread. */
   readonly repository?: {
     readonly owner: string;
     readonly name: string;
@@ -423,6 +423,9 @@ export type ManagedAgentChatSession = {
     readonly headSha: string | null;
     readonly provisionedAt: string | null;
     readonly refreshNote?: string | null;
+    readonly repositoryId?: string | null;
+    readonly materialization?: "cow" | "worktree" | "copy" | "clone" | null;
+    readonly baseHeadSha?: string | null;
   } | null;
   /** Soft-archive timestamp; omitted or null when active. */
   readonly archivedAt?: string | null;
@@ -434,6 +437,9 @@ export type ManagedAgentChatRepository = {
   readonly fullName: string;
   readonly cloneUrl: string;
   readonly defaultBranch: string;
+  readonly id?: string;
+  readonly baseStatus?: "missing" | "ready" | "refreshing" | "error";
+  readonly source?: "registry" | "github";
 };
 
 export type ManagedAgentChatProvider = {
@@ -572,6 +578,42 @@ export async function fetchManagedAgentChatRepositories(): Promise<{
   return getJson("/api/managed/agent-chat?listRepos=1");
 }
 
+export async function addManagedAgentChatRepository(input: {
+  fullName: string;
+  defaultRef?: string;
+}): Promise<{
+  repository: {
+    id: string;
+    fullName: string;
+    defaultRef: string;
+    baseState: { status: string };
+  };
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "add_repository",
+      fullName: input.fullName,
+      defaultRef: input.defaultRef,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    repository?: {
+      id: string;
+      fullName: string;
+      defaultRef: string;
+      baseState: { status: string };
+    };
+    error?: string;
+  };
+  if (!res.ok || !body.repository) {
+    throw new Error(body.error || `Add repository failed (${res.status})`);
+  }
+  return { repository: body.repository, source: "live" };
+}
+
 export async function sendManagedAgentChat(input: {
   prompt: string;
   sessionId?: string;
@@ -580,6 +622,8 @@ export async function sendManagedAgentChat(input: {
   changeAgent?: boolean;
   /** fullName + ref only — server derives cloneUrl (never send a clone URL). */
   repository?: { fullName: string; ref?: string } | null;
+  /** ADR 0023: prefer a registered repository id. */
+  repositoryId?: string | null;
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",

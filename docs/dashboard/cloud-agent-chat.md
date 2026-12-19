@@ -18,6 +18,10 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply.
 - Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, and Gemini CLI appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
 
+## Repositories (ADR 0021 / 0023)
+
+Coding-agent threads need a real checkout. Org repositories live in `Dashboard/repositories.json`; an admin **Add to org** registers `owner/name` once. The console keeps one base under `Dashboard/repo-bases/<repoId>` and materializes each session leaf from that base (CoW when the volume supports reflink, otherwise `git worktree`, otherwise a plain copy). Unregistered `owner/name` still uses the ADR 0021 per-thread shallow clone. The thread shows which strategy ran — it never claims CoW on a volume that cannot do it.
+
 ## What the server does
 
 1. Stores the session in the org journal (`Dashboard/agent-sessions.json`, under `orgs/<orgId>/` in multi-tenant mode).

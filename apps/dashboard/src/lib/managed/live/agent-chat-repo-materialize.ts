@@ -1,0 +1,445 @@
+/**
+ * ADR 0023 — shared base checkout + session leaf materialization.
+ *
+ * Strategy (highest available first):
+ * 1. filesystem copy-on-write (`cp --reflink=always`) when the volume supports it
+ * 2. `git worktree` off the org base
+ * 3. plain recursive copy of the base (never a remote re-clone for registered repos)
+ *
+ * Unregistered / legacy ADR 0021 threads still use per-session shallow clone.
+ */
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { access, cp, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+
+import {
+  deriveHttpsCloneUrl,
+  isAllowedHttpsCloneUrl,
+  isE2eFileCloneAllowed,
+  type AgentChatMaterializationStrategy,
+  type AgentChatRepositoryBinding,
+} from "@/lib/managed/live/agent-chat-provision";
+import {
+  resolveAgentChatRepoBaseDirEffect,
+  updateAgentChatRepositoryBaseStateEffect,
+  type AgentChatRegisteredRepository,
+} from "@/lib/managed/live/agent-chat-repository-registry";
+
+export type AgentChatMaterializationResult = {
+  readonly repository: AgentChatRepositoryBinding;
+  readonly strategy: AgentChatMaterializationStrategy;
+  readonly baseHeadSha: string | null;
+  readonly cowSupported: boolean;
+};
+
+function gitBin(env: NodeJS.ProcessEnv): string {
+  return env.CLAWQL_GIT_BIN?.trim() || "git";
+}
+
+function githubToken(env: NodeJS.ProcessEnv): string {
+  return env.CLAWQL_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || "";
+}
+
+function scrubSecrets(text: string, token: string): string {
+  if (!token) return text;
+  return text.split(token).join("[redacted]");
+}
+
+async function runGit(
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  extraEnv: Record<string, string | undefined> = {}
+): Promise<{ stdout: string; stderr: string }> {
+  const bin = gitBin(env);
+  const token = githubToken(env);
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      cwd,
+      env: {
+        ...env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        ...extraEnv,
+        GIT_TERMINAL_PROMPT: "0",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => reject(err));
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      reject(
+        new Error(
+          scrubSecrets(
+            `git ${args[0] ?? ""} failed (${code}): ${(stderr || stdout).trim() || "no output"}`,
+            token
+          )
+        )
+      );
+    });
+  });
+}
+
+async function writeAskPass(token: string): Promise<string> {
+  const path = join(tmpdir(), `clawql-git-askpass-${randomBytes(8).toString("hex")}`);
+  const safeToken = token.replace(/'/g, `'\"'\"'`);
+  const script = `#!/bin/sh
+case "$1" in
+  *Username*|*username*) printf '%s\\n' 'x-access-token' ;;
+  *) printf '%s\\n' '${safeToken}' ;;
+esac
+`;
+  await writeFile(path, script, { mode: 0o700 });
+  return path;
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function dirLooksEmpty(path: string): Promise<boolean> {
+  const entries = await readdir(path).catch(() => [] as string[]);
+  return entries.length === 0;
+}
+
+/**
+ * Probe whether `cp --reflink=always` works for paths under `dir`.
+ * Result is cached per absolute directory for the process lifetime.
+ */
+const cowProbeCache = new Map<string, boolean>();
+
+export async function probeCowSupport(dir: string): Promise<boolean> {
+  const cached = cowProbeCache.get(dir);
+  if (cached !== undefined) return cached;
+  const probeRoot = await mkdtemp(join(dir, ".cow-probe-"));
+  const src = join(probeRoot, "src.bin");
+  const dst = join(probeRoot, "dst.bin");
+  let supported = false;
+  try {
+    await writeFile(src, Buffer.alloc(4096, 7));
+    supported = await new Promise<boolean>((resolve) => {
+      const child = spawn("cp", ["--reflink=always", src, dst], {
+        stdio: "ignore",
+      });
+      child.on("error", () => resolve(false));
+      child.on("close", (code) => resolve(code === 0));
+    });
+  } catch {
+    supported = false;
+  } finally {
+    await rm(probeRoot, { recursive: true, force: true }).catch(() => undefined);
+  }
+  cowProbeCache.set(dir, supported);
+  return supported;
+}
+
+/** Test helper — clear the process-local CoW probe cache. */
+export function clearCowProbeCacheForTests(): void {
+  cowProbeCache.clear();
+}
+
+async function workspaceHasGit(workspace: string): Promise<boolean> {
+  return pathExists(join(workspace, ".git"));
+}
+
+async function ensureBaseCheckout(input: {
+  readonly baseDir: string;
+  readonly registered: AgentChatRegisteredRepository;
+  readonly cloneUrl: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<{ headSha: string }> {
+  const { baseDir, registered, cloneUrl, env } = input;
+  await mkdir(baseDir, { recursive: true });
+  const token = githubToken(env);
+  let askPass: string | null = null;
+  try {
+    if (token && isAllowedHttpsCloneUrl(cloneUrl, env)) {
+      askPass = await writeAskPass(token);
+    }
+    const askEnv = askPass ? { GIT_ASKPASS: askPass } : {};
+    if (await workspaceHasGit(baseDir)) {
+      await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv);
+      await runGit(
+        ["checkout", "-B", registered.defaultRef, `origin/${registered.defaultRef}`],
+        baseDir,
+        env
+      ).catch(async () => {
+        await runGit(["checkout", registered.defaultRef], baseDir, env);
+      });
+    } else {
+      const empty = await dirLooksEmpty(baseDir);
+      if (!empty) {
+        throw new Error(
+          `Repo base ${registered.id} is not empty and is not a git checkout. Refuse to overwrite.`
+        );
+      }
+      // Treeless filter: full history metadata, blobs on demand (ADR 0023).
+      await runGit(
+        [
+          "clone",
+          "--filter=blob:none",
+          "--branch",
+          registered.defaultRef,
+          "--single-branch",
+          cloneUrl,
+          ".",
+        ],
+        baseDir,
+        env,
+        askEnv
+      );
+    }
+  } finally {
+    if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
+  }
+  const head = await runGit(["rev-parse", "HEAD"], baseDir, env);
+  return { headSha: head.stdout.trim() };
+}
+
+async function materializeCow(baseDir: string, workspace: string): Promise<void> {
+  const empty = await dirLooksEmpty(workspace);
+  if (!empty) {
+    throw new Error("Session workspace is not empty; cannot CoW-materialize.");
+  }
+  // `cp --reflink=always` into an existing empty directory via trailing /.
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn("cp", ["-a", "--reflink=always", `${baseDir}/.`, `${workspace}/`], {
+      stdio: "ignore",
+    });
+    child.on("error", reject);
+    child.on("close", (code) =>
+      code === 0 ? resolve() : reject(new Error(`reflink copy failed (${code})`))
+    );
+  });
+}
+
+async function materializeWorktree(
+  baseDir: string,
+  workspace: string,
+  headSha: string,
+  env: NodeJS.ProcessEnv
+): Promise<void> {
+  const empty = await dirLooksEmpty(workspace);
+  if (!empty) {
+    throw new Error("Session workspace is not empty; cannot add a worktree.");
+  }
+  // `git worktree add` requires the path not to exist.
+  await rm(workspace, { recursive: true, force: true });
+  await runGit(["worktree", "add", "--detach", workspace, headSha], baseDir, env);
+}
+
+async function materializeCopy(baseDir: string, workspace: string): Promise<void> {
+  const empty = await dirLooksEmpty(workspace);
+  if (!empty && !(await workspaceHasGit(workspace))) {
+    throw new Error("Session workspace is not empty; refuse to overwrite with a base copy.");
+  }
+  if (await workspaceHasGit(workspace)) {
+    return;
+  }
+  await cp(baseDir, workspace, { recursive: true, force: true });
+}
+
+/** Ensure / refresh the org base checkout only (no session leaf). */
+export const ensureAgentChatRepositoryBaseEffect = (input: {
+  readonly orgId: string;
+  readonly registered: AgentChatRegisteredRepository;
+  readonly ref?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly cloneUrlOverride?: string | null;
+}): Effect.Effect<{ headSha: string; baseDir: string }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const registered = input.registered;
+    const ref = (input.ref ?? registered.defaultRef).trim() || registered.defaultRef;
+    const derived = deriveHttpsCloneUrl(registered.owner, registered.name, env);
+    let cloneUrl = derived;
+    const override = input.cloneUrlOverride?.trim() ?? "";
+    if (override) {
+      if (/^file:\/\//i.test(override) && isE2eFileCloneAllowed(env) && !override.includes("..")) {
+        cloneUrl = override;
+      }
+    }
+
+    yield* updateAgentChatRepositoryBaseStateEffect({
+      orgId: input.orgId,
+      repositoryId: registered.id,
+      env,
+      baseState: {
+        ...registered.baseState,
+        status: "refreshing",
+        note: null,
+      },
+    });
+
+    const baseDir = yield* resolveAgentChatRepoBaseDirEffect({
+      orgId: input.orgId,
+      repositoryId: registered.id,
+      env,
+    });
+
+    const baseResult = yield* Effect.tryPromise({
+      try: () =>
+        ensureBaseCheckout({
+          baseDir,
+          registered: { ...registered, defaultRef: ref },
+          cloneUrl,
+          env,
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(
+      Effect.tapError((err) =>
+        updateAgentChatRepositoryBaseStateEffect({
+          orgId: input.orgId,
+          repositoryId: registered.id,
+          env,
+          baseState: {
+            status: "error",
+            headSha: registered.baseState.headSha,
+            refreshedAt: registered.baseState.refreshedAt,
+            note: err.message.slice(0, 240),
+          },
+        }).pipe(Effect.ignore)
+      )
+    );
+
+    yield* updateAgentChatRepositoryBaseStateEffect({
+      orgId: input.orgId,
+      repositoryId: registered.id,
+      env,
+      baseState: {
+        status: "ready",
+        headSha: baseResult.headSha,
+        refreshedAt: new Date().toISOString(),
+        note: null,
+      },
+    });
+
+    return { headSha: baseResult.headSha, baseDir };
+  });
+
+/**
+ * Ensure the org base for `registered` exists/refreshed, then materialize into `workspace`.
+ */
+export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
+  readonly orgId: string;
+  readonly registered: AgentChatRegisteredRepository;
+  readonly workspace: string;
+  readonly ref?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  /** Optional file:// override for e2e only (never from clients). */
+  readonly cloneUrlOverride?: string | null;
+}): Effect.Effect<AgentChatMaterializationResult, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const registered = input.registered;
+    const ref = (input.ref ?? registered.defaultRef).trim() || registered.defaultRef;
+    const derived = deriveHttpsCloneUrl(registered.owner, registered.name, env);
+
+    const base = yield* ensureAgentChatRepositoryBaseEffect({
+      orgId: input.orgId,
+      registered,
+      ref,
+      env,
+      cloneUrlOverride: input.cloneUrlOverride,
+    });
+
+    const cowSupported = yield* Effect.promise(() => probeCowSupport(join(base.baseDir, "..")));
+    const alreadyGit = yield* Effect.promise(() => workspaceHasGit(input.workspace));
+
+    let strategy: AgentChatMaterializationStrategy = "copy";
+    if (alreadyGit) {
+      // Idempotent: leaf already materialized — do not overwrite agent work.
+      const gitStat = yield* Effect.promise(() => lstat(join(input.workspace, ".git")));
+      strategy = gitStat.isFile() ? "worktree" : cowSupported ? "cow" : "copy";
+    } else if (cowSupported) {
+      const cowOk = yield* Effect.tryPromise({
+        try: async () => {
+          await materializeCow(base.baseDir, input.workspace);
+          return true as const;
+        },
+        catch: () => false as const,
+      }).pipe(Effect.orElseSucceed(() => false as const));
+      if (cowOk) {
+        strategy = "cow";
+      } else {
+        const worktreeOk = yield* Effect.tryPromise({
+          try: async () => {
+            await materializeWorktree(base.baseDir, input.workspace, base.headSha, env);
+            return true as const;
+          },
+          catch: () => false as const,
+        }).pipe(Effect.orElseSucceed(() => false as const));
+        if (worktreeOk) {
+          strategy = "worktree";
+        } else {
+          yield* Effect.tryPromise({
+            try: () => materializeCopy(base.baseDir, input.workspace),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+          strategy = "copy";
+        }
+      }
+    } else {
+      const worktreeOk = yield* Effect.tryPromise({
+        try: async () => {
+          await materializeWorktree(base.baseDir, input.workspace, base.headSha, env);
+          return true as const;
+        },
+        catch: () => false as const,
+      }).pipe(Effect.orElseSucceed(() => false as const));
+      if (worktreeOk) {
+        strategy = "worktree";
+      } else {
+        yield* Effect.tryPromise({
+          try: () => materializeCopy(base.baseDir, input.workspace),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        strategy = "copy";
+      }
+    }
+
+    const head = yield* Effect.tryPromise({
+      try: () => runGit(["rev-parse", "HEAD"], input.workspace, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const repository: AgentChatRepositoryBinding = {
+      owner: registered.owner,
+      name: registered.name,
+      fullName: registered.fullName,
+      ref,
+      cloneUrl: derived,
+      headSha: head.stdout.trim() || base.headSha,
+      provisionedAt: new Date().toISOString(),
+      refreshNote: null,
+      repositoryId: registered.id,
+      materialization: strategy,
+      baseHeadSha: base.headSha,
+    };
+
+    return {
+      repository,
+      strategy,
+      baseHeadSha: base.headSha,
+      cowSupported,
+    };
+  });

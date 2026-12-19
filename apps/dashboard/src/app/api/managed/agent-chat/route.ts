@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import {
   isE2eApprovalProof,
   isWebAuthnApprovalProof,
+  requireManagedAdminSession,
   requireManagedOrgSession,
   sessionCanApprove,
   sessionIsAdmin,
@@ -23,9 +24,16 @@ import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-mode
 import { requestOpenAgentChatPullRequestEffect } from "@/lib/managed/live/agent-chat-pr";
 import { revertAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-revert";
 import {
+  deriveHttpsCloneUrl,
   listAgentChatRepositoriesEffect,
   normalizeRepositoryInput,
 } from "@/lib/managed/live/agent-chat-provision";
+import { ensureAgentChatRepositoryBaseEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import {
+  addAgentChatRegisteredRepositoryEffect,
+  listAgentChatRegisteredRepositoriesEffect,
+  removeAgentChatRegisteredRepositoryEffect,
+} from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
@@ -88,8 +96,32 @@ export async function GET(req: Request) {
   );
 
   if (listRepos) {
-    const repos = await Effect.runPromise(listAgentChatRepositoriesEffect({ env: process.env }));
-    return NextResponse.json({ repositories: repos, providers, source: "live" });
+    const registered = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({
+        orgId: auth.session.orgId,
+        env: process.env,
+      })
+    );
+    const registryRows = registered.map((row) => ({
+      id: row.id,
+      fullName: row.fullName,
+      cloneUrl: deriveHttpsCloneUrl(row.owner, row.name, process.env),
+      defaultBranch: row.defaultRef,
+      baseStatus: row.baseState.status,
+      source: "registry" as const,
+    }));
+    const discovered = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({ env: process.env })
+    );
+    const registeredNames = new Set(registryRows.map((row) => row.fullName.toLowerCase()));
+    const discoverable = discovered
+      .filter((row) => !registeredNames.has(row.fullName.toLowerCase()))
+      .map((row) => ({ ...row, source: "github" as const }));
+    return NextResponse.json({
+      repositories: [...registryRows, ...discoverable],
+      providers,
+      source: "live",
+    });
   }
 
   if (
@@ -202,8 +234,92 @@ export async function POST(req: Request) {
     checkpointRef?: string;
     /** ADR 0021: fullName + ref only — never accept client cloneUrl (token/file SSRF). */
     repository?: { fullName?: string; ref?: string } | null;
+    /** ADR 0023: registered repository id. */
+    repositoryId?: string | null;
+    fullName?: string;
+    defaultRef?: string;
     title?: string;
   };
+
+  if (body.action === "add_repository") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    if (!body.fullName?.trim()) {
+      return NextResponse.json({ error: "fullName is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId: admin.session.orgId,
+        fullName: body.fullName,
+        defaultRef: body.defaultRef ?? body.repository?.ref ?? null,
+        actor: admin.session.email || admin.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not add repository") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ repository: exit.value, source: "live" });
+  }
+
+  if (body.action === "remove_repository") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    if (!body.repositoryId?.trim()) {
+      return NextResponse.json({ error: "repositoryId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      removeAgentChatRegisteredRepositoryEffect({
+        orgId: admin.session.orgId,
+        repositoryId: body.repositoryId.trim(),
+        actor: admin.session.email || admin.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not remove repository") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ...exit.value, source: "live" });
+  }
+
+  if (body.action === "ensure_repository_base") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    if (!body.repositoryId?.trim()) {
+      return NextResponse.json({ error: "repositoryId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const listed = yield* listAgentChatRegisteredRepositoriesEffect({
+          orgId: admin.session.orgId,
+        });
+        const registered = listed.find((row) => row.id === body.repositoryId?.trim());
+        if (!registered) {
+          return yield* Effect.fail(new Error("Repository not found in registry"));
+        }
+        const base = yield* ensureAgentChatRepositoryBaseEffect({
+          orgId: admin.session.orgId,
+          registered,
+          ref: body.defaultRef ?? registered.defaultRef,
+        });
+        const refreshed = (yield* listAgentChatRegisteredRepositoriesEffect({
+          orgId: admin.session.orgId,
+        })).find((row) => row.id === registered.id);
+        return { base, repository: refreshed ?? registered };
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not refresh repository base") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ...exit.value, source: "live" });
+  }
 
   if (body.action === "rename_session") {
     if (!body.sessionId?.trim()) {
@@ -535,6 +651,7 @@ export async function POST(req: Request) {
       detach: true,
       changeAgent: body.changeAgent === true,
       repository,
+      repositoryId: body.repositoryId?.trim() || null,
     })
   );
   if (exit._tag === "Failure") {

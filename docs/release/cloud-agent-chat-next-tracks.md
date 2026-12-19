@@ -201,7 +201,7 @@ Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-ch
 
 | ID  | Gap                           | Direction                                                                                                                                                                                |
 | --- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| L1  | Real repository into session  | **On `main` (#1783).** Runner provisions when remote; `local_fallback` clones into the session leaf; composer picks `owner/name` + ref.                                                  |
+| L1  | Real repository into session  | **On `main` (#1783 / ADR 0021).** This PR (ADR 0023): org registry + shared base; sessions materialize via CoW→worktree→copy (worktree primary on ext4).                                 |
 | L2  | Revert on real trees          | **On `main` (#1784 / #1791).** Git before-state + anchored checkpoint refs; capped walk remains for non-git / untracked.                                                                 |
 | L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                      |
 | L4  | Governance enforcement        | Disclosure + per-turn mint/compose verify on `main` (#1794) for **`local_fallback` only** (generic OAuth refuses turn JWTs); allow/WORM correlation + remote `mcpServers` still partial. |
@@ -221,13 +221,13 @@ S / R / E residual buckets (session lifecycle, runner contract, privacy evidence
 
 Parallel tracks after M0–E cockpit:
 
-| ID  | Gap                           | Direction                                                                                      |
-| --- | ----------------------------- | ---------------------------------------------------------------------------------------------- |
-| L1  | Real repository into session  | ADR 0021 on `main` (#1783): runner / local_fallback provision; composer `owner/name` + ref     |
-| L2  | Revert on real trees          | Git before-state + anchored checkpoint refs on `main` (#1784 / #1791); capped walk for non-git |
-| L3  | Model credentials per org     | Org vault preferred on `main` (#1785); host fallback unless `requireOrgVault`                  |
-| L4  | Governance enforcement        | On `main` (#1794) for local_fallback; remote + allow/WORM correlation still partial            |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                        |
+| ID  | Gap                           | Direction                                                                                                                  |
+| --- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | ADR 0021 on `main`; ADR 0023 org registry + shared-base materialization (worktree primary until Cloud volume supports CoW) |
+| L2  | Revert on real trees          | Git before-state + anchored checkpoint refs on `main` (#1784 / #1791); capped walk for non-git                             |
+| L3  | Model credentials per org     | Org vault preferred on `main` (#1785); host fallback unless `requireOrgVault`                                              |
+| L4  | Governance enforcement        | On `main` (#1794) for local_fallback; remote + allow/WORM correlation still partial                                        |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                    |
 
 ## Standing rules for this work
 

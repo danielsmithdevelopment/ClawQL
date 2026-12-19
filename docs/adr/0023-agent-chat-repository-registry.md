@@ -1,6 +1,6 @@
 # ADR 0023: Repositories are org resources; sessions materialize from a shared base
 
-- Status: Proposed (one open decision — see [Open decision](#open-decision))
+- Status: Accepted (CoW remains opportunistic; worktree is the primary path until a Cloud volume answers otherwise — see [Open decision](#open-decision))
 - Date: 2026-12-18
 - Related: [ADR 0021 repository checkouts](./0021-agent-chat-repository-provisioning.md), [ADR 0022 org model secrets](./0022-agent-chat-org-model-secrets.md), [ADR 0020 Cloud Agent Chat harvest](./0020-cloud-agent-chat-harvest.md), [console ↔ runner protocol](../dashboard/cloud-agent-chat-runner-protocol.md), [never-build](../release/cloud-agent-chat-never-build.md)
 
@@ -40,10 +40,14 @@ ADR 0020 forbids rebuilding the enterprise runner in the console. A registry of 
 
 **Does the Cloud org-home volume support copy-on-write?** CoW needs APFS, btrfs, or XFS with `reflink=1`, and a clone cannot cross a filesystem boundary — base and session leaves must sit on one such filesystem. On ext4 there is no reflink and CoW is unavailable; a container on overlayfs generally cannot do it either.
 
+### Probe note (2026-12-18, Cloud agent VM)
+
+On the current Cloud agent volume (`/dev/vdc`, **ext4**), `cp --reflink=always` fails with `Operation not supported`. Runtime probe therefore returns false and materialization selects **`git worktree`**, then plain copy. This does **not** yet answer the managed Cloud org-home volume used in production — that still needs a probe on the real mount — but it confirms the opportunistic design: never claim CoW when the filesystem cannot do it.
+
 This decides which branch of _Session materialization_ is the common case, not the design:
 
 - **Volume supports reflink** → CoW is the primary path, worktrees the fallback, and the CoW turn-checkpoint option above becomes worth building.
-- **Volume does not** → either migrate the org-home volume (a storage change, not a feature), or ship `worktree` as the primary path and treat CoW as an opportunistic optimization that engages where a deployment happens to support it.
+- **Volume does not** → either migrate the org-home volume (a storage change, not a feature), or ship `worktree` as the primary path and treat CoW as an opportunistic optimization that engages where a deployment happens to support it. **Shipped default:** worktree primary + CoW when the probe says yes.
 
 The strategy is recorded as a runtime probe rather than a compile-time choice precisely so this question can be answered after the registry lands, and so self-hosted installs on arbitrary filesystems degrade predictably instead of failing.
 
@@ -57,7 +61,8 @@ The strategy is recorded as a runtime probe rather than a compile-time choice pr
 
 ## Consequences
 
-- **Git-backed checkpoints must anchor their before-state.** `git stash create` returns an unreferenced object, which `git gc` prunes past `gc.pruneExpire`, and `gc --auto` fires on its own as loose objects accumulate. A shared, long-lived base makes that likely rather than theoretical. Capture must write `git update-ref refs/clawql/checkpoints/<checkpointId> <sha>`, and checkpoint pruning must delete the ref. This is a defect in the L2 implementation as written and should land with or before it.
+- **Git-backed checkpoints must anchor their before-state.** `git stash create` returns an unreferenced object, which `git gc` prunes past `gc.pruneExpire`, and `gc --auto` fires on its own as loose objects accumulate. A shared, long-lived base makes that likely rather than theoretical. Capture must write `git update-ref` against a clawql-owned ref, and checkpoint pruning must delete the ref. On linked worktrees the anchor is **`refs/worktree/clawql/checkpoints/<id>`** (per-worktree) so one session cannot `update-ref -d` another's anchors in the common store; plain clones / CoW copies keep `refs/clawql/checkpoints/<id>`.
+- **Worktree cleanup is implicitly checkpoint deletion.** Per-worktree refs disappear when the worktree is removed or `git worktree prune` runs; the stash objects they protected then become unreachable at the next gc in the base. That is correct when there is no leaf left to restore into, but it means any base-eviction or session-leaf cleanup path must treat worktree removal as checkpoint deletion — refusing to evict while worktrees still point at a base is necessary and **not sufficient** if another path can prune those worktrees underneath.
 - The journal gains `repositoryId` and `materialization` per session; the protocol's `session.start` carries both so a remote runner can honour or refuse the strategy rather than guess.
 - The composer stops collecting `owner/name` per thread and picks from the registry; the existing entry flow becomes the "add a repository" action.
 - The privacy suite gains a fixture asserting that no credential material persists in a base or a session leaf after provisioning — now testable against a real clone rather than asserted in prose.

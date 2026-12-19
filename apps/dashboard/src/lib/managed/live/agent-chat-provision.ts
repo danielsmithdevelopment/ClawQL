@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 
+export type AgentChatMaterializationStrategy = "cow" | "worktree" | "copy" | "clone";
+
 export type AgentChatRepositoryBinding = {
   readonly owner: string;
   readonly name: string;
@@ -28,6 +30,12 @@ export type AgentChatRepositoryBinding = {
    * HTTPS without askpass on the refresh path). Null when clone/fetch succeeded.
    */
   readonly refreshNote?: string | null;
+  /** ADR 0023: org registry id when the thread used a registered repository. */
+  readonly repositoryId?: string | null;
+  /** ADR 0023: how the session leaf was derived from the org base (or legacy clone). */
+  readonly materialization?: AgentChatMaterializationStrategy | null;
+  /** ADR 0023: HEAD of the org base at materialization time. */
+  readonly baseHeadSha?: string | null;
 };
 
 export type AgentChatRepositoryInput = {
@@ -180,6 +188,15 @@ export function normalizeAgentChatRepository(
     options
   );
   if (!base) return null;
+  const materializationRaw =
+    typeof row.materialization === "string" ? row.materialization.trim() : "";
+  const materialization =
+    materializationRaw === "cow" ||
+    materializationRaw === "worktree" ||
+    materializationRaw === "copy" ||
+    materializationRaw === "clone"
+      ? materializationRaw
+      : null;
   return {
     ...base,
     headSha: typeof row.headSha === "string" && row.headSha.trim() ? row.headSha.trim() : null,
@@ -188,9 +205,14 @@ export function normalizeAgentChatRepository(
         ? row.provisionedAt.trim()
         : null,
     refreshNote:
-      typeof row.refreshNote === "string" && row.refreshNote.trim()
-        ? row.refreshNote.trim()
+      typeof row.refreshNote === "string" && row.refreshNote.trim() ? row.refreshNote.trim() : null,
+    repositoryId:
+      typeof row.repositoryId === "string" && row.repositoryId.trim()
+        ? row.repositoryId.trim()
         : null,
+    materialization,
+    baseHeadSha:
+      typeof row.baseHeadSha === "string" && row.baseHeadSha.trim() ? row.baseHeadSha.trim() : null,
   };
 }
 
@@ -215,12 +237,7 @@ function gitBin(env: NodeJS.ProcessEnv): string {
 }
 
 function githubToken(env: NodeJS.ProcessEnv): string {
-  return (
-    env.CLAWQL_GITHUB_TOKEN?.trim() ||
-    env.GITHUB_TOKEN?.trim() ||
-    env.GH_TOKEN?.trim() ||
-    ""
-  );
+  return env.CLAWQL_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || "";
 }
 
 function scrubSecrets(text: string, token: string): string {
@@ -433,16 +450,7 @@ export const provisionAgentChatWorkspaceEffect = (input: {
             askPass = await writeAskPass(token);
           }
           await runGit(
-            [
-              "clone",
-              "--branch",
-              repo.ref,
-              "--single-branch",
-              "--depth",
-              "1",
-              repo.cloneUrl,
-              ".",
-            ],
+            ["clone", "--branch", repo.ref, "--single-branch", "--depth", "1", repo.cloneUrl, "."],
             workspace,
             env,
             askPass ? { GIT_ASKPASS: askPass } : {}
@@ -465,6 +473,10 @@ export type AgentChatRepoListItem = {
   readonly fullName: string;
   readonly cloneUrl: string;
   readonly defaultBranch: string;
+  /** ADR 0023: present when the row comes from the org registry. */
+  readonly id?: string;
+  readonly baseStatus?: "missing" | "ready" | "refreshing" | "error";
+  readonly source?: "registry" | "github";
 };
 
 /**
@@ -486,14 +498,7 @@ export const listAgentChatRepositoriesEffect = (input: {
         new Promise<{ stdout: string }>((resolve, reject) => {
           const child = spawn(
             gh,
-            [
-              "repo",
-              "list",
-              "--limit",
-              String(limit),
-              "--json",
-              "nameWithOwner,defaultBranchRef",
-            ],
+            ["repo", "list", "--limit", String(limit), "--json", "nameWithOwner,defaultBranchRef"],
             {
               env: { ...env, GH_TOKEN: token, GITHUB_TOKEN: token },
               stdio: ["ignore", "pipe", "pipe"],
