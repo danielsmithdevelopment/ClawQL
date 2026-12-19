@@ -86,6 +86,7 @@ import {
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
+import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import {
   attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
@@ -398,10 +399,20 @@ const runRemoteRunnerTurnEffect = (input: {
         updatedAt: new Date().toISOString(),
       };
     }
-    return yield* Effect.tryPromise({
+    const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    if (input.orgId) {
+      yield* Effect.promise(() =>
+        recordAgentChatUsage({
+          orgId: input.orgId!,
+          sessionId: saved.id,
+          env: input.env,
+        }).catch(() => undefined)
+      );
+    }
+    return saved;
   });
 
 function permissionPrompt(params: Record<string, unknown> | undefined): string {
@@ -994,6 +1005,13 @@ export const sendAgentChatTurnEffect = (input: {
           try: () => saveSession(input.orgId, env, finished),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
+        yield* Effect.promise(() =>
+          recordAgentChatUsage({
+            orgId: input.orgId,
+            sessionId: saved.id,
+            env,
+          }).catch(() => undefined)
+        );
         return yield* drainQueuedPrompt(saved, input);
       } catch (error) {
         endLiveTurn(session.id);
@@ -1436,6 +1454,13 @@ export const sendAgentChatTurnEffect = (input: {
       try: () => saveSession(input.orgId, env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    yield* Effect.promise(() =>
+      recordAgentChatUsage({
+        orgId: input.orgId,
+        sessionId: saved.id,
+        env,
+      }).catch(() => undefined)
+    );
     return yield* drainQueuedPrompt(saved, input);
   });
 

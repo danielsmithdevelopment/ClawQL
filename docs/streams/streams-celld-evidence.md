@@ -6,6 +6,8 @@
 
 This page is the honest map of **what is automated**, **what is local-only**, and **what remains draft**. It is not a badge wall — every row names a command that produces the evidence.
 
+**Current pin:** Streams CI and labs install **celld v0.4.0**. Fleet-kill / durability artifacts that report **celld 0.6.3** are a lab remeasure, not the pinned baseline. Do not mix those numbers with the v0.4.0 pin until the pin moves and the suite is re-run.
+
 ---
 
 ## Architecture under test (shipped)

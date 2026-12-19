@@ -15,7 +15,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - The thread, the session list, and each agent reply stay labeled with the provider and model.
 - Approval required on every coding-agent session. Tool permission requests wait for a person.
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
-- When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply.
+- When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply. Coding-agent providers already receive that loopback `baseUrl` (`OPENAI_BASE_URL` / Pi `models.json`) so a local server can back ACP when an official agent is installed. Local model stays the no-agent fallback.
 - Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, and Gemini CLI appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
 
 ## Repositories (ADR 0021 / 0023)
