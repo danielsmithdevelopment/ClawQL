@@ -3,6 +3,7 @@
  * Starts the chosen coding agent over its official ACP command when it can be launched.
  * Missing CLIs and failed turns stay blocked with the agent's reason. No made-up reply.
  */
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import {
@@ -51,8 +52,11 @@ import {
 import {
   completeLocalChat,
   probeLocalModelProviderEffect,
+  resolvedLocalModelBaseUrl,
   type AgentChatProvider,
 } from "@/lib/managed/live/agent-chat-local";
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   credentialSourceReason,
   requireOrgVaultFromEnv,
@@ -112,8 +116,6 @@ import {
   type AgentChatChange,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
-import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
-
 const PROMPT_LIMIT = 8_000;
 
 export function agentErrorMessage(error: unknown): string {
@@ -451,19 +453,25 @@ async function audit(
   actor: string,
   action: string,
   outcome: string,
-  tone: "ok" | "warn" | "danger"
+  tone: "ok" | "warn" | "danger",
+  env?: NodeJS.ProcessEnv
 ): Promise<string | null> {
   try {
-    const id = await Effect.runPromise(
-      appendManagedAuditRuntimeEffect({
-        orgId,
-        actor,
-        action,
-        outcome,
-        tone,
+    const row = await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        entry: {
+          id: `aud_${randomBytes(8).toString("hex")}`,
+          orgId,
+          time: clockTime(),
+          actor,
+          action,
+          outcome,
+          tone,
+        },
+        env,
       })
     );
-    return id.trim() ? id : null;
+    return row.id.trim() ? row.id : null;
   } catch {
     return null;
   }
@@ -533,8 +541,11 @@ export const listAgentChatProvidersEffect = (
         models: ready ? models : ["Agent default"],
         reason: installReason ?? credentialReason,
         credentialSource: ready && !vaultBlocked ? credentialSource : "none",
+        // Loopback local endpoint may back this ACP agent (OPENAI_BASE_URL extras).
+        baseUrl: resolvedLocalModelBaseUrl(env),
       });
     }
+    // Local provider stays for no-agent fallback only — not a bypass of the pipeline.
     return [local, ...coding];
   });
 
@@ -556,6 +567,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly modelId?: string | null;
   readonly orgId: string;
   readonly actor: string;
+  /** Console user id for ownership on new threads. */
+  readonly actorUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly detach?: boolean;
   readonly changeAgent?: boolean;
@@ -688,6 +701,7 @@ export const sendAgentChatTurnEffect = (input: {
         providerLabel: provider.label,
         modelId,
         repository: resolvedRepository,
+        createdByUserId: input.actorUserId?.trim() || null,
       });
     if (provider.kind === "coding-agent" && !session.repository && !resolvedRepository) {
       return yield* Effect.fail(
@@ -787,54 +801,17 @@ export const sendAgentChatTurnEffect = (input: {
       });
     }
 
-    if (provider.kind === "local") {
-      session = {
-        ...session,
-        status: "working",
-        reason: null,
-        updatedAt: new Date().toISOString(),
-      };
-      yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, session),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      const reply = yield* Effect.tryPromise({
-        try: () =>
-          completeLocalChat({
-            model: modelId,
-            messages: historyForLocal(session),
-            env,
-          }),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      const finished = {
-        ...appendAgentChatMessage(session, "agent", reply),
-        status: "idle" as const,
-        reason: null,
-        pendingPermission: null,
-      };
-      yield* Effect.promise(() =>
-        audit(
-          input.orgId,
-          input.actor,
-          "agent_chat.local_turn",
-          `${provider.label} · ${modelId}`,
-          "ok"
-        )
-      );
-      const saved = yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, finished),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      return yield* drainQueuedPrompt(saved, input);
-    }
-
+    // Local (no-agent) is a fallback after the shared workspace pipeline — not an
+    // early return that skips journal fields, checkpoints, or ownership.
     const agents = yield* listOfficialCodingAgentsEffect(env);
-    const launch = agents.find((agent) => agent.id === provider.id)?.launch;
-    if (!launch) {
+    const launch =
+      provider.kind === "coding-agent"
+        ? (agents.find((agent) => agent.id === provider.id)?.launch ?? null)
+        : null;
+    if (provider.kind === "coding-agent" && !launch) {
       const reason = `${provider.label} is not installed on this server.`;
       const wormEntryId = yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn", env)
       );
       const blocked = {
         ...appendAgentChatActivity(
@@ -865,7 +842,7 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       status: "working",
       reason: null,
-      codingAgent: provider.label,
+      codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
       pendingPermission: null,
       updatedAt: new Date().toISOString(),
     };
@@ -950,6 +927,78 @@ export const sendAgentChatTurnEffect = (input: {
     const beforeGitRef = gitBefore?.beforeGitRef ?? null;
     const beforeUntrackedPaths = gitBefore?.beforeUntrackedPaths ?? null;
     beginLiveTurn(session.id);
+
+    if (provider.kind === "local") {
+      try {
+        const reply = yield* Effect.tryPromise({
+          try: () =>
+            completeLocalChat({
+              model: modelId,
+              messages: historyForLocal(session),
+              env,
+            }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        const wormEntryId = yield* Effect.promise(() =>
+          audit(
+            input.orgId,
+            input.actor,
+            "agent_chat.local_turn",
+            `${provider.label} · ${modelId}`,
+            "ok",
+            env
+          )
+        );
+        const afterCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
+        const after = afterCapture.files;
+        const { changes, truncated: changesTruncated } = diffWorkspaceSnapshots(before, after);
+        const finishedBase = {
+          ...appendAgentChatActivity(
+            appendAgentChatMessage(session, "agent", reply),
+            "status",
+            "Local turn completed",
+            `${provider.label} · ${modelId}`,
+            {
+              policyDecision: {
+                outcome: "allowed",
+                ruleId: AGENT_CHAT_RULE.localTurn,
+              },
+              wormEntryId,
+            }
+          ),
+          status: "idle" as const,
+          reason: null,
+          pendingPermission: null,
+        };
+        const finished = yield* attachTurnCheckpointEffect({
+          orgId: input.orgId,
+          env,
+          session: finishedBase,
+          changes,
+          changesTruncated,
+          beforeSnapshot: before,
+          beforeGitRef,
+          beforeUntrackedPaths,
+          beforeFilesTruncated: beforeCapture.truncated,
+          afterSnapshot: after,
+          workspace,
+        });
+        endLiveTurn(session.id);
+        const saved = yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, finished),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        return yield* drainQueuedPrompt(saved, input);
+      } catch (error) {
+        endLiveTurn(session.id);
+        return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+
+    if (!launch) {
+      endLiveTurn(session.id);
+      return yield* Effect.fail(new Error("Coding agent launch is missing after workspace setup."));
+    }
 
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
@@ -1068,10 +1117,18 @@ export const sendAgentChatTurnEffect = (input: {
             })
           )
         : { NODE_ENV: env.NODE_ENV };
-    // Org vault values override host env for allowlisted model keys (ADR 0022).
+    // Org vault values override host env for model keys (ADR 0022) — passed as
+    // ACP extras only (child-env no longer allowlists host OPENAI_API_KEY etc.).
+    const localBaseUrl = provider.baseUrl?.trim() || resolvedLocalModelBaseUrl(env);
     const launchEnv: NodeJS.ProcessEnv = {
       ...piEnv,
       ...modelSecrets.localFallbackEnv,
+      ...(localBaseUrl
+        ? {
+            OPENAI_BASE_URL: `${localBaseUrl}/v1`,
+            ANTHROPIC_BASE_URL: localBaseUrl,
+          }
+        : {}),
     };
     // Prefer resolved (org-first) env for ACP authenticate checks.
     const authEnv: NodeJS.ProcessEnv = { ...env, ...modelSecrets.localFallbackEnv };

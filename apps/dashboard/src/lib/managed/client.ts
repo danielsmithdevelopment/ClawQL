@@ -451,6 +451,8 @@ export type ManagedAgentChatProvider = {
   readonly reason: string | null;
   /** ADR 0022 — org vault vs host env (never secret values). */
   readonly credentialSource?: "org_vault" | "host_env" | "none" | null;
+  /** Loopback model base URL for coding agents when configured. */
+  readonly baseUrl?: string | null;
 };
 
 export async function fetchManagedAgentChat(

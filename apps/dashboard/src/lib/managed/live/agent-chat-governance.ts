@@ -24,6 +24,8 @@ export const AGENT_CHAT_RULE = {
   permissionReject: "agent-chat.acp.permission.reject",
   unavailable: "agent-chat.unavailable",
   outsideGateway: "agent-chat.acp.outside-gateway",
+  /** Local-model (no-agent) turn completed — status row, not a gateway tool allow. */
+  localTurn: "agent-chat.local.turn",
 } as const;
 
 const INSTRUCTION_RE =

@@ -1,6 +1,10 @@
 /**
  * Audit 5.05 / 2.13: ACP child processes must not inherit gateway secrets.
  * Same policy as OpenBench harness (`buildHarnessChildEnv`).
+ *
+ * Model API keys are never copied from the host allowlist — callers must pass
+ * them explicitly via `extras` (e.g. org-vault / localFallbackEnv). That keeps
+ * `requireOrgVault` structural instead of relying on three co-located refuse sites.
  */
 
 const ACP_ENV_ALLOWLIST = new Set([
@@ -25,17 +29,9 @@ const ACP_ENV_ALLOWLIST = new Set([
   "CLAWQL_BUNDLED_OFFLINE",
   "DISPLAY",
   "WAYLAND_DISPLAY",
-  // Agent CLI model logins — not gateway secrets.
-  "OPENAI_API_KEY",
+  // Agent CLI config dirs / non-secret base URLs only — never model keys.
   "OPENAI_BASE_URL",
-  "ANTHROPIC_API_KEY",
   "ANTHROPIC_BASE_URL",
-  "CLAUDE_API_KEY",
-  "CURSOR_API_KEY",
-  "CODEX_API_KEY",
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "XAI_API_KEY",
   "PI_CODING_AGENT_DIR",
 ]);
 
@@ -43,6 +39,7 @@ const ACP_ENV_ALLOWLIST = new Set([
  * Build a filtered environment for ACP agent spawns.
  * Strips ClawQL gateway credentials, cloud provider vault secrets, and
  * other `*_KEY` / `*_TOKEN` / `*_SECRET` values unless allowlisted.
+ * Model keys must arrive through `extras`.
  */
 export function filterAcpChildEnv(
   source: NodeJS.ProcessEnv = process.env,

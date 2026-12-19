@@ -16,6 +16,11 @@ export type AgentChatProvider = {
   readonly reason: string | null;
   /** ADR 0022 — where model API keys for this provider come from (never secret values). */
   readonly credentialSource?: AgentChatCredentialSource | null;
+  /**
+   * Optional loopback OpenAI-compatible base URL for coding agents
+   * (`CLAWQL_AGENT_CHAT_LOCAL_BASE_URL`). Never a remote host.
+   */
+  readonly baseUrl?: string | null;
 };
 
 const PROBE_MS = 1_500;
@@ -26,7 +31,7 @@ export function localModelBaseUrl(env: NodeJS.ProcessEnv = process.env): string 
   return raw.replace(/\/$/, "");
 }
 
-function assertLocalHttpUrl(base: string): URL {
+export function assertLocalHttpUrl(base: string): URL {
   const url = new URL(base);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("Local model URL must be http or https");
@@ -36,6 +41,19 @@ function assertLocalHttpUrl(base: string): URL {
     throw new Error("Local model URL must stay on this machine");
   }
   return url;
+}
+
+/** Loopback base URL when configured and valid; otherwise null (do not invent). */
+export function resolvedLocalModelBaseUrl(
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  try {
+    const base = localModelBaseUrl(env);
+    assertLocalHttpUrl(base);
+    return base;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchJson(

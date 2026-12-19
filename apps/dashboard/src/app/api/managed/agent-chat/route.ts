@@ -7,6 +7,7 @@ import {
   requireManagedAdminSession,
   requireManagedOrgSession,
   sessionCanApprove,
+  sessionIsAdmin,
   type ApprovalProofInput,
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
@@ -41,6 +42,7 @@ import {
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
 import {
+  AgentChatSessionForbiddenError,
   archiveAgentChatSessionEffect,
   deleteAgentChatSessionEffect,
   forkAgentChatSessionEffect,
@@ -55,6 +57,18 @@ import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 export const runtime = "nodejs";
 
 const AGENT_CHAT_PERMISSION_KIND = "agent_chat_permission";
+
+function isSessionForbiddenExit(exit: {
+  readonly _tag: "Failure";
+  readonly cause: unknown;
+}): boolean {
+  const c = exit.cause as { failures?: ReadonlyArray<{ error?: unknown }> };
+  const first = c?.failures?.[0]?.error;
+  return (
+    first instanceof AgentChatSessionForbiddenError ||
+    (first instanceof Error && first.name === "AgentChatSessionForbiddenError")
+  );
+}
 
 function managedOnly(): NextResponse | null {
   if (!isManagedConsole()) {
@@ -317,12 +331,14 @@ export async function POST(req: Request) {
         title: body.title ?? "",
         orgId: auth.session.orgId,
         actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
       })
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not rename the session") },
-        { status: 400 }
+        { status: isSessionForbiddenExit(exit) ? 403 : 400 }
       );
     }
     return NextResponse.json({ session: exit.value, source: "live" });
@@ -337,12 +353,14 @@ export async function POST(req: Request) {
         sessionId: body.sessionId.trim(),
         orgId: auth.session.orgId,
         actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
       })
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not archive the session") },
-        { status: 400 }
+        { status: isSessionForbiddenExit(exit) ? 403 : 400 }
       );
     }
     return NextResponse.json({ session: exit.value, source: "live" });
@@ -357,12 +375,14 @@ export async function POST(req: Request) {
         sessionId: body.sessionId.trim(),
         orgId: auth.session.orgId,
         actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
       })
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not delete the session") },
-        { status: 400 }
+        { status: isSessionForbiddenExit(exit) ? 403 : 400 }
       );
     }
     return NextResponse.json({ session: exit.value, source: "live" });
@@ -377,12 +397,14 @@ export async function POST(req: Request) {
         sessionId: body.sessionId.trim(),
         orgId: auth.session.orgId,
         actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
       })
     );
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not fork the session") },
-        { status: 400 }
+        { status: isSessionForbiddenExit(exit) ? 403 : 400 }
       );
     }
     return NextResponse.json({ session: exit.value, source: "live" });
@@ -625,6 +647,7 @@ export async function POST(req: Request) {
       modelId: body.modelId,
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
+      actorUserId: auth.session.userId,
       detach: true,
       changeAgent: body.changeAgent === true,
       repository,
