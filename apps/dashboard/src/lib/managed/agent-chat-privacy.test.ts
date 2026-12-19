@@ -39,14 +39,34 @@ const FORBIDDEN = [
   /allow-always/,
 ];
 
+const ATTRIBUTION_ONLY = new Set(["t3code", "pingdotgg"]);
+
+/** License headers may name an upstream project. The same names stay forbidden elsewhere. */
+export function stripAttributionHeaders(source: string): string {
+  return source.replace(
+    /\/\* BEGIN LICENSE ATTRIBUTION \*\/[\s\S]*?\/\* END LICENSE ATTRIBUTION \*\//g,
+    ""
+  );
+}
+
 describe("cloud agent chat privacy guard", () => {
   it("does not mention credential files, third-party cockpit imports, or Full access", () => {
     for (const rel of FILES) {
       const text = readFileSync(join(root, rel), "utf8");
+      const withoutAttribution = stripAttributionHeaders(text);
       for (const pattern of FORBIDDEN) {
-        expect(text, `${rel} matched ${pattern}`).not.toMatch(pattern);
+        const scanned = ATTRIBUTION_ONLY.has(pattern.source) ? withoutAttribution : text;
+        expect(scanned, `${rel} matched ${pattern}`).not.toMatch(pattern);
       }
     }
+  });
+
+  it("allows a project name only inside a license attribution header", () => {
+    const header =
+      "/* BEGIN LICENSE ATTRIBUTION */\nCopied from t3code at a pinned commit.\n/* END LICENSE ATTRIBUTION */\nexport const ok = true;\n";
+    expect(stripAttributionHeaders(header)).not.toMatch(/t3code/i);
+    expect(stripAttributionHeaders("import x from 't3code'")).toMatch(/t3code/i);
+    expect(header).toMatch(/t3code/i);
   });
 
   it("defaults Cloud sessions to approval required", () => {

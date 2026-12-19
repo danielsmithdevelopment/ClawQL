@@ -2,7 +2,7 @@
 
 These stay out of ClawQL Cloud Agent Chat.
 
-1. A wholesale copy of another product's cockpit source. Behavior may be reimplemented in ClawQL's interface. Copying source needs a later ADR that names files, commit, and notices.
+1. Forking another product's repository. Copying an open-source file is allowed only after an ADR names the files, the commit, and the notices, and the license header stays on the file. See ADR 0025.
 2. Reading another application's credential files, keychains, or token caches. Official CLIs keep their own logins.
 3. Reusing another product's OAuth tokens to drive that product's models.
 4. A Full access default that auto-approves tool use. Approval is required. A missing permission handler rejects.
