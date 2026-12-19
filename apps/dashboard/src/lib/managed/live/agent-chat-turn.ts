@@ -618,6 +618,44 @@ function historyForLocal(
     }));
 }
 
+/** Prior operator/agent lines, excluding the current operator prompt when it is already stored. */
+function priorConversationLines(session: AgentChatSession, currentPrompt: string): string[] {
+  const rows = session.messages
+    .filter((message) => message.role === "operator" || message.role === "agent")
+    .map((message) => ({
+      role: message.role,
+      text: message.text,
+    }));
+  const last = rows[rows.length - 1];
+  if (last?.role === "operator" && last.text === currentPrompt) {
+    rows.pop();
+  }
+  return rows.map((row) =>
+    row.role === "operator" ? `User: ${row.text}` : `Assistant: ${row.text}`
+  );
+}
+
+/**
+ * After a provider or model change, the next coding-agent prompt must include
+ * the thread so far. Same-provider follow-ups keep the latest user message.
+ */
+function codingAgentPromptText(
+  session: AgentChatSession,
+  currentPrompt: string,
+  carryContext: boolean
+): string {
+  if (!carryContext) return currentPrompt;
+  const prior = priorConversationLines(session, currentPrompt);
+  if (prior.length === 0) return currentPrompt;
+  return [
+    "Prior conversation in this thread:",
+    ...prior,
+    "",
+    "Current message:",
+    currentPrompt,
+  ].join("\n");
+}
+
 export const sendAgentChatTurnEffect = (input: {
   readonly prompt: string;
   readonly sessionId?: string | null;
@@ -707,6 +745,16 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
+    const priorProviderId = existing?.providerId ?? null;
+    const priorModelId = existing?.modelId ?? null;
+    const hadConversation = Boolean(
+      existing?.messages?.some((message) => message.role === "operator" || message.role === "agent")
+    );
+    const carryContext =
+      hadConversation &&
+      (input.changeAgent === true ||
+        (priorProviderId != null && priorProviderId !== providerId) ||
+        (priorModelId != null && priorModelId !== modelId));
     const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
     if (!modelAllowed) {
       return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
@@ -775,12 +823,18 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       providerId: provider.id,
       providerLabel: provider.label,
-      modelId,
+      // Coding agents cannot be told the picker model through ACP. Keep the
+      // model already stored on this thread until the agent reports one.
+      modelId:
+        provider.kind === "coding-agent" && existing?.providerId === provider.id && existing.modelId
+          ? existing.modelId
+          : modelId,
       codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
     };
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", prompt);
     }
+    const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
     session = {
       ...session,
       workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
@@ -876,7 +930,7 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* runRemoteRunnerTurnEffect({
         session,
         host,
-        prompt,
+        prompt: turnPrompt,
         provider,
         modelId,
         orgId: input.orgId,
@@ -1432,7 +1486,7 @@ export const sendAgentChatTurnEffect = (input: {
                 }
                 return yield* acp.prompt({
                   sessionId: created.sessionId,
-                  prompt: [{ type: "text", text: prompt }],
+                  prompt: [{ type: "text", text: turnPrompt }],
                 });
               }),
               acp.close()

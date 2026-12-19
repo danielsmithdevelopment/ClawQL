@@ -8,7 +8,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 
 - A thread workspace: thread list, transcript with a work log, and a side panel with Changes, Files, Command, and URL.
 - The transcript uses the dashboard chat pieces: message rows, a scrolling transcript, reasoning and tool traces, and a queue for follow-ups that wait while a turn is running.
-- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. On a Local model thread, the next turn sends the selected model. A coding-agent turn starts an ACP session and then shows the model that agent reports; the picker does not pass the selected model into that session. Copy for another agent forks the thread and opens the agent picker. It does not send the work to another agent.
+- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. On a Local model thread, the next turn sends the selected model and the thread messages so far. A coding-agent turn starts an ACP session and then shows the model that agent reports; the picker does not pass the selected model into that session. Changing the coding-agent model in the picker does not switch the model the agent runs. When a person changes provider or model on a thread that already has messages, the next turn includes those prior conversation messages as context. A same-provider coding-agent follow-up that does not change the model still sends the latest user message. Copy for another agent forks the thread and opens the agent picker. It does not send the work to another agent.
 - Permission requests appear as a confirmation row with Allow once and Reject.
 - The changes panel lists the workspace files and opens each diff in a code block.
 - A send during a running turn queues the next message. Stop cancels the running turn.
@@ -44,11 +44,12 @@ Coding-agent threads need a real checkout. Org repositories live in `Dashboard/r
    - Gemini CLI: `gemini --acp`
    - Kiro: `kiro-cli acp`
 4. If the chosen agent is not installed, or cannot start a session, the thread is recorded as blocked with that agent's reason (missing CLI, authentication, or missing API key). It does not make up an answer.
-5. If Local model is chosen and a loopback model server is up, the console sends the thread there and stores the model's reply.
-6. After a coding-agent session starts, the thread label uses the model the agent reports.
-7. Stores assistant message text only. Reasoning chunks stay out of the reply. A Pi version banner that the adapter prints before the answer is not stored as the reply.
-8. Answers an unanswered permission request with reject.
-9. Each coding agent keeps its own login. Model API keys prefer the **org provider vault** (`vault/providers.json` / Connections with matching vault properties — ADR 0022). When only the host `process.env` has a key, the UI says **Credentials: using host credentials**. On `local_fallback` the console injects resolved keys into the ACP child; a remote runner receives **opaque secret refs** on `session.start`, never raw host env. The console does not read another application's credential files.
+5. If Local model is chosen and a loopback model server is up, the console sends the selected model and the thread messages there and stores the model's reply.
+6. After a coding-agent session starts, the thread label uses the model the agent reports. The console does not invent a model switch the agent did not accept.
+7. When a person changes provider or model, the next turn includes the prior conversation messages. A coding-agent ACP session still starts without the picker model; the carried context is the prior messages in the prompt.
+8. Stores assistant message text only. Reasoning chunks stay out of the reply. A Pi version banner that the adapter prints before the answer is not stored as the reply.
+9. Answers an unanswered permission request with reject.
+10. Each coding agent keeps its own login. Model API keys prefer the **org provider vault** (`vault/providers.json` / Connections with matching vault properties — ADR 0022). When only the host `process.env` has a key, the UI says **Credentials: using host credentials**. On `local_fallback` the console injects resolved keys into the ACP child; a remote runner receives **opaque secret refs** on `session.start`, never raw host env. The console does not read another application's credential files.
 
 Sessions (`/sessions`) reads the same journal.
 
