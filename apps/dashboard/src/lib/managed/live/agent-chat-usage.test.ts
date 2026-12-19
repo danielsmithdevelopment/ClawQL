@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -32,5 +32,23 @@ describe("agent chat usage metering", () => {
     expect(second.completionTokens).toBe(6);
     const file = await readAgentChatUsage("org_live", env);
     expect(file.sessions).toHaveLength(1);
+  });
+
+  it("fails the write when the usage path cannot be stored", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-acu-fail-"));
+    const env = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const blocked = join(home, "orgs", "org_live", "Dashboard", "agent-chat-usage.json");
+    await mkdir(blocked, { recursive: true });
+    await expect(
+      recordAgentChatUsage({
+        orgId: "org_live",
+        sessionId: "acs_1",
+        env,
+      })
+    ).rejects.toThrow();
   });
 });

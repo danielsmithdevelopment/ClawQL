@@ -9,11 +9,11 @@ const GH = 'https://github.com/danielsmithdevelopment/ClawQL/blob/main'
 export const durabilityBenchmarkHeadline = 'Programs survive a crash — without repeating writes'
 
 export const durabilityBenchmarkSummary =
-  'Journaled programs on a two-node celld fleet (Cloudflare R2) resume after SIGKILL with zero duplicate side effects on the published Oct 21 Tier C board. Interrupted in-flight writes are marked outcome unknown for a person to resolve. Later claim-path N=1000 boards (v2/v3) failed availability and/or mid-flight intent gates — the intent-durability mechanism claim stays paused pending celld fencing. Not a durable execution engine; not exactly-once delivery over HTTP.'
+  'Journaled programs on a two-node celld fleet (Cloudflare R2) resume after SIGKILL with zero duplicate side effects on the published Oct 21 Tier C board, measured on stock celld 0.4.0 and not the later 0.6.3 lab remeasure. Interrupted in-flight writes are marked outcome unknown for a person to resolve. Later claim-path N=1000 boards (v2/v3) failed availability and/or mid-flight intent gates — the intent-durability mechanism claim stays paused pending celld fencing. Not a durable execution engine; not exactly-once delivery over HTTP.'
 
 /** Scoped claim — every number measured (stock CELLD_TTL_MS=10000). Oct 21 Tier C safety board. */
 export const durabilityBenchmarkClaim =
-  'Across 1,000 crashes injected at every phase of a write (Oct 21 Tier C board), programs resumed on another node with no repeated writes (the 95% upper bound on the duplicate rate is 0.3%). The median resume took about 12 seconds, set by the lease timeout. Writes caught mid-flight are marked outcome unknown for a person to resolve. Under stock settings, 0.6% of surviving nodes paused themselves for safety, and 0.9% of resumes missed the recovery deadline. Later claim-path boards are not a pass — see honesty notes.'
+  'Oct 21 Tier C board on stock celld 0.4.0, the version Streams CI, labs, and Helm still pin. Not the later celld 0.6.3 lab remeasure. Across 1,000 crashes injected at every phase of a write, programs resumed on another node with no repeated writes (the 95% upper bound on the duplicate rate is 0.3%). The median resume took about 12 seconds, set by the lease timeout. Writes caught mid-flight are marked outcome unknown for a person to resolve. Under stock settings, 0.6% of surviving nodes paused themselves for safety, and 0.9% of resumes missed the recovery deadline. This Oct 21 board is not the later 0.6.3 lab remeasure. Later claim-path boards are not a pass — see honesty notes.'
 
 export const durabilityBenchmarkMeta = {
   measuredAt: '2026-10-21',

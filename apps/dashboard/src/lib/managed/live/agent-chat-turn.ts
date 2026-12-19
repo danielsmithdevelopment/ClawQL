@@ -87,6 +87,33 @@ import {
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
 import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
+
+async function recordAgentChatUsageOrNote(input: {
+  readonly orgId: string;
+  readonly session: AgentChatSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<AgentChatSession> {
+  try {
+    await recordAgentChatUsage({
+      orgId: input.orgId,
+      sessionId: input.session.id,
+      env: input.env,
+    });
+    return input.session;
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    const noted = {
+      ...appendAgentChatActivity(
+        input.session,
+        "status",
+        "Usage not recorded",
+        `Agent Chat usage was not recorded: ${reason}`
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+    return saveSession(input.orgId, input.env ?? process.env, noted);
+  }
+}
 import {
   attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
@@ -404,12 +431,12 @@ const runRemoteRunnerTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (input.orgId) {
-      yield* Effect.promise(() =>
-        recordAgentChatUsage({
+      return yield* Effect.promise(() =>
+        recordAgentChatUsageOrNote({
           orgId: input.orgId!,
-          sessionId: saved.id,
+          session: saved,
           env: input.env,
-        }).catch(() => undefined)
+        })
       );
     }
     return saved;
@@ -1030,14 +1057,14 @@ export const sendAgentChatTurnEffect = (input: {
           try: () => saveSession(input.orgId, env, finished),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
-        yield* Effect.promise(() =>
-          recordAgentChatUsage({
+        const metered = yield* Effect.promise(() =>
+          recordAgentChatUsageOrNote({
             orgId: input.orgId,
-            sessionId: saved.id,
+            session: saved,
             env,
-          }).catch(() => undefined)
+          })
         );
-        return yield* drainQueuedPrompt(saved, input);
+        return yield* drainQueuedPrompt(metered, input);
       } catch (error) {
         endLiveTurn(session.id);
         return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
@@ -1479,14 +1506,14 @@ export const sendAgentChatTurnEffect = (input: {
       try: () => saveSession(input.orgId, env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* Effect.promise(() =>
-      recordAgentChatUsage({
+    const metered = yield* Effect.promise(() =>
+      recordAgentChatUsageOrNote({
         orgId: input.orgId,
-        sessionId: saved.id,
+        session: saved,
         env,
-      }).catch(() => undefined)
+      })
     );
-    return yield* drainQueuedPrompt(saved, input);
+    return yield* drainQueuedPrompt(metered, input);
   });
 
 function drainQueuedPrompt(

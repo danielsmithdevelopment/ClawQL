@@ -45,7 +45,7 @@ Zero wrong outcomes in 1,000 trials means the true rate is at most about 0.3%, w
 
 The soak and the crash trials are proven, inside their own result files, to have run the same binary, identified by commit and SHA-256 hash.
 
-**Why recovery takes 17 seconds.** An earlier build recovered in about 7, by treating an unresponsive owner as dead once its lease ran out. That was unsafe: a frozen owner can wake up and act. We now wait until the old owner is provably gone or fenced out. That makes recovery slower and correct, and we chose correct.
+**Why recovery takes 17 seconds on the celld 0.6.3 lab remeasure.** An earlier build recovered in about 7, by treating an unresponsive owner as dead once its lease ran out. That was unsafe: a frozen owner can wake up and act. We now wait until the old owner is provably gone or fenced out. That makes recovery slower and correct, and we chose correct.
 
 ## How we test
 
@@ -68,7 +68,7 @@ We publish failures alongside passes, because the failures are how the system go
 ## Still open
 
 - **An unexplained result.** An earlier board with very short leases recorded 2 lost intents in 100 trials. One was later classified as a missed fault injection, based on the journal; the other remains unsettled.
-- **Recovery time.** 17 seconds is the honest cost of fencing, and we want it lower without giving up correctness.
+- **Recovery time.** 17 seconds on the celld 0.6.3 lab remeasure is the honest cost of fencing, and we want it lower without giving up correctness.
 - **Scope.** These results are from one host, a lab build and a mock upstream service. They cover process and node crashes with the host's disks intact, not the loss of the host's disks, a zone or a region. Multi-host runs, the unmodified upstream runtime and real services are next.
 - **What isn't covered.** Calls to services that don't accept idempotency keys can end with an unknown outcome that must be checked rather than retried. Containers' own internal state is not covered. ClawQL's own payment flows are not yet covered by these results.
 

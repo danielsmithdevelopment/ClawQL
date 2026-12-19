@@ -14,7 +14,7 @@ Evidence: [`phased-evidence.json`](../benchmarks/program-cell-fleet-kill/phased-
 
 Suggested wording:
 
-> Across 1,000 consecutive crashes injected at every phase of a write, ClawQL never repeated a write (95% upper bound about 0.3%). Recovery took about 12 seconds, set by the lease timeout. About 1.5% of trials missed availability, and safety held in all of them.
+> Oct 21 Tier C board on stock celld 0.4.0, the version Streams CI, labs, and Helm still pin. Not the later celld 0.6.3 lab remeasure. Across 1,000 consecutive crashes injected at every phase of a write, ClawQL never repeated a write (95% upper bound about 0.3%). Recovery took about 12 seconds, set by the lease timeout. About 1.5% of trials missed availability, and safety held in all of them.
 
 Unpack for longer copy:
 

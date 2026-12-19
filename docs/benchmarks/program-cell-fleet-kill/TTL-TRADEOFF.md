@@ -36,7 +36,7 @@ Duplicates stay zero in both. Stretching TTL to 30s moves failover from ~12s to 
 
 ## Claim (stock, matches evidence)
 
-> Across 1,000 crashes injected at every phase of a write, programs resumed on another node with no repeated writes (the 95% upper bound on the duplicate rate is 0.3%). The median resume took about 12 seconds, set by the lease timeout. Writes caught mid-flight are marked outcome unknown for a person to resolve. Under stock settings, 0.6% of surviving nodes paused themselves for safety, and 0.9% of resumes missed the recovery deadline.
+> Oct 21 Tier C board on stock celld 0.4.0, the version Streams CI, labs, and Helm still pin. Not the later celld 0.6.3 lab remeasure. Across 1,000 crashes injected at every phase of a write, programs resumed on another node with no repeated writes (the 95% upper bound on the duplicate rate is 0.3%). The median resume took about 12 seconds, set by the lease timeout. Writes caught mid-flight are marked outcome unknown for a person to resolve. Under stock settings, 0.6% of surviving nodes paused themselves for safety, and 0.9% of resumes missed the recovery deadline.
 
 Every number is measured. See [`AVAILABILITY.md`](./AVAILABILITY.md) for the per-phase outcome_unknown table (aggregate ~48% is a targeting artifact).
 

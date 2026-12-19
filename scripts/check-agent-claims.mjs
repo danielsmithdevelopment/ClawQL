@@ -293,6 +293,24 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
+function checkTierCClaimCopies() {
+  const sourcePath = join(root, "docs/benchmarks/durability-proof/tier-c-claim.json");
+  const source = JSON.parse(readFileSync(sourcePath, "utf8"));
+  const claim = String(source.claim ?? "");
+  const missing = [];
+  for (const rel of source.requiredIn ?? []) {
+    const text = readFileSync(join(root, rel), "utf8");
+    if (!text.includes(claim)) missing.push(rel);
+  }
+  if (!claim || missing.length) {
+    console.error("check:agent-claims failed — Tier C claim copies drifted from tier-c-claim.json:");
+    for (const rel of missing) console.error(`  ${rel}`);
+    process.exit(1);
+  }
+}
+
+checkTierCClaimCopies();
+
 const { files, hits } = runScan();
 if (hits.length) {
   console.error(`check:agent-claims failed — ${hits.length} hit(s) in ${files} scanned file(s):\n`);

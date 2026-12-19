@@ -73,6 +73,8 @@ export type ManagedUsageSnapshot = {
     readonly today?: boolean;
   }[];
   readonly plan: ManagedUsagePlan;
+  /** Turn count only. Not a charge, and not reconciled to a provider bill. */
+  readonly agentChatMeteringNote: string | null;
   readonly payment: ManagedUsagePayment;
   readonly meta: {
     readonly orgId: string;
@@ -154,6 +156,7 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
   planRenews: USAGE_SUMMARY.planRenews,
   teamRows: TEAM_SPEND,
   daily: DAILY_SPEND,
+  agentChatMeteringNote: null,
   plan: {
     planId: "team",
     planName: "Team",
@@ -230,6 +233,7 @@ export const loadManagedUsageEffect = (
     planRenews: "—",
     teamRows: [],
     daily: [],
+    agentChatMeteringNote: null,
     plan: EMPTY_PLAN,
     payment: EMPTY_PAYMENT,
     meta: {
@@ -307,6 +311,12 @@ export const loadManagedUsageEffect = (
             : "No WORM spend rows yet — showing credit balances by member.",
         todaySpent: 0,
         todayNote: "Daily spend series will appear when usage metering is connected.",
+        agentChatMeteringNote:
+          agentChatTurns > 0
+            ? `Agent Chat recorded ${agentChatTurns} turn${agentChatTurns === 1 ? "" : "s"}${
+                agentChatTokens > 0 ? ` · ${agentChatTokens} tokens` : ""
+              }. This count is not a charge and is not reconciled to a provider bill.`
+            : null,
         planRenews:
           planName !== "—"
             ? `${summary.displayName ?? summary.orgId} · ${planName}`
@@ -322,12 +332,7 @@ export const loadManagedUsageEffect = (
             : "No billing cycle linked yet",
           members:
             memberCount > 0 ? `${memberCount} seat${memberCount === 1 ? "" : "s"}` : "No seats yet",
-          modelUsage:
-            agentChatTurns > 0
-              ? `Agent Chat metered ${agentChatTurns} turn${agentChatTurns === 1 ? "" : "s"}${
-                  agentChatTokens > 0 ? ` · ${agentChatTokens} tokens` : ""
-                }. Inference billed on usage after included credits.`
-              : "Inference billed on usage after included credits",
+          modelUsage: "Inference billed on usage after included credits",
           included: MANAGED_LAUNCH_INCLUDED_SURFACES,
           auditRetention: "1 year included · extendable in Data & privacy",
           creditBalance,

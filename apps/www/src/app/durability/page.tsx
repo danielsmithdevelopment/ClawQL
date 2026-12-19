@@ -17,7 +17,7 @@ const DURABILITY_SPEC = `${GH}/blob/main/docs/audit/clawql-audit-spec-v0.1.md`
 export const metadata = pageMetadata({
   title: 'Durability',
   description:
-    "What happens to an agent's work when a machine crashes mid-action, and how ClawQL proves it: journaled intent, leases that treat silence as not death, and crash boards with zero wrong outcomes in 1,000 trials.",
+    "What happens to an agent's work when a machine crashes mid-action, and how ClawQL proves it: journaled intent, leases that treat silence as not death, and published crash boards.",
   path: '/durability',
 })
 
@@ -147,7 +147,7 @@ export default function Page() {
         by commit and SHA-256 hash.
       </p>
       <p>
-        <strong>Why recovery takes 17 seconds.</strong> An earlier build recovered in about 7, by treating an
+        <strong>Why recovery takes 17 seconds on the celld 0.6.3 lab remeasure.</strong> An earlier build recovered in about 7, by treating an
         unresponsive owner as dead once its lease ran out. That was unsafe: a frozen owner can wake up and act. We now
         wait until the old owner is provably gone or fenced out. That makes recovery slower and correct, and we chose
         correct.
@@ -211,7 +211,7 @@ export default function Page() {
           unsettled.
         </li>
         <li>
-          <strong>Recovery time.</strong> 17 seconds is the honest cost of fencing, and we want it lower without giving
+          <strong>Recovery time.</strong> 17 seconds on the celld 0.6.3 lab remeasure is the honest cost of fencing, and we want it lower without giving
           up correctness.
         </li>
         <li>
