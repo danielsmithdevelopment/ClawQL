@@ -82,12 +82,12 @@ Golem’s public model: retries take effect once **if** the service honors keys;
 
 Golem’s published figures and ClawQL’s Tier C crash board measure different things. Until both arms run the kill-mid-write harness against idempotent and non-idempotent mocks, do not declare a winner on duplicates or failover.
 
-| What's measured               | Golem (public claims)   | ClawQL (measured)              |
-| ----------------------------- | ----------------------- | ------------------------------ |
-| Cold start                    | 2 ms                    | Not yet measured (celld cells) |
-| Memory per unit               | 1 MB min                | ~471 KB / celld cell (earlier) |
-| Density                       | 10,000+ agents / node   | Not yet measured               |
-| Duplicated writes after crash | No published crash test | 0 / 1000 phased kills on stock celld 0.4.0; not the 0.6.3 lab remeasure |
+| What's measured               | Golem (public claims)   | ClawQL (measured)                                                          |
+| ----------------------------- | ----------------------- | -------------------------------------------------------------------------- |
+| Cold start                    | 2 ms                    | Not yet measured (celld cells)                                             |
+| Memory per unit               | 1 MB min                | ~471 KB / celld cell (earlier)                                             |
+| Density                       | 10,000+ agents / node   | Not yet measured                                                           |
+| Duplicated writes after crash | No published crash test | 0 / 1000 phased kills on stock celld 0.4.0; not the 0.6.3 lab remeasure    |
 | Failover after node crash     | No published figure     | ~12 s median on stock celld 0.4.0 (lease TTL); not the 0.6.3 lab remeasure |
 
 See [STATUS — How do our numbers compare to Golem?](./STATUS.md#how-do-our-numbers-compare-to-golem).
