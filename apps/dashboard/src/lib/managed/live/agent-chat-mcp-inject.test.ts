@@ -9,12 +9,17 @@ import {
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
 
+const ORG = "org_live";
+const SESSION = "acs_testsession";
+
 describe("agent-chat MCP inject (L4 PR1)", () => {
   it("skips honestly when gateway URL is missing", async () => {
     const injection = await Effect.runPromise(
       resolveAgentChatMcpInjectionEffect({
+        orgId: ORG,
+        sessionId: SESSION,
         env: {
-          CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_test",
+          CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
         } as NodeJS.ProcessEnv,
       })
     );
@@ -23,9 +28,11 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     expect(injection.note).toMatch(/CLAWQL_MANAGED_GATEWAY_URL/);
   });
 
-  it("skips honestly when bearer token is missing", async () => {
+  it("skips honestly when turn-token signing is missing", async () => {
     const injection = await Effect.runPromise(
       resolveAgentChatMcpInjectionEffect({
+        orgId: ORG,
+        sessionId: SESSION,
         env: {
           CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.com/",
         } as NodeJS.ProcessEnv,
@@ -33,15 +40,18 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     );
     expect(injection.attached).toBe(false);
     expect(injection.servers).toEqual([]);
-    expect(injection.note).toMatch(/CLAWQL_AGENT_CHAT_MCP_TOKEN/);
+    expect(injection.note).toMatch(/CLAWQL_MCP_OAUTH_SIGNING_SECRET/);
   });
 
-  it("attaches streamable-http clawql server without inventing Allowed", async () => {
+  it("mints a per-turn Bearer bound to org+session (not a static env token)", async () => {
     const injection = await Effect.runPromise(
       resolveAgentChatMcpInjectionEffect({
+        orgId: ORG,
+        sessionId: SESSION,
         env: {
           CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.com/",
-          CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_secret",
+          CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+          CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_static_must_not_be_used",
         } as NodeJS.ProcessEnv,
       })
     );
@@ -51,9 +61,30 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     expect(server.name).toBe("clawql");
     expect(server.url).toBe("https://gw.example.com/mcp");
     expect(server.transport).toBe("streamable-http");
-    expect(server.headers).toEqual({ Authorization: "Bearer tok_secret" });
-    expect(publicMcpInjectionNote(injection)).not.toMatch(/tok_secret/);
+    const auth = server.headers?.Authorization ?? "";
+    expect(auth.startsWith("Bearer ")).toBe(true);
+    expect(auth).not.toContain("tok_static_must_not_be_used");
+    expect(auth.split(".").length).toBe(3); // JWT
+    expect(publicMcpInjectionNote(injection)).not.toMatch(/tok_static/);
+    expect(publicMcpInjectionNote(injection)).toMatch(/per-turn token/);
     expect(publicMcpInjectionNote(injection)).toMatch(/Outside gateway/);
+  });
+
+  it("allows static token only with explicit labs escape hatch", async () => {
+    const injection = await Effect.runPromise(
+      resolveAgentChatMcpInjectionEffect({
+        orgId: ORG,
+        sessionId: SESSION,
+        env: {
+          CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.com/",
+          CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC: "1",
+          CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_labs",
+        } as NodeJS.ProcessEnv,
+      })
+    );
+    expect(injection.attached).toBe(true);
+    expect(injection.servers[0]?.headers?.Authorization).toBe("Bearer tok_labs");
+    expect(injection.note).toMatch(/ALLOW_STATIC/);
   });
 
   it("parses a NativeToolGate block JSON from tool detail", () => {

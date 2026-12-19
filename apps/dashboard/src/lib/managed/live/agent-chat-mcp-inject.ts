@@ -5,10 +5,15 @@
  * Panguard on the gateway (real enforcement). Agent-native Edit/Bash stay
  * Outside gateway. Gate denies serialize as JSON in MCP error content; we
  * parse those into journal `policyDecision` rows — never invent Allowed.
+ *
+ * Auth: mint a short-lived Bearer bound to orgId + sessionId (same signing
+ * material as MCP OAuth). Never hand a deployment-wide static gateway token
+ * to the agent unless an explicit labs escape hatch is set.
  */
 import { Effect } from "effect";
 
 import type { AcpMcpServerRef } from "clawql-agents";
+import { agentChatTurnTokenSigningConfigured, mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { managedGatewayBaseUrl } from "@/lib/managed/prod-shaped-route";
 import type { AgentChatPolicyDecision } from "@/lib/managed/live/agent-session-journal";
 
@@ -37,7 +42,13 @@ export type NativeToolGateBlockShape = {
   readonly mechanism: string;
 };
 
-function mcpToken(env: NodeJS.ProcessEnv): string {
+function staticMcpTokenAllowed(env: NodeJS.ProcessEnv): boolean {
+  const v = env.CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function staticMcpToken(env: NodeJS.ProcessEnv): string {
+  if (!staticMcpTokenAllowed(env)) return "";
   return (
     env.CLAWQL_AGENT_CHAT_MCP_TOKEN?.trim() ||
     env.CLAWQL_MCP_TOKEN?.trim() ||
@@ -48,12 +59,15 @@ function mcpToken(env: NodeJS.ProcessEnv): string {
 
 /**
  * Resolve mcpServers for ACP session/new. Skips (honestly) when the managed
- * gateway URL or a bearer token is missing — no silent empty attach.
+ * gateway URL or turn-token signing material is missing — no silent empty attach.
  */
 export const resolveAgentChatMcpInjectionEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorSub?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatMcpInjection> =>
-  Effect.sync(() => {
+  Effect.gen(function* () {
     const env = input.env ?? process.env;
     const base = managedGatewayBaseUrl(env);
     if (!base) {
@@ -63,25 +77,74 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
         note: "ClawQL MCP not attached — set CLAWQL_MANAGED_GATEWAY_URL (NativeToolGate stays off for this turn).",
       };
     }
-    const token = mcpToken(env);
-    if (!token) {
+    const url = `${base}/mcp`;
+    const orgId = input.orgId.trim();
+    const sessionId = input.sessionId.trim();
+    if (!orgId || !sessionId) {
       return {
         servers: [],
         attached: false,
-        note: "ClawQL MCP not attached — set CLAWQL_AGENT_CHAT_MCP_TOKEN (or CLAWQL_MCP_TOKEN) for the org gateway.",
+        note: "ClawQL MCP not attached — orgId and sessionId are required to mint a turn token.",
       };
     }
-    const url = `${base}/mcp`;
-    const server: AcpMcpServerRef = {
-      name: "clawql",
-      url,
-      transport: "streamable-http",
-      headers: { Authorization: `Bearer ${token}` },
-    };
+
+    if (agentChatTurnTokenSigningConfigured(env)) {
+      const minted = yield* mintAgentChatTurnTokenEffect({
+        orgId,
+        sessionId,
+        actorSub: input.actorSub,
+        env,
+      }).pipe(
+        Effect.map((row) => ({ ok: true as const, row })),
+        Effect.catch((err) =>
+          Effect.succeed({
+            ok: false as const,
+            reason:
+              err && typeof err === "object" && "reason" in err
+                ? String((err as { reason?: unknown }).reason ?? "mint_failed")
+                : "mint_failed",
+          })
+        )
+      );
+      if (minted.ok) {
+        const server: AcpMcpServerRef = {
+          name: "clawql",
+          url,
+          transport: "streamable-http",
+          headers: { Authorization: `Bearer ${minted.row.accessToken}` },
+        };
+        return {
+          servers: [server],
+          attached: true,
+          note: `ClawQL MCP attached with per-turn token (org+session bound, ${minted.row.expiresIn}s TTL). NativeToolGate applies to ClawQL tools. Agent-native Edit/Bash stay Outside gateway.`,
+        };
+      }
+      return {
+        servers: [],
+        attached: false,
+        note: `ClawQL MCP not attached — turn token mint failed (${minted.reason}). Set CLAWQL_MCP_OAUTH_SIGNING_SECRET (shared with the gateway).`,
+      };
+    }
+
+    const staticToken = staticMcpToken(env);
+    if (staticToken) {
+      const server: AcpMcpServerRef = {
+        name: "clawql",
+        url,
+        transport: "streamable-http",
+        headers: { Authorization: `Bearer ${staticToken}` },
+      };
+      return {
+        servers: [server],
+        attached: true,
+        note: "ClawQL MCP attached via CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC (labs only — not org/session bound). Prefer CLAWQL_MCP_OAUTH_SIGNING_SECRET for per-turn mint.",
+      };
+    }
+
     return {
-      servers: [server],
-      attached: true,
-      note: "ClawQL MCP attached — NativeToolGate applies to ClawQL tools. Agent-native Edit/Bash stay Outside gateway.",
+      servers: [],
+      attached: false,
+      note: "ClawQL MCP not attached — set CLAWQL_MCP_OAUTH_SIGNING_SECRET (shared with the gateway) to mint a per-turn org+session token.",
     };
   });
 
@@ -94,9 +157,7 @@ export function publicMcpInjectionNote(injection: AgentChatMcpInjection): string
  * Parse a NativeToolGate deny payload from MCP/ACP tool detail text.
  * Gate denies ship as `JSON.stringify(block)` inside MCP error content.
  */
-export function parseNativeToolGateBlockFromText(
-  detail: string
-): NativeToolGateBlockShape | null {
+export function parseNativeToolGateBlockFromText(detail: string): NativeToolGateBlockShape | null {
   const trimmed = detail.trim();
   if (!trimmed) return null;
   const candidates: string[] = [trimmed];
@@ -130,8 +191,7 @@ export function parseNativeToolGateBlockFromText(
 export function policyDecisionFromGateBlock(
   block: NativeToolGateBlockShape
 ): AgentChatPolicyDecision {
-  const ruleId =
-    GATE_MECHANISM_RULE[block.mechanism] ?? `native-tool-gate.${block.mechanism}`;
+  const ruleId = GATE_MECHANISM_RULE[block.mechanism] ?? `native-tool-gate.${block.mechanism}`;
   return {
     outcome: block.status === "mandate_required" ? "parked" : "blocked",
     ruleId,

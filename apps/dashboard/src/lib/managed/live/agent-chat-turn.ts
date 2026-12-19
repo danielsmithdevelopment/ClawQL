@@ -883,7 +883,12 @@ export const sendAgentChatTurnEffect = (input: {
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
     let activityWrite = Promise.resolve();
-    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({ env });
+    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      actorSub: input.actor,
+      env,
+    });
     const mcpAttached = mcpInjection.attached;
     session = {
       ...appendAgentChatActivity(
@@ -1635,12 +1640,7 @@ export function attachTurnCheckpointEffect(input: {
     if (input.beforeGitRef && input.workspace) {
       yield* Effect.tryPromise({
         try: () =>
-          anchorGitCheckpointRef(
-            input.workspace!,
-            checkpoint.id,
-            input.beforeGitRef!,
-            input.env
-          ),
+          anchorGitCheckpointRef(input.workspace!, checkpoint.id, input.beforeGitRef!, input.env),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }).pipe(Effect.ignore);
     }

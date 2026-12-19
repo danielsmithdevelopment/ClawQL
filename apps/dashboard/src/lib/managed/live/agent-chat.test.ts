@@ -393,6 +393,8 @@ describe("cloud agent chat journal", () => {
         env: {
           ...liveEnv(home, bin),
           CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.test",
+          CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+          // Static token must not be handed to the agent when minting works.
           CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_must_not_leak",
         },
       })
@@ -400,6 +402,7 @@ describe("cloud agent chat journal", () => {
     expect(session.status).toBe("idle");
     const attach = session.activity?.find((row) => row.title === "ClawQL MCP attached");
     expect(attach?.detail).toMatch(/NativeToolGate/);
+    expect(attach?.detail).toMatch(/per-turn token/);
     expect(JSON.stringify(session.activity)).not.toMatch(/tok_must_not_leak/);
 
     const captured = JSON.parse(await readFile(capturePath, "utf8")) as {
@@ -407,7 +410,10 @@ describe("cloud agent chat journal", () => {
     };
     expect(captured.mcpServers?.[0]?.name).toBe("clawql");
     expect(captured.mcpServers?.[0]?.url).toBe("https://gw.example.test/mcp");
-    expect(captured.mcpServers?.[0]?.headers?.Authorization).toBe("Bearer tok_must_not_leak");
+    const auth = captured.mcpServers?.[0]?.headers?.Authorization ?? "";
+    expect(auth.startsWith("Bearer ")).toBe(true);
+    expect(auth).not.toContain("tok_must_not_leak");
+    expect(auth.split(".").length).toBe(3); // JWT
 
     const tool = session.activity?.find((row) => row.kind === "tool" && row.title === "Write file");
     expect(tool?.policyDecision).toEqual({
