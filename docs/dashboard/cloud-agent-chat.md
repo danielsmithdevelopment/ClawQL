@@ -50,7 +50,9 @@ Parked approvals are journal-backed: any console instance can allow or reject ag
 
 ## Governance on the work log (honesty)
 
-Coding-agent tools started over ACP do **not** pass through ClawQL's MCP gateway, so ordinary tool rows have no policy decision. The work log shows **Outside gateway** for those rows. Badges for Allowed, Parked, and Blocked appear only when something actually decided (permission park, person approve/reject, or agent unavailable).
+When `CLAWQL_MANAGED_GATEWAY_URL` and a bearer token (`CLAWQL_AGENT_CHAT_MCP_TOKEN` or `CLAWQL_MCP_TOKEN`) are set, `local_fallback` injects the org ClawQL MCP endpoint into ACP `session/new`. ClawQL tools the coding agent calls then hit NativeToolGate / Panguard on the gateway. The work log records **ClawQL MCP attached** or **ClawQL MCP skipped** for that turn. Gate denies that surface in tool detail JSON become real **Blocked** / **Parked** badges — never a synthetic Allowed. Successful ClawQL tool rows and agent-native Edit/Bash stay **Outside gateway** until a later slice correlates allow/WORM ids back onto the ACP row. Remote `session.start` does not yet carry `mcpServers`.
+
+Without that gateway URL + token, coding-agent tools started over ACP do **not** pass through ClawQL's MCP gateway, so ordinary tool rows have no policy decision (**Outside gateway**). Badges for Allowed, Parked, and Blocked appear only when something actually decided (permission park, person approve/reject, gate deny, or agent unavailable).
 
 Injection alerts from path-scraped file bodies are labeled **Heuristic** until C18/C19 taint labels are attached on this path. A surface may only display a decision that something actually decided.
 
@@ -59,4 +61,5 @@ Injection alerts from path-scraped file bodies are labeled **Heuristic** until C
 - Cursor and Antigravity stay unavailable until `agent` / `cursor-agent` or `agy` is installed.
 - Claude Code, Codex, Grok Build, and Gemini CLI can start here and still need that agent's own login or API key before a model answers.
 - Self-hosted dashboard chat is documented in [`agent-chat.md`](./agent-chat.md).
-- An "Allowed" badge on an ACP tool call. That call never hit the gateway.
+- An "Allowed" badge on an ACP tool call that never hit the gateway (including ClawQL MCP successes that are not yet correlated).
+- Governance enforcement on agent-native Edit/Bash, or on remote-runner turns before `mcpServers` is on `session.start`.

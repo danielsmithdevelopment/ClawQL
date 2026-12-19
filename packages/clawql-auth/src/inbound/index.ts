@@ -237,6 +237,17 @@ export {
   type McpOAuthSigningMaterial,
 } from "./mcp-oauth-signing.js";
 export {
+  AGENT_CHAT_TURN_TOKEN_USE,
+  AgentChatTurnTokenError,
+  agentChatTurnTokenSigningConfigured,
+  createAgentChatTurnBearerValidator,
+  isAgentChatTurnAuthHardFail,
+  mintAgentChatTurnTokenEffect,
+  validateAgentChatTurnTokenEffect,
+  verifyAgentChatTurnTokenEffect,
+  type AgentChatTurnTokenMintResult,
+} from "./agent-chat-turn-token.js";
+export {
   DomainTxtError,
   createDomainChallengeEffect,
   domainTxtHostname,
