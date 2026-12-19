@@ -12,6 +12,7 @@
  *
  * Git ops run only inside the already-asserted session workspace path (ADR 0020).
  */
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { access, lstat, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -256,7 +257,30 @@ export type GitBeforeState = {
   readonly beforeGitRef: string;
   /** Untracked paths present before the turn (porcelain `??`). */
   readonly beforeUntrackedPaths: readonly string[];
+  /** SHA-256 of those untracked files so a later turn diff can spot edits. */
+  readonly beforeUntrackedHashes: Readonly<Record<string, string>>;
 };
+
+async function hashWorkspaceFile(root: string, path: string): Promise<string | null> {
+  try {
+    const body = await readFile(join(root, path));
+    return createHash("sha256").update(body).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+async function hashUntrackedPaths(
+  root: string,
+  paths: readonly string[]
+): Promise<Record<string, string>> {
+  const hashes: Record<string, string> = {};
+  for (const path of paths) {
+    const hash = await hashWorkspaceFile(root, path);
+    if (hash) hashes[path] = hash;
+  }
+  return hashes;
+}
 
 /** List untracked paths (`??`) via porcelain — uncapped relative to the change-list soft cap. */
 export async function listGitUntrackedPaths(
@@ -299,7 +323,8 @@ export async function captureGitBeforeState(
     }
     if (!beforeGitRef) return null;
     const beforeUntrackedPaths = await listGitUntrackedPaths(root, env);
-    return { beforeGitRef, beforeUntrackedPaths };
+    const beforeUntrackedHashes = await hashUntrackedPaths(root, beforeUntrackedPaths);
+    return { beforeGitRef, beforeUntrackedPaths, beforeUntrackedHashes };
   } catch {
     return null;
   }
@@ -363,6 +388,9 @@ export async function diffAgainstGitRef(
     readonly env?: NodeJS.ProcessEnv;
     readonly authoredBy?: AgentChatChange["authoredBy"];
     readonly maxChanges?: number;
+    /** When set, pre-turn untracked paths are omitted unless their content changed. */
+    readonly beforeUntrackedPaths?: readonly string[] | null;
+    readonly beforeUntrackedHashes?: Readonly<Record<string, string>> | null;
   } = {}
 ): Promise<GitDiffResult> {
   const ref = beforeGitRef.trim();
@@ -434,15 +462,29 @@ export async function diffAgainstGitRef(
     }
   }
 
-  // Untracked files are invisible to `git diff <ref>` — surface as additions.
+  // Untracked files are invisible to `git diff <ref>`. A turn diff keeps only
+  // the porcelain delta: new untracked paths, plus pre-turn untracked files
+  // whose content hash changed. Without a before-set, every current untracked
+  // path is treated as an addition (branch / unstaged callers).
   const untracked = await listGitUntrackedPaths(root, options.env);
   const seen = new Set(changes.map((c) => c.path));
+  const beforeUntracked = options.beforeUntrackedPaths
+    ? new Set(options.beforeUntrackedPaths)
+    : null;
+  const beforeHashes = options.beforeUntrackedHashes ?? null;
   for (const path of untracked) {
     if (seen.has(path)) continue;
+    let status: AgentChatChange["status"] = "added";
+    if (beforeUntracked?.has(path)) {
+      const previous = beforeHashes?.[path];
+      const current = await hashWorkspaceFile(root, path);
+      if (!previous || !current || previous === current) continue;
+      status = "changed";
+    }
     const diff = await gitDiffText(options.env, root, ref, path);
     changes.push({
       path,
-      status: "added",
+      status,
       diff: diff.text,
       kind: diff.kind,
       renamedFrom: null,
@@ -471,6 +513,8 @@ export async function diffTurnWorkspace(input: {
   readonly before: WorkspaceSnapshot;
   readonly after: WorkspaceSnapshot;
   readonly beforeGitRef?: string | null;
+  readonly beforeUntrackedPaths?: readonly string[] | null;
+  readonly beforeUntrackedHashes?: Readonly<Record<string, string>> | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly authoredBy?: AgentChatChange["authoredBy"];
 }): Promise<TurnDiffResult> {
@@ -481,6 +525,8 @@ export async function diffTurnWorkspace(input: {
       const git = await diffAgainstGitRef(input.workspace, beforeGitRef, {
         env: input.env,
         authoredBy,
+        beforeUntrackedPaths: input.beforeUntrackedPaths,
+        beforeUntrackedHashes: input.beforeUntrackedHashes,
       });
       return { ...git, source: "git", fallbackNote: null };
     } catch (error) {

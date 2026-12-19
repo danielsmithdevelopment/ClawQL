@@ -49,7 +49,11 @@ describe("git-backed Changes + porcelain remove", () => {
       await writeFile(join(root, "apps", `f${i}.ts`), `export const n = ${i};\n`, "utf8");
     }
 
-    const diff = await diffAgainstGitRef(root, before!.beforeGitRef, { authoredBy: "agent" });
+    const diff = await diffAgainstGitRef(root, before!.beforeGitRef, {
+      authoredBy: "agent",
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
     expect(diff.truncated).toBe(false);
     expect(diff.changes.length).toBeGreaterThan(40);
     expect(diff.changes.some((c) => c.path === "tracked.txt" && c.status === "changed")).toBe(true);
@@ -180,6 +184,8 @@ describe("git-backed Changes + porcelain remove", () => {
       before: beforeSnap,
       after: afterSnap,
       beforeGitRef: before!.beforeGitRef,
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
       authoredBy: "agent",
     });
     expect(diff.source).toBe("git");
@@ -226,5 +232,59 @@ describe("git-backed Changes + porcelain remove", () => {
     expect(branch.changes.filter((row) => row.path.startsWith("pkg/")).length).toBe(45);
     expect(branch.changes.some((row) => row.path === "tracked.txt")).toBe(true);
     expect(branch.truncated).toBe(false);
+  });
+
+  it("omits pre-turn untracked files unless their content changed", async () => {
+    const root = await initRepo();
+    await writeFile(join(root, "pre-existing.txt"), "keep\n", "utf8");
+    const before = await captureGitBeforeState(root);
+    expect(before?.beforeUntrackedPaths).toContain("pre-existing.txt");
+
+    await writeFile(join(root, "turn-added.txt"), "fresh\n", "utf8");
+    const unchanged = await diffAgainstGitRef(root, before!.beforeGitRef, {
+      authoredBy: "agent",
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
+    expect(unchanged.changes.map((row) => row.path)).toEqual(["turn-added.txt"]);
+
+    await writeFile(join(root, "pre-existing.txt"), "edited\n", "utf8");
+    const edited = await diffAgainstGitRef(root, before!.beforeGitRef, {
+      authoredBy: "agent",
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
+    expect(edited.changes.map((row) => row.path).sort()).toEqual([
+      "pre-existing.txt",
+      "turn-added.txt",
+    ]);
+    expect(edited.changes.find((row) => row.path === "pre-existing.txt")?.status).toBe("changed");
+  });
+
+  it("marks a git change list truncated past the 500-change cap", async () => {
+    const root = await initRepo();
+    const before = await captureGitBeforeState(root);
+    for (let i = 0; i < 501; i += 1) {
+      await writeFile(join(root, `n${i}.txt`), `${i}\n`, "utf8");
+    }
+    const diff = await diffAgainstGitRef(root, before!.beforeGitRef, {
+      authoredBy: "agent",
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
+    expect(diff.changes).toHaveLength(500);
+    expect(diff.truncated).toBe(true);
+  });
+
+  it("truncates a single diff body past 64 KB", async () => {
+    const root = await initRepo();
+    const before = await captureGitBeforeState(root);
+    await writeFile(join(root, "big.txt"), `${"x".repeat(70_000)}\n`, "utf8");
+    const diff = await diffAgainstGitRef(root, before!.beforeGitRef, {
+      authoredBy: "agent",
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
+    expect(diff.changes[0]?.diff).toContain("diff truncated");
   });
 });

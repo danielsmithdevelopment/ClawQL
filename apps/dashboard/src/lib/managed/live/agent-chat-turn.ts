@@ -963,6 +963,8 @@ export const sendAgentChatTurnEffect = (input: {
             before,
             after,
             beforeGitRef,
+            beforeUntrackedPaths,
+            beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
             env,
             authoredBy: "agent",
           })
@@ -1337,6 +1339,8 @@ export const sendAgentChatTurnEffect = (input: {
         before,
         after,
         beforeGitRef,
+        beforeUntrackedPaths,
+        beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
         env,
         authoredBy: "agent",
       })

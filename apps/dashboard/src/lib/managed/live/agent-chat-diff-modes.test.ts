@@ -177,6 +177,7 @@ describe("agent chat diff modes (Track C2)", () => {
       })
     );
     expect(branch.changes.length).toBeGreaterThan(40);
+    expect(branch.truncated).toBe(false);
 
     const unstaged = await Effect.runPromise(
       listAgentChatDiffEffect({
