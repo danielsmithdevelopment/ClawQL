@@ -10,7 +10,7 @@
 
 ## Scoped Tier C claim (measured — stock R2)
 
-> Across 1,000 crashes injected at every phase of a write, programs resumed on another node with no repeated writes (the 95% upper bound on the duplicate rate is 0.3%). The median resume took about 12 seconds, set by the lease timeout. Writes caught mid-flight are marked outcome unknown for a person to resolve. Under stock settings, 0.6% of surviving nodes paused themselves for safety, and 0.9% of resumes missed the recovery deadline.
+> Oct 21 Tier C board on stock celld 0.4.0, the version Streams CI, labs, and Helm still pin. Not the later celld 0.6.3 lab remeasure. Across 1,000 crashes injected at every phase of a write, programs resumed on another node with no repeated writes (the 95% upper bound on the duplicate rate is 0.3%). The median resume took about 12 seconds, set by the lease timeout. Writes caught mid-flight are marked outcome unknown for a person to resolve. Under stock settings, 0.6% of surviving nodes paused themselves for safety, and 0.9% of resumes missed the recovery deadline.
 
 Every number is measured. Availability costs are stated rather than left for the reader to discover. Scope: two celld nodes, one storage provider (Cloudflare R2). Avoid “durable execution” and “exactly once.”
 
@@ -81,14 +81,14 @@ We cannot say yet on a shared board — Golem has not published the kind of cras
 | Starting a unit of work          | 2 ms Agent cold start          | Not yet measured for celld cells                                                                                                                                                                                   |
 | Memory per unit                  | 1 MB Min memory per agent      | About 471 KB per celld cell (earlier measurements)                                                                                                                                                                 |
 | Density                          | 10,000+ Active agents per node | **Parked fair board `measured` (fair-v2)** — [program-density](../program-density/STATUS.md) (deadline schedule @ **rss** 2.5e6; 1s SLA steady+burst with tick/excess; cold=median+range only; not active-at-50ms) |
-| Duplicated writes after a crash  | No published crash test        | **0 in 1,000** phased kills                                                                                                                                                                                        |
-| Failover time after a node crash | No published figure            | About **12 seconds** median, set by the lease                                                                                                                                                                      |
+| Duplicated writes after a crash  | No published crash test        | **0 in 1,000** phased kills on stock celld 0.4.0; not the 0.6.3 lab remeasure                                                                                                                                      |
+| Failover time after a node crash | No published figure            | About **12 seconds** median on stock celld 0.4.0, set by the lease; not the 0.6.3 lab remeasure                                                                                                                    |
 
 **Trade-off (now in his words):** Golem favors completing the work — retry; without upstream keys an interrupted POST can happen twice. ClawQL favors never repeating a consequential action — consume the approval first; cost is an explicit `outcome_unknown` instead of a silent miss or a blind retry. Same unavoidable limit; opposite choices. That does **not** mean “person forever”: when the API supports idempotency keys or lookup-by-reference, the unknown should resolve automatically ([check-then-decide](../../gtm/golem-overlap-and-durability-honesty.md#why-outcome-unknown-and-why-that-does-not-undermine-durability)) — planned, not claimed.
 
 **Where ClawQL is likely ahead:** never repeating a write even against an API that ignores idempotency keys. Confirmed by his “at least once unless keys” framing. “Likely” until both run against the non-idempotent mock on the dual-mode board.
 
-**Where ClawQL is probably behind:** failover speed (~12s lease floor). A mature durable runtime may recover faster — renew more often and keep leases on regional storage.
+**Where ClawQL is probably behind:** failover speed (~12s lease floor on stock celld 0.4.0; not the 0.6.3 lab remeasure). A mature durable runtime may recover faster — renew more often and keep leases on regional storage.
 
 **Where unmeasured / planned:** celld cold start; **active** agents-per-node (fair parked density is separate — [program-density](../program-density/STATUS.md)); mandate-derived keys **and** reconciliation-by-lookup so Stripe-class (and lookup-capable) APIs auto-resolve in-flight unknowns without dropping at-most-once elsewhere.
 

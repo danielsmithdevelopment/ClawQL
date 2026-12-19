@@ -11,6 +11,7 @@ import {
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
 import { loadManagedUsageLimitsEffect } from "@/lib/managed/live/usage-limits";
+import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 
 export type ManagedUsagePlan = {
@@ -72,6 +73,8 @@ export type ManagedUsageSnapshot = {
     readonly today?: boolean;
   }[];
   readonly plan: ManagedUsagePlan;
+  /** Turn count only. Not a charge, and not reconciled to a provider bill. */
+  readonly agentChatMeteringNote: string | null;
   readonly payment: ManagedUsagePayment;
   readonly meta: {
     readonly orgId: string;
@@ -153,6 +156,7 @@ const FIXTURE_USAGE: ManagedUsageSnapshot = {
   planRenews: USAGE_SUMMARY.planRenews,
   teamRows: TEAM_SPEND,
   daily: DAILY_SPEND,
+  agentChatMeteringNote: null,
   plan: {
     planId: "team",
     planName: "Team",
@@ -229,6 +233,7 @@ export const loadManagedUsageEffect = (
     planRenews: "—",
     teamRows: [],
     daily: [],
+    agentChatMeteringNote: null,
     plan: EMPTY_PLAN,
     payment: EMPTY_PAYMENT,
     meta: {
@@ -277,6 +282,15 @@ export const loadManagedUsageEffect = (
         try: () => inferenceSpendUsd(env),
         catch: () => 0,
       }).pipe(Effect.catch(() => Effect.succeed(0)));
+      const agentChatUsage = yield* Effect.tryPromise({
+        try: () => readAgentChatUsage(orgId, env),
+        catch: () => ({ sessions: [] }),
+      }).pipe(Effect.catch(() => Effect.succeed({ sessions: [] })));
+      const agentChatTurns = agentChatUsage.sessions.reduce((sum, row) => sum + row.turns, 0);
+      const agentChatTokens = agentChatUsage.sessions.reduce(
+        (sum, row) => sum + row.promptTokens + row.completionTokens,
+        0
+      );
       const monthSpent = (spentFromWorm > 0 ? spentFromWorm : 0) + inferenceSpent;
       const planId = org?.planId ?? "";
       const planName = titleCasePlan(planId);
@@ -297,6 +311,12 @@ export const loadManagedUsageEffect = (
             : "No WORM spend rows yet — showing credit balances by member.",
         todaySpent: 0,
         todayNote: "Daily spend series will appear when usage metering is connected.",
+        agentChatMeteringNote:
+          agentChatTurns > 0
+            ? `Agent Chat recorded ${agentChatTurns} turn${agentChatTurns === 1 ? "" : "s"}${
+                agentChatTokens > 0 ? ` · ${agentChatTokens} tokens` : ""
+              }. This count is not a charge and is not reconciled to a provider bill.`
+            : null,
         planRenews:
           planName !== "—"
             ? `${summary.displayName ?? summary.orgId} · ${planName}`

@@ -368,11 +368,19 @@ async function refreshExistingCheckout(input: {
     stderr: "",
   }));
   const origin = remote.stdout.trim();
+  const originFile = /^file:\/\//i.test(origin);
+  // Journal rows persist the allowlisted HTTPS URL, so a later turn sees an
+  // HTTPS binding even when the e2e harness cloned from file://. The checkout
+  // origin stays file://. Host match applies to HTTPS origins only; a file://
+  // origin is readable solely while the harness double gate is on.
+  if (originFile && !isE2eFileCloneAllowed(env)) {
+    throw new Error("file:// clones are only allowed in the e2e harness.");
+  }
   const originHttps = /^https:\/\//i.test(origin) || /^https:\/\//i.test(repo.cloneUrl);
   // HTTPS: require exact host+path equality with the derived allowlisted URL.
   // endsWith(owner/name) would accept https://evil.example/owner/name.git and
   // launder attacker trees under our repository name in the journal.
-  if (originHttps) {
+  if (originHttps && !originFile) {
     if (!origin) {
       throw new Error(
         `Workspace git origin is missing; expected ${repo.cloneUrl} for ${repo.fullName}.`
@@ -386,7 +394,7 @@ async function refreshExistingCheckout(input: {
   }
 
   let refreshNote: string | null = null;
-  if (/^https:\/\//i.test(origin) || /^https:\/\//i.test(repo.cloneUrl)) {
+  if (/^https:\/\//i.test(origin) || /^https:\/\//i.test(repo.cloneUrl) || originFile) {
     // Deliberately no GIT_ASKPASS here. Refresh must not attach the org token:
     // the agent can rewrite .git/config (local survives GIT_CONFIG_* isolation),
     // and askpass on fetch would send credentials to whatever origin currently

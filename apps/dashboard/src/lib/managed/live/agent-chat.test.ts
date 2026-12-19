@@ -7,8 +7,8 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
-import { sendAgentChatTurnEffect } from "./agent-chat-turn";
-import { listAgentChatSessionsEffect } from "./agent-session-journal";
+import { reconcileOrphanAgentChatSessionsEffect, sendAgentChatTurnEffect } from "./agent-chat-turn";
+import { createAgentChatSession, listAgentChatSessionsEffect } from "./agent-session-journal";
 import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
 import { listManagedReviewEffect } from "./review";
 import { listManagedSessionsEffect } from "./sessions";
@@ -205,6 +205,60 @@ describe("cloud agent chat journal", () => {
 
       const rows = await Effect.runPromise(listManagedSessionsEffect({ orgId: "org_live", env }));
       expect(rows.sessions[0]?.meta).toMatch(/Local model · qwen2.5:0.5b/);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("records a usage-write failure on the finished local turn", async () => {
+    const home = await tempHome();
+    const blocked = join(home, "orgs", "org_live", "Dashboard", "agent-chat-usage.json");
+    await mkdir(blocked, { recursive: true });
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          actorUserId: "user_local_owner",
+          env,
+        })
+      );
+      expect(session.status).toBe("idle");
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "pong from local model"
+        )
+      ).toBe(true);
+      const missed = session.activity?.find((row) => row.title === "Usage not recorded");
+      expect(missed?.detail).toMatch(/Agent Chat usage was not recorded/);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
@@ -517,6 +571,78 @@ describe("cloud agent chat journal", () => {
     ).toBe(true);
   });
 
+  it("does not treat a detached turn as a console restart, and records clone failure", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const opencodePath = join(bin, "opencode");
+    await writeFile(opencodePath, fakeAcpAgent({ reply: "should-not-run" }), "utf8");
+    await chmod(opencodePath, 0o755);
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "clone a missing repo",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository: {
+          fullName: "clawql-launch-private/missing-repo",
+          ref: "main",
+        },
+        env,
+        detach: true,
+      })
+    );
+    expect(first.status).toBe("working");
+
+    const deadline = Date.now() + 15_000;
+    let latest = first;
+    while (Date.now() < deadline) {
+      const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+      latest = rows.find((row) => row.id === first.id) ?? latest;
+      if (latest.status !== "working") break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(latest.status).not.toBe("working");
+    expect(latest.messages.some((row) => row.text.includes("Console restarted"))).toBe(false);
+    expect(`${latest.reason ?? ""} ${latest.messages.map((row) => row.text).join(" ")}`).toMatch(
+      /clone|repository|not found|failed/i
+    );
+  });
+
+  it("marks a working local thread blocked when no live turn owns it", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "");
+    const created = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const session = {
+            ...createAgentChatSession({
+              title: "Orphan",
+              codingAgent: "OpenCode",
+              providerId: "opencode",
+              providerLabel: "OpenCode",
+              modelId: "Agent default",
+              createdByUserId: "user_dana",
+            }),
+            status: "working" as const,
+            runnerKind: "local_fallback" as const,
+            hostLabel: "local",
+          };
+          return { sessions: [session, ...sessions], result: session };
+        },
+      })
+    );
+    await Effect.runPromise(reconcileOrphanAgentChatSessionsEffect({ orgId: "org_live", env }));
+    const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+    const latest = rows.find((row) => row.id === created.id);
+    expect(latest?.status).toBe("blocked");
+    expect(latest?.messages.some((row) => row.text.includes("Console restarted"))).toBe(true);
+  });
+
   it("survives a tab close mid-turn without stop_turn (Track D4)", async () => {
     const home = await tempHome();
     const bin = join(home, "bin");
@@ -635,12 +761,17 @@ describe("cloud agent chat journal", () => {
         break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    expect(latest.status).toBe("idle");
     expect(
       latest.messages.some((message) => message.role === "operator" && message.text === "first")
     ).toBe(true);
     expect(
       latest.messages.some((message) => message.role === "operator" && message.text === "second")
     ).toBe(true);
+    expect(
+      latest.messages.filter((message) => message.role === "agent" && message.text === "queued-ok")
+    ).toHaveLength(2);
+    expect(latest.messages.some((message) => message.text.includes("did not start"))).toBe(false);
   });
 
   it("records the coding agent's authentication reason", async () => {

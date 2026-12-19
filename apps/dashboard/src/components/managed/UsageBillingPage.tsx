@@ -32,6 +32,7 @@ const EMPTY_USAGE: ManagedUsageSnapshot = {
   planRenews: "—",
   teamRows: [],
   daily: [],
+  agentChatMeteringNote: null,
   plan: {
     planId: "",
     planName: "—",
@@ -222,6 +223,7 @@ export function UsageBillingPage() {
           portalBusy={portalBusy}
           onOpenPortal={openPortal}
           plan={usage.plan}
+          agentChatMeteringNote={usage.agentChatMeteringNote}
           poolNote={
             source === "live"
               ? `Live pool spendable: $${(usage.meta.poolSpendableCents / 100).toLocaleString()}`
@@ -444,15 +446,22 @@ function PlanCreditsPanel({
   onOpenPortal,
   poolNote,
   plan,
+  agentChatMeteringNote,
 }: {
   portalBusy: boolean;
   onOpenPortal: () => void;
   poolNote?: string;
   plan: ManagedUsageSnapshot["plan"];
+  agentChatMeteringNote: string | null;
 }) {
   return (
     <div className="space-y-4" data-testid="usage-plan">
       {poolNote ? <p className="text-xs text-slate-500">{poolNote}</p> : null}
+      {agentChatMeteringNote ? (
+        <p className="text-xs text-slate-500" data-testid="agent-chat-metering-note">
+          {agentChatMeteringNote}
+        </p>
+      ) : null}
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-2">

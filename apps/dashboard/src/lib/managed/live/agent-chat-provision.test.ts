@@ -191,6 +191,64 @@ describe("agent-chat-provision", () => {
     ).rejects.toThrow(/does not match derived/i);
   });
 
+  it("refreshes an e2e file:// checkout after the journal binding is rewritten to HTTPS", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-file-https-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "acme/widgets", ref: "main", cloneUrl },
+      { env: e2eEnv }
+    );
+    await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: binding!,
+        env: e2eEnv,
+      })
+    );
+    const refreshed = await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: {
+          ...binding!,
+          cloneUrl: "https://github.com/acme/widgets.git",
+        },
+        env: e2eEnv,
+      })
+    );
+    expect(refreshed.headSha).toMatch(/^[0-9a-f]{7,40}$/);
+    expect(refreshed.refreshNote ?? null).toBeNull();
+  });
+
+  it("refuses a file:// checkout origin once the e2e harness gate is off", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-file-closed-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "acme/widgets", ref: "main", cloneUrl },
+      { env: e2eEnv }
+    );
+    await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: binding!,
+        env: e2eEnv,
+      })
+    );
+    await expect(
+      Effect.runPromise(
+        provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: {
+            ...binding!,
+            cloneUrl: "https://github.com/acme/widgets.git",
+          },
+          env: { ...process.env, NODE_ENV: "production", CLAWQL_E2E_HARNESS: undefined },
+        })
+      )
+    ).rejects.toThrow(/e2e harness/i);
+  });
+
   it("rejects HTTPS origin that only endsWith owner/name (provenance laundering)", async () => {
     const { cloneUrl } = await makeBareSource();
     const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-evil-origin-"));
