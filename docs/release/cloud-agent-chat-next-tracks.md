@@ -199,13 +199,13 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md).
 
-| ID  | Gap                           | Direction                                                                                                                                                                                                    |
-| --- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| L1  | Real repository into session  | **On `main` (#1783).** Runner provisions when remote; `local_fallback` clones into the session leaf; composer picks `owner/name` + ref.                                                                      |
-| L2  | Revert on real trees          | **On `main` (#1784 / #1791).** Git before-state + anchored checkpoint refs; capped walk remains for non-git / untracked.                                                                                     |
-| L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                                          |
+| ID  | Gap                           | Direction                                                                                                                                                                                                                                 |
+| --- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | **On `main` (#1783).** Runner provisions when remote; `local_fallback` clones into the session leaf; composer picks `owner/name` + ref.                                                                                                   |
+| L2  | Revert on real trees          | **On `main` (#1784 / #1791).** Git before-state + anchored checkpoint refs; capped walk remains for non-git / untracked.                                                                                                                  |
+| L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                                                                       |
 | L4  | Governance enforcement        | Disclosure on `main`. Parallel `cursor/agent-chat-l4-mcp-inject-f7e8`: per-turn mint + gateway compose verify on **`local_fallback` only** (generic OAuth refuses turn JWTs); allow/WORM correlation + remote `mcpServers` still partial. |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                              |
+| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                                                                           |
 
 S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
 
