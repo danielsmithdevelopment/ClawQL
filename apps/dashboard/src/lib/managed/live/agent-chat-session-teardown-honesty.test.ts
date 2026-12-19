@@ -30,6 +30,7 @@ describe("soft-delete worktree teardown honesty", () => {
     };
     const orgId = "org_live";
     const repositoryId = "repo_abcdef012345";
+    const actorUserId = "user_ops";
 
     const created = await Effect.runPromise(
       mutateAgentChatJournalEffect({
@@ -42,6 +43,7 @@ describe("soft-delete worktree teardown honesty", () => {
             providerId: "cursor",
             providerLabel: "Cursor",
             modelId: "Agent default",
+            createdByUserId: actorUserId,
             repository: {
               owner: "acme",
               name: "widgets",
@@ -74,6 +76,8 @@ describe("soft-delete worktree teardown honesty", () => {
         sessionId: created.id,
         orgId,
         actor: "ops@example.com",
+        actorUserId,
+        isAdmin: false,
         env,
       })
     );
