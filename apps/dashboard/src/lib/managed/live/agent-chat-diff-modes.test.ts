@@ -1,11 +1,18 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+const execFileAsync = promisify(execFile);
+
 import { attachTurnCheckpointEffect } from "./agent-chat-turn";
-import { listAgentChatDiffEffect, persistAgentChatTipSnapshotEffect } from "./agent-chat-diff-modes";
+import {
+  listAgentChatDiffEffect,
+  persistAgentChatTipSnapshotEffect,
+} from "./agent-chat-diff-modes";
 import { snapshotWorkspace } from "./agent-chat-workspace";
 import { createAgentChatSession, mutateAgentChatJournalEffect } from "./agent-session-journal";
 
@@ -121,5 +128,65 @@ describe("agent chat diff modes (Track C2)", () => {
       })
     );
     expect(snap.get("a.txt")?.text).toBe("a\n");
+  });
+
+  it("serves git branch and unstaged scopes past the walk cap", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    let session = createAgentChatSession({
+      title: "Git diff modes",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "tiny",
+    });
+    session = { ...session, workspaceLabel: `agent-workspaces/${session.id}` };
+    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await execFileAsync("git", ["init"], { cwd: workspace });
+    await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: workspace });
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: workspace });
+    await writeFile(join(workspace, "tracked.txt"), "v1\n", "utf8");
+    await execFileAsync("git", ["add", "tracked.txt"], { cwd: workspace });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: workspace });
+    await execFileAsync("git", ["checkout", "-b", "feature"], { cwd: workspace });
+    for (let i = 0; i < 45; i += 1) {
+      await writeFile(join(workspace, `f${i}.txt`), `n${i}\n`, "utf8");
+    }
+    await execFileAsync("git", ["add", "."], { cwd: workspace });
+    await execFileAsync("git", ["commit", "-m", "many"], { cwd: workspace });
+    await writeFile(join(workspace, "person.txt"), "typed\n", "utf8");
+
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: [...sessions.filter((row) => row.id !== session.id), session],
+          result: session,
+        }),
+      })
+    );
+
+    const branch = await Effect.runPromise(
+      listAgentChatDiffEffect({
+        orgId: "org_live",
+        env,
+        sessionId: session.id,
+        scope: "branch",
+      })
+    );
+    expect(branch.changes.length).toBeGreaterThan(40);
+
+    const unstaged = await Effect.runPromise(
+      listAgentChatDiffEffect({
+        orgId: "org_live",
+        env,
+        sessionId: session.id,
+        scope: "unstaged",
+        personOnly: true,
+      })
+    );
+    expect(unstaged.changes.some((row) => row.path === "person.txt")).toBe(true);
   });
 });

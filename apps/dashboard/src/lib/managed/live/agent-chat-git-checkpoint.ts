@@ -19,7 +19,11 @@ import { promisify } from "node:util";
 
 import { Effect } from "effect";
 
-import { isSafeWorkspaceRelativePath } from "@/lib/managed/live/agent-chat-workspace";
+import {
+  diffWorkspaceSnapshots,
+  isSafeWorkspaceRelativePath,
+  type WorkspaceSnapshot,
+} from "@/lib/managed/live/agent-chat-workspace";
 import type { AgentChatChange } from "@/lib/managed/live/agent-session-journal";
 
 const execFileAsync = promisify(execFile);
@@ -451,6 +455,250 @@ export async function diffAgainstGitRef(
     changes: changes.slice(0, maxChanges),
     truncated,
   };
+}
+
+export type TurnDiffResult = GitDiffResult & {
+  readonly source: "git" | "walk";
+  readonly fallbackNote: string | null;
+};
+
+/**
+ * Prefer git diff against the turn before-ref. Walk only when the workspace
+ * has no git ref, or git diff fails — and then say so.
+ */
+export async function diffTurnWorkspace(input: {
+  readonly workspace: string;
+  readonly before: WorkspaceSnapshot;
+  readonly after: WorkspaceSnapshot;
+  readonly beforeGitRef?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly authoredBy?: AgentChatChange["authoredBy"];
+}): Promise<TurnDiffResult> {
+  const authoredBy = input.authoredBy ?? "agent";
+  const beforeGitRef = input.beforeGitRef?.trim() || null;
+  if (beforeGitRef) {
+    try {
+      const git = await diffAgainstGitRef(input.workspace, beforeGitRef, {
+        env: input.env,
+        authoredBy,
+      });
+      return { ...git, source: "git", fallbackNote: null };
+    } catch (error) {
+      const walk = diffWorkspaceSnapshots(input.before, input.after, { authoredBy });
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        changes: walk.changes,
+        truncated: walk.truncated,
+        source: "walk",
+        fallbackNote: `Git diff failed (${reason}); used the file walk.`,
+      };
+    }
+  }
+  const walk = diffWorkspaceSnapshots(input.before, input.after, { authoredBy });
+  return { changes: walk.changes, truncated: walk.truncated, source: "walk", fallbackNote: null };
+}
+
+async function gitDiffWorktreeText(
+  env: NodeJS.ProcessEnv | undefined,
+  root: string,
+  path: string,
+  baseRef?: string | null
+): Promise<{ text: string; kind: "text" | "binary" | "too_large" }> {
+  const args = baseRef
+    ? ["diff", "--no-color", baseRef, "--", path]
+    : ["diff", "--no-color", "--", path];
+  try {
+    const { stdout } = await runGit(env, root, args);
+    if (!stdout.trim()) {
+      try {
+        const body = await readFile(join(root, path), "utf8");
+        const synthesized = `--- /dev/null\n+++ b/${path}\n${body
+          .split("\n")
+          .map((line) => `+${line}`)
+          .join("\n")}`;
+        return truncateDiffText(synthesized);
+      } catch {
+        return { text: `(no diff for ${path})`, kind: "text" };
+      }
+    }
+    return truncateDiffText(stdout);
+  } catch {
+    return { text: `(binary or unreadable: ${path})`, kind: "binary" };
+  }
+}
+
+async function collectGitNameStatusChanges(input: {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly root: string;
+  readonly nameStatus: string;
+  readonly authoredBy: AgentChatChange["authoredBy"];
+  readonly baseRef?: string | null;
+}): Promise<AgentChatChange[]> {
+  const changes: AgentChatChange[] = [];
+  for (const rawLine of input.nameStatus.split("\n")) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const parts = line.split("\t");
+    const code = parts[0] ?? "";
+    if (code.startsWith("R") || code.startsWith("C")) {
+      const from = parts[1]?.trim() ?? "";
+      const to = parts[2]?.trim() ?? "";
+      if (!to || !isSafeWorkspaceRelativePath(to, input.root)) continue;
+      const diff = await gitDiffWorktreeText(input.env, input.root, to, input.baseRef);
+      changes.push({
+        path: to,
+        status: "renamed",
+        diff: diff.text,
+        kind: diff.kind,
+        renamedFrom: from || null,
+        authoredBy: input.authoredBy,
+      });
+      continue;
+    }
+    const path = parts[1]?.trim() ?? "";
+    if (!path || !isSafeWorkspaceRelativePath(path, input.root)) continue;
+    if (code.startsWith("A")) {
+      const diff = await gitDiffWorktreeText(input.env, input.root, path, input.baseRef);
+      changes.push({
+        path,
+        status: "added",
+        diff: diff.text,
+        kind: diff.kind,
+        renamedFrom: null,
+        authoredBy: input.authoredBy,
+      });
+    } else if (code.startsWith("D")) {
+      changes.push({
+        path,
+        status: "removed",
+        diff: `(removed ${path})`,
+        kind: "text",
+        renamedFrom: null,
+        authoredBy: input.authoredBy,
+      });
+    } else if (code.startsWith("M") || code.startsWith("T")) {
+      const diff = await gitDiffWorktreeText(input.env, input.root, path, input.baseRef);
+      changes.push({
+        path,
+        status: "changed",
+        diff: diff.text,
+        kind: diff.kind,
+        renamedFrom: null,
+        authoredBy: input.authoredBy,
+      });
+    }
+  }
+  return changes;
+}
+
+async function appendUntrackedChanges(
+  root: string,
+  env: NodeJS.ProcessEnv | undefined,
+  authoredBy: AgentChatChange["authoredBy"],
+  changes: AgentChatChange[]
+): Promise<void> {
+  const untracked = await listGitUntrackedPaths(root, env);
+  const seen = new Set(changes.map((row) => row.path));
+  for (const path of untracked) {
+    if (seen.has(path)) continue;
+    const diff = await gitDiffWorktreeText(env, root, path);
+    changes.push({
+      path,
+      status: "added",
+      diff: diff.text,
+      kind: diff.kind,
+      renamedFrom: null,
+      authoredBy,
+    });
+  }
+}
+
+function capGitChanges(
+  changes: AgentChatChange[],
+  maxChanges = GIT_DIFF_MAX_CHANGES
+): GitDiffResult {
+  const truncated = changes.length > maxChanges;
+  return { changes: changes.slice(0, maxChanges), truncated };
+}
+
+/** Unstaged worktree edits plus untracked files. */
+export async function diffGitUnstaged(
+  root: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly authoredBy?: AgentChatChange["authoredBy"];
+  } = {}
+): Promise<GitDiffResult> {
+  if (!(await workspaceHasGitDir(root))) {
+    throw new Error("Workspace is not a git repository; cannot list unstaged changes.");
+  }
+  const authoredBy = options.authoredBy ?? "agent";
+  const nameStatus = (await runGit(options.env, root, ["diff", "--name-status", "--find-renames"]))
+    .stdout;
+  const changes = await collectGitNameStatusChanges({
+    env: options.env,
+    root,
+    nameStatus,
+    authoredBy,
+  });
+  await appendUntrackedChanges(root, options.env, authoredBy, changes);
+  return capGitChanges(changes);
+}
+
+async function resolveBranchBaseRef(root: string, env?: NodeJS.ProcessEnv): Promise<string | null> {
+  const candidates = ["origin/HEAD", "origin/main", "origin/master", "main", "master"];
+  for (const candidate of candidates) {
+    try {
+      const { stdout } = await runGit(env, root, ["rev-parse", "--verify", candidate]);
+      const sha = stdout.trim();
+      if (sha && isSafeGitObjectName(sha)) {
+        try {
+          const merge = (await runGit(env, root, ["merge-base", "HEAD", sha])).stdout.trim();
+          if (merge && isSafeGitObjectName(merge)) return merge;
+        } catch {
+          return sha;
+        }
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  try {
+    const head = (await runGit(env, root, ["rev-parse", "HEAD"])).stdout.trim();
+    return head && isSafeGitObjectName(head) ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whole-branch changes vs merge-base, plus untracked files. */
+export async function diffGitBranch(
+  root: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly authoredBy?: AgentChatChange["authoredBy"];
+  } = {}
+): Promise<GitDiffResult> {
+  if (!(await workspaceHasGitDir(root))) {
+    throw new Error("Workspace is not a git repository; cannot list branch changes.");
+  }
+  const authoredBy = options.authoredBy ?? "agent";
+  const base = await resolveBranchBaseRef(root, options.env);
+  if (!base) {
+    throw new Error("Could not resolve a branch base ref.");
+  }
+  const nameStatus = (
+    await runGit(options.env, root, ["diff", "--name-status", "--find-renames", base])
+  ).stdout;
+  const changes = await collectGitNameStatusChanges({
+    env: options.env,
+    root,
+    nameStatus,
+    authoredBy,
+    baseRef: base,
+  });
+  await appendUntrackedChanges(root, options.env, authoredBy, changes);
+  return capGitChanges(changes);
 }
 
 export type ApplyGitBeforeRefResult = {

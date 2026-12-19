@@ -12,10 +12,14 @@ import {
   clawqlCheckpointRefName,
   deleteGitCheckpointRef,
   diffAgainstGitRef,
+  diffGitBranch,
+  diffGitUnstaged,
+  diffTurnWorkspace,
   isLinkedGitWorktree,
   listGitUntrackedPaths,
   workspaceHasGitDir,
 } from "./agent-chat-git-checkpoint";
+import { snapshotWorkspace } from "./agent-chat-workspace";
 
 const execFileAsync = promisify(execFile);
 
@@ -160,5 +164,67 @@ describe("git-backed Changes + porcelain remove", () => {
       fs.readFile(join(root, "tracked.txt"), "utf8")
     );
     expect(tracked).toBe("dirty\n");
+  });
+
+  it("uses git for turn diffs past the 40-change walk cap", async () => {
+    const root = await initRepo();
+    const beforeSnap = await snapshotWorkspace(root);
+    const before = await captureGitBeforeState(root);
+    await mkdir(join(root, "apps"), { recursive: true });
+    for (let i = 0; i < 60; i += 1) {
+      await writeFile(join(root, "apps", `n${i}.ts`), `export const n = ${i};\n`, "utf8");
+    }
+    const afterSnap = await snapshotWorkspace(root);
+    const diff = await diffTurnWorkspace({
+      workspace: root,
+      before: beforeSnap,
+      after: afterSnap,
+      beforeGitRef: before!.beforeGitRef,
+      authoredBy: "agent",
+    });
+    expect(diff.source).toBe("git");
+    expect(diff.truncated).toBe(false);
+    expect(diff.changes.length).toBeGreaterThan(40);
+    expect(diff.fallbackNote).toBeNull();
+  });
+
+  it("records a walk fallback note when the before-ref is unusable", async () => {
+    const root = await initRepo();
+    const beforeSnap = await snapshotWorkspace(root);
+    await writeFile(join(root, "tracked.txt"), "v2\n", "utf8");
+    const afterSnap = await snapshotWorkspace(root);
+    const diff = await diffTurnWorkspace({
+      workspace: root,
+      before: beforeSnap,
+      after: afterSnap,
+      beforeGitRef: "0".repeat(40),
+      authoredBy: "agent",
+    });
+    expect(diff.source).toBe("walk");
+    expect(diff.fallbackNote).toMatch(/Git diff failed/);
+    expect(diff.changes.some((row) => row.path === "tracked.txt")).toBe(true);
+  });
+
+  it("lists unstaged and whole-branch git changes beyond the walk cap", async () => {
+    const root = await initRepo();
+    await execFileAsync("git", ["checkout", "-b", "feature"], { cwd: root });
+    await mkdir(join(root, "pkg"), { recursive: true });
+    for (let i = 0; i < 45; i += 1) {
+      await writeFile(join(root, "pkg", `b${i}.ts`), `export const b = ${i};\n`, "utf8");
+    }
+    await execFileAsync("git", ["add", "pkg"], { cwd: root });
+    await execFileAsync("git", ["commit", "-m", "branch files"], { cwd: root });
+    await writeFile(join(root, "tracked.txt"), "unstaged\n", "utf8");
+    await writeFile(join(root, "loose.txt"), "untracked\n", "utf8");
+
+    const unstaged = await diffGitUnstaged(root);
+    expect(unstaged.changes.some((row) => row.path === "tracked.txt")).toBe(true);
+    expect(unstaged.changes.some((row) => row.path === "loose.txt")).toBe(true);
+    expect(unstaged.changes.some((row) => row.path.startsWith("pkg/"))).toBe(false);
+
+    const branch = await diffGitBranch(root);
+    expect(branch.changes.filter((row) => row.path.startsWith("pkg/")).length).toBe(45);
+    expect(branch.changes.some((row) => row.path === "tracked.txt")).toBe(true);
+    expect(branch.truncated).toBe(false);
   });
 });

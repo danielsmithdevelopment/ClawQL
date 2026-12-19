@@ -1,7 +1,8 @@
 /**
  * Track C2 — Agent Chat diff scopes (per turn / whole branch / unstaged).
  * Turn scope serves the checkpoint's recorded change list (populated via git
- * diff when the workspace had `.git`). Branch/unstaged still use snapshots.
+ * diff when the workspace had `.git`). Branch/unstaged prefer git on git
+ * workspaces and fall back to snapshots otherwise.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -17,6 +18,11 @@ import {
   snapshotWorkspace,
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
+import {
+  diffGitBranch,
+  diffGitUnstaged,
+  workspaceHasGitDir,
+} from "@/lib/managed/live/agent-chat-git-checkpoint";
 import {
   getAgentChatSessionEffect,
   normalizeAgentChatChange,
@@ -149,17 +155,52 @@ export const listAgentChatDiffEffect = (input: {
         env: input.env,
         segments: ["Dashboard", "agent-workspaces", input.sessionId],
       }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
-      const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
-      if (input.scope === "branch") {
-        changes = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" }).changes;
+      const hasGit = yield* Effect.promise(() => workspaceHasGitDir(workspace));
+      if (hasGit) {
+        try {
+          const git =
+            input.scope === "branch"
+              ? yield* Effect.promise(() =>
+                  diffGitBranch(workspace, { env: input.env, authoredBy: "agent" })
+                )
+              : yield* Effect.promise(() =>
+                  diffGitUnstaged(workspace, { env: input.env, authoredBy: "agent" })
+                );
+          const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
+          changes = git.changes.map((row) =>
+            input.scope === "unstaged" &&
+            !agentPaths.has(row.path) &&
+            !(row.renamedFrom && agentPaths.has(row.renamedFrom))
+              ? { ...row, authoredBy: "person" as const }
+              : row
+          );
+        } catch {
+          const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
+          if (input.scope === "branch") {
+            changes = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" }).changes;
+          } else {
+            const tip = yield* readAgentChatTipSnapshotEffect({
+              sessionId: input.sessionId,
+              orgId: input.orgId,
+              env: input.env,
+            });
+            const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
+            changes = tagPersonEdits(tip, live, agentPaths);
+          }
+        }
       } else {
-        const tip = yield* readAgentChatTipSnapshotEffect({
-          sessionId: input.sessionId,
-          orgId: input.orgId,
-          env: input.env,
-        });
-        const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
-        changes = tagPersonEdits(tip, live, agentPaths);
+        const live = yield* Effect.promise(() => snapshotWorkspace(workspace));
+        if (input.scope === "branch") {
+          changes = diffWorkspaceSnapshots(new Map(), live, { authoredBy: "agent" }).changes;
+        } else {
+          const tip = yield* readAgentChatTipSnapshotEffect({
+            sessionId: input.sessionId,
+            orgId: input.orgId,
+            env: input.env,
+          });
+          const agentPaths = new Set((session.changes ?? []).map((row) => row.path));
+          changes = tagPersonEdits(tip, live, agentPaths);
+        }
       }
     }
 
