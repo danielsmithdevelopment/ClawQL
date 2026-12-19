@@ -198,6 +198,71 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     expect(body.session?.status).toBe("idle");
   });
 
+  it("refuses a member mutating another member's thread (ACS-01)", async () => {
+    const ownerToken = "tok-s1-owner";
+    const otherToken = "tok-s1-other";
+    stub.users.set(ownerToken, {
+      id: "user-owner",
+      email: "owner@example.com",
+      app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
+      user_metadata: {},
+    });
+    stub.users.set(otherToken, {
+      id: "user-other",
+      email: "other@example.com",
+      app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
+      user_metadata: {},
+    });
+    const sessionId = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG,
+        mutate: (sessions) => {
+          const next = createAgentChatSession({
+            title: "Owned",
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            createdByUserId: "user-owner",
+          });
+          return { sessions: replaceAgentChatSession(sessions, next), result: next };
+        },
+      })
+    ).then((row) => row.id);
+    const { POST } = await import("./route");
+    for (const action of ["rename_session", "archive_session", "delete_session", "fork_session"]) {
+      const res = await POST(
+        agentChatRequest(otherToken, {
+          method: "POST",
+          body: JSON.stringify({
+            action,
+            sessionId,
+            title: action === "rename_session" ? "Hijack" : undefined,
+          }),
+        })
+      );
+      expect(res.status, action).toBe(403);
+    }
+  });
+
+  it("refuses a non-admin add_repository (ACR-12)", async () => {
+    const token = "tok-s1-member-repo";
+    stub.users.set(token, {
+      id: "user-member",
+      email: "member@example.com",
+      app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
+      user_metadata: {},
+    });
+    const { POST } = await import("./route");
+    const res = await POST(
+      agentChatRequest(token, {
+        method: "POST",
+        body: JSON.stringify({ action: "add_repository", fullName: "acme/widgets" }),
+      })
+    );
+    expect(res.status).toBe(403);
+  });
+
   it("refuses rename without a title", async () => {
     const token = "tok-s1-bad-title";
     register(token);

@@ -140,12 +140,31 @@ describe("agent-chat-repository-registry", () => {
         baseHeadSha: null,
       },
     });
+    const session2 = createAgentChatSession({
+      title: "bound-2",
+      codingAgent: "Codex",
+      providerId: "codex",
+      providerLabel: "Codex",
+      modelId: "gpt-test",
+      repository: {
+        owner: "acme",
+        name: "widgets",
+        fullName: "acme/widgets",
+        ref: "main",
+        cloneUrl: "https://github.com/acme/widgets.git",
+        headSha: null,
+        provisionedAt: null,
+        repositoryId: created.id,
+        materialization: "worktree",
+        baseHeadSha: null,
+      },
+    });
     await Effect.runPromise(
       mutateAgentChatJournalEffect({
         orgId,
         env,
         mutate: (sessions) => ({
-          sessions: [...sessions, session],
+          sessions: [...sessions, session, session2],
           result: session.id,
         }),
       })
@@ -159,7 +178,7 @@ describe("agent-chat-repository-registry", () => {
         env,
       })
     );
-    expect(removed.markedSessionIds).toEqual([session.id]);
+    expect(removed.markedSessionIds.sort()).toEqual([session.id, session2.id].sort());
     expect(removed.baseStillPresent).toBe(true);
     expect(await readFile(join(baseDir, "KEEP"), "utf8")).toBe("base\n");
 
@@ -173,6 +192,10 @@ describe("agent-chat-repository-registry", () => {
     );
     expect(marked?.repository?.refreshNote).toBe("removed from org registry");
     expect(marked?.activity.some((row) => row.title === "Repository removed")).toBe(true);
+    const marked2 = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session2.id, orgId, env })
+    );
+    expect(marked2?.repository?.refreshNote).toBe("removed from org registry");
   });
 
   it("rejects traversal and client-style evil names", async () => {

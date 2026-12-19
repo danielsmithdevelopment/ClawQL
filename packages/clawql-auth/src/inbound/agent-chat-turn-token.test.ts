@@ -56,6 +56,57 @@ describe("agent-chat turn token", () => {
     ).rejects.toThrow();
   });
 
+  it("rejects a turn token after its TTL (ACG-04)", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_TTL_SECONDS: "60",
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_a",
+        sessionId: "acs_exp",
+        env,
+        nowMs: Date.now() - 120_000,
+      })
+    );
+    const exit = await Effect.runPromiseExit(
+      validateAgentChatTurnTokenEffect({
+        bearerToken: minted.accessToken,
+        env,
+      })
+    );
+    expect(exit._tag).toBe("Failure");
+    if (exit._tag !== "Failure") return;
+    const err = exit.cause;
+    const reason =
+      err && typeof err === "object" && "reason" in err
+        ? String((err as { reason?: unknown }).reason ?? "")
+        : String(err);
+    expect(reason).toMatch(/exp|JWTExpired|claim timestamp|verify_failed/i);
+  });
+
+  it("binds orgId so an org A token is not an org B credential (ACG-05)", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_a",
+        sessionId: "acs_bind",
+        env,
+      })
+    );
+    const claims = await Effect.runPromise(
+      validateAgentChatTurnTokenEffect({
+        bearerToken: minted.accessToken,
+        env,
+      })
+    );
+    expect(claims.orgId).toBe("org_a");
+    expect(claims.orgId).not.toBe("org_b");
+    expect(claims.tenantId).toBe("org_a");
+  });
+
   it("clamps TTL to minutes (rejects day-long 'per-turn' requests)", async () => {
     const env = {
       CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,

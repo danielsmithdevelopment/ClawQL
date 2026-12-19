@@ -21,6 +21,7 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
       OPENAI_BASE_URL: "http://127.0.0.1:11434/v1",
       RANDOM_API_KEY: "drop-me",
       STRIPE_SECRET_KEY: "sk_live",
+      GITHUB_TOKEN: "ghp_should_not_leak",
       CLAWQL_ENABLE_MEMORY: "1",
       PI_CODING_AGENT_DIR: "/tmp/pi-agent",
     });
@@ -42,6 +43,7 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
     expect(filtered.AWS_SECRET_ACCESS_KEY).toBeUndefined();
     expect(filtered.RANDOM_API_KEY).toBeUndefined();
     expect(filtered.STRIPE_SECRET_KEY).toBeUndefined();
+    expect(filtered.GITHUB_TOKEN).toBeUndefined();
   });
 
   it("injects model keys only via explicit extras", () => {

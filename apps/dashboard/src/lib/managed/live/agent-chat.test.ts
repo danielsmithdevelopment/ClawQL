@@ -838,6 +838,8 @@ describe("cloud agent chat journal", () => {
       expect(session.runnerKind).toBe("remote");
       expect(session.repository?.fullName).toBe("acme/widgets");
       expect(session.hostLabel).toBe("runner-host-ci");
+      expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
+      expect(JSON.stringify(session)).not.toMatch(/mcpServers/);
       expect(session.status).toBe("idle");
       expect(
         session.messages.some(

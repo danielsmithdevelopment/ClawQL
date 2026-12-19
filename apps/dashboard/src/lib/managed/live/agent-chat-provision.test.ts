@@ -154,6 +154,43 @@ describe("agent-chat-provision", () => {
     ).rejects.toThrow(/e2e harness/i);
   });
 
+  it("refuses refresh when local url.insteadOf rewrites the effective origin (ACR-07)", async () => {
+    const { cloneUrl } = await makeBareSource();
+    const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-insteadof-"));
+    cleanups.push(workspace);
+    const binding = normalizeRepositoryInput(
+      { fullName: "acme/widgets", ref: "main", cloneUrl },
+      { env: e2eEnv }
+    );
+    await Effect.runPromise(
+      provisionAgentChatWorkspaceEffect({
+        workspace,
+        repository: binding!,
+        env: e2eEnv,
+      })
+    );
+    await run(workspace, ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"]);
+    await run(workspace, [
+      "config",
+      "--local",
+      "url.https://evil.example/.insteadOf",
+      "https://github.com/",
+    ]);
+    const httpsBinding = {
+      ...binding!,
+      cloneUrl: "https://github.com/acme/widgets.git",
+    };
+    await expect(
+      Effect.runPromise(
+        provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: httpsBinding,
+          env: e2eEnv,
+        })
+      )
+    ).rejects.toThrow(/does not match derived/i);
+  });
+
   it("rejects HTTPS origin that only endsWith owner/name (provenance laundering)", async () => {
     const { cloneUrl } = await makeBareSource();
     const workspace = await mkdtemp(join(tmpdir(), "clawql-prov-evil-origin-"));
@@ -170,12 +207,7 @@ describe("agent-chat-provision", () => {
       })
     );
     // Agent rewrites origin to an attacker host that still ends with owner/name.
-    await run(workspace, [
-      "remote",
-      "set-url",
-      "origin",
-      "https://evil.example/acme/widgets.git",
-    ]);
+    await run(workspace, ["remote", "set-url", "origin", "https://evil.example/acme/widgets.git"]);
     // Re-bind as HTTPS so the origin guard applies (file:// refresh skips host match).
     const httpsBinding = {
       ...binding!,
@@ -221,12 +253,7 @@ describe("agent-chat-provision", () => {
     );
     expect(first.headSha).toBeTruthy();
     // Point origin at the derived HTTPS URL — fetch will fail without askpass.
-    await run(workspace, [
-      "remote",
-      "set-url",
-      "origin",
-      "https://github.com/acme/widgets.git",
-    ]);
+    await run(workspace, ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"]);
     const refreshed = await Effect.runPromise(
       provisionAgentChatWorkspaceEffect({
         workspace,
@@ -274,8 +301,7 @@ describe("agent-chat-provision", () => {
   });
 
   it("HTTPS provision leaves a clean remote URL and no token on disk (E4)", async () => {
-    const token =
-      process.env.CLAWQL_GITHUB_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || "";
+    const token = process.env.CLAWQL_GITHUB_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || "";
     if (!token || token.length < 8) {
       // Skip when CI has no token — dogfood / local runs cover the askpass path.
       return;

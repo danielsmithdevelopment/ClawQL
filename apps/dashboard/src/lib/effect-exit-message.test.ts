@@ -13,9 +13,20 @@ describe("effectExitFailureMessage", () => {
     expect(effectExitFailureMessage(exit)).toMatch(/recent_sign_in_required/);
   });
 
+  it("reads Error.message from Effect Cause.reasons (ACS-01 403 mapping)", async () => {
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        return yield* Effect.fail(new Error("You can only change your own Agent Chat threads"));
+      })
+    );
+    expect(exit._tag).toBe("Failure");
+    if (exit._tag !== "Failure") return;
+    expect(effectExitFailureMessage(exit)).toMatch(/only change your own/);
+  });
+
   it("returns fallback when cause is empty", () => {
-    expect(
-      effectExitFailureMessage({ _tag: "Failure", cause: {} }, "challenge_failed")
-    ).toBe("challenge_failed");
+    expect(effectExitFailureMessage({ _tag: "Failure", cause: {} }, "challenge_failed")).toBe(
+      "challenge_failed"
+    );
   });
 });
