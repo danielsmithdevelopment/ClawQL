@@ -34,7 +34,8 @@ export type ConsoleRunnerServerOptions = {
   readonly authToken: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly resolveLaunch: (
-    codingAgent: string | null
+    codingAgent: string | null,
+    orgId?: string | null
   ) => ConsoleRunnerLaunch | null | Promise<ConsoleRunnerLaunch | null>;
 };
 
@@ -360,7 +361,7 @@ async function runPrompt(
       reason: null,
     })
   );
-  const launch = await options.resolveLaunch(session.codingAgent);
+  const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
   if (!launch) {
     replies.push(
       runnerEnvelope(session, {
