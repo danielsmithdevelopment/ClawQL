@@ -17,6 +17,7 @@ import {
 } from "./agent-chat-checkpoints";
 import {
   clearCowProbeCacheForTests,
+  ensureAgentChatRepositoryBaseEffect,
   ensureAndMaterializeAgentChatRepositoryEffect,
   evictAgentChatRepositoryBaseEffect,
   probeCowSupport,
@@ -25,6 +26,7 @@ import {
 import { deleteAgentChatSessionEffect } from "./agent-chat-session-lifecycle";
 import {
   addAgentChatRegisteredRepositoryEffect,
+  listAgentChatRegisteredRepositoriesEffect,
   resolveAgentChatRepoBaseDirEffect,
 } from "./agent-chat-repository-registry";
 import {
@@ -241,6 +243,71 @@ describe("agent-chat-repo-materialize", () => {
     expect(second.strategy).toBe("worktree");
     expect(await readFile(join(a, "README.md"), "utf8")).toContain("fixture");
     expect(await readFile(join(b, "README.md"), "utf8")).toContain("fixture");
+  });
+
+  it("records refresh skipped (no credentials) on the registry base (ACR-09)", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-acr09-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+      GITHUB_TOKEN: "",
+      CLAWQL_GITHUB_TOKEN: "",
+      GH_TOKEN: "",
+    };
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId: "org_acr09",
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const first = await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId: "org_acr09",
+        registered,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    expect(first.headSha).toBeTruthy();
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        "git",
+        ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"],
+        {
+          cwd: first.baseDir,
+          stdio: "ignore",
+        }
+      );
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolve() : reject(new Error("set-url"))));
+    });
+    const listedBefore = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId: "org_acr09", env })
+    );
+    const current = listedBefore.find((row) => row.id === registered.id)!;
+    await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId: "org_acr09",
+        registered: current,
+        env,
+      })
+    );
+    const listed = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId: "org_acr09", env })
+    );
+    const row = listed.find((item) => item.id === registered.id);
+    expect(row?.baseState.note).toBe("refresh skipped (no credentials)");
+    expect(row?.baseState.headSha).toBe(first.headSha);
+    expect(row?.baseState.status).toBe("ready");
   });
 
   it("soft-deletes a worktree session: anchors, unrevertible, leaf, activity (ACK-08)", async () => {

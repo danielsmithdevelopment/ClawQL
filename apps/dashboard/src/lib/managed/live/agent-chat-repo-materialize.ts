@@ -193,25 +193,36 @@ async function ensureBaseCheckout(input: {
   readonly registered: AgentChatRegisteredRepository;
   readonly cloneUrl: string;
   readonly env: NodeJS.ProcessEnv;
-}): Promise<{ headSha: string }> {
+}): Promise<{ headSha: string; refreshNote: string | null }> {
   const { baseDir, registered, cloneUrl, env } = input;
   await mkdir(baseDir, { recursive: true });
   const token = githubToken(env);
   let askPass: string | null = null;
+  let refreshNote: string | null = null;
   try {
     if (token && isAllowedHttpsCloneUrl(cloneUrl, env)) {
       askPass = await writeAskPass(token);
     }
     const askEnv = askPass ? { GIT_ASKPASS: askPass } : {};
     if (await workspaceHasGit(baseDir)) {
-      await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv);
-      await runGit(
-        ["checkout", "-B", registered.defaultRef, `origin/${registered.defaultRef}`],
-        baseDir,
-        env
-      ).catch(async () => {
-        await runGit(["checkout", registered.defaultRef], baseDir, env);
-      });
+      try {
+        await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv);
+        await runGit(
+          ["checkout", "-B", registered.defaultRef, `origin/${registered.defaultRef}`],
+          baseDir,
+          env
+        ).catch(async () => {
+          await runGit(["checkout", registered.defaultRef], baseDir, env);
+        });
+      } catch (cause) {
+        // Existing base: a private fetch without credentials must stay honest,
+        // not fail closed after the checkout already exists (ACR-09).
+        if (!token) {
+          refreshNote = "refresh skipped (no credentials)";
+        } else {
+          throw cause;
+        }
+      }
     } else {
       const empty = await dirLooksEmpty(baseDir);
       if (!empty) {
@@ -239,7 +250,7 @@ async function ensureBaseCheckout(input: {
     if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
   }
   const head = await runGit(["rev-parse", "HEAD"], baseDir, env);
-  return { headSha: head.stdout.trim() };
+  return { headSha: head.stdout.trim(), refreshNote };
 }
 
 async function materializeCow(baseDir: string, workspace: string): Promise<void> {
@@ -358,7 +369,7 @@ export const ensureAgentChatRepositoryBaseEffect = (input: {
         status: "ready",
         headSha: baseResult.headSha,
         refreshedAt: new Date().toISOString(),
-        note: null,
+        note: baseResult.refreshNote,
       },
     });
 

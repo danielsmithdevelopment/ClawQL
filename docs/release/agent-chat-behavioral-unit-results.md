@@ -51,11 +51,15 @@ npm run test:agent-chat-privacy
 
 - **ACG-09:** remote `session.start` still carries no `mcpServers`. The work log now says MCP was skipped.
 - **ACK-03:** git workspaces restore from the anchored before-ref even past the 40-change walk cap; the refuse-on-cap path is the non-git walk.
-- **ACR-09:** registered ADR 0023 leaves skip re-clone (`refreshNote` stays null). Legacy provision still surfaces `refresh skipped (no credentials)`.
+- **ACR-09:** retargeted to `ensure_repository_base`. Session leaves do not re-clone under ADR 0023.
 - **ACG-11:** parked **decision** is durable; a console restart still kills `local_fallback` ACP children.
 - **ACS-06:** local-model turns already journal a real policy decision and chain id on `main` (the earlier “pending #1795” note is stale).
 - **Launch screenshots** (ACR-01, ACR-09, ACK-04, ACC UI labels, ACG-01/02/08/14, ACS-07) still need the production-build staging run.
 - Real CoW-volume materialization remains Later.
+
+## Cause-shape sweep
+
+Org delete (`extractOrgDeleteError`) and org export walked `failures` / `_tag === "Fail"` and missed Effect 4 `cause.reasons`. Both now use `firstEffectFailureError`. Passkey recovery already walked `reasons`. Agent Chat 403 mapping uses the same helper.
 
 ## Defect found while wiring ACS-01
 
