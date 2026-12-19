@@ -177,8 +177,9 @@ async function workerRequestFailures(
 }
 
 /**
- * A dedicated worker's own debugger socket does not answer Network.enable.
- * The page session can attach it and read the failure code from there.
+ * A dedicated worker's own debugger socket accepts a connection and then
+ * answers no CDP commands, including Network.enable. The page session can
+ * attach that worker and read the failure code from there.
  */
 async function dedicatedWorkerRequestFailures(
   debugPort: number,
