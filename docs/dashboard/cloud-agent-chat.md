@@ -6,9 +6,9 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 
 ## What a person sees
 
-- A thread workspace: thread list, transcript with a work log, and a side panel with Changes, Files, Terminal, and Preview.
+- A thread workspace: thread list, transcript with a work log, and a side panel with Changes, Files, Command, and URL.
 - The transcript uses the dashboard chat pieces: message rows, a scrolling transcript, reasoning and tool traces, and a queue for follow-ups that wait while a turn is running.
-- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. The model can change on the next turn of the same thread. Hand off copies the thread so another agent can continue it.
+- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. On a Local model thread, the next turn sends the selected model. A coding-agent turn starts an ACP session and then shows the model that agent reports; the picker does not pass the selected model into that session. Copy for another agent forks the thread and opens the agent picker. It does not send the work to another agent.
 - Permission requests appear as a confirmation row with Allow once and Reject.
 - The changes panel lists the workspace files and opens each diff in a code block.
 - A send during a running turn queues the next message. Stop cancels the running turn.
@@ -17,9 +17,12 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
 - When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply. Coding-agent providers already receive that loopback `baseUrl` (`OPENAI_BASE_URL` / Pi `models.json`) so a local server can back ACP when an official agent is installed. Local model stays the no-agent fallback.
 - Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, Gemini CLI, and Kiro appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
-- The Board lists threads by repository with status, host, and the last recorded command result.
+- The Board groups the threads already in the journal by repository, with status, host, and the last recorded command result.
+- Dictate uses the browser speech API and appends the transcript to the composer. It does nothing when the browser has no speech recognition.
+- Kiro appears in the picker and is selectable only when `kiro-cli` is on `PATH`.
 - Setup and check commands are stored on the org repository. They are never read from the checkout. A check passes only when that command exits 0.
-- A Terminal shell command is limited to an org admin. It runs on the host with `bash -c`, outside the gateway. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
+- A Command pane runs one shell command for an org admin. It uses `bash -c` on the host, outside the gateway, waits up to 120 seconds, and keeps the first 8,000 characters of output. It is not an interactive terminal. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
+- The URL pane shows an http or https address a person typed. It does not start a server or list servers the thread started.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
 
 ## Repositories (ADR 0021 / 0023)

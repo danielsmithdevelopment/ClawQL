@@ -1,5 +1,5 @@
 /**
- * Terminal, file editor, and preview helpers for a session workspace.
+ * Command, file editor, and typed-URL helpers for a session workspace.
  * Paths stay inside the asserted workspace leaf.
  */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";

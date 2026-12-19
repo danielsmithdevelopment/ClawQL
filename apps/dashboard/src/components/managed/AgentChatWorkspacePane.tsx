@@ -73,8 +73,8 @@ export function AgentChatWorkspacePane({
               : item === "files"
                 ? "Files"
                 : item === "terminal"
-                  ? "Terminal"
-                  : "Preview"}
+                  ? "Command"
+                  : "URL"}
           </Button>
         ))}
       </div>
@@ -137,6 +137,10 @@ export function AgentChatWorkspacePane({
       ) : null}
       {pane === "terminal" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
+          <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-limits">
+            One command at a time. It runs with bash -c, waits up to 120 seconds, and keeps the
+            first 8,000 characters of output. There is no interactive terminal and no stdin.
+          </p>
           {canRunShell ? null : (
             <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
               Shell commands are limited to org admins. They run on the host, outside the gateway,
@@ -232,6 +236,10 @@ export function AgentChatWorkspacePane({
       ) : null}
       {pane === "preview" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
+          <p className="text-xs text-muted-foreground" data-testid="agent-chat-url-limits">
+            Shows an http or https URL you type. It does not start a dev server or list servers this
+            thread started.
+          </p>
           <form
             className="flex gap-2"
             onSubmit={(event) => {
@@ -270,7 +278,7 @@ export function AgentChatWorkspacePane({
             />
           ) : (
             <p className="text-sm text-muted-foreground">
-              Enter an http or https URL to preview it beside the thread.
+              Enter an http or https URL to show it beside the thread.
             </p>
           )}
         </div>

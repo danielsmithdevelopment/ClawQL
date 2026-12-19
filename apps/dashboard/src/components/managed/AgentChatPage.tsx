@@ -899,7 +899,7 @@ export function AgentChatPage() {
                                   void onForkSession(session, true);
                                 }}
                               >
-                                Hand off
+                                Copy for another agent
                               </DropdownMenuItem>
                               {!session.archivedAt ? (
                                 <DropdownMenuItem
