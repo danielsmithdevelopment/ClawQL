@@ -70,12 +70,13 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     expect(publicMcpInjectionNote(injection)).toMatch(/Outside gateway/);
   });
 
-  it("allows static token only with explicit labs escape hatch", async () => {
+  it("allows static token only with explicit labs escape hatch outside production", async () => {
     const injection = await Effect.runPromise(
       resolveAgentChatMcpInjectionEffect({
         orgId: ORG,
         sessionId: SESSION,
         env: {
+          NODE_ENV: "test",
           CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.com/",
           CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC: "1",
           CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_labs",
@@ -85,6 +86,23 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     expect(injection.attached).toBe(true);
     expect(injection.servers[0]?.headers?.Authorization).toBe("Bearer tok_labs");
     expect(injection.note).toMatch(/ALLOW_STATIC/);
+  });
+
+  it("refuses static token in production even with ALLOW_STATIC=1", async () => {
+    const injection = await Effect.runPromise(
+      resolveAgentChatMcpInjectionEffect({
+        orgId: ORG,
+        sessionId: SESSION,
+        env: {
+          NODE_ENV: "production",
+          CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.com/",
+          CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC: "1",
+          CLAWQL_AGENT_CHAT_MCP_TOKEN: "tok_labs",
+        } as NodeJS.ProcessEnv,
+      })
+    );
+    expect(injection.attached).toBe(false);
+    expect(injection.note).toMatch(/CLAWQL_MCP_OAUTH_SIGNING_SECRET/);
   });
 
   it("parses a NativeToolGate block JSON from tool detail", () => {

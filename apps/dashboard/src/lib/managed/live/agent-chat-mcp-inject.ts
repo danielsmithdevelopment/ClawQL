@@ -42,7 +42,12 @@ export type NativeToolGateBlockShape = {
   readonly mechanism: string;
 };
 
+/**
+ * Labs/static deployment bearer — same double gate as `isE2eApprovalProof`:
+ * never honor the escape hatch in production; require an explicit flag in non-prod.
+ */
 function staticMcpTokenAllowed(env: NodeJS.ProcessEnv): boolean {
+  if (env.NODE_ENV === "production") return false;
   const v = env.CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC?.trim().toLowerCase();
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
@@ -137,7 +142,7 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
       return {
         servers: [server],
         attached: true,
-        note: "ClawQL MCP attached via CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC (labs only — not org/session bound). Prefer CLAWQL_MCP_OAUTH_SIGNING_SECRET for per-turn mint.",
+        note: "ClawQL MCP attached via CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC (non-production labs only — not org/session bound). Prefer CLAWQL_MCP_OAUTH_SIGNING_SECRET for per-turn mint.",
       };
     }
 
