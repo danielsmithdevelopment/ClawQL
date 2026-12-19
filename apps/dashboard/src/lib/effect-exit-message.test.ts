@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 
 import { effectExitFailureMessage, firstEffectFailureError } from "./effect-exit-message";
-import { OrgDeleteError } from "@/lib/managed/live/org-delete";
-import { extractOrgDeleteError } from "@/app/org/delete/route";
+import { extractOrgDeleteError, OrgDeleteError } from "@/lib/managed/live/org-delete";
 
 describe("effectExitFailureMessage", () => {
   it("reads Error.message from Effect 4 cause.failures[0].error", async () => {

@@ -10,10 +10,9 @@ import {
 import { originFromRequest, rpIdFromRequest } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
-import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
+  extractOrgDeleteError,
   issueOrgDeleteChallengeEffect,
-  OrgDeleteError,
   runOrgAccountDeletionEffect,
   verifyOrgDeleteAssertionEffect,
 } from "@/lib/managed/live/org-delete";
@@ -152,31 +151,4 @@ export async function POST(req: Request) {
     });
     return json({ error: "Delete failed", code: "delete_failed" }, { status: 500 });
   }
-}
-
-export function extractOrgDeleteError(exit: {
-  readonly _tag: "Failure";
-  readonly cause: unknown;
-}): {
-  message: string;
-  status: number;
-  code: string;
-} {
-  const first = firstEffectFailureError(exit.cause);
-  const err =
-    first instanceof OrgDeleteError
-      ? first
-      : first &&
-          typeof first === "object" &&
-          (first as { name?: string }).name === "OrgDeleteError" &&
-          typeof (first as { status?: unknown }).status === "number" &&
-          typeof (first as { code?: unknown }).code === "string"
-        ? (first as OrgDeleteError)
-        : null;
-  if (err) return { message: err.message, status: err.status, code: err.code };
-  const fallback = effectExitFailureMessage(exit, "Delete failed");
-  if (/sign in again/i.test(fallback)) {
-    return { message: fallback, status: 401, code: "reauthentication_required" };
-  }
-  return { message: fallback || "Delete failed", status: 500, code: "delete_failed" };
 }

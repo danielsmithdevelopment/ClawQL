@@ -16,6 +16,8 @@ import { rm } from "node:fs/promises";
 
 import { Effect } from "effect";
 
+import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
+
 import {
   accessTokenAuthTimeSec,
   issueApproveChallengeEffect,
@@ -59,6 +61,33 @@ export class OrgDeleteError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+export function extractOrgDeleteError(exit: {
+  readonly _tag: "Failure";
+  readonly cause: unknown;
+}): {
+  message: string;
+  status: number;
+  code: string;
+} {
+  const first = firstEffectFailureError(exit.cause);
+  const err =
+    first instanceof OrgDeleteError
+      ? first
+      : first &&
+          typeof first === "object" &&
+          (first as { name?: string }).name === "OrgDeleteError" &&
+          typeof (first as { status?: unknown }).status === "number" &&
+          typeof (first as { code?: unknown }).code === "string"
+        ? (first as OrgDeleteError)
+        : null;
+  if (err) return { message: err.message, status: err.status, code: err.code };
+  const fallback = effectExitFailureMessage(exit, "Delete failed");
+  if (/sign in again/i.test(fallback)) {
+    return { message: fallback, status: 401, code: "reauthentication_required" };
+  }
+  return { message: fallback || "Delete failed", status: 500, code: "delete_failed" };
 }
 
 const freshSignInOrFail = (
