@@ -841,7 +841,7 @@ describe("cloud agent chat journal", () => {
       expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
       expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
       expect(session.activity?.find((row) => row.title === "ClawQL MCP skipped")?.detail).toMatch(
-        /does not carry mcpServers/
+        /CLAWQL_MANAGED_GATEWAY_URL|turn token|MCP not attached/
       );
       expect(JSON.stringify(session.messages)).not.toMatch(/mcpServers/);
       expect(session.status).toBe("idle");

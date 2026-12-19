@@ -48,7 +48,7 @@ Sessions (`/sessions`) reads the same journal.
 
 Parked approvals are journal-backed: any console instance can allow or reject against the stored `argumentDigest`, and the in-process waiter map is only a fast path. That is durable **decision** state, not durable **agent** state.
 
-- After a console process restart, the journal still holds the pending permission and a person can decide it. The child ACP / coding-agent process that was waiting on that decision is gone on `local_fallback`, so the turn does not continue until a remote runner owns the process (Track D).
+- After a console process restart, the journal still holds the pending permission and a person can decide it. On `local_fallback` the child ACP process is gone, so the turn does not continue. When `CLAWQL_AGENT_CHAT_RUNNER_URL` points at a reachable runner, that runner owns the ACP child and `session.attach` can catch up.
 - The restart unit test clears the in-process waiter map and then approves; it does **not** kill an ACP child. Treat "survives restart" claims as decision durability only until D4 + a reachable runner.
 - Timeout without a person decision still resolves as `reject-once` (fail closed). Default park timeout is 30 minutes (`CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS`); raise it when push-to-phone latency needs more headroom.
 

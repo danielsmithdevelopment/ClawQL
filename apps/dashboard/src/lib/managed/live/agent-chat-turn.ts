@@ -321,6 +321,12 @@ const runRemoteRunnerTurnEffect = (input: {
         )
       );
     }
+    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+      orgId: orgId || input.orgId || "",
+      sessionId: session.id,
+      actorSub: undefined,
+      env: input.env,
+    });
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -344,6 +350,7 @@ const runRemoteRunnerTurnEffect = (input: {
         ...(secrets && secrets.modelSecretRefs.length > 0
           ? { modelSecretRefs: [...secrets.modelSecretRefs] }
           : {}),
+        ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
@@ -362,8 +369,8 @@ const runRemoteRunnerTurnEffect = (input: {
     session = appendAgentChatActivity(
       session,
       "status",
-      "ClawQL MCP skipped",
-      "ClawQL MCP not attached — remote runner session.start does not carry mcpServers today. NativeToolGate stays off for this turn; agent-native Edit/Bash stay Outside gateway."
+      mcpInjection.attached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
+      publicMcpInjectionNote(mcpInjection)
     );
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),

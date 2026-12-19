@@ -1,0 +1,118 @@
+import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { createConsoleRunnerServer } from "./http-server.js";
+import {
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  type SessionEnvelope,
+} from "./session-protocol.js";
+
+function fakeAcpAgent(reply: string): string {
+  return `#!/usr/bin/env node
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake" } }) + "\\n");
+    } else if (msg.method === "session/prompt") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: ${JSON.stringify(reply)} } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }
+  }
+});
+`;
+}
+
+async function post(baseUrl: string, envelope: SessionEnvelope): Promise<SessionEnvelope[]> {
+  const res = await fetch(`${baseUrl}/v1/session`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(envelope),
+  });
+  expect(res.ok).toBe(true);
+  return (await res.json()) as SessionEnvelope[];
+}
+
+describe("console runner HTTP host", () => {
+  it("owns the ACP child across attach after the console drops", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-runner-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, fakeAcpAgent("runner-ok"), "utf8");
+    await chmod(agentPath, 0o755);
+
+    const { server } = createConsoleRunnerServer({
+      hostLabel: "runner-test",
+      resolveLaunch: () => ({ command: agentPath, args: [] }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const health = await fetch(`${baseUrl}/health`);
+      expect(health.ok).toBe(true);
+
+      const started = await post(baseUrl, {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId: "acs_runner",
+        seq: 1,
+        at: new Date().toISOString(),
+        event: {
+          type: "session.start",
+          workspaceRoot: root,
+          codingAgent: "opencode",
+          modelId: "fake",
+          hostPreference: "runner",
+          mcpServers: [{ name: "clawql", url: "http://127.0.0.1:9/mcp" }],
+        },
+      });
+      expect(started.some((row) => row.event.type === "session.started")).toBe(true);
+
+      const prompted = await post(baseUrl, {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId: "acs_runner",
+        seq: 2,
+        at: new Date().toISOString(),
+        event: { type: "session.prompt", text: "hello" },
+      });
+      expect(
+        prompted.some(
+          (row) => row.event.type === "message.append" && row.event.text === "runner-ok"
+        )
+      ).toBe(true);
+
+      const attached = await post(baseUrl, {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId: "acs_runner",
+        seq: 3,
+        at: new Date().toISOString(),
+        event: { type: "session.attach", lastSeq: 0 },
+      });
+      expect(attached.length).toBeGreaterThan(started.length);
+      expect(
+        attached.some(
+          (row) => row.event.type === "message.append" && row.event.text === "runner-ok"
+        )
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+});

@@ -40,14 +40,14 @@ Every message is an envelope:
 
 ## Console → runner (`direction: console_to_runner`)
 
-| `event.type`        | Purpose                                                                                                                       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021) and `modelSecretRefs` (ADR 0022) |
-| `session.prompt`    | Operator text (optional `queued`)                                                                                             |
-| `session.cancel`    | Cancel in-flight work                                                                                                         |
-| `session.close`     | End the session                                                                                                               |
-| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                             |
-| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                  |
+| `event.type`        | Purpose                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session.start`     | Open a thread on a workspace; optional `repository` `{ fullName, cloneUrl, ref }` (ADR 0021), `modelSecretRefs` (ADR 0022), and `mcpServers` for per-turn ClawQL MCP inject |
+| `session.prompt`    | Operator text (optional `queued`)                                                                                                                                           |
+| `session.cancel`    | Cancel in-flight work                                                                                                                                                       |
+| `session.close`     | End the session                                                                                                                                                             |
+| `session.attach`    | Reconnect; `lastSeq` for catch-up                                                                                                                                           |
+| `permission.decide` | Resolve a parked permission (digest + proof)                                                                                                                                |
 
 ## Runner → console (`direction: runner_to_console`)
 
@@ -63,6 +63,8 @@ Every message is an envelope:
 | `session.heartbeat`  | Keepalive / `seqAck`                        |
 
 `runnerKind` is `remote` when a runner owns the process, or `local_fallback` when the console falls back to a local CLI (Track D2 labels this in the UI).
+
+The reference host is `createConsoleRunnerServer` in `clawql-agents`. It serves `GET /health` and `POST /v1/session`, keeps ACP children across `session.attach`, and accepts `mcpServers` on `session.start`. Point the console at it with `CLAWQL_AGENT_CHAT_RUNNER_URL`.
 
 ### `session.start` model secret refs (ADR 0022)
 

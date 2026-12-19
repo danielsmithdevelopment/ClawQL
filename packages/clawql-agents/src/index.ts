@@ -283,7 +283,9 @@ export {
   RunnerToConsoleEnvelopeSchema,
   RunnerToConsoleEventSchema,
   SessionEnvelopeSchema,
+  SessionMcpServerSchema,
   assertConformanceFixtureRoundTrips,
+  createConsoleRunnerServer,
   buildConsoleRunnerSessionJsonSchemaDocument,
   decodeSessionEnvelopeEffect,
   decodeSessionEnvelopeSync,
@@ -307,4 +309,7 @@ export type {
   RunnerToConsoleEnvelope,
   RunnerToConsoleEvent,
   SessionEnvelope,
+  SessionMcpServer,
+  ConsoleRunnerLaunch,
+  ConsoleRunnerServerOptions,
 } from "./console-runner/index.js";

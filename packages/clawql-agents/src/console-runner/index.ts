@@ -16,6 +16,7 @@ export {
   RunnerToConsoleEnvelopeSchema,
   RunnerToConsoleEventSchema,
   SessionEnvelopeSchema,
+  SessionMcpServerSchema,
   SessionRepositorySchema,
   buildConsoleRunnerSessionJsonSchemaDocument,
   decodeSessionEnvelopeEffect,
@@ -39,8 +40,11 @@ export type {
   RunnerToConsoleEnvelope,
   RunnerToConsoleEvent,
   SessionEnvelope,
+  SessionMcpServer,
   SessionRepository,
 } from "./session-protocol.js";
 
 export { CONFORMANCE_FIXTURES, assertConformanceFixtureRoundTrips } from "./conformance.js";
+export { createConsoleRunnerServer } from "./http-server.js";
+export type { ConsoleRunnerLaunch, ConsoleRunnerServerOptions } from "./http-server.js";
 export type { ConformanceFixture } from "./conformance.js";
