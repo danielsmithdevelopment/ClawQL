@@ -108,7 +108,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
         }
         const replies = await handleConsoleEvent(sessions, options, hostLabel, envelope);
         writeJson(res, 200, replies);
-      } catch (error) {
+      } catch {
         writeJson(res, 400, {
           error: "bad_request",
         });
