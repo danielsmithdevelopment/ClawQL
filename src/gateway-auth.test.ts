@@ -6,9 +6,11 @@ import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "clawql-a
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildGatewayAuthConfig,
+  composeGatewayBearerValidators,
   getClawqlGatewayAuth,
   resetClawqlGatewayAuthForTests,
 } from "./composition/gateway-auth.js";
+import { mintAgentChatTurnTokenEffect } from "clawql-auth";
 
 describe("gateway-auth WORM sink", () => {
   afterEach(async () => {
@@ -87,5 +89,95 @@ describe("gateway-auth WORM sink", () => {
     if (claims.ok) expect(claims.claims.tenantId).toBe("org-a");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
     delete process.env.CLAWQL_HOME;
+  });
+});
+
+describe("composeGatewayBearerValidators (agent-chat turn)", () => {
+  const SECRET = "test-mcp-oauth-signing-secret-32b!!";
+
+  afterEach(() => {
+    delete process.env.CLAWQL_MCP_OAUTH_SIGNING_SECRET;
+    delete process.env.CLAWQL_MCP_OAUTH_ISSUER;
+    delete process.env.CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER;
+  });
+
+  it("accepts a minted per-turn org+session Bearer", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER: "clawql:agent-chat-turn-test",
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_live",
+        sessionId: "acs_compose1",
+        actorSub: "dana@example.test",
+        env,
+      })
+    );
+    const composed = composeGatewayBearerValidators(env);
+    expect(composed).toBeDefined();
+    const claims = await Effect.runPromise(composed!(minted.accessToken));
+    expect(claims.orgId).toBe("org_live");
+    expect(claims.sessionId).toBe("acs_compose1");
+    expect(claims.tokenUse).toBe("agent-chat-turn");
+  });
+
+  it("falls through to MCP OAuth when the bearer is not a turn token", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER: "clawql:agent-chat-turn-test",
+    } as NodeJS.ProcessEnv;
+    let oauthHit = false;
+    const composed = composeGatewayBearerValidators(env, () => {
+      oauthHit = true;
+      return Effect.succeed({
+        sub: "oauth-user",
+        role: "operator",
+        scope: ["execute"],
+        orgId: "org_oauth",
+      });
+    });
+    const claims = await Effect.runPromise(composed!("not-a-jwt"));
+    expect(oauthHit).toBe(true);
+    expect(claims.orgId).toBe("org_oauth");
+  });
+
+  it("does not fall through when an agent-chat turn JWT is missing org binding", async () => {
+    const { SignJWT } = await import("jose");
+    const { loadMcpOAuthSigningFromEnvEffect } = await import("clawql-auth");
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER: "clawql:agent-chat-turn-test",
+    } as NodeJS.ProcessEnv;
+    const signing = await Effect.runPromise(loadMcpOAuthSigningFromEnvEffect(env));
+    const bad = await new SignJWT({
+      atr: {
+        sub: "agent",
+        role: "operator",
+        scope: ["execute"],
+        sessionId: "acs_no_org",
+        tokenUse: "agent-chat-turn",
+      },
+      token_use: "agent-chat-turn",
+    })
+      .setProtectedHeader({ alg: signing.algorithm })
+      .setSubject("agent")
+      .setIssuer("clawql:agent-chat-turn-test")
+      .setIssuedAt(Math.floor(Date.now() / 1000))
+      .setExpirationTime(Math.floor(Date.now() / 1000) + 600)
+      .sign(signing.signKey);
+
+    let oauthHit = false;
+    const composed = composeGatewayBearerValidators(env, () => {
+      oauthHit = true;
+      return Effect.succeed({
+        sub: "oauth-user",
+        role: "operator",
+        scope: ["execute"],
+      });
+    });
+    const exit = await Effect.runPromiseExit(composed!(bad));
+    expect(exit._tag).toBe("Failure");
+    expect(oauthHit).toBe(false);
   });
 });

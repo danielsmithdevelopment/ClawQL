@@ -54,6 +54,16 @@ export type AtrClaims = {
   emailDomain?: string;
   /** Company org id when resolved from email domain / claim. */
   orgId?: string;
+  /**
+   * Agent Chat journal session id when auth is a per-turn mint
+   * (`tokenUse: "agent-chat-turn"`). Not the MCP transport session header.
+   */
+  sessionId?: string;
+  /**
+   * Token class. `"agent-chat-turn"` marks console-minted short-lived MCP
+   * bearers bound to orgId + sessionId.
+   */
+  tokenUse?: string;
   /** IdP group membership from EMA / ID-JAG (audit + policy hooks). */
   idpGroups?: string[];
   /** Ethereum address when auth succeeded via SIWE. */
