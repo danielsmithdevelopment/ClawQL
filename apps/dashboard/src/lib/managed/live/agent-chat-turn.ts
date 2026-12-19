@@ -39,10 +39,10 @@ import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat
 import {
   anchorGitCheckpointRef,
   captureGitBeforeState,
-  diffAgainstGitRef,
+  diffTurnWorkspace,
+  GIT_DIFF_MAX_CHANGES,
 } from "@/lib/managed/live/agent-chat-git-checkpoint";
 import {
-  diffWorkspaceSnapshots,
   captureWorkspaceSnapshot,
   serializeWorkspaceSnapshot,
   snapshotWorkspace,
@@ -82,6 +82,7 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
+  gatewayTaintLabelsFromText,
   policyDecisionForAcpToolActivity,
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
@@ -117,6 +118,7 @@ async function recordAgentChatUsageOrNote(input: {
 import {
   attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
+  postRemoteRunnerControlEffect,
   resolveAgentChatRunnerHostEffect,
   type AgentChatRunnerHostBinding,
 } from "@/lib/managed/live/agent-chat-runner-host";
@@ -349,6 +351,12 @@ const runRemoteRunnerTurnEffect = (input: {
         )
       );
     }
+    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+      orgId: orgId || input.orgId || "",
+      sessionId: session.id,
+      actorSub: undefined,
+      env: input.env,
+    });
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -357,6 +365,7 @@ const runRemoteRunnerTurnEffect = (input: {
       at,
       event: {
         type: "session.start",
+        orgId: orgId || input.orgId || "",
         workspaceRoot: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
@@ -372,10 +381,12 @@ const runRemoteRunnerTurnEffect = (input: {
         ...(secrets && secrets.modelSecretRefs.length > 0
           ? { modelSecretRefs: [...secrets.modelSecretRefs] }
           : {}),
+        ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
+      orgId: orgId || input.orgId || "",
       envelope: startEnvelope,
       env: input.env,
     });
@@ -390,8 +401,8 @@ const runRemoteRunnerTurnEffect = (input: {
     session = appendAgentChatActivity(
       session,
       "status",
-      "ClawQL MCP skipped",
-      "ClawQL MCP not attached — remote runner session.start does not carry mcpServers today. NativeToolGate stays off for this turn; agent-native Edit/Bash stay Outside gateway."
+      mcpInjection.attached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
+      publicMcpInjectionNote(mcpInjection)
     );
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),
@@ -412,6 +423,7 @@ const runRemoteRunnerTurnEffect = (input: {
     };
     const replies = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
+      orgId: orgId || input.orgId || "",
       envelope: promptEnvelope,
       env: input.env,
     });
@@ -1020,7 +1032,20 @@ export const sendAgentChatTurnEffect = (input: {
         );
         const afterCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
         const after = afterCapture.files;
-        const { changes, truncated: changesTruncated } = diffWorkspaceSnapshots(before, after);
+        const diff = yield* Effect.promise(() =>
+          diffTurnWorkspace({
+            workspace,
+            before,
+            after,
+            beforeGitRef,
+            beforeUntrackedPaths,
+            beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
+            env,
+            authoredBy: "agent",
+          })
+        );
+        const changes = diff.changes;
+        const changesTruncated = diff.truncated;
         const finishedBase = {
           ...appendAgentChatActivity(
             appendAgentChatMessage(session, "agent", reply),
@@ -1051,6 +1076,8 @@ export const sendAgentChatTurnEffect = (input: {
           beforeFilesTruncated: beforeCapture.truncated,
           afterSnapshot: after,
           workspace,
+          diffSource: diff.source,
+          diffFallbackNote: diff.fallbackNote,
         });
         endLiveTurn(session.id);
         const saved = yield* Effect.tryPromise({
@@ -1138,11 +1165,14 @@ export const sendAgentChatTurnEffect = (input: {
           `${title}: ${detail.slice(0, 200)}`,
           "ok"
         );
-        const taintLabels = await taintLabelsForActivity({
-          workspace,
-          title,
-          detail,
-        });
+        const gatewayTaint = mcpAttached ? gatewayTaintLabelsFromText(detail) : null;
+        const taintLabels =
+          gatewayTaint ??
+          (await taintLabelsForActivity({
+            workspace,
+            title,
+            detail,
+          }));
         await saveSession(
           input.orgId,
           env,
@@ -1388,21 +1418,18 @@ export const sendAgentChatTurnEffect = (input: {
 
     yield* Effect.promise(() => activityWrite.catch(() => undefined));
     const after = yield* Effect.promise(() => snapshotWorkspace(workspace));
-    // Prefer git diff against beforeGitRef so monorepo turns are not stuck at the
-    // 40-change / 200-file walk caps (Changes pane dogfood).
-    const diff = yield* Effect.promise(async () => {
-      if (beforeGitRef) {
-        try {
-          return await diffAgainstGitRef(workspace, beforeGitRef, {
-            env,
-            authoredBy: "agent",
-          });
-        } catch {
-          // Fall through to snapshot walk.
-        }
-      }
-      return diffWorkspaceSnapshots(before, after, { authoredBy: "agent" });
-    });
+    const diff = yield* Effect.promise(() =>
+      diffTurnWorkspace({
+        workspace,
+        before,
+        after,
+        beforeGitRef,
+        beforeUntrackedPaths,
+        beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
+        env,
+        authoredBy: "agent",
+      })
+    );
     const changes = diff.changes;
     const changesTruncated = diff.truncated;
     const stopped = liveTurnStopped(session.id);
@@ -1436,6 +1463,8 @@ export const sendAgentChatTurnEffect = (input: {
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
         workspace,
+        diffSource: diff.source,
+        diffFallbackNote: diff.fallbackNote,
       });
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, stopped),
@@ -1464,6 +1493,8 @@ export const sendAgentChatTurnEffect = (input: {
         beforeFilesTruncated: beforeCapture.truncated,
         afterSnapshot: after,
         workspace,
+        diffSource: diff.source,
+        diffFallbackNote: diff.fallbackNote,
       });
       yield* Effect.promise(() =>
         audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
@@ -1498,6 +1529,8 @@ export const sendAgentChatTurnEffect = (input: {
       beforeFilesTruncated: beforeCapture.truncated,
       afterSnapshot: after,
       workspace,
+      diffSource: diff.source,
+      diffFallbackNote: diff.fallbackNote,
     });
     yield* Effect.promise(() =>
       audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
@@ -1635,6 +1668,7 @@ export const reattachAgentChatSessionEffect = (input: {
     const envelopes = yield* attachConsoleRunnerSessionEffect({
       baseUrl: host.runnerBaseUrl,
       sessionId: session.id,
+      orgId: input.orgId?.trim() || "",
       lastSeq: input.lastSeq ?? null,
       env,
     });
@@ -1655,6 +1689,19 @@ export const stopAgentChatTurnEffect = (input: {
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (existing?.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: input.sessionId,
+        orgId: input.orgId,
+        event: { type: "session.cancel" },
+        env,
+      });
+    }
     const stopped = yield* Effect.promise(() => requestLiveStop(input.sessionId));
     const session = yield* getAgentChatSessionEffect({
       id: input.sessionId,
@@ -1735,6 +1782,21 @@ export const decideAgentChatPermissionEffect = (input: {
           new Error("High-tier permission is missing an argument digest; refuse allow.")
         );
       }
+    }
+
+    if (current.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: current.id,
+        orgId: input.orgId,
+        event: {
+          type: "permission.decide",
+          permissionId: input.permissionId,
+          outcome: input.decision,
+          argumentDigest: pending.argumentDigest ?? null,
+          highTierProof: null,
+        },
+        env,
+      });
     }
 
     const wormEntryId = yield* Effect.promise(() =>
@@ -1875,6 +1937,8 @@ export function attachTurnCheckpointEffect(input: {
   readonly afterSnapshot?: WorkspaceSnapshot;
   /** Session workspace root — required to anchor beforeGitRef against gc. */
   readonly workspace?: string | null;
+  readonly diffSource?: "git" | "walk";
+  readonly diffFallbackNote?: string | null;
 }): Effect.Effect<AgentChatSession, Error> {
   return Effect.gen(function* () {
     const lastMessage = input.session.messages[input.session.messages.length - 1] ?? null;
@@ -1912,16 +1976,19 @@ export function attachTurnCheckpointEffect(input: {
       checkpointRef: checkpoint.id,
       updatedAt: new Date().toISOString(),
     };
+    const changeCap =
+      input.diffSource === "git" ? GIT_DIFF_MAX_CHANGES : WORKSPACE_DIFF_MAX_CHANGES;
     const truncatedNote = input.changesTruncated
-      ? ` Change list hit the ${WORKSPACE_DIFF_MAX_CHANGES}-change cap and is incomplete.`
+      ? ` Change list hit the ${changeCap}-change cap and is incomplete.`
       : "";
+    const fallbackNote = input.diffFallbackNote ? ` ${input.diffFallbackNote}` : "";
     return appendAgentChatActivity(
       withTip,
       "status",
       "Turn checkpoint",
       input.changes.length === 0
-        ? `No file changes this turn.${truncatedNote}`
-        : `${input.changes.length} file change${input.changes.length === 1 ? "" : "s"} this turn.${truncatedNote}`,
+        ? `No file changes this turn.${truncatedNote}${fallbackNote}`
+        : `${input.changes.length} file change${input.changes.length === 1 ? "" : "s"} this turn.${truncatedNote}${fallbackNote}`,
       { checkpointRef: checkpoint.id }
     );
   });

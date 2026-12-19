@@ -6,7 +6,30 @@ import { Effect } from "effect";
 import {
   assertMcpHttpAuthBindPolicyEffect,
   isLoopbackBindHostEffect,
+  mcpContextSessionId,
 } from "./mcp-http-auth-bind.js";
+
+describe("mcpContextSessionId", () => {
+  it("binds Agent Chat turn tokens to the journal session id", () => {
+    expect(
+      mcpContextSessionId({
+        transportSessionId: "mcp-transport",
+        tokenUse: "agent-chat-turn",
+        claimSessionId: "acs_chat1",
+      })
+    ).toBe("acs_chat1");
+  });
+
+  it("keeps the MCP transport session for ordinary bearers", () => {
+    expect(
+      mcpContextSessionId({
+        transportSessionId: "mcp-transport",
+        tokenUse: "access",
+        claimSessionId: "acs_chat1",
+      })
+    ).toBe("mcp-transport");
+  });
+});
 
 describe("assertMcpHttpAuthBindPolicyEffect", () => {
   it("treats 127.0.0.1 / localhost / ::1 as loopback", async () => {

@@ -10,7 +10,7 @@ import {
   markAgentChatCheckpointsUnrevertibleEffect,
   persistAgentChatCheckpointEffect,
 } from "./agent-chat-checkpoints";
-import { captureGitBeforeRef } from "./agent-chat-git-checkpoint";
+import { captureGitBeforeState, diffTurnWorkspace } from "./agent-chat-git-checkpoint";
 import {
   removablePathsFromCheckpointChanges,
   revertAgentChatTurnEffect,
@@ -482,7 +482,7 @@ describe("Agent Chat turn revert (C3)", () => {
     await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
     gitInitCommit(workspace);
 
-    const beforeGitRef = await captureGitBeforeRef(workspace);
+    const beforeGitRef = (await captureGitBeforeState(workspace))?.beforeGitRef ?? null;
     expect(beforeGitRef).toMatch(/^[0-9a-f]{40}$/i);
 
     await writeFile(join(workspace, "keep.txt"), "after\n", "utf8");
@@ -731,5 +731,90 @@ describe("Agent Chat turn revert (C3)", () => {
       )
     ).rejects.toThrow(/no longer revertible/);
     expect(await readFile(join(workspace, "keep.txt"), "utf8")).toBe("after\n");
+  });
+
+  it("reverts agent-created paths that git would otherwise quote", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_live";
+    let session = createAgentChatSession({
+      title: "Quoted paths",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "qwen",
+    });
+    session = appendAgentChatMessage(session, "operator", "add files");
+    session = appendAgentChatMessage(session, "agent", "done");
+    const tipMessage = session.messages[session.messages.length - 1]!;
+
+    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
+    gitInitCommit(workspace);
+    execFileSync("git", ["config", "core.quotePath", "true"], { cwd: workspace, stdio: "ignore" });
+
+    const before = await captureGitBeforeState(workspace);
+    expect(before?.beforeGitRef).toMatch(/^[0-9a-f]{40}$/i);
+    const beforeSnap = await snapshotWorkspace(workspace);
+
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await writeFile(join(workspace, "src", "café.ts"), "export const n = 1;\n", "utf8");
+    await writeFile(join(workspace, "src", "has space.ts"), "export const n = 2;\n", "utf8");
+    const afterSnap = await snapshotWorkspace(workspace);
+    const diff = await diffTurnWorkspace({
+      workspace,
+      before: beforeSnap,
+      after: afterSnap,
+      beforeGitRef: before!.beforeGitRef,
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      beforeUntrackedHashes: before!.beforeUntrackedHashes,
+    });
+    expect(diff.changes.map((row) => row.path).sort()).toEqual(["src/café.ts", "src/has space.ts"]);
+
+    const checkpoint = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        messageId: tipMessage.id,
+        changes: diff.changes,
+        beforeFiles: serializeWorkspaceSnapshot(beforeSnap),
+        beforeGitRef: before!.beforeGitRef,
+        beforeUntrackedPaths: before!.beforeUntrackedPaths,
+      })
+    );
+
+    session = {
+      ...appendAgentChatActivity(session, "status", "Turn checkpoint", "2", {
+        checkpointRef: checkpoint.id,
+      }),
+      checkpointRef: checkpoint.id,
+      status: "idle",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: true,
+        }),
+      })
+    );
+
+    await Effect.runPromise(
+      revertAgentChatTurnEffect({
+        orgId,
+        actor: "dana@example.test",
+        sessionId: session.id,
+        checkpointRef: checkpoint.id,
+        env,
+      })
+    );
+
+    await expect(readFile(join(workspace, "src", "café.ts"), "utf8")).rejects.toThrow();
+    await expect(readFile(join(workspace, "src", "has space.ts"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(workspace, "keep.txt"), "utf8")).toBe("before\n");
   });
 });

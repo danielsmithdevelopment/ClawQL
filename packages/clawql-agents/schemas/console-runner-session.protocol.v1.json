@@ -39,6 +39,9 @@
                     "type": "string",
                     "enum": ["session.start"]
                   },
+                  "orgId": {
+                    "type": "string"
+                  },
                   "workspaceRoot": {
                     "type": "string"
                   },
@@ -104,9 +107,34 @@
                       "required": ["envKey", "ref"],
                       "additionalProperties": true
                     }
+                  },
+                  "mcpServers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        },
+                        "transport": {
+                          "type": "string"
+                        },
+                        "headers": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": ["name"],
+                      "additionalProperties": true
+                    }
                   }
                 },
-                "required": ["type", "workspaceRoot", "codingAgent", "modelId"],
+                "required": ["type", "orgId", "workspaceRoot", "codingAgent", "modelId"],
                 "additionalProperties": true
               },
               {

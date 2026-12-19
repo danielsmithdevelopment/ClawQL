@@ -14,6 +14,7 @@ import {
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { pruneOrphanJsonStreamMappings } from "./prune-json-stream-mappings.js";
+import { mcpContextSessionId } from "./mcp-http-auth-bind.js";
 import { benchStatsEnabled, collectStreamMappingStats } from "./mcp-stream-mapping-stats.js";
 import {
   resolveSessionIdleMs,
@@ -984,7 +985,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       // Scope from verified claims; header may only narrow when CLAWQL_TRUSTED_PROXY=1.
       const claimsForScope = (
         req as import("express").Request & {
-          clawqlClaims?: { scope?: readonly string[]; tenantId?: string; sub?: string };
+          clawqlClaims?: {
+            scope?: readonly string[];
+            tenantId?: string;
+            sub?: string;
+            sessionId?: string;
+            tokenUse?: string;
+          };
         }
       ).clawqlClaims;
       const claimScope = claimsForScope?.scope;
@@ -1014,10 +1021,12 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       } else {
         atrScopeTokens = undefined;
       }
-      const mcpSession =
-        sessionId ??
-        (typeof transport.sessionId === "string" ? transport.sessionId : undefined) ??
-        "mcp";
+      const mcpSession = mcpContextSessionId({
+        transportSessionId:
+          sessionId ?? (typeof transport.sessionId === "string" ? transport.sessionId : undefined),
+        tokenUse: claimsForScope?.tokenUse,
+        claimSessionId: claimsForScope?.sessionId,
+      });
       try {
         await prefetchOrgConnectionSecrets(tenantId);
         await runWithOptionalX402Context(req, () =>
@@ -1094,11 +1103,23 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       return;
     }
     sessionIdle?.touch(sessionId);
-    const getClaims = (req as import("express").Request & { clawqlClaims?: { tenantId?: string } })
-      .clawqlClaims;
+    const getClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
+      }
+    ).clawqlClaims;
     await prefetchOrgConnectionSecrets(getClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
-      runWithMcpRequestContext({ sessionId }, () => transport.handleRequest(req, res))
+      runWithMcpRequestContext(
+        {
+          sessionId: mcpContextSessionId({
+            transportSessionId: sessionId,
+            tokenUse: getClaims?.tokenUse,
+            claimSessionId: getClaims?.sessionId,
+          }),
+        },
+        () => transport.handleRequest(req, res)
+      )
     );
   });
 
@@ -1114,11 +1135,22 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       return;
     }
     const deleteClaims = (
-      req as import("express").Request & { clawqlClaims?: { tenantId?: string } }
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
+      }
     ).clawqlClaims;
     await prefetchOrgConnectionSecrets(deleteClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
-      runWithMcpRequestContext({ sessionId }, () => transport.handleRequest(req, res))
+      runWithMcpRequestContext(
+        {
+          sessionId: mcpContextSessionId({
+            transportSessionId: sessionId,
+            tokenUse: deleteClaims?.tokenUse,
+            claimSessionId: deleteClaims?.sessionId,
+          }),
+        },
+        () => transport.handleRequest(req, res)
+      )
     );
   });
 

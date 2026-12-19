@@ -142,6 +142,8 @@ export function AgentChatPage() {
   const [scopedChanges, setScopedChanges] = useState<readonly ManagedAgentChatChange[] | null>(
     null
   );
+  const [changesTruncated, setChangesTruncated] = useState(false);
+  const [changesFallbackNote, setChangesFallbackNote] = useState<string | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -474,6 +476,7 @@ export function AgentChatPage() {
       ]);
       setCheckpointView("latest");
       setScopedChanges(null);
+      setChangesTruncated(false);
       const lastUser = [...(selected.messages ?? [])]
         .reverse()
         .find((message) => message.role === "operator");
@@ -543,6 +546,7 @@ export function AgentChatPage() {
     setCheckpointView("latest");
     setDiffScope("turn");
     setScopedChanges(null);
+    setChangesTruncated(false);
     setOpenChange(null);
     setPersonOnly(false);
   }, [selectedId]);
@@ -550,6 +554,8 @@ export function AgentChatPage() {
   useEffect(() => {
     if (!selected) {
       setScopedChanges(null);
+      setChangesTruncated(false);
+      setChangesFallbackNote(null);
       return;
     }
     let cancelled = false;
@@ -564,11 +570,15 @@ export function AgentChatPage() {
       .then((res) => {
         if (cancelled) return;
         setScopedChanges(res.changes);
+        setChangesTruncated(res.truncated === true);
+        setChangesFallbackNote(res.fallbackNote?.trim() ? res.fallbackNote : null);
         setOpenChange(null);
       })
       .catch(() => {
         if (cancelled) return;
         setScopedChanges([]);
+        setChangesTruncated(false);
+        setChangesFallbackNote(null);
         setError("Could not load that diff view.");
       });
     return () => {
@@ -1236,6 +1246,22 @@ export function AgentChatPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               Files this thread changed in its workspace.
             </p>
+            {changesTruncated ? (
+              <p
+                className="mt-1 text-xs text-muted-foreground"
+                data-testid="agent-chat-changes-truncated"
+              >
+                Change list hit the display cap. Later files are omitted.
+              </p>
+            ) : null}
+            {changesFallbackNote ? (
+              <p
+                className="mt-1 text-xs text-muted-foreground"
+                data-testid="agent-chat-changes-fallback"
+              >
+                {changesFallbackNote}
+              </p>
+            ) : null}
             <div className="mt-2 flex flex-wrap gap-2">
               <Button
                 type="button"
