@@ -442,6 +442,15 @@ export type ManagedAgentChatSession = {
     readonly at: string;
   } | null;
   readonly previewUrl?: string | null;
+  readonly lastBrowserCapture?: {
+    readonly id: string;
+    readonly at: string;
+    readonly url: string;
+    readonly selector: string;
+    readonly html: string;
+    readonly css: string;
+    readonly pngBase64: string;
+  } | null;
   readonly handoffFromSessionId?: string | null;
 };
 
@@ -628,17 +637,58 @@ export async function runManagedAgentChatWorkspaceCommand(input: {
   return body.session;
 }
 
-export async function setManagedAgentChatPreviewUrl(input: {
+export type ManagedAgentChatBrowserPort = {
+  port: number;
+  address: string;
+  pid: number | null;
+  cwd: string | null;
+  url: string;
+};
+
+export type ManagedAgentChatBrowserStatus = {
+  available: boolean;
+  running: boolean;
+  url: string | null;
+  reason: string | null;
+  ports: ManagedAgentChatBrowserPort[];
+};
+
+export async function fetchManagedAgentChatBrowserStatus(
+  sessionId: string
+): Promise<ManagedAgentChatBrowserStatus> {
+  return getJson(`/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&browser=1`);
+}
+
+export async function postManagedAgentChatBrowser(input: {
   sessionId: string;
-  previewUrl: string;
-}): Promise<ManagedAgentChatSession> {
-  const body = await postAgentChatJson<{ session?: ManagedAgentChatSession }>({
-    action: "set_preview_url",
+  action: string;
+  url?: string;
+  port?: number;
+  input?: Record<string, unknown>;
+  x?: number;
+  y?: number;
+  frameWidth?: number;
+  frameHeight?: number;
+}): Promise<{
+  session?: ManagedAgentChatSession;
+  capture?: ManagedAgentChatSession["lastBrowserCapture"];
+  draft?: string;
+  status?: unknown;
+  error?: string;
+  message?: string;
+}> {
+  return postAgentChatJson({
+    action: "hosted_browser",
     sessionId: input.sessionId,
-    previewUrl: input.previewUrl,
+    browserAction: input.action,
+    url: input.url,
+    port: input.port,
+    input: input.input,
+    x: input.x,
+    y: input.y,
+    frameWidth: input.frameWidth,
+    frameHeight: input.frameHeight,
   });
-  if (!body.session) throw new Error("Preview URL was not saved.");
-  return body.session;
 }
 
 export async function fetchManagedAgentChatRunners(): Promise<

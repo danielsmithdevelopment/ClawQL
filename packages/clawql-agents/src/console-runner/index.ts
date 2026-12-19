@@ -52,3 +52,26 @@ export {
 } from "./http-server.js";
 export type { ConsoleRunnerLaunch, ConsoleRunnerServerOptions } from "./http-server.js";
 export type { ConformanceFixture } from "./conformance.js";
+export {
+  BROWSER_UNAVAILABLE_MESSAGE,
+  ConsoleRunnerBrowser,
+  ConsoleRunnerBrowserLive,
+  HOSTED_BROWSER_VIEWPORT,
+  HostedBrowserSession,
+  closeHostedBrowser,
+  getOrStartHostedBrowser,
+  hostedBrowserRegistry,
+  resolveHostedChromiumPath,
+} from "./hosted-browser.js";
+export type {
+  HostedBrowserCapture,
+  HostedBrowserFrame,
+  HostedBrowserInput,
+  HostedBrowserStatus,
+} from "./hosted-browser.js";
+export {
+  discoverSessionListenPorts,
+  discoverSessionListenPortsEffect,
+  parseProcNetListenTable,
+} from "./port-discovery.js";
+export type { DiscoveredListenPort, ProcListenRow } from "./port-discovery.js";

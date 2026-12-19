@@ -64,7 +64,8 @@ Residual claim buckets that sit beside L1–L5 (same Dec 2026 readiness pass). L
 
 - Governance **enforcement** on ordinary agent-native ACP tool calls (Edit/Bash stay Outside gateway), or a claim that minting the turn token is full enforcement correlation.
 - Command-pane shell commands passing through the gateway. They are admin-only, journaled, and sealed on the audit chain, and they stay Outside gateway. The pane is a one-shot command runner, not an interactive terminal.
-- A URL pane that starts or discovers a dev server. It only shows an address a person typed.
+- A hosted browser when Chromium cannot start on the runner, or when no runner is reachable. The console then says the browser is unavailable. It does not present an iframe as a browser.
+- Discovery of servers that did not start with a working directory inside the session workspace.
 - Agent-to-agent delegation. Copy for another agent forks the thread and a person chooses the next agent.
 - Parked turns or coding-agent processes that **survive a console process restart** on `local_fallback`. Decision durability is not process survival. Say turns survive restart only for a deployment whose runner URL is actually running.
 - **Full** workspace restore (binaries, uncapped trees) from revert. Git revert can remove untracked files the turn introduced when the pre-turn untracked set was recorded; a capped fallback can still leave additions behind.

@@ -245,6 +245,15 @@ export const deleteAgentChatSessionEffect = (input: {
         env: input.env,
       });
     }
+    yield* Effect.promise(async () => {
+      const { postHostedBrowserAction } = await import("@/lib/managed/live/agent-chat-hosted-browser");
+      await postHostedBrowserAction({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        body: { action: "close" },
+        env: input.env,
+      }).catch(() => undefined);
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,

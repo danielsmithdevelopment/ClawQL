@@ -5,7 +5,11 @@
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter, join } from "node:path";
-import { createConsoleRunnerServer, resolveConsoleRunnerBindHost } from "clawql-agents";
+import {
+  createConsoleRunnerServer,
+  resolveConsoleRunnerBindHost,
+  resolveHostedChromiumPath,
+} from "clawql-agents";
 
 const token = process.env.CLAWQL_AGENT_CHAT_RUNNER_TOKEN?.trim() ?? "";
 if (!token) {
@@ -14,7 +18,11 @@ if (!token) {
 }
 
 const AGENTS = {
-  claude: { binaries: ["claude-agent-acp"], args: [], npx: "@agentclientprotocol/claude-agent-acp" },
+  claude: {
+    binaries: ["claude-agent-acp"],
+    args: [],
+    npx: "@agentclientprotocol/claude-agent-acp",
+  },
   codex: { binaries: ["codex-acp"], args: [], npx: "@agentclientprotocol/codex-acp" },
   cursor: { binaries: ["agent", "cursor-agent"], args: ["acp"], npx: null },
   opencode: { binaries: ["opencode"], args: ["acp"], npx: null },
@@ -50,8 +58,7 @@ async function resolveLaunch(codingAgent) {
   if (!row.npx) return null;
   const npx = await findExecutable(["npx"]);
   if (!npx) return null;
-  const args =
-    codingAgent === "grok" ? ["-y", row.npx, "agent", "stdio"] : ["-y", row.npx];
+  const args = codingAgent === "grok" ? ["-y", row.npx, "agent", "stdio"] : ["-y", row.npx];
   return { command: npx, args };
 }
 
@@ -66,4 +73,11 @@ const { server } = createConsoleRunnerServer({
 
 server.listen(port, host, () => {
   console.error(`agent-chat runner listening on ${host}:${port}`);
+  void resolveHostedChromiumPath(process.env).then((chromium) => {
+    if (chromium) {
+      console.error(`hosted browser chromium: ${chromium}`);
+      return;
+    }
+    console.error("hosted browser unavailable: Chromium could not start");
+  });
 });

@@ -14,6 +14,12 @@ import { Effect } from "effect";
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import {
+  closeHostedBrowser,
+  hostedBrowserRegistry,
+  type HostedBrowserInput,
+} from "./hosted-browser.js";
+import { handleHostedBrowserHttp, stopWorkspaceListenServers } from "./hosted-browser-http.js";
+import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
   type ConsoleToRunnerEvent,
@@ -131,11 +137,14 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
   const server = createServer((req, res) => {
     void (async () => {
       try {
-        if (req.method === "GET" && req.url === "/health") {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        if (req.method === "GET" && url.pathname === "/health") {
           writeJson(res, 200, { ok: true, hostLabel });
           return;
         }
-        if (req.method !== "POST" || req.url !== "/v1/session") {
+        const browserRoute =
+          url.pathname === "/v1/browser" || url.pathname.startsWith("/v1/browser/");
+        if (!browserRoute && (req.method !== "POST" || url.pathname !== "/v1/session")) {
           writeJson(res, 404, { error: "not_found" });
           return;
         }
@@ -154,6 +163,49 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
           );
         } catch {
           writeJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        if (browserRoute) {
+          const body =
+            req.method === "POST"
+              ? ((await readJson(req).catch(() => ({}))) as {
+                  action?: string;
+                  sessionId?: string;
+                  workspaceRoot?: string;
+                  url?: string;
+                  port?: number;
+                  input?: HostedBrowserInput;
+                  x?: number;
+                  y?: number;
+                  frameWidth?: number;
+                  frameHeight?: number;
+                })
+              : null;
+          const sessionId = (body?.sessionId ?? url.searchParams.get("sessionId") ?? "").trim();
+          if (!sessionId || claims.sessionId !== sessionId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const live = sessions.get(sessionId);
+          if (live && claims.orgId && live.orgId !== claims.orgId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          await handleHostedBrowserHttp({
+            req,
+            res,
+            url,
+            body,
+            ctx: {
+              owner: sessions,
+              env,
+              sessionId,
+              workspaceRoot:
+                live?.workspaceRoot ??
+                (typeof body?.workspaceRoot === "string" ? body.workspaceRoot : null) ??
+                url.searchParams.get("workspaceRoot"),
+            },
+          });
           return;
         }
         const envelope = decodeSessionEnvelopeSync(await readJson(req));
@@ -297,6 +349,8 @@ async function handleConsoleEvent(
 
   if (event.type === "session.close") {
     if (session.closeAcp) await session.closeAcp();
+    await closeHostedBrowser(hostedBrowserRegistry(sessions), session.sessionId);
+    await stopWorkspaceListenServers({ workspaceRoot: session.workspaceRoot });
     sessions.delete(session.sessionId);
     return [
       runnerEnvelope(session, {

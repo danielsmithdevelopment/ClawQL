@@ -163,6 +163,7 @@ export function AgentChatPage() {
   const [diffComments, setDiffComments] = useState<Record<string, string>>({});
   const [rerunPrompt, setRerunPrompt] = useState<string | null>(null);
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
+  const [visualReplyPng, setVisualReplyPng] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const [runners, setRunners] = useState<
     readonly { id: string; label: string; url: string; reachable: boolean }[]
@@ -417,6 +418,7 @@ export function AgentChatPage() {
         repositoryId: composingNew && repositoryReady ? repoId : null,
       });
       setDraft("");
+      setVisualReplyPng(null);
       setComposingNew(false);
       setChangeAgent(false);
       setSessions((prev) => [
@@ -1213,6 +1215,14 @@ export function AgentChatPage() {
                   </Button>
                 </div>
               ) : null}
+              {visualReplyPng ? (
+                <img
+                  alt="Captured element"
+                  data-testid="agent-chat-visual-reply"
+                  className="mb-2 max-h-24 rounded-md border"
+                  src={`data:image/png;base64,${visualReplyPng}`}
+                />
+              ) : null}
               <label className="sr-only" htmlFor="agent-chat-composer">
                 Message
               </label>
@@ -1416,6 +1426,10 @@ export function AgentChatPage() {
                   ...prev.filter((row) => row.id !== session.id),
                 ])
               );
+            }}
+            onVisualReply={(draft, pngBase64) => {
+              setDraft((prev) => `${prev}${prev ? "\n\n" : ""}${draft}`);
+              setVisualReplyPng(pngBase64);
             }}
             changes={
               <>
