@@ -11,16 +11,13 @@ import {
   resolveAgentChatRunnerHostEffect,
   postConsoleRunnerEnvelopeEffect,
 } from "@/lib/managed/live/agent-chat-runner-host";
-import {
-  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
-  type SessionEnvelope,
-} from "clawql-agents";
+import { CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION, type SessionEnvelope } from "clawql-agents";
 
 describe("agent chat runner host (Track D2)", () => {
   it("formats remote and local fallback badges", () => {
-    expect(
-      formatAgentChatHostBadge({ runnerKind: "remote", hostLabel: "runner-host-1" })
-    ).toBe("Runner · runner-host-1");
+    expect(formatAgentChatHostBadge({ runnerKind: "remote", hostLabel: "runner-host-1" })).toBe(
+      "Runner · runner-host-1"
+    );
     expect(
       formatAgentChatHostBadge({
         runnerKind: "local_fallback",
@@ -137,6 +134,11 @@ describe("agent chat runner host (Track D2)", () => {
       const started = await Effect.runPromise(
         postConsoleRunnerEnvelopeEffect({
           baseUrl,
+          orgId: "org_live",
+          env: {
+            CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+            CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+          },
           envelope: {
             protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
             direction: "console_to_runner",
@@ -145,6 +147,7 @@ describe("agent chat runner host (Track D2)", () => {
             at: "2026-12-18T00:00:00.000Z",
             event: {
               type: "session.start",
+              orgId: "org_live",
               workspaceRoot: "/work/demo",
               codingAgent: "cursor",
               modelId: "composer",
@@ -161,7 +164,12 @@ describe("agent chat runner host (Track D2)", () => {
         attachConsoleRunnerSessionEffect({
           baseUrl,
           sessionId: "acs_demo",
+          orgId: "org_live",
           lastSeq: null,
+          env: {
+            CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+            CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+          },
         })
       );
       expect(attached).toHaveLength(1);

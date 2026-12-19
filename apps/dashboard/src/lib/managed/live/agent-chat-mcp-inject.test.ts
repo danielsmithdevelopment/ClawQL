@@ -2,7 +2,9 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  gatewayTaintLabelsFromText,
   parseNativeToolGateBlockFromText,
+  parseNativeToolSuccessFromText,
   policyDecisionForAcpToolActivity,
   policyDecisionFromGateBlock,
   publicMcpInjectionNote,
@@ -146,6 +148,29 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
         detail: "memory_recall ok — 3 hits",
       })
     ).toBeNull();
+  });
+
+  it("does not mark Allowed from a named ClawQL success payload", () => {
+    const detail = JSON.stringify({ ok: true, toolName: "memory_recall", hits: [] });
+    expect(parseNativeToolSuccessFromText(detail)?.toolName).toBe("memory_recall");
+    expect(
+      policyDecisionForAcpToolActivity({
+        mcpAttached: true,
+        detail,
+      })
+    ).toBeNull();
+  });
+
+  it("reads gateway IFC labels from tool JSON", () => {
+    expect(
+      gatewayTaintLabelsFromText(
+        JSON.stringify({
+          ok: true,
+          toolName: "memory_recall",
+          sessionIfcLabels: ["source:untrusted-web"],
+        })
+      )
+    ).toEqual(["source:untrusted-web"]);
   });
 
   it("stays Outside gateway when MCP was not attached even if detail looks like a gate deny", () => {

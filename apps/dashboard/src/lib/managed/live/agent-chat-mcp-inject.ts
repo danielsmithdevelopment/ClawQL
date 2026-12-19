@@ -203,11 +203,68 @@ export function policyDecisionFromGateBlock(
   };
 }
 
+export type NativeToolSuccessShape = {
+  readonly ok: true;
+  readonly toolName: string;
+};
+
+/** Parse a ClawQL MCP success payload that names the tool the gate allowed. */
+export function parseNativeToolSuccessFromText(detail: string): NativeToolSuccessShape | null {
+  const trimmed = detail.trim();
+  if (!trimmed) return null;
+  const candidates: string[] = [trimmed];
+  for (const match of trimmed.matchAll(/\{[\s\S]*?"ok"\s*:\s*true[\s\S]*?\}/g)) {
+    if (match[0]) candidates.push(match[0]);
+  }
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (parsed.ok !== true) continue;
+      if (typeof parsed.toolName !== "string" || !parsed.toolName.trim()) continue;
+      return { ok: true, toolName: parsed.toolName.trim() };
+    } catch {
+      /* try next */
+    }
+  }
+  return null;
+}
+
+/** Gateway IFC labels carried on a ClawQL tool result — not path-scrape heuristics. */
+export function gatewayTaintLabelsFromText(detail: string): readonly string[] | null {
+  const trimmed = detail.trim();
+  if (!trimmed) return null;
+  const candidates: string[] = [trimmed];
+  for (const match of trimmed.matchAll(/\{[\s\S]*\}/g)) {
+    if (match[0]) candidates.push(match[0]);
+  }
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const labels = new Set<string>();
+      if (Array.isArray(parsed.sessionIfcLabels)) {
+        for (const label of parsed.sessionIfcLabels) {
+          if (typeof label === "string" && label.trim()) labels.add(label.trim());
+        }
+      }
+      if (Array.isArray(parsed.ifcLabels)) {
+        for (const label of parsed.ifcLabels) {
+          if (typeof label === "string" && label.trim()) labels.add(label.trim());
+        }
+      }
+      if (labels.size > 0) return [...labels];
+    } catch {
+      /* try next */
+    }
+  }
+  return null;
+}
+
 /**
  * ACP tool/thought policy for this turn.
  * - Gate deny in the tool detail → real blocked/parked decision
- * - Otherwise null (Outside gateway), even when MCP is attached — success
- *   through the gate is not yet correlated back to the ACP row
+ * - A success payload, even one that names toolName, is not a gateway decision
+ *   record. Those rows stay Outside gateway until allow/WORM ids are correlated.
+ * - Otherwise null (Outside gateway)
  */
 export function policyDecisionForAcpToolActivity(input: {
   readonly mcpAttached: boolean;
@@ -215,6 +272,6 @@ export function policyDecisionForAcpToolActivity(input: {
 }): AgentChatPolicyDecision | null {
   if (!input.mcpAttached) return null;
   const block = parseNativeToolGateBlockFromText(input.detail);
-  if (!block) return null;
-  return policyDecisionFromGateBlock(block);
+  if (block) return policyDecisionFromGateBlock(block);
+  return null;
 }

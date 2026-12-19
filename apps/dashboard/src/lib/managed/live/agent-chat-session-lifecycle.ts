@@ -12,6 +12,7 @@ import { clockTime } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { teardownSessionWorktreeEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
@@ -235,6 +236,14 @@ export const deleteAgentChatSessionEffect = (input: {
       });
     } catch (error) {
       return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+    }
+    if (existing.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: input.sessionId,
+        orgId: input.orgId,
+        event: { type: "session.close" },
+        env: input.env,
+      });
     }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,

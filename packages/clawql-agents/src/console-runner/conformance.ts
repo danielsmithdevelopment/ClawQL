@@ -26,6 +26,7 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       at: "2026-12-18T00:00:00.000Z",
       event: {
         type: "session.start",
+        orgId: "org_demo",
         workspaceRoot: "/work/demo",
         codingAgent: "cursor",
         modelId: "composer",

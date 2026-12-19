@@ -1058,6 +1058,9 @@ export class MCPOAuthServer {
           if (use === AGENT_CHAT_TURN_TOKEN_USE) {
             throw new Error("agent_chat_turn_token_requires_composed_validator");
           }
+          if (use === "agent-chat-runner") {
+            throw new Error("agent_chat_runner_token_not_mcp_bearer");
+          }
           return claims;
         },
         catch: (cause) =>

@@ -822,6 +822,8 @@ describe("cloud agent chat journal", () => {
     const env = {
       ...liveEnv(home, bin),
       CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
     };
     try {
       const session = await Effect.runPromise(
@@ -841,7 +843,7 @@ describe("cloud agent chat journal", () => {
       expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
       expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
       expect(session.activity?.find((row) => row.title === "ClawQL MCP skipped")?.detail).toMatch(
-        /does not carry mcpServers/
+        /CLAWQL_MANAGED_GATEWAY_URL|turn token|MCP not attached/
       );
       expect(JSON.stringify(session.messages)).not.toMatch(/mcpServers/);
       expect(session.status).toBe("idle");
