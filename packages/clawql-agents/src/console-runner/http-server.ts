@@ -4,9 +4,11 @@
  * Owns ACP children so a console restart can `session.attach` without killing
  * the coding-agent process. The console stays a view; this process supervises.
  */
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 
+import { validateAgentChatRunnerTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
@@ -28,6 +30,9 @@ export type ConsoleRunnerLaunch = {
 
 export type ConsoleRunnerServerOptions = {
   readonly hostLabel?: string;
+  /** Shared console↔runner secret. Required; `/v1/session` fails closed without it. */
+  readonly authToken: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly resolveLaunch: (
     codingAgent: string | null
   ) => ConsoleRunnerLaunch | null | Promise<ConsoleRunnerLaunch | null>;
@@ -44,6 +49,7 @@ type LiveSession = {
   envelopes: SessionEnvelope[];
   workspaceRoot: string;
   codingAgent: string | null;
+  orgId: string;
   mcpServers: readonly SessionMcpServer[];
   acpSessionId: string | null;
   closeAcp: (() => Promise<void>) | null;
@@ -83,12 +89,44 @@ function writeJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+function bearerToken(req: IncomingMessage): string {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return "";
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1] ?? "";
+}
+
+function secretsEqual(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function isLoopbackHost(host: string): boolean {
+  const value = host.trim().toLowerCase();
+  return value === "127.0.0.1" || value === "localhost" || value === "::1";
+}
+
+/** Default bind is loopback. A non-loopback bind requires the runner secret. */
+export function resolveConsoleRunnerBindHost(env: NodeJS.ProcessEnv = process.env): string {
+  return env.CLAWQL_AGENT_CHAT_RUNNER_BIND?.trim() || "127.0.0.1";
+}
+
+export function assertConsoleRunnerBindAllowed(host: string, authToken: string | undefined): void {
+  if (!isLoopbackHost(host) && !authToken?.trim()) {
+    throw new Error("Refusing non-loopback runner bind without CLAWQL_AGENT_CHAT_RUNNER_TOKEN.");
+  }
+}
+
 export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): {
   readonly server: Server;
   readonly sessions: Map<string, LiveSession>;
 } {
   const sessions = new Map<string, LiveSession>();
   const hostLabel = options.hostLabel?.trim() || `runner@${hostname()}`;
+  const authToken = options.authToken.trim();
+  const env = options.env ?? process.env;
 
   const server = createServer((req, res) => {
     void (async () => {
@@ -101,12 +139,39 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
           writeJson(res, 404, { error: "not_found" });
           return;
         }
+        // Authenticate before reading or parsing the envelope. The body can
+        // carry a turn-token MCP bearer, and attach replays session envelopes.
+        if (!authToken || !secretsEqual(bearerToken(req), authToken)) {
+          writeJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        const credentialHeader = req.headers["x-clawql-runner-credential"];
+        const credential = typeof credentialHeader === "string" ? credentialHeader.trim() : "";
+        let claims: { orgId?: string; sessionId?: string };
+        try {
+          claims = await Effect.runPromise(
+            validateAgentChatRunnerTokenEffect({ bearerToken: credential, env })
+          );
+        } catch {
+          writeJson(res, 401, { error: "unauthorized" });
+          return;
+        }
         const envelope = decodeSessionEnvelopeSync(await readJson(req));
         if (envelope.direction !== "console_to_runner") {
           writeJson(res, 400, { error: "expected_console_to_runner" });
           return;
         }
-        const replies = await handleConsoleEvent(sessions, options, hostLabel, envelope);
+        if (claims.sessionId !== envelope.sessionId) {
+          writeJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        const replies = await handleConsoleEvent(
+          sessions,
+          options,
+          hostLabel,
+          envelope,
+          claims.orgId ?? ""
+        );
         writeJson(res, 200, replies);
       } catch {
         writeJson(res, 400, {
@@ -123,14 +188,33 @@ async function handleConsoleEvent(
   sessions: Map<string, LiveSession>,
   options: ConsoleRunnerServerOptions,
   hostLabel: string,
-  envelope: SessionEnvelope
+  envelope: SessionEnvelope,
+  orgId: string
 ): Promise<SessionEnvelope[]> {
   const event = envelope.event as ConsoleToRunnerEvent;
   if (event.type === "session.start") {
+    if (!event.orgId.trim() || event.orgId.trim() !== orgId) {
+      return [
+        {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "runner_to_console",
+          sessionId: envelope.sessionId,
+          seq: 1,
+          at: nowIso(),
+          event: {
+            type: "session.error",
+            code: "org_mismatch",
+            message: "Runner credential org does not match session.start.",
+            retryable: false,
+          },
+        },
+      ];
+    }
     const existing = sessions.get(envelope.sessionId);
     if (existing?.closeAcp) await existing.closeAcp();
     const session: LiveSession = {
       sessionId: envelope.sessionId,
+      orgId: event.orgId.trim(),
       seq: 0,
       envelopes: [],
       workspaceRoot: event.workspaceRoot,
@@ -160,6 +244,23 @@ async function handleConsoleEvent(
   }
 
   const session = sessions.get(envelope.sessionId);
+  if (session && session.orgId !== orgId) {
+    return [
+      {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "runner_to_console",
+        sessionId: envelope.sessionId,
+        seq: 1,
+        at: nowIso(),
+        event: {
+          type: "session.error",
+          code: "org_mismatch",
+          message: "Runner credential org does not match this session.",
+          retryable: false,
+        },
+      },
+    ];
+  }
   if (!session) {
     return [
       {

@@ -150,7 +150,7 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     ).toBeNull();
   });
 
-  it("correlates a named ClawQL tool success to an allowed decision", () => {
+  it("does not mark Allowed from a named ClawQL success payload", () => {
     const detail = JSON.stringify({ ok: true, toolName: "memory_recall", hits: [] });
     expect(parseNativeToolSuccessFromText(detail)?.toolName).toBe("memory_recall");
     expect(
@@ -158,7 +158,7 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
         mcpAttached: true,
         detail,
       })
-    ).toEqual({ outcome: "allowed", ruleId: "native-tool-gate.allow" });
+    ).toBeNull();
   });
 
   it("reads gateway IFC labels from tool JSON", () => {

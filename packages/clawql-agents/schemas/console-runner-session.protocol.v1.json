@@ -39,6 +39,9 @@
                     "type": "string",
                     "enum": ["session.start"]
                   },
+                  "orgId": {
+                    "type": "string"
+                  },
                   "workspaceRoot": {
                     "type": "string"
                   },
@@ -131,7 +134,7 @@
                     }
                   }
                 },
-                "required": ["type", "workspaceRoot", "codingAgent", "modelId"],
+                "required": ["type", "orgId", "workspaceRoot", "codingAgent", "modelId"],
                 "additionalProperties": true
               },
               {

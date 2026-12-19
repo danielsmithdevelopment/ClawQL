@@ -1,9 +1,11 @@
 import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { createConsoleRunnerServer } from "./http-server.js";
+import { assertConsoleRunnerBindAllowed, createConsoleRunnerServer } from "./http-server.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type SessionEnvelope,
@@ -34,10 +36,30 @@ process.stdin.on("data", (chunk) => {
 `;
 }
 
-async function post(baseUrl: string, envelope: SessionEnvelope): Promise<SessionEnvelope[]> {
+const RUNNER_SECRET = "runner-test-secret";
+const SIGNING_ENV = {
+  CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+} as NodeJS.ProcessEnv;
+
+async function post(
+  baseUrl: string,
+  envelope: SessionEnvelope,
+  orgId = "org_live"
+): Promise<SessionEnvelope[]> {
+  const minted = await Effect.runPromise(
+    mintAgentChatRunnerTokenEffect({
+      orgId,
+      sessionId: envelope.sessionId,
+      env: SIGNING_ENV,
+    })
+  );
   const res = await fetch(`${baseUrl}/v1/session`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${RUNNER_SECRET}`,
+      "x-clawql-runner-credential": minted.accessToken,
+    },
     body: JSON.stringify(envelope),
   });
   expect(res.ok).toBe(true);
@@ -53,6 +75,8 @@ describe("console runner HTTP host", () => {
 
     const { server } = createConsoleRunnerServer({
       hostLabel: "runner-test",
+      authToken: RUNNER_SECRET,
+      env: SIGNING_ENV,
       resolveLaunch: () => ({ command: agentPath, args: [] }),
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -72,6 +96,7 @@ describe("console runner HTTP host", () => {
         at: new Date().toISOString(),
         event: {
           type: "session.start",
+          orgId: "org_live",
           workspaceRoot: root,
           codingAgent: "opencode",
           modelId: "fake",
@@ -109,10 +134,49 @@ describe("console runner HTTP host", () => {
           (row) => row.event.type === "message.append" && row.event.text === "runner-ok"
         )
       ).toBe(true);
+
+      const bare = await fetch(`${baseUrl}/v1/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      expect(bare.status).toBe(401);
+
+      const other = await Effect.runPromise(
+        mintAgentChatRunnerTokenEffect({
+          orgId: "org_other",
+          sessionId: "acs_runner",
+          env: SIGNING_ENV,
+        })
+      );
+      const crossed = await fetch(`${baseUrl}/v1/session`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${RUNNER_SECRET}`,
+          "x-clawql-runner-credential": other.accessToken,
+        },
+        body: JSON.stringify({
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "console_to_runner",
+          sessionId: "acs_runner",
+          seq: 4,
+          at: new Date().toISOString(),
+          event: { type: "session.attach", lastSeq: 0 },
+        }),
+      });
+      expect(crossed.status).toBe(200);
+      const crossedBody = (await crossed.json()) as SessionEnvelope[];
+      expect(crossedBody[0]?.event.type).toBe("session.error");
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
+  });
+
+  it("refuses a non-loopback bind when the runner secret is missing", () => {
+    expect(() => assertConsoleRunnerBindAllowed("0.0.0.0", "")).toThrow(/non-loopback/);
+    expect(() => assertConsoleRunnerBindAllowed("127.0.0.1", "")).not.toThrow();
   });
 });

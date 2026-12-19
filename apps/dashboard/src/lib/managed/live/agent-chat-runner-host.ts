@@ -125,6 +125,7 @@ export const resolveAgentChatRunnerHostEffect = (input: {
 export const postConsoleRunnerEnvelopeEffect = (input: {
   readonly baseUrl: string;
   readonly envelope: SessionEnvelope;
+  readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: typeof fetch;
 }): Effect.Effect<readonly SessionEnvelope[], Error> =>
@@ -135,6 +136,22 @@ export const postConsoleRunnerEnvelopeEffect = (input: {
       Number(env.CLAWQL_AGENT_CHAT_RUNNER_TIMEOUT_MS ?? "") || 30_000
     );
     const fetchImpl = input.fetchImpl ?? fetch;
+    const runnerSecret = env.CLAWQL_AGENT_CHAT_RUNNER_TOKEN?.trim() ?? "";
+    if (!runnerSecret) {
+      return yield* Effect.fail(
+        new Error("CLAWQL_AGENT_CHAT_RUNNER_TOKEN is required to call the console runner.")
+      );
+    }
+    const orgId = input.orgId.trim();
+    if (!orgId) {
+      return yield* Effect.fail(new Error("Runner request is missing orgId."));
+    }
+    const { mintAgentChatRunnerTokenEffect } = yield* Effect.promise(() => import("clawql-auth"));
+    const minted = yield* mintAgentChatRunnerTokenEffect({
+      orgId,
+      sessionId: input.envelope.sessionId,
+      env,
+    }).pipe(Effect.mapError((cause) => new Error(cause.reason ?? "runner credential mint failed")));
     const body = encodeSessionEnvelopeSync(input.envelope);
     const raw = yield* Effect.tryPromise({
       try: async () => {
@@ -143,7 +160,11 @@ export const postConsoleRunnerEnvelopeEffect = (input: {
         try {
           const res = await fetchImpl(`${input.baseUrl}/v1/session`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${runnerSecret}`,
+              "x-clawql-runner-credential": minted.accessToken,
+            },
             body: JSON.stringify(body),
             signal: controller.signal,
           });
@@ -176,12 +197,14 @@ export const postConsoleRunnerEnvelopeEffect = (input: {
 export const attachConsoleRunnerSessionEffect = (input: {
   readonly baseUrl: string;
   readonly sessionId: string;
+  readonly orgId: string;
   readonly lastSeq?: number | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: typeof fetch;
 }): Effect.Effect<readonly SessionEnvelope[], Error> =>
   postConsoleRunnerEnvelopeEffect({
     baseUrl: input.baseUrl,
+    orgId: input.orgId,
     envelope: {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -200,6 +223,7 @@ export const attachConsoleRunnerSessionEffect = (input: {
 /** Post cancel / close / permission.decide when a remote runner owns the ACP child. */
 export const postRemoteRunnerControlEffect = (input: {
   readonly sessionId: string;
+  readonly orgId: string;
   readonly event: ConsoleToRunnerEvent;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: typeof fetch;
@@ -209,6 +233,7 @@ export const postRemoteRunnerControlEffect = (input: {
     if (host.runnerKind !== "remote" || !host.runnerBaseUrl) return;
     yield* postConsoleRunnerEnvelopeEffect({
       baseUrl: host.runnerBaseUrl,
+      orgId: input.orgId,
       envelope: {
         protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
         direction: "console_to_runner",

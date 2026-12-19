@@ -66,6 +66,19 @@ Every message is an envelope:
 
 The reference host is `createConsoleRunnerServer` in `clawql-agents`. It serves `GET /health` and `POST /v1/session`, keeps ACP children across `session.attach`, and accepts `mcpServers` on `session.start`. The console posts `session.cancel` on stop, `permission.decide` on approve/reject, and `session.close` on delete when the session is remote. Point the console at it with `CLAWQL_AGENT_CHAT_RUNNER_URL`. A console restart still kills `local_fallback` ACP children.
 
+### Auth and trust boundary
+
+`GET /health` is unauthenticated and returns only `{ ok, hostLabel }`. It does not list sessions.
+
+Every `POST /v1/session` is authenticated **before** the envelope is parsed:
+
+- `Authorization: Bearer <CLAWQL_AGENT_CHAT_RUNNER_TOKEN>` — shared console↔runner secret. Missing or wrong secret returns 401.
+- `X-ClawQL-Runner-Credential` — console-minted JWT with `tokenUse: "agent-chat-runner"`, bound to `orgId` and `sessionId`. The runner verifies it with the same MCP OAuth signing material used for turn tokens. The credential `sessionId` must match the envelope. `session.start` also carries `orgId`, and later attach/cancel/prompt/decide/close must present a credential for that same org.
+
+A turn token (`tokenUse: "agent-chat-turn"`) is not a runner credential, and a runner credential is refused as a gateway MCP bearer. `session.start` may still carry the turn token inside `mcpServers`; that body is accepted only after both checks above.
+
+The reference host binds `127.0.0.1` unless `CLAWQL_AGENT_CHAT_RUNNER_BIND` says otherwise. A non-loopback bind is refused when the runner secret is unset. Loopback alone is not authentication.
+
 ### `session.start` model secret refs (ADR 0022)
 
 Optional `modelSecretRefs: { envKey, ref }[]` carries **opaque** handles only:

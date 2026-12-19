@@ -262,7 +262,8 @@ export function gatewayTaintLabelsFromText(detail: string): readonly string[] | 
 /**
  * ACP tool/thought policy for this turn.
  * - Gate deny in the tool detail → real blocked/parked decision
- * - Success JSON that names toolName → allowed, correlated to the ACP row
+ * - A success payload, even one that names toolName, is not a gateway decision
+ *   record. Those rows stay Outside gateway until allow/WORM ids are correlated.
  * - Otherwise null (Outside gateway)
  */
 export function policyDecisionForAcpToolActivity(input: {
@@ -272,7 +273,5 @@ export function policyDecisionForAcpToolActivity(input: {
   if (!input.mcpAttached) return null;
   const block = parseNativeToolGateBlockFromText(input.detail);
   if (block) return policyDecisionFromGateBlock(block);
-  const success = parseNativeToolSuccessFromText(input.detail);
-  if (!success) return null;
-  return { outcome: "allowed", ruleId: "native-tool-gate.allow" };
+  return null;
 }

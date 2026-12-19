@@ -240,6 +240,7 @@ export const deleteAgentChatSessionEffect = (input: {
     if (existing.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: input.sessionId,
+        orgId: input.orgId,
         event: { type: "session.close" },
         env: input.env,
       });

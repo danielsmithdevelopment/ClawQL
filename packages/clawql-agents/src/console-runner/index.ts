@@ -45,6 +45,10 @@ export type {
 } from "./session-protocol.js";
 
 export { CONFORMANCE_FIXTURES, assertConformanceFixtureRoundTrips } from "./conformance.js";
-export { createConsoleRunnerServer } from "./http-server.js";
+export {
+  assertConsoleRunnerBindAllowed,
+  createConsoleRunnerServer,
+  resolveConsoleRunnerBindHost,
+} from "./http-server.js";
 export type { ConsoleRunnerLaunch, ConsoleRunnerServerOptions } from "./http-server.js";
 export type { ConformanceFixture } from "./conformance.js";

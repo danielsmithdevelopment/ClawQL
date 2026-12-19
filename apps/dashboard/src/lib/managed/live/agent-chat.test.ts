@@ -822,6 +822,8 @@ describe("cloud agent chat journal", () => {
     const env = {
       ...liveEnv(home, bin),
       CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
     };
     try {
       const session = await Effect.runPromise(

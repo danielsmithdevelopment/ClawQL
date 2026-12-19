@@ -337,6 +337,7 @@ const runRemoteRunnerTurnEffect = (input: {
       at,
       event: {
         type: "session.start",
+        orgId: orgId || input.orgId || "",
         workspaceRoot: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
@@ -357,6 +358,7 @@ const runRemoteRunnerTurnEffect = (input: {
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
+      orgId: orgId || input.orgId || "",
       envelope: startEnvelope,
       env: input.env,
     });
@@ -393,6 +395,7 @@ const runRemoteRunnerTurnEffect = (input: {
     };
     const replies = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
+      orgId: orgId || input.orgId || "",
       envelope: promptEnvelope,
       env: input.env,
     });
@@ -1527,6 +1530,7 @@ export const reattachAgentChatSessionEffect = (input: {
     const envelopes = yield* attachConsoleRunnerSessionEffect({
       baseUrl: host.runnerBaseUrl,
       sessionId: session.id,
+      orgId: input.orgId?.trim() || "",
       lastSeq: input.lastSeq ?? null,
       env,
     });
@@ -1555,6 +1559,7 @@ export const stopAgentChatTurnEffect = (input: {
     if (existing?.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: input.sessionId,
+        orgId: input.orgId,
         event: { type: "session.cancel" },
         env,
       });
@@ -1644,6 +1649,7 @@ export const decideAgentChatPermissionEffect = (input: {
     if (current.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: current.id,
+        orgId: input.orgId,
         event: {
           type: "permission.decide",
           permissionId: input.permissionId,

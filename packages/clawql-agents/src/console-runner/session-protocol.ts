@@ -88,6 +88,8 @@ export type ModelSecretRef = typeof ModelSecretRefSchema.Type;
 export const ConsoleToRunnerEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("session.start"),
+    /** Org that owns this runner session. Attach and control must match it. */
+    orgId: Schema.String,
     workspaceRoot: Schema.String,
     codingAgent: Schema.NullOr(Schema.String),
     modelId: Schema.NullOr(Schema.String),
