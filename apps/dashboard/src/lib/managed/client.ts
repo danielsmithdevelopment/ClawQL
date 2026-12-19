@@ -443,6 +443,7 @@ export type ManagedAgentChatSession = {
   } | null;
   readonly previewUrl?: string | null;
   readonly handoffFromSessionId?: string | null;
+  readonly parentSessionId?: string | null;
 };
 
 export type ManagedAgentChatRepository = {
@@ -530,6 +531,15 @@ export async function deleteManagedAgentChatSession(input: {
 }): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
   return postManagedAgentChatAction({
     action: "delete_session",
+    sessionId: input.sessionId,
+  });
+}
+
+export async function delegateManagedAgentChatSession(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  return postManagedAgentChatAction({
+    action: "delegate_session",
     sessionId: input.sessionId,
   });
 }

@@ -148,6 +148,10 @@ import {
   type AgentChatChange,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import {
+  childRepositoryConflict,
+  surfaceChildApprovalOnParentEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 const PROMPT_LIMIT = 8_000;
 
 export function agentErrorMessage(error: unknown): string {
@@ -701,6 +705,16 @@ export const sendAgentChatTurnEffect = (input: {
       : null;
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (existing) {
+      const conflict = childRepositoryConflict({
+        session: existing,
+        repositoryId,
+        requestedFullName: requestedRepository?.fullName ?? null,
+      });
+      if (conflict) {
+        return yield* Effect.fail(new Error(conflict));
+      }
     }
     if (existing?.providerId && existing.providerId !== providerId && input.changeAgent !== true) {
       return yield* Effect.fail(
@@ -1292,12 +1306,14 @@ export const sendAgentChatTurnEffect = (input: {
           );
           if (parked) {
             const prompt = permissionPrompt(request.params);
+            const parentId = parked.parentSessionId?.trim() || "";
             const wormEntryId = await audit(
               input.orgId,
               input.actor,
               "agent_chat.permission_parked",
-              permissionId,
-              "warn"
+              parentId ? `${permissionId}; parent=${parentId}; child=${parked.id}` : permissionId,
+              "warn",
+              env
             );
             const argumentsJson = JSON.stringify(request.params ?? null);
             const argumentDigest = permissionArgumentDigest(request.params ?? null);
@@ -1314,7 +1330,7 @@ export const sendAgentChatTurnEffect = (input: {
                 wormEntryId,
               }
             );
-            await saveSession(input.orgId, env, {
+            const parkedChild = await saveSession(input.orgId, env, {
               ...withPark,
               status: "waiting_approval",
               pendingPermission: {
@@ -1330,6 +1346,18 @@ export const sendAgentChatTurnEffect = (input: {
               },
               updatedAt: new Date().toISOString(),
             });
+            if (parkedChild.parentSessionId) {
+              await Effect.runPromise(
+                surfaceChildApprovalOnParentEffect({
+                  orgId: input.orgId,
+                  child: parkedChild,
+                  kind: "parked",
+                  permissionId,
+                  wormEntryId,
+                  env,
+                })
+              );
+            }
             // Track E2: never block the park path on push delivery.
             void Effect.runPromise(
               notifyAgentChatParkedEffect({
@@ -1831,13 +1859,17 @@ export const decideAgentChatPermissionEffect = (input: {
       });
     }
 
+    const parentId = current.parentSessionId?.trim() || "";
     const wormEntryId = yield* Effect.promise(() =>
       audit(
         input.orgId,
         input.actor,
         "agent_chat.permission_decided",
-        `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
-        input.decision === "allow-once" ? "ok" : "warn"
+        parentId
+          ? `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}; parent=${parentId}; child=${current.id}`
+          : `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
+        input.decision === "allow-once" ? "ok" : "warn",
+        env
       )
     );
 
@@ -1937,6 +1969,18 @@ export const decideAgentChatPermissionEffect = (input: {
         };
       },
     }).pipe(
+      Effect.flatMap((decided) => {
+        if (!decided.parentSessionId) return Effect.succeed(decided);
+        return surfaceChildApprovalOnParentEffect({
+          orgId: input.orgId,
+          child: decided,
+          kind: "decided",
+          permissionId: input.permissionId,
+          decision: input.decision,
+          wormEntryId,
+          env,
+        }).pipe(Effect.map(() => decided));
+      }),
       Effect.flatMap((decided) => {
         if (input.decision !== "allow-once") return Effect.succeed(decided);
         const openPrArgs = parseOpenPullRequestArgs(pending.argumentsJson);

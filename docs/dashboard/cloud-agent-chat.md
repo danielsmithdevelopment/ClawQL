@@ -8,7 +8,8 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 
 - A thread workspace: thread list, transcript with a work log, and a side panel with Changes, Files, Command, and URL.
 - The transcript uses the dashboard chat pieces: message rows, a scrolling transcript, reasoning and tool traces, and a queue for follow-ups that wait while a turn is running.
-- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. On a Local model thread, the next turn sends the selected model. A coding-agent turn starts an ACP session and then shows the model that agent reports; the picker does not pass the selected model into that session. Copy for another agent forks the thread and opens the agent picker. It does not send the work to another agent.
+- The composer owns the provider and model menus. A follow-up stays on that thread's provider unless a person chooses Change agent. On a Local model thread, the next turn sends the selected model. A coding-agent turn starts an ACP session and then shows the model that agent reports; the picker does not pass the selected model into that session. Copy for another agent forks the thread and opens the agent picker. It does not send the work to another agent, and it is not delegation.
+- Start child thread creates a new journal session from the parent. The child inherits the parent's org and repository binding, keeps its own composer, and cannot choose a different repository. Approval remains required on the child. A parked child approval is journaled on the child and shown on the parent with the parent session id. This is a console action. There is no MCP tool that lets a coding agent start a child.
 - Permission requests appear as a confirmation row with Allow once and Reject.
 - The changes panel lists the workspace files and opens each diff in a code block.
 - A send during a running turn queues the next message. Stop cancels the running turn.
@@ -77,3 +78,5 @@ When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those label
 - Gateway WORM ids correlated onto ACP tool rows.
 - Governance enforcement on agent-native Edit/Bash.
 - A `local_fallback` turn surviving a console restart. Only a reachable runner owns the ACP child.
+- A coding agent starting a child thread through the injected ClawQL MCP server. Start child thread is a console action.
+- Copy for another agent as delegation. That action forks the thread so a person can choose another agent.

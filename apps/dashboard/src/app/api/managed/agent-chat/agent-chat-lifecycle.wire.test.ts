@@ -177,6 +177,35 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     expect(deletedGet.status).toBe(404);
   });
 
+  it("starts a child thread from the parent", async () => {
+    const token = "tok-s1-delegate";
+    register(token);
+    const sessionId = await seedSession("Parent");
+    const { POST } = await import("./route");
+    const res = await POST(
+      agentChatRequest(token, {
+        method: "POST",
+        body: JSON.stringify({ action: "delegate_session", sessionId }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      session?: {
+        id?: string;
+        title?: string;
+        status?: string;
+        parentSessionId?: string | null;
+        permissionPolicy?: string;
+      };
+    };
+    expect(body.session?.id).toBeTruthy();
+    expect(body.session?.id).not.toBe(sessionId);
+    expect(body.session?.title).toBe("Parent (child)");
+    expect(body.session?.status).toBe("idle");
+    expect(body.session?.parentSessionId).toBe(sessionId);
+    expect(body.session?.permissionPolicy).toBe("approval-required");
+  });
+
   it("forks a session into a new idle thread", async () => {
     const token = "tok-s1-fork";
     register(token);
@@ -230,7 +259,13 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
       })
     ).then((row) => row.id);
     const { POST } = await import("./route");
-    for (const action of ["rename_session", "archive_session", "delete_session", "fork_session"]) {
+    for (const action of [
+      "rename_session",
+      "archive_session",
+      "delete_session",
+      "fork_session",
+      "delegate_session",
+    ]) {
       const res = await POST(
         agentChatRequest(otherToken, {
           method: "POST",
