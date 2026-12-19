@@ -42,14 +42,14 @@ npm run test:agent-chat-privacy
 | ACG-02, ACG-03, ACG-07, ACG-08, ACG-14 | mcp-inject + governance tests                                                                                                                |
 | ACG-04, ACG-05                         | turn-token TTL expiry; compose falls through then still refuses; orgId binding                                                               |
 | ACG-06                                 | `mcp-oauth.test.ts` refuses turn JWTs                                                                                                        |
-| ACG-09                                 | remote turn journals **ClawQL MCP skipped** naming missing `mcpServers`                                                                      |
+| ACG-09                                 | 2026-12-18 fixture: remote turn journals **ClawQL MCP skipped** when the gateway URL is unset                                                |
 | ACG-10, ACG-12, ACG-13                 | permission timeout resolves `reject-once`; digest + passkey refuses                                                                          |
 | ACG-11                                 | journal wake after in-process waiters cleared; copy in `orphanWorkingAfterRestart`                                                           |
 | ACS-04, ACS-05, ACS-06, ACS-07         | delete tombstone + retained messages + chain row; fork `createdByUserId`; local-model policy + `wormEntryId`; queued send recorded           |
 
 ## Residuals (do not claim otherwise)
 
-- **ACG-09:** remote `session.start` still carries no `mcpServers`. The work log now says MCP was skipped.
+- **ACG-09:** the 2026-12-18 unit run recorded a remote turn with MCP skipped because that fixture left the gateway URL unset. On current `main`, a reachable runner receives `mcpServers` on `session.start` when gateway URL and signing secret are set. Missing gateway config still journals `ClawQL MCP skipped` and names the missing config. An unreachable runner URL falls back to `local_fallback`.
 - **ACK-03:** git workspaces restore from the anchored before-ref even past the 40-change walk cap; the refuse-on-cap path is the non-git walk.
 - **ACR-09:** retargeted to `ensure_repository_base`. Session leaves do not re-clone under ADR 0023.
 - **ACG-11:** parked **decision** is durable; a console restart still kills `local_fallback` ACP children.
