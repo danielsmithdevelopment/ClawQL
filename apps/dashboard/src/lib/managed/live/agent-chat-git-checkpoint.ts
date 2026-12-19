@@ -171,6 +171,70 @@ export async function deleteGitCheckpointRef(
 }
 
 /**
+ * List checkpoint ids anchored under `refs/worktree/clawql/checkpoints/` in a
+ * linked worktree (or the private store after worktree-local anchoring).
+ */
+export async function listClawqlWorktreeCheckpointIds(
+  root: string,
+  env?: NodeJS.ProcessEnv
+): Promise<string[]> {
+  if (!(await workspaceHasGitDir(root))) return [];
+  try {
+    const { stdout } = await runGit(env, root, [
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/worktree/clawql/checkpoints/",
+    ]);
+    const ids: string[] = [];
+    for (const line of stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("refs/worktree/clawql/checkpoints/")) continue;
+      const id = trimmed.slice("refs/worktree/clawql/checkpoints/".length);
+      if (isSafeCheckpointRefId(id)) ids.push(id);
+    }
+    return ids;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Explicitly delete every per-worktree clawql checkpoint anchor in `root`.
+ * Call this before `git worktree remove` / prune so anchors are not silently
+ * dropped by git — journal rows must be marked unrevertible separately.
+ */
+export async function deleteAllClawqlWorktreeCheckpointRefs(
+  root: string,
+  env?: NodeJS.ProcessEnv
+): Promise<readonly string[]> {
+  const ids = await listClawqlWorktreeCheckpointIds(root, env);
+  for (const id of ids) {
+    await deleteGitCheckpointRef(root, id, env);
+  }
+  return ids;
+}
+
+/** Paths of linked worktrees registered against a base checkout. */
+export async function listGitWorktreePaths(
+  baseDir: string,
+  env?: NodeJS.ProcessEnv
+): Promise<readonly string[]> {
+  try {
+    const { stdout } = await runGit(env, baseDir, ["worktree", "list", "--porcelain"]);
+    const paths: string[] = [];
+    for (const line of stdout.split("\n")) {
+      if (line.startsWith("worktree ")) {
+        const p = line.slice("worktree ".length).trim();
+        if (p && p !== baseDir) paths.push(p);
+      }
+    }
+    return paths;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Capture a git object that represents the tracked worktree (+ index) before a turn.
  * Prefers `git stash create` so dirty tracked edits are included without mutating
  * the worktree; falls back to `HEAD` when the tree matches the index/HEAD.

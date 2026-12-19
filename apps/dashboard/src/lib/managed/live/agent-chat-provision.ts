@@ -30,6 +30,11 @@ export type AgentChatRepositoryBinding = {
    * HTTPS without askpass on the refresh path). Null when clone/fetch succeeded.
    */
   readonly refreshNote?: string | null;
+  /**
+   * Honesty when soft-delete could not tear down a worktree leaf (anchors may
+   * still be live for silent prune). Null when teardown succeeded or was N/A.
+   */
+  readonly teardownNote?: string | null;
   /** ADR 0023: org registry id when the thread used a registered repository. */
   readonly repositoryId?: string | null;
   /** ADR 0023: how the session leaf was derived from the org base (or legacy clone). */
@@ -206,6 +211,10 @@ export function normalizeAgentChatRepository(
         : null,
     refreshNote:
       typeof row.refreshNote === "string" && row.refreshNote.trim() ? row.refreshNote.trim() : null,
+    teardownNote:
+      typeof row.teardownNote === "string" && row.teardownNote.trim()
+        ? row.teardownNote.trim()
+        : null,
     repositoryId:
       typeof row.repositoryId === "string" && row.repositoryId.trim()
         ? row.repositoryId.trim()

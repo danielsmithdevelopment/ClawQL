@@ -105,6 +105,14 @@ export const revertAgentChatTurnEffect = (input: {
     });
     if (!checkpoint) return yield* Effect.fail(new Error("Checkpoint not found"));
 
+    if (checkpoint.unrevertibleReason?.trim()) {
+      return yield* Effect.fail(
+        new Error(
+          `This checkpoint is no longer revertible (${checkpoint.unrevertibleReason.trim()}).`
+        )
+      );
+    }
+
     const beforeGitRef =
       typeof checkpoint.beforeGitRef === "string" && checkpoint.beforeGitRef.trim()
         ? checkpoint.beforeGitRef.trim()

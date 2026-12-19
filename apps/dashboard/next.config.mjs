@@ -43,7 +43,11 @@ const nextConfig = {
   /** Monorepo: trace file inclusion from repo root when multiple lockfiles exist. */
   outputFileTracingRoot: path.join(__dirname, "../.."),
   // Externalize workspace packages so Next does not webpack their AWS/Effect graphs.
-  // Do not list `effect` here — Next may auto-transpile it and rejects the conflict.
+  // Do not list `effect` here — Next auto-transpiles it and rejects the conflict
+  // (`transpilePackages` vs `serverExternalPackages`). Its `__barrel_optimize__`
+  // still only re-exports a subset (no catchAll / either); integrity/cleanup paths
+  // must use barrel-safe combinators (`catch`, `orElseSucceed`, …) and never
+  // recover with a silent zero value.
   serverExternalPackages: [
     "clawql-agents",
     "clawql-api",

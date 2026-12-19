@@ -7,11 +7,25 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  anchorGitCheckpointRef,
+  captureGitBeforeRef,
+  listClawqlWorktreeCheckpointIds,
+} from "./agent-chat-git-checkpoint";
+import {
+  getAgentChatCheckpointEffect,
+  persistAgentChatCheckpointEffect,
+} from "./agent-chat-checkpoints";
+import {
   clearCowProbeCacheForTests,
   ensureAndMaterializeAgentChatRepositoryEffect,
+  evictAgentChatRepositoryBaseEffect,
   probeCowSupport,
+  teardownSessionWorktreeEffect,
 } from "./agent-chat-repo-materialize";
-import { addAgentChatRegisteredRepositoryEffect } from "./agent-chat-repository-registry";
+import {
+  addAgentChatRegisteredRepositoryEffect,
+  resolveAgentChatRepoBaseDirEffect,
+} from "./agent-chat-repository-registry";
 
 async function run(cwd: string, args: string[]): Promise<void> {
   await new Promise<void>((resolve, reject) => {
@@ -118,5 +132,56 @@ describe("agent-chat-repo-materialize", () => {
     expect(await readFile(join(workspace2, "package.json"), "utf8")).toContain("fixture");
     // Same ref, two sessions: --detach avoids git's "already checked out" refusal.
     expect(first.repository.ref).toBe(second.repository.ref);
+
+    const baseDir = await Effect.runPromise(
+      resolveAgentChatRepoBaseDirEffect({ orgId, repositoryId: registered.id, env })
+    );
+    await expect(
+      Effect.runPromise(
+        evictAgentChatRepositoryBaseEffect({
+          orgId,
+          repositoryId: registered.id,
+          actor: "tester",
+          env,
+        })
+      )
+    ).rejects.toThrow(/Refuse to evict base while .* worktree/);
+
+    // Anchor a checkpoint in leaf 1, then tear down explicitly.
+    const beforeRef = await captureGitBeforeRef(workspace, env);
+    expect(beforeRef).toBeTruthy();
+    const ckpt = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: "acs_teardown",
+        changes: [],
+        beforeGitRef: beforeRef,
+      })
+    );
+    await anchorGitCheckpointRef(workspace, ckpt.id, beforeRef!, env);
+    expect(await listClawqlWorktreeCheckpointIds(workspace, env)).toContain(ckpt.id);
+
+    const torn = await Effect.runPromise(
+      teardownSessionWorktreeEffect({
+        orgId,
+        sessionId: "acs_teardown",
+        workspace,
+        baseDir,
+        env,
+      })
+    );
+    expect(torn.removed).toBe(true);
+    expect(torn.deletedAnchorIds).toContain(ckpt.id);
+    const marked = await Effect.runPromise(
+      getAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: "acs_teardown",
+        checkpointId: ckpt.id,
+      })
+    );
+    expect(marked?.beforeGitRef).toBeNull();
+    expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
   });
 });

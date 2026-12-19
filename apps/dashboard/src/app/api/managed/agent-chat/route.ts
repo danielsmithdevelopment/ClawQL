@@ -28,7 +28,10 @@ import {
   listAgentChatRepositoriesEffect,
   normalizeRepositoryInput,
 } from "@/lib/managed/live/agent-chat-provision";
-import { ensureAgentChatRepositoryBaseEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import {
+  ensureAgentChatRepositoryBaseEffect,
+  evictAgentChatRepositoryBaseEffect,
+} from "@/lib/managed/live/agent-chat-repo-materialize";
 import {
   addAgentChatRegisteredRepositoryEffect,
   listAgentChatRegisteredRepositoriesEffect,
@@ -315,6 +318,28 @@ export async function POST(req: Request) {
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not refresh repository base") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ ...exit.value, source: "live" });
+  }
+
+  if (body.action === "evict_repository_base") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    if (!body.repositoryId?.trim()) {
+      return NextResponse.json({ error: "repositoryId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      evictAgentChatRepositoryBaseEffect({
+        orgId: admin.session.orgId,
+        repositoryId: body.repositoryId.trim(),
+        actor: admin.session.email || admin.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not evict repository base") },
         { status: 400 }
       );
     }
