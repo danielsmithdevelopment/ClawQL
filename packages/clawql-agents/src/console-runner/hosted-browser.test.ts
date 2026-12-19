@@ -176,6 +176,100 @@ async function workerRequestFailures(
   return failures;
 }
 
+/**
+ * A dedicated worker's own debugger socket does not answer Network.enable.
+ * The page session can attach it and read the failure code from there.
+ */
+async function dedicatedWorkerRequestFailures(
+  debugPort: number,
+  pageUrl: string,
+  secretUrl: string
+): Promise<string[]> {
+  const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
+    signal: AbortSignal.timeout(1000),
+  }).then((res) => res.json())) as Array<{ url?: string; webSocketDebuggerUrl?: string }>;
+  const pageWs = list.find((row) => row.url === pageUrl)?.webSocketDebuggerUrl ?? "";
+  if (!pageWs) throw new Error("The hosted page debugger was missing.");
+  const socket = new WebSocket(pageWs);
+  await new Promise<void>((resolve, reject) => {
+    socket.addEventListener("open", () => resolve(), { once: true });
+    socket.addEventListener("error", () => reject(new Error("page debugger open failed")), {
+      once: true,
+    });
+  });
+  const failures: string[] = [];
+  const requestUrls = new Map<string, string>();
+  let nextId = 1;
+  const pending = new Map<number, () => void>();
+  let workerSession = "";
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number;
+      method?: string;
+      sessionId?: string;
+      params?: {
+        requestId?: string;
+        request?: { url?: string };
+        errorText?: string;
+        sessionId?: string;
+        targetInfo?: { type?: string };
+      };
+    };
+    if (typeof message.id === "number") {
+      pending.get(message.id)?.();
+      pending.delete(message.id);
+      return;
+    }
+    if (
+      message.method === "Target.attachedToTarget" &&
+      message.params?.targetInfo?.type === "worker"
+    ) {
+      workerSession = message.params.sessionId ?? "";
+    }
+    if (message.method === "Network.requestWillBeSent" && message.params?.requestId) {
+      requestUrls.set(
+        `${message.sessionId ?? ""}:${message.params.requestId}`,
+        message.params.request?.url ?? ""
+      );
+    }
+    if (message.method === "Network.loadingFailed") {
+      const url =
+        requestUrls.get(`${message.sessionId ?? ""}:${message.params?.requestId ?? ""}`) ?? "";
+      failures.push(`${url} ${message.params?.errorText ?? ""}`);
+    }
+  });
+  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
+    new Promise<void>((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 3000);
+      pending.set(id, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      socket.send(
+        JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params })
+      );
+    });
+  await send("Target.setAutoAttach", {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  });
+  const attachDeadline = Date.now() + 5000;
+  while (!workerSession && Date.now() < attachDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (!workerSession) throw new Error("The page did not start a dedicated worker.");
+  await send("Network.enable", {}, workerSession);
+  const waitUntil = Date.now() + 5000;
+  while (Date.now() < waitUntil) {
+    if (failures.some((row) => row.includes(secretUrl))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  socket.close();
+  return failures;
+}
+
 describe("hosted browser session lifecycle", () => {
   it("allows loopback page requests and refuses metadata and external hosts", () => {
     expect(hostedBrowserRequestAllowed("http://127.0.0.1:4173/app.js")).toBe(true);
@@ -496,6 +590,7 @@ describe("hosted browser session lifecycle", () => {
       await session.navigate(pageUrl);
       const debugPort = await debugPortForPage(pageUrl);
       const secretUrl = `http://${lan}:${address.port}/secret`;
+      const dedicatedFailures = dedicatedWorkerRequestFailures(debugPort, pageUrl, secretUrl);
       const sharedFailures = workerRequestFailures(
         debugPort,
         "shared_worker",
@@ -527,12 +622,19 @@ describe("hosted browser session lifecycle", () => {
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      const [shared, service] = await Promise.all([sharedFailures, serviceFailures]);
+      const [dedicated, shared, service] = await Promise.all([
+        dedicatedFailures,
+        sharedFailures,
+        serviceFailures,
+      ]);
       expect(text).toContain("worker:lan-blocked|local-ok");
       expect(text).toContain("shared:lan-blocked|local-ok");
       expect(text).toContain("sw:lan-blocked|local-ok");
       expect(text).not.toContain("SECRET-OK");
       expect(hits.some((hit) => hit.includes(`${lan}:`) && hit.includes("/secret"))).toBe(false);
+      expect(
+        dedicated.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+      ).toBe(true);
       expect(
         shared.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
       ).toBe(true);
