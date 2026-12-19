@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 
-import { effectExitFailureMessage, firstEffectFailureError } from "./effect-exit-message";
+import {
+  effectCauseFailNodes,
+  effectExitFailureMessage,
+  firstEffectFailureError,
+} from "./effect-exit-message";
 import { extractOrgDeleteError, OrgDeleteError } from "@/lib/managed/live/org-delete";
 
 describe("effectExitFailureMessage", () => {
@@ -37,6 +41,23 @@ describe("effectExitFailureMessage", () => {
       status: 403,
       code: "forbidden",
     });
+  });
+
+  it("collects Fail nodes from both failures bags and Effect 4 reasons", () => {
+    const failuresNode = { error: new Error("legacy") };
+    const reasonsNode = { _tag: "Fail", error: new Error("effect4") };
+    expect(effectCauseFailNodes({ failures: [failuresNode] })).toEqual([failuresNode]);
+    expect(effectCauseFailNodes({ reasons: [reasonsNode] })).toEqual([reasonsNode]);
+    expect(effectCauseFailNodes({ failures: [failuresNode], reasons: [reasonsNode] })).toEqual([
+      failuresNode,
+      reasonsNode,
+    ]);
+    expect(effectCauseFailNodes({})).toEqual([]);
+    expect(
+      effectCauseFailNodes({
+        reasons: [{ _tag: "Fail", error: { name: "PasskeyRecoveryError" } }],
+      })[0]
+    ).toEqual({ _tag: "Fail", error: { name: "PasskeyRecoveryError" } });
   });
 
   it("returns fallback when cause is empty", () => {

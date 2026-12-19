@@ -17,6 +17,23 @@ export function firstEffectFailureError(cause: unknown): unknown {
   return failReason?.error;
 }
 
+/**
+ * Fail nodes from older `failures` bags and Effect 4 `reasons`.
+ * Callers that must inspect every payload (not only the first) use this
+ * instead of reading cause shape themselves.
+ */
+export function effectCauseFailNodes(cause: unknown): unknown[] {
+  if (!cause || typeof cause !== "object") return [];
+  const c = cause as {
+    failures?: unknown;
+    reasons?: unknown;
+  };
+  const out: unknown[] = [];
+  if (Array.isArray(c.failures)) out.push(...c.failures);
+  if (Array.isArray(c.reasons)) out.push(...c.reasons);
+  return out;
+}
+
 export function effectExitFailureMessage(
   exit: { readonly _tag: "Failure"; readonly cause: unknown },
   fallback = "failed"
