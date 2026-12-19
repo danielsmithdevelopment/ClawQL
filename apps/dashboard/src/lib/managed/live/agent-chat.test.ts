@@ -377,6 +377,7 @@ describe("cloud agent chat journal", () => {
       "grok",
       "antigravity",
       "gemini",
+      "kiro",
     ]);
   });
 

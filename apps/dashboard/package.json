@@ -6,6 +6,7 @@
     "predev": "node scripts/generate-env-catalog.mjs && node scripts/generate-provider-catalog.mjs",
     "prebuild": "node scripts/generate-env-catalog.mjs && node scripts/generate-provider-catalog.mjs",
     "dev": "next dev --port 3040 --webpack",
+    "agent-chat:runner": "node scripts/agent-chat-runner-host.mjs",
     "build": "next build --webpack",
     "start": "next start --port 3040",
     "lint": "eslint \"src/**/*.{ts,tsx}\" \"e2e/**/*.ts\" \"playwright.config.mjs\" --max-warnings 0",

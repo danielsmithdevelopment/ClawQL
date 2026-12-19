@@ -36,7 +36,21 @@ import {
   addAgentChatRegisteredRepositoryEffect,
   listAgentChatRegisteredRepositoriesEffect,
   removeAgentChatRegisteredRepositoryEffect,
+  updateAgentChatRepositoryCommandsEffect,
 } from "@/lib/managed/live/agent-chat-repository-registry";
+import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
+import {
+  addAgentChatRunnerHostEffect,
+  listAgentChatRunnerHostsEffect,
+  probeAgentChatRunnerHosts,
+} from "@/lib/managed/live/agent-chat-runner-hosts";
+import {
+  listAgentChatWorkspaceFiles,
+  readAgentChatWorkspaceFile,
+  runAgentChatWorkspaceCommand,
+  setAgentChatPreviewUrl,
+  writeAgentChatWorkspaceFile,
+} from "@/lib/managed/live/agent-chat-workspace-tools";
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
@@ -94,10 +108,50 @@ export async function GET(req: Request) {
   const hideWhitespace = url.searchParams.get("hideWhitespace") === "1";
   const personOnly = url.searchParams.get("personOnly") === "1";
   const listRepos = url.searchParams.get("listRepos") === "1";
+  const listRunners = url.searchParams.get("listRunners") === "1";
+  const workspaceFiles = url.searchParams.get("workspaceFiles") === "1";
+  const workspaceFile = url.searchParams.get("workspaceFile")?.trim();
   const includeArchived = url.searchParams.get("includeArchived") === "1";
+  await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
   );
+
+  if (listRunners) {
+    const hosts = await Effect.runPromise(
+      listAgentChatRunnerHostsEffect({ orgId: auth.session.orgId, env: process.env })
+    );
+    return NextResponse.json({
+      hosts: await probeAgentChatRunnerHosts(hosts),
+      source: "live",
+    });
+  }
+
+  if (workspaceFiles || workspaceFile) {
+    if (!sessionId) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    try {
+      if (workspaceFile) {
+        const file = await readAgentChatWorkspaceFile({
+          orgId: auth.session.orgId,
+          sessionId,
+          path: workspaceFile,
+        });
+        return NextResponse.json({ file, source: "live" });
+      }
+      const files = await listAgentChatWorkspaceFiles({
+        orgId: auth.session.orgId,
+        sessionId,
+      });
+      return NextResponse.json({ files, source: "live" });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Could not read the workspace" },
+        { status: 400 }
+      );
+    }
+  }
 
   if (listRepos) {
     const registered = await Effect.runPromise(
@@ -112,6 +166,8 @@ export async function GET(req: Request) {
       cloneUrl: deriveHttpsCloneUrl(row.owner, row.name, process.env),
       defaultBranch: row.defaultRef,
       baseStatus: row.baseState.status,
+      setupCommand: row.setupCommand,
+      checkCommand: row.checkCommand,
       source: "registry" as const,
     }));
     const discovered = await Effect.runPromise(
@@ -213,7 +269,10 @@ export async function GET(req: Request) {
   );
   if (reconciled._tag === "Failure") {
     return NextResponse.json(
-      { error: "Could not refresh Agent Chat sessions", detail: effectExitFailureMessage(reconciled) },
+      {
+        error: "Could not refresh Agent Chat sessions",
+        detail: effectExitFailureMessage(reconciled),
+      },
       { status: 500 }
     );
   }
@@ -265,6 +324,16 @@ export async function POST(req: Request) {
     fullName?: string;
     defaultRef?: string;
     title?: string;
+    setupCommand?: string | null;
+    checkCommand?: string | null;
+    command?: string;
+    kind?: "setup" | "check" | "shell";
+    path?: string;
+    content?: string;
+    previewUrl?: string;
+    runnerLabel?: string;
+    runnerUrl?: string;
+    handoff?: boolean;
   };
 
   if (body.action === "add_repository") {
@@ -288,6 +357,94 @@ export async function POST(req: Request) {
       );
     }
     return NextResponse.json({ repository: exit.value, source: "live" });
+  }
+
+  if (body.action === "set_repository_commands") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    if (!body.repositoryId?.trim()) {
+      return NextResponse.json({ error: "repositoryId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      updateAgentChatRepositoryCommandsEffect({
+        orgId: admin.session.orgId,
+        repositoryId: body.repositoryId.trim(),
+        setupCommand: body.setupCommand,
+        checkCommand: body.checkCommand,
+        actor: admin.session.email || admin.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not store repository commands") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ repository: exit.value, source: "live" });
+  }
+
+  if (
+    body.action === "run_workspace_command" ||
+    body.action === "write_workspace_file" ||
+    body.action === "set_preview_url"
+  ) {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    try {
+      if (body.action === "write_workspace_file") {
+        if (!body.path?.trim() || typeof body.content !== "string") {
+          return NextResponse.json({ error: "path and content are required" }, { status: 400 });
+        }
+        const file = await writeAgentChatWorkspaceFile({
+          orgId: auth.session.orgId,
+          sessionId: body.sessionId.trim(),
+          path: body.path.trim(),
+          content: body.content,
+        });
+        return NextResponse.json({ file, source: "live" });
+      }
+      if (body.action === "set_preview_url") {
+        const session = await setAgentChatPreviewUrl({
+          orgId: auth.session.orgId,
+          sessionId: body.sessionId.trim(),
+          previewUrl: body.previewUrl ?? "",
+        });
+        return NextResponse.json({ session, source: "live" });
+      }
+      const kind = body.kind === "setup" || body.kind === "check" ? body.kind : "shell";
+      const session = await runAgentChatWorkspaceCommand({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        command: body.command ?? "",
+        kind,
+      });
+      return NextResponse.json({ session, source: "live" });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Workspace action failed" },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (body.action === "add_runner_host") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    const exit = await Effect.runPromiseExit(
+      addAgentChatRunnerHostEffect({
+        orgId: admin.session.orgId,
+        label: body.runnerLabel ?? "",
+        url: body.runnerUrl ?? "",
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not add runner host") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ host: exit.value, source: "live" });
   }
 
   if (body.action === "remove_repository") {
@@ -447,6 +604,7 @@ export async function POST(req: Request) {
         actor: auth.session.email || auth.session.userId,
         actorUserId: auth.session.userId,
         isAdmin: sessionIsAdmin(auth.session),
+        handoff: body.handoff === true,
       })
     );
     if (exit._tag === "Failure") {

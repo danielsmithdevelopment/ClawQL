@@ -382,6 +382,7 @@ export const forkAgentChatSessionEffect = (input: {
   readonly actor: string;
   readonly actorUserId: string;
   readonly isAdmin: boolean;
+  readonly handoff?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
@@ -423,8 +424,10 @@ export const forkAgentChatSessionEffect = (input: {
           ...current,
           id: forkedId,
           title:
-            normalizeAgentChatSessionTitle(`${current.title} (copy)`) ??
-            "Agent Chat session (copy)",
+            normalizeAgentChatSessionTitle(
+              input.handoff ? `${current.title} (handoff)` : `${current.title} (copy)`
+            ) ?? "Agent Chat session (copy)",
+          handoffFromSessionId: input.handoff ? current.id : null,
           status: "idle",
           pendingPermission: null,
           lastPermissionDecision: null,
@@ -441,8 +444,10 @@ export const forkAgentChatSessionEffect = (input: {
         forked = appendAgentChatActivity(
           forked,
           "status",
-          "Forked thread",
-          `Copied from ${current.id}`,
+          input.handoff ? "Handed off" : "Forked thread",
+          input.handoff
+            ? `Delegated from ${current.id}. Choose Change agent to continue with another agent.`
+            : `Copied from ${current.id}`,
           { wormEntryId }
         );
         const source = appendAgentChatActivity(

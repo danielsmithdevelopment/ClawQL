@@ -130,6 +130,8 @@ import {
   type AgentChatRepositoryInput,
 } from "@/lib/managed/live/agent-chat-provision";
 import { ensureAndMaterializeAgentChatRepositoryEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import { runRecordedCommand } from "@/lib/managed/live/agent-chat-command-result";
+import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   findAgentChatRegisteredRepositoryByFullNameEffect,
   getAgentChatRegisteredRepositoryEffect,
@@ -999,6 +1001,36 @@ export const sendAgentChatTurnEffect = (input: {
         try: () => saveSession(input.orgId, env, session),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      const setupCommand = registeredForProvision?.setupCommand?.trim() ?? "";
+      const alreadySetup =
+        session.lastCommandResult?.kind === "setup" && session.lastCommandResult.passed;
+      if (setupCommand && !alreadySetup && registeredForProvision) {
+        const setupCwd =
+          provisioned.materialization === "cow"
+            ? yield* resolveAgentChatRepoBaseDirEffect({
+                orgId: input.orgId,
+                repositoryId: registeredForProvision.id,
+                env,
+              })
+            : workspace;
+        const setupResult = yield* Effect.tryPromise({
+          try: () => runRecordedCommand({ cwd: setupCwd, command: setupCommand }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        session = {
+          ...appendAgentChatActivity(
+            session,
+            "status",
+            setupResult.passed ? "Setup passed" : "Setup failed",
+            `${setupCommand} exited ${setupResult.exitCode ?? "without a status"}`
+          ),
+          lastCommandResult: { ...setupResult, kind: "setup" },
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, session),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      }
     }
     const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
     const before = beforeCapture.files;

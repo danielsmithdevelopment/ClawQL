@@ -43,6 +43,10 @@ export type AgentChatRegisteredRepository = {
   readonly addedBy: string;
   readonly addedAt: string;
   readonly baseState: AgentChatRepoBaseState;
+  /** Org-stored install command. Never read from the checkout. */
+  readonly setupCommand: string | null;
+  /** Org-stored check command. A pass is this command's exit status. */
+  readonly checkCommand: string | null;
 };
 
 type RegistryFile = {
@@ -127,7 +131,16 @@ function normalizeRegistered(
     addedBy,
     addedAt,
     baseState: normalizeBaseState(row.baseState),
+    setupCommand: normalizeStoredCommand(row.setupCommand),
+    checkCommand: normalizeStoredCommand(row.checkCommand),
   };
+}
+
+function normalizeStoredCommand(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const command = raw.trim();
+  if (!command || command.length > 2000) return null;
+  return command;
 }
 
 export const resolveAgentChatRepositoryRegistryPathEffect = (input: {
@@ -265,6 +278,8 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
       addedBy: input.actor.trim() || "unknown",
       addedAt: new Date().toISOString(),
       baseState: emptyBaseState(),
+      setupCommand: null,
+      checkCommand: null,
     };
     yield* Effect.tryPromise({
       try: () =>
@@ -384,6 +399,62 @@ export const removeAgentChatRegisteredRepositoryEffect = (input: {
       markedSessionIds,
       baseStillPresent,
     };
+  });
+
+export const updateAgentChatRepositoryCommandsEffect = (input: {
+  readonly orgId: string;
+  readonly repositoryId: string;
+  readonly setupCommand?: string | null;
+  readonly checkCommand?: string | null;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatRegisteredRepository, Error> =>
+  Effect.gen(function* () {
+    if (!REPOSITORY_ID_RE.test(input.repositoryId)) {
+      return yield* Effect.fail(new Error("Invalid repository id"));
+    }
+    const env = input.env ?? process.env;
+    const path = yield* resolveAgentChatRepositoryRegistryPathEffect({
+      orgId: input.orgId,
+      env,
+    });
+    const file = yield* Effect.tryPromise({
+      try: () => readRegistry(path, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const existing = file.repositories.find((row) => row.id === input.repositoryId);
+    if (!existing) {
+      return yield* Effect.fail(new Error("Repository not found in registry"));
+    }
+    const next: AgentChatRegisteredRepository = {
+      ...existing,
+      setupCommand:
+        input.setupCommand === undefined
+          ? existing.setupCommand
+          : normalizeStoredCommand(input.setupCommand),
+      checkCommand:
+        input.checkCommand === undefined
+          ? existing.checkCommand
+          : normalizeStoredCommand(input.checkCommand),
+    };
+    yield* Effect.tryPromise({
+      try: () =>
+        writeRegistry(path, {
+          ...file,
+          repositories: file.repositories.map((row) =>
+            row.id === input.repositoryId ? next : row
+          ),
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    yield* appendManagedAuditRuntimeEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.repository.commands",
+      outcome: `Stored commands for ${existing.fullName}`,
+      tone: "ok",
+    }).pipe(Effect.ignore);
+    return next;
   });
 
 export const updateAgentChatRepositoryBaseStateEffect = (input: {

@@ -16,6 +16,8 @@ import {
 } from "clawql-agents";
 import { Effect } from "effect";
 
+import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
+
 export type AgentChatRunnerHostBinding = {
   readonly runnerKind: RunnerKind;
   readonly hostLabel: string;
@@ -100,6 +102,9 @@ export const resolveAgentChatRunnerHostEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const prefer = input.prefer ?? "runner";
+    if (prefer === "runner" && !resolveAgentChatRunnerBaseUrl(env)) {
+      yield* Effect.promise(() => ensureDefaultAgentChatRunner(env));
+    }
     const baseUrl = resolveAgentChatRunnerBaseUrl(env);
     if (prefer === "runner" && baseUrl) {
       const probe = yield* probeAgentChatRunnerEffect({

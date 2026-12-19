@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
+import { AgentChatWorkspacePane } from "@/components/managed/AgentChatWorkspacePane";
 import { PageChrome } from "@/components/managed/PageChrome";
 import {
   auditEntryHref,
@@ -95,13 +96,16 @@ import {
 } from "@/lib/managed/agent-chat-diff-view";
 import {
   addManagedAgentChatRepository,
+  addManagedAgentChatRunner,
   archiveManagedAgentChatSession,
   decideManagedAgentPermission,
   deleteManagedAgentChatSession,
   fetchManagedAgentChat,
   fetchManagedAgentChatDiff,
   fetchManagedAgentChatRepositories,
+  fetchManagedAgentChatRunners,
   forkManagedAgentChatSession,
+  setManagedAgentChatRepositoryCommands,
   renameManagedAgentChatSession,
   requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
@@ -155,6 +159,15 @@ export function AgentChatPage() {
   }>(null);
   const [diffComments, setDiffComments] = useState<Record<string, string>>({});
   const [rerunPrompt, setRerunPrompt] = useState<string | null>(null);
+  const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
+  const [boardOpen, setBoardOpen] = useState(false);
+  const [runners, setRunners] = useState<
+    readonly { id: string; label: string; url: string; reachable: boolean }[]
+  >([]);
+  const [setupCommand, setSetupCommand] = useState("");
+  const [checkCommand, setCheckCommand] = useState("");
+  const [runnerLabel, setRunnerLabel] = useState("");
+  const [runnerUrl, setRunnerUrl] = useState("");
 
   const selected = composingNew
     ? null
@@ -208,6 +221,11 @@ export function AgentChatPage() {
         setLoading(false);
         setError("Could not load Agent Chat.");
       });
+    void fetchManagedAgentChatRunners()
+      .then((hosts) => {
+        if (!cancelled) setRunners(hosts);
+      })
+      .catch(() => undefined);
     void fetchManagedAgentChatRepositories()
       .then((res) => {
         if (cancelled) return;
@@ -332,12 +350,13 @@ export function AgentChatPage() {
     }
   }
 
-  async function onForkSession(session: ManagedAgentChatSession) {
+  async function onForkSession(session: ManagedAgentChatSession, handoff = false) {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await forkManagedAgentChatSession({ sessionId: session.id });
+      const res = await forkManagedAgentChatSession({ sessionId: session.id, handoff });
+      if (handoff) setChangeAgent(true);
       setSessions((prev) =>
         sortAgentChatSessionsByAttention([
           res.session,
@@ -355,8 +374,7 @@ export function AgentChatPage() {
 
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
-  const boundModelId =
-    selected?.modelId && !composingNew && !changeAgent ? selected.modelId : modelId;
+  const boundModelId = modelId || selected?.modelId || "";
   const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
   const modelChoices = selectedProvider?.models.includes(boundModelId)
     ? selectedProvider.models
@@ -641,7 +659,16 @@ export function AgentChatPage() {
       <div className="grid min-h-[36rem] gap-3 xl:h-[min(74vh,52rem)] xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
         <aside className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-            <h2 className="text-sm font-medium">Threads</h2>
+            <h2 className="text-sm font-medium">{boardOpen ? "Board" : "Threads"}</h2>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="agent-chat-board-toggle"
+              onClick={() => setBoardOpen((value) => !value)}
+            >
+              {boardOpen ? "Threads" : "Board"}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -681,7 +708,47 @@ export function AgentChatPage() {
             Show archived
           </label>
           <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            {loading ? (
+            {boardOpen ? (
+              <div className="flex flex-col gap-2" data-testid="agent-chat-board">
+                {Object.entries(
+                  sessions.reduce<Record<string, ManagedAgentChatSession[]>>((groups, session) => {
+                    const key = session.repository?.fullName ?? "No repository";
+                    groups[key] = [...(groups[key] ?? []), session];
+                    return groups;
+                  }, {})
+                ).map(([repo, rows]) => (
+                  <section key={repo}>
+                    <h3 className="px-1 text-xs font-medium text-muted-foreground">{repo}</h3>
+                    <ul>
+                      {rows.map((session) => (
+                        <li key={session.id}>
+                          <button
+                            type="button"
+                            className="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
+                            onClick={() => {
+                              setSelectedId(session.id);
+                              setComposingNew(false);
+                              setBoardOpen(false);
+                            }}
+                          >
+                            <span className="block truncate">{session.title}</span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {session.status}
+                              {session.hostLabel ? ` · ${session.hostLabel}` : ""}
+                              {session.lastCommandResult
+                                ? ` · ${session.lastCommandResult.kind} ${
+                                    session.lastCommandResult.passed ? "passed" : "failed"
+                                  }`
+                                : ""}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+            ) : loading ? (
               <p className="px-2 py-6 text-sm text-muted-foreground">Loading threads</p>
             ) : sessions.length === 0 ? (
               <Empty className="border-0 p-4" data-testid="agent-chat-empty">
@@ -764,6 +831,8 @@ export function AgentChatPage() {
                               setComposingNew(false);
                               setChangeAgent(false);
                               setSelectedId(session.id);
+                              if (session.providerId) setProviderId(session.providerId);
+                              if (session.modelId) setModelId(session.modelId);
                             }}
                             className="min-w-0 flex-1 px-2.5 py-2 text-left"
                           >
@@ -821,6 +890,14 @@ export function AgentChatPage() {
                               >
                                 Fork
                               </DropdownMenuItem>
+                              <DropdownMenuItem
+                                data-testid={`agent-chat-handoff-${session.id}`}
+                                onClick={() => {
+                                  void onForkSession(session, true);
+                                }}
+                              >
+                                Hand off
+                              </DropdownMenuItem>
                               {!session.archivedAt ? (
                                 <DropdownMenuItem
                                   data-testid={`agent-chat-archive-${session.id}`}
@@ -848,6 +925,44 @@ export function AgentChatPage() {
                   ))}
               </ul>
             )}
+          </div>
+          <div className="border-t px-3 py-2" data-testid="agent-chat-runners">
+            <p className="text-xs font-medium">Runners</p>
+            <ul className="mt-1 flex flex-col gap-1">
+              {runners.map((runner) => (
+                <li key={runner.id} className="truncate text-xs text-muted-foreground">
+                  {runner.label} · {runner.reachable ? "reachable" : "unreachable"}
+                </li>
+              ))}
+            </ul>
+            <form
+              className="mt-2 flex flex-col gap-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void addManagedAgentChatRunner({ label: runnerLabel, url: runnerUrl })
+                  .then(() => fetchManagedAgentChatRunners())
+                  .then(setRunners)
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Could not add runner");
+                  });
+              }}
+            >
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="Runner label"
+                value={runnerLabel}
+                onChange={(event) => setRunnerLabel(event.target.value)}
+              />
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="https://runner"
+                value={runnerUrl}
+                onChange={(event) => setRunnerUrl(event.target.value)}
+              />
+              <Button type="submit" size="sm" variant="outline">
+                Add runner
+              </Button>
+            </form>
           </div>
         </aside>
 
@@ -1137,6 +1252,51 @@ export function AgentChatPage() {
                   }}
                 />
               </label>
+              <div className="flex items-center gap-2 px-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="agent-chat-dictate"
+                  onClick={() => {
+                    const speechWindow = window as Window & {
+                      SpeechRecognition?: new () => {
+                        onresult:
+                          | ((event: {
+                              results: ArrayLike<ArrayLike<{ transcript?: string }>>;
+                            }) => void)
+                          | null;
+                        start: () => void;
+                      };
+                      webkitSpeechRecognition?: new () => {
+                        onresult:
+                          | ((event: {
+                              results: ArrayLike<ArrayLike<{ transcript?: string }>>;
+                            }) => void)
+                          | null;
+                        start: () => void;
+                      };
+                    };
+                    const Speech =
+                      speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+                    if (!Speech) {
+                      setError("This browser does not support dictation.");
+                      return;
+                    }
+                    const recognition = new Speech();
+                    recognition.onresult = (event) => {
+                      const text = Array.from(event.results)
+                        .map((result) => result[0]?.transcript ?? "")
+                        .join(" ")
+                        .trim();
+                      if (text) setDraft((prev) => `${prev}${prev ? " " : ""}${text}`);
+                    };
+                    recognition.start();
+                  }}
+                >
+                  Dictate
+                </Button>
+              </div>
               <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <DropdownMenu>
@@ -1241,189 +1401,246 @@ export function AgentChatPage() {
           className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0"
           data-testid="agent-chat-changes"
         >
-          <div className="border-b px-3 py-2.5">
-            <h2 className="text-sm font-medium">Changes</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Files this thread changed in its workspace.
-            </p>
-            {changesTruncated ? (
-              <p
-                className="mt-1 text-xs text-muted-foreground"
-                data-testid="agent-chat-changes-truncated"
-              >
-                Change list hit the display cap. Later files are omitted.
-              </p>
-            ) : null}
-            {changesFallbackNote ? (
-              <p
-                className="mt-1 text-xs text-muted-foreground"
-                data-testid="agent-chat-changes-fallback"
-              >
-                {changesFallbackNote}
-              </p>
-            ) : null}
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={
-                  busy ||
-                  !selected ||
-                  selected.status === "working" ||
-                  selected.status === "waiting_approval" ||
-                  Boolean(selected.pullRequest?.url)
-                }
-                data-testid="agent-chat-open-pr"
-                onClick={() => void onRequestPullRequest()}
-              >
-                Open pull request
-              </Button>
-            </div>
-            {selected?.pullRequest?.url ? (
-              <div
-                className="mt-2 space-y-1 rounded-md border px-2 py-2 text-xs"
-                data-testid="agent-chat-pr-panel"
-              >
-                <a
-                  href={selected.pullRequest.url}
-                  className="font-medium text-sky-700 hover:underline"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {selected.pullRequest.title || selected.pullRequest.url}
-                </a>
-                <p className="text-muted-foreground">
-                  {selected.pullRequest.branch} → {selected.pullRequest.base}
-                </p>
-                {selected.pullRequest.reviewers.length > 0 ? (
-                  <p data-testid="agent-chat-pr-reviewers">
-                    Reviewers: {selected.pullRequest.reviewers.join(", ")}
+          <AgentChatWorkspacePane
+            session={selected}
+            pane={pane}
+            onPane={setPane}
+            onSession={(session) => {
+              setSessions((prev) =>
+                sortAgentChatSessionsByAttention([
+                  session,
+                  ...prev.filter((row) => row.id !== session.id),
+                ])
+              );
+            }}
+            changes={
+              <>
+                <div className="border-b px-3 py-2.5">
+                  <h2 className="text-sm font-medium">Changes</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Files this thread changed in its workspace.
                   </p>
-                ) : (
-                  <p className="text-muted-foreground">No reviewers listed yet.</p>
-                )}
-                {selected.pullRequest.comments.length > 0 ? (
-                  <ul className="space-y-1" data-testid="agent-chat-pr-comments">
-                    {selected.pullRequest.comments.map((comment, index) => (
-                      <li key={`${comment.author}-${index}`}>
-                        <span className="font-medium">{comment.author || "comment"}:</span>{" "}
-                        {comment.body}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-            <div className="mt-2 flex flex-col gap-2" data-testid="agent-chat-diff-modes">
-              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <span>Scope</span>
-                <select
-                  data-testid="agent-chat-diff-scope"
-                  className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                  value={diffScope}
-                  onChange={(event) =>
-                    setDiffScope(event.target.value as ManagedAgentChatDiffScope)
-                  }
-                >
-                  <option value="turn">Per turn</option>
-                  <option value="branch">Whole branch</option>
-                  <option value="unstaged">Unstaged</option>
-                </select>
-              </label>
-              {diffScope === "turn" && turnCheckpoints.length > 0 ? (
-                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                  <span>Turn</span>
-                  <select
-                    data-testid="agent-chat-checkpoint-select"
-                    className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                    value={checkpointView}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setCheckpointView(value === "latest" ? "latest" : value);
-                    }}
-                  >
-                    <option value="latest">Latest turn</option>
-                    {turnCheckpoints.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <span>Layout</span>
-                <select
-                  data-testid="agent-chat-diff-layout"
-                  className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                  value={diffLayout}
-                  onChange={(event) => setDiffLayout(event.target.value as AgentChatDiffLayout)}
-                >
-                  <option value="unified">Unified</option>
-                  <option value="split">Split</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  data-testid="agent-chat-diff-hide-whitespace"
-                  checked={hideWhitespace}
-                  onChange={(event) => setHideWhitespace(event.target.checked)}
-                />
-                Hide whitespace
-              </label>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  data-testid="agent-chat-diff-person-only"
-                  checked={personOnly}
-                  onChange={(event) => setPersonOnly(event.target.checked)}
-                />
-                Person edits only
-              </label>
-              {(checkpointView !== "latest" || selected?.checkpointRef) && !selectedRunning ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="agent-chat-revert-turn"
-                  disabled={busy}
-                  onClick={() => void onRevertTurn()}
-                >
-                  Revert text changes
-                </Button>
-              ) : null}
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {changes.length === 0 ? (
-              <p className="px-2 py-4 text-sm text-muted-foreground">
-                No file changes recorded for this thread yet.
-              </p>
-            ) : (
-              <ChangeTree
-                changes={changes}
-                openPath={openDiff?.path ?? null}
-                onOpen={setOpenChange}
+                  {changesTruncated ? (
+                    <p
+                      className="mt-1 text-xs text-muted-foreground"
+                      data-testid="agent-chat-changes-truncated"
+                    >
+                      Change list hit the display cap. Later files are omitted.
+                    </p>
+                  ) : null}
+                  {changesFallbackNote ? (
+                    <p
+                      className="mt-1 text-xs text-muted-foreground"
+                      data-testid="agent-chat-changes-fallback"
+                    >
+                      {changesFallbackNote}
+                    </p>
+                  ) : null}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        busy ||
+                        !selected ||
+                        selected.status === "working" ||
+                        selected.status === "waiting_approval" ||
+                        Boolean(selected.pullRequest?.url)
+                      }
+                      data-testid="agent-chat-open-pr"
+                      onClick={() => void onRequestPullRequest()}
+                    >
+                      Open pull request
+                    </Button>
+                  </div>
+                  {selected?.pullRequest?.url ? (
+                    <div
+                      className="mt-2 space-y-1 rounded-md border px-2 py-2 text-xs"
+                      data-testid="agent-chat-pr-panel"
+                    >
+                      <a
+                        href={selected.pullRequest.url}
+                        className="font-medium text-sky-700 hover:underline"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {selected.pullRequest.title || selected.pullRequest.url}
+                      </a>
+                      <p className="text-muted-foreground">
+                        {selected.pullRequest.branch} → {selected.pullRequest.base}
+                      </p>
+                      {selected.pullRequest.reviewers.length > 0 ? (
+                        <p data-testid="agent-chat-pr-reviewers">
+                          Reviewers: {selected.pullRequest.reviewers.join(", ")}
+                        </p>
+                      ) : (
+                        <p className="text-muted-foreground">No reviewers listed yet.</p>
+                      )}
+                      {selected.pullRequest.comments.length > 0 ? (
+                        <ul className="space-y-1" data-testid="agent-chat-pr-comments">
+                          {selected.pullRequest.comments.map((comment, index) => (
+                            <li key={`${comment.author}-${index}`}>
+                              <span className="font-medium">{comment.author || "comment"}:</span>{" "}
+                              {comment.body}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="mt-2 flex flex-col gap-2" data-testid="agent-chat-diff-modes">
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      <span>Scope</span>
+                      <select
+                        data-testid="agent-chat-diff-scope"
+                        className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                        value={diffScope}
+                        onChange={(event) =>
+                          setDiffScope(event.target.value as ManagedAgentChatDiffScope)
+                        }
+                      >
+                        <option value="turn">Per turn</option>
+                        <option value="branch">Whole branch</option>
+                        <option value="unstaged">Unstaged</option>
+                      </select>
+                    </label>
+                    {diffScope === "turn" && turnCheckpoints.length > 0 ? (
+                      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                        <span>Turn</span>
+                        <select
+                          data-testid="agent-chat-checkpoint-select"
+                          className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                          value={checkpointView}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setCheckpointView(value === "latest" ? "latest" : value);
+                          }}
+                        >
+                          <option value="latest">Latest turn</option>
+                          {turnCheckpoints.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      <span>Layout</span>
+                      <select
+                        data-testid="agent-chat-diff-layout"
+                        className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                        value={diffLayout}
+                        onChange={(event) =>
+                          setDiffLayout(event.target.value as AgentChatDiffLayout)
+                        }
+                      >
+                        <option value="unified">Unified</option>
+                        <option value="split">Split</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        data-testid="agent-chat-diff-hide-whitespace"
+                        checked={hideWhitespace}
+                        onChange={(event) => setHideWhitespace(event.target.checked)}
+                      />
+                      Hide whitespace
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        data-testid="agent-chat-diff-person-only"
+                        checked={personOnly}
+                        onChange={(event) => setPersonOnly(event.target.checked)}
+                      />
+                      Person edits only
+                    </label>
+                    {(checkpointView !== "latest" || selected?.checkpointRef) &&
+                    !selectedRunning ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="agent-chat-revert-turn"
+                        disabled={busy}
+                        onClick={() => void onRevertTurn()}
+                      >
+                        Revert text changes
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                  {changes.length === 0 ? (
+                    <p className="px-2 py-4 text-sm text-muted-foreground">
+                      No file changes recorded for this thread yet.
+                    </p>
+                  ) : (
+                    <ChangeTree
+                      changes={changes}
+                      openPath={openDiff?.path ?? null}
+                      onOpen={setOpenChange}
+                    />
+                  )}
+                  {openDiff ? <ChangeDiff change={openDiff} layout={diffLayout} /> : null}
+                  {openDiff ? (
+                    <label className="mt-2 block px-2 text-xs text-muted-foreground">
+                      Comment on {openDiff.path}
+                      <textarea
+                        data-testid="agent-chat-diff-comment"
+                        className="mt-1 w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground"
+                        rows={2}
+                        value={diffComments[openDiff.path] ?? ""}
+                        onChange={(event) =>
+                          setDiffComments((prev) => ({
+                            ...prev,
+                            [openDiff.path]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  ) : null}
+                </div>
+              </>
+            }
+          />
+          {selected?.repository?.repositoryId ? (
+            <form
+              className="flex flex-col gap-1 border-t p-2"
+              data-testid="agent-chat-repo-commands"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const repositoryId = selected.repository?.repositoryId;
+                if (!repositoryId) return;
+                void setManagedAgentChatRepositoryCommands({
+                  repositoryId,
+                  setupCommand,
+                  checkCommand,
+                }).catch((err: unknown) => {
+                  setError(err instanceof Error ? err.message : "Could not store commands");
+                });
+              }}
+            >
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="Setup command stored by the org"
+                value={setupCommand}
+                onChange={(event) => setSetupCommand(event.target.value)}
               />
-            )}
-            {openDiff ? <ChangeDiff change={openDiff} layout={diffLayout} /> : null}
-            {openDiff ? (
-              <label className="mt-2 block px-2 text-xs text-muted-foreground">
-                Comment on {openDiff.path}
-                <textarea
-                  data-testid="agent-chat-diff-comment"
-                  className="mt-1 w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground"
-                  rows={2}
-                  value={diffComments[openDiff.path] ?? ""}
-                  onChange={(event) =>
-                    setDiffComments((prev) => ({ ...prev, [openDiff.path]: event.target.value }))
-                  }
-                />
-              </label>
-            ) : null}
-          </div>
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="Check command stored by the org"
+                value={checkCommand}
+                onChange={(event) => setCheckCommand(event.target.value)}
+              />
+              <Button type="submit" size="sm" variant="outline">
+                Save commands
+              </Button>
+            </form>
+          ) : null}
         </aside>
       </div>
     </PageChrome>

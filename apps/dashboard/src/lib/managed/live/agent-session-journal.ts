@@ -175,6 +175,18 @@ export type AgentChatSession = {
   readonly hostLabel: string | null;
   /** Track C4: open pull request opened from this thread (null until shipped). */
   readonly pullRequest?: AgentChatPullRequest | null;
+  /** Last org-stored command result. passed is true only when exitCode is 0. */
+  readonly lastCommandResult?: {
+    readonly kind: "setup" | "check" | "shell";
+    readonly command: string;
+    readonly exitCode: number | null;
+    readonly signal: string | null;
+    readonly output: string;
+    readonly passed: boolean;
+    readonly at: string;
+  } | null;
+  readonly previewUrl?: string | null;
+  readonly handoffFromSessionId?: string | null;
   /** ADR 0021: connected repository checkout for this thread. */
   readonly repository: AgentChatRepositoryBinding | null;
   /** Soft-archive timestamp; hidden from the default session list. */
@@ -246,6 +258,27 @@ function normalizeStringList(raw: unknown): readonly string[] | null {
 
 function normalizeOptionalString(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function normalizeCommandResult(raw: unknown): AgentChatSession["lastCommandResult"] {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  const kind =
+    row.kind === "setup" || row.kind === "check" || row.kind === "shell" ? row.kind : null;
+  const command = typeof row.command === "string" ? row.command.trim() : "";
+  if (!kind || !command) return null;
+  const exitCode =
+    typeof row.exitCode === "number" && Number.isInteger(row.exitCode) ? row.exitCode : null;
+  const signal = typeof row.signal === "string" && row.signal.trim() ? row.signal.trim() : null;
+  return {
+    kind,
+    command,
+    exitCode,
+    signal,
+    output: typeof row.output === "string" ? row.output.slice(0, 8000) : "",
+    passed: exitCode === 0 && !signal,
+    at: typeof row.at === "string" && row.at.trim() ? row.at.trim() : new Date().toISOString(),
+  };
 }
 
 function normalizeRunnerKind(raw: unknown): AgentChatRunnerKind | null {
@@ -391,6 +424,9 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     runnerKind: normalizeRunnerKind(row.runnerKind),
     hostLabel: normalizeOptionalString(row.hostLabel),
     pullRequest: normalizeAgentChatPullRequest(row.pullRequest),
+    lastCommandResult: normalizeCommandResult(row.lastCommandResult),
+    previewUrl: normalizeOptionalString(row.previewUrl),
+    handoffFromSessionId: normalizeOptionalString(row.handoffFromSessionId),
     repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
     archivedAt: normalizeOptionalString(row.archivedAt),
     deletedAt: normalizeOptionalString(row.deletedAt),
@@ -531,6 +567,9 @@ export function createAgentChatSession(input: {
     runnerKind: null,
     hostLabel: null,
     pullRequest: null,
+    lastCommandResult: null,
+    previewUrl: null,
+    handoffFromSessionId: null,
     repository: input.repository ?? null,
     archivedAt: null,
     deletedAt: null,

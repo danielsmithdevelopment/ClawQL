@@ -9,7 +9,7 @@ import { delimiter, join } from "node:path";
 import { Effect } from "effect";
 
 export type OfficialCodingAgentId =
-  "claude" | "codex" | "cursor" | "opencode" | "pi" | "grok" | "antigravity" | "gemini";
+  "claude" | "codex" | "cursor" | "opencode" | "pi" | "grok" | "antigravity" | "gemini" | "kiro";
 
 export type OfficialCodingAgent = {
   readonly id: OfficialCodingAgentId;
@@ -85,6 +85,13 @@ const OFFICIAL: readonly CatalogRow[] = [
     label: "Gemini CLI",
     binaries: ["gemini"],
     args: ["--acp"],
+    npxPackage: null,
+  },
+  {
+    id: "kiro",
+    label: "Kiro",
+    binaries: ["kiro-cli"],
+    args: ["acp"],
     npxPackage: null,
   },
 ];
