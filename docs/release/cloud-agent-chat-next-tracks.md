@@ -2,7 +2,7 @@
 
 The cockpit exists (M0–E on `main`). Launch copy must follow [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md) — disclosure is not enforcement, and L1–L5 / S/R/E gaps still constrain claims.
 
-Track **A** (governance you can see) was the cheapest differentiator and is shipped: decided badges, audit links, heuristic injection alerts, and Outside gateway for ACP rows that never hit the MCP gateway. Gateway taint on ACP activity remains partial (L4).
+Track **A** (governance you can see) was the cheapest differentiator and is shipped: decided badges, audit links, heuristic injection alerts, and Outside gateway for ACP rows that never hit the MCP gateway. Gateway taint on ACP activity remains partial (L4). Remote `mcpServers` injection is on `main` (#1802); that does not make mint equal to enforcement correlation.
 
 ## Milestone 0 — the shared schema, first and alone
 
@@ -199,13 +199,13 @@ Still phased: full netns capture across install → launch → multi-agent sessi
 
 Parallel gaps after the M0–E cockpit. Status for launch copy: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md).
 
-| ID  | Gap                           | Direction                                                                                                                                                                                |
-| --- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| L1  | Real repository into session  | **On `main` (#1783 / ADR 0021).** This PR (ADR 0023): org registry + shared base; sessions materialize via CoW→worktree→copy (worktree primary on ext4).                                 |
-| L2  | Revert on real trees          | **On `main` (#1784 / #1791).** Git before-state + anchored checkpoint refs; capped walk remains for non-git / untracked.                                                                 |
-| L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                      |
-| L4  | Governance enforcement        | Disclosure + per-turn mint/compose verify on `main` (#1794) for **`local_fallback` only** (generic OAuth refuses turn JWTs); allow/WORM correlation + remote `mcpServers` still partial. |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4). Decision durability already on `main`.                                                                                                          |
+| ID  | Gap                           | Direction                                                                                                                                                                                                                                                        |
+| --- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | **On `main` (#1783 / ADR 0021 / ADR 0023).** Org registry + shared base; sessions materialize via CoW→worktree→copy (worktree primary on ext4).                                                                                                                  |
+| L2  | Revert on real trees          | **On `main` (#1784 / #1791 / #1801).** Git restore for tracked files. When the pre-turn untracked set was recorded, revert removes untracked files the turn introduced. A capped fallback can leave additions behind. File-walk revert still skips binary paths. |
+| L3  | Model credentials per org     | **On `main` (#1785).** Org vault preferred over host env; `requireOrgVault` opt-in.                                                                                                                                                                              |
+| L4  | Governance enforcement        | Mint ships for both `local_fallback` and `remote` (#1794 / #1802). A reachable runner receives `mcpServers` on `session.start`. Generic OAuth refuses turn JWTs. Still pending: allow/WORM correlation and C18–C19 taint. Mint ≠ enforcement correlation.        |
+| L5  | Turns survive console restart | Decision durable, process not, until `CLAWQL_AGENT_CHAT_RUNNER_URL` is actually running. A fresh install defaults to `local_fallback`. Runner host is on `main` (#1802).                                                                                         |
 
 S / R / E residual buckets (session lifecycle, runner contract, privacy evidence): same readiness page.
 
@@ -221,13 +221,13 @@ S / R / E residual buckets (session lifecycle, runner contract, privacy evidence
 
 Parallel tracks after M0–E cockpit:
 
-| ID  | Gap                           | Direction                                                                                                                  |
-| --- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| L1  | Real repository into session  | ADR 0021 on `main`; ADR 0023 org registry + shared-base materialization (worktree primary until Cloud volume supports CoW) |
-| L2  | Revert on real trees          | Git before-state + anchored checkpoint refs on `main` (#1784 / #1791); capped walk for non-git                             |
-| L3  | Model credentials per org     | Org vault preferred on `main` (#1785); host fallback unless `requireOrgVault`                                              |
-| L4  | Governance enforcement        | On `main` (#1794) for local_fallback; remote + allow/WORM correlation still partial                                        |
-| L5  | Turns survive console restart | Remote runner process ownership (D2/D4)                                                                                    |
+| ID  | Gap                           | Direction                                                                                                                                                                                          |
+| --- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | Real repository into session  | ADR 0021 on `main`; ADR 0023 org registry + shared-base materialization (worktree primary until Cloud volume supports CoW)                                                                         |
+| L2  | Revert on real trees          | Git restore on `main` (#1784 / #1791 / #1801). Turn-introduced untracked files are removed when the pre-turn set was recorded; a capped fallback can leave additions; file-walk skips binary paths |
+| L3  | Model credentials per org     | Org vault preferred on `main` (#1785); host fallback unless `requireOrgVault`                                                                                                                      |
+| L4  | Governance enforcement        | Mint on `main` for `local_fallback` and `remote` (#1794 / #1802). Allow/WORM correlation and C18–C19 taint still partial                                                                           |
+| L5  | Turns survive console restart | Decision durable, process not, until a runner URL is actually running. Fresh install defaults to `local_fallback`                                                                                  |
 
 ## Standing rules for this work
 
