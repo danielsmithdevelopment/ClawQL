@@ -7,8 +7,14 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
-import { sendAgentChatTurnEffect } from "./agent-chat-turn";
-import { listAgentChatSessionsEffect } from "./agent-session-journal";
+import {
+  reconcileOrphanAgentChatSessionsEffect,
+  sendAgentChatTurnEffect,
+} from "./agent-chat-turn";
+import {
+  createAgentChatSession,
+  listAgentChatSessionsEffect,
+} from "./agent-session-journal";
 import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
 import { listManagedReviewEffect } from "./review";
 import { listManagedSessionsEffect } from "./sessions";
@@ -555,6 +561,40 @@ describe("cloud agent chat journal", () => {
     expect(
       `${latest.reason ?? ""} ${latest.messages.map((row) => row.text).join(" ")}`
     ).toMatch(/clone|repository|not found|failed/i);
+  });
+
+  it("marks a working local thread blocked when no live turn owns it", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "");
+    const created = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const session = {
+            ...createAgentChatSession({
+              title: "Orphan",
+              codingAgent: "OpenCode",
+              providerId: "opencode",
+              providerLabel: "OpenCode",
+              modelId: "Agent default",
+              createdByUserId: "user_dana",
+            }),
+            status: "working" as const,
+            runnerKind: "local_fallback" as const,
+            hostLabel: "local",
+          };
+          return { sessions: [session, ...sessions], result: session };
+        },
+      })
+    );
+    await Effect.runPromise(
+      reconcileOrphanAgentChatSessionsEffect({ orgId: "org_live", env })
+    );
+    const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
+    const latest = rows.find((row) => row.id === created.id);
+    expect(latest?.status).toBe("blocked");
+    expect(latest?.messages.some((row) => row.text.includes("Console restarted"))).toBe(true);
   });
 
   it("survives a tab close mid-turn without stop_turn (Track D4)", async () => {

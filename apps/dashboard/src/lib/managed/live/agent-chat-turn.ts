@@ -1541,6 +1541,42 @@ function drainQueuedPrompt(
 }
 
 /**
+ * A local_fallback journal row can stay `working` after the process that owned
+ * the turn is gone. List/get must not keep showing Working in that case.
+ */
+export const reconcileOrphanAgentChatSessionsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessions = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
+    for (const session of sessions) {
+      if (session.runnerKind === "remote") continue;
+      const orphan = orphanWorkingAfterRestart({
+        status: session.status,
+        liveTurnPresent: hasLiveTurn(session.id),
+      });
+      if (!orphan.orphan || !orphan.reason) continue;
+      const already = session.messages.some((message) => message.text === orphan.reason);
+      const next = {
+        ...(already ? session : appendAgentChatMessage(session, "system", orphan.reason)),
+        status: "blocked" as const,
+        reason: session.reason ?? orphan.reason,
+        updatedAt: new Date().toISOString(),
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, next),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+  });
+
+/**
  * Track D4 — when the browser reopens a remote-runner thread, reattach so the
  * turn keeps running on the runner. Local fallback cannot survive a console
  * process restart (never-build: no second runner); attach is a no-op there.
