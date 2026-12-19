@@ -10,6 +10,7 @@ import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
   encodeSessionEnvelopeSync,
+  type ConsoleToRunnerEvent,
   type RunnerKind,
   type SessionEnvelope,
 } from "clawql-agents";
@@ -59,10 +60,7 @@ export const probeAgentChatRunnerEffect = (input: {
 }): Effect.Effect<{ readonly ok: boolean; readonly hostLabel: string | null }, never> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const timeoutMs = Math.max(
-      200,
-      Number(env.CLAWQL_AGENT_CHAT_RUNNER_PROBE_MS ?? "") || 1500
-    );
+    const timeoutMs = Math.max(200, Number(env.CLAWQL_AGENT_CHAT_RUNNER_PROBE_MS ?? "") || 1500);
     const fetchImpl = input.fetchImpl ?? fetch;
     return yield* Effect.promise(async () => {
       const controller = new AbortController();
@@ -197,4 +195,29 @@ export const attachConsoleRunnerSessionEffect = (input: {
     },
     env: input.env,
     fetchImpl: input.fetchImpl,
+  });
+
+/** Post cancel / close / permission.decide when a remote runner owns the ACP child. */
+export const postRemoteRunnerControlEffect = (input: {
+  readonly sessionId: string;
+  readonly event: ConsoleToRunnerEvent;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const host = yield* resolveAgentChatRunnerHostEffect({ env: input.env });
+    if (host.runnerKind !== "remote" || !host.runnerBaseUrl) return;
+    yield* postConsoleRunnerEnvelopeEffect({
+      baseUrl: host.runnerBaseUrl,
+      envelope: {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId: input.sessionId,
+        seq: 0,
+        at: new Date().toISOString(),
+        event: input.event,
+      },
+      env: input.env,
+      fetchImpl: input.fetchImpl,
+    });
   });

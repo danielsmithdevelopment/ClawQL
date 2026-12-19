@@ -90,6 +90,7 @@ import {
 import {
   attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
+  postRemoteRunnerControlEffect,
   resolveAgentChatRunnerHostEffect,
   type AgentChatRunnerHostBinding,
 } from "@/lib/managed/live/agent-chat-runner-host";
@@ -1546,6 +1547,18 @@ export const stopAgentChatTurnEffect = (input: {
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (existing?.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: input.sessionId,
+        event: { type: "session.cancel" },
+        env,
+      });
+    }
     const stopped = yield* Effect.promise(() => requestLiveStop(input.sessionId));
     const session = yield* getAgentChatSessionEffect({
       id: input.sessionId,
@@ -1626,6 +1639,20 @@ export const decideAgentChatPermissionEffect = (input: {
           new Error("High-tier permission is missing an argument digest; refuse allow.")
         );
       }
+    }
+
+    if (current.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: current.id,
+        event: {
+          type: "permission.decide",
+          permissionId: input.permissionId,
+          outcome: input.decision,
+          argumentDigest: pending.argumentDigest ?? null,
+          highTierProof: null,
+        },
+        env,
+      });
     }
 
     const wormEntryId = yield* Effect.promise(() =>

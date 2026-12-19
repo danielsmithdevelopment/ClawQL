@@ -110,7 +110,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
         writeJson(res, 200, replies);
       } catch (error) {
         writeJson(res, 400, {
-          error: error instanceof Error ? error.message : String(error),
+          error: "bad_request",
         });
       }
     })();

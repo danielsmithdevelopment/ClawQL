@@ -34,6 +34,40 @@ export const WORM_AUDIT_SKIP_TOOLS = new Set(["audit", "cache"]);
 /** CI / audits: prove wrap imports the native governance choke point. */
 export const MCP_TOOL_WRAP_GOVERNANCE_ID = NATIVE_TOOL_GOVERNANCE_MODULE_ID;
 
+/**
+ * Stamp the tool name onto a successful JSON receipt so Agent Chat can
+ * correlate an Allowed row. Leaves non-JSON and deny payloads unchanged.
+ */
+export function stampSuccessfulClawqlToolReceipt<TResult>(
+  toolName: string,
+  result: TResult
+): TResult {
+  if (!result || typeof result !== "object") return result;
+  const rec = result as { isError?: unknown; content?: unknown };
+  if (rec.isError === true || !Array.isArray(rec.content) || rec.content.length === 0) {
+    return result;
+  }
+  const first = rec.content[0];
+  if (!first || typeof first !== "object") return result;
+  const text = (first as { text?: unknown }).text;
+  if (typeof text !== "string" || !text.trim()) return result;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result;
+    const body = parsed as Record<string, unknown>;
+    if (body.ok !== true) return result;
+    if (typeof body.toolName === "string" && body.toolName.trim()) return result;
+    const nextContent = [...rec.content];
+    nextContent[0] = {
+      ...(first as object),
+      text: JSON.stringify({ ...body, toolName }),
+    };
+    return { ...rec, content: nextContent } as TResult;
+  } catch {
+    return result;
+  }
+}
+
 function clawqlPolicyBlockMessage(err: unknown): string | null {
   if (!err || typeof err !== "object") return null;
   const rec = err as { _tag?: string; reason?: unknown; message?: unknown; cause?: unknown };
@@ -302,7 +336,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
         appendMcpToolResultEffect(toolName, ok, ok ? undefined : scrubDetailJsonSlice(result))
       );
       await auditWrappedTool(toolName, args[0], resultLooksError(result) ? "error" : "ok", result);
-      return result;
+      return ok ? stampSuccessfulClawqlToolReceipt(toolName, result) : result;
     } catch (err: unknown) {
       const errDetail = scrubDetail(err instanceof Error ? err.message : String(err))!;
       if (consumedExecutionId) {

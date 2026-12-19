@@ -6,6 +6,21 @@
 import { Effect } from "effect";
 import type { AuthMode } from "clawql-auth";
 
+/**
+ * Agent Chat turn tokens carry the journal session id. Prefer that over the
+ * MCP transport session so IFC / pending state keys to the chat session (C18).
+ */
+export function mcpContextSessionId(input: {
+  readonly transportSessionId?: string | null;
+  readonly tokenUse?: string | null;
+  readonly claimSessionId?: string | null;
+}): string {
+  const claim = input.claimSessionId?.trim();
+  if (input.tokenUse?.trim() === "agent-chat-turn" && claim) return claim;
+  const transport = input.transportSessionId?.trim();
+  return transport || "mcp";
+}
+
 function envFlagOn(env: NodeJS.ProcessEnv, name: string): boolean {
   const raw = env[name]?.trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";

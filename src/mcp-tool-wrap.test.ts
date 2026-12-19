@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { X402McpPaymentRequiredError } from "clawql-payments/x402";
 import { handleAuditToolInput, resetClawqlAuditBufferForTests } from "./mcp/clawql-audit.js";
 import { runMcpProxyBeforeCallTool } from "./composition/clawql-api-adapters.js";
-import { wrapRegisteredMcpToolHandler } from "./mcp/mcp-tool-wrap.js";
+import {
+  stampSuccessfulClawqlToolReceipt,
+  wrapRegisteredMcpToolHandler,
+} from "./mcp/mcp-tool-wrap.js";
 
 vi.mock("./composition/clawql-api-adapters.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./composition/clawql-api-adapters.js")>();
@@ -98,5 +101,31 @@ describe("wrapRegisteredMcpToolHandler", () => {
     expect(body.entries).toHaveLength(1);
     expect(body.entries[0]?.category).toBe("manual");
     expect(body.entries[0]?.action).toBe("note");
+  });
+
+  it("stamps toolName onto a successful JSON receipt and leaves denies alone", async () => {
+    const wrapped = wrapRegisteredMcpToolHandler("memory_recall", async () => ({
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ ok: true, hits: [], sessionIfcLabels: ["source:untrusted"] }),
+        },
+      ],
+    }));
+    const result = await wrapped({ query: "x" });
+    const body = JSON.parse(result.content[0]?.text ?? "{}") as { toolName?: string; ok?: boolean };
+    expect(body.ok).toBe(true);
+    expect(body.toolName).toBe("memory_recall");
+
+    const denied = stampSuccessfulClawqlToolReceipt("memory_recall", {
+      content: [
+        {
+          type: "text" as const,
+          text: JSON.stringify({ ok: false, status: "blocked", toolName: "memory_recall" }),
+        },
+      ],
+      isError: true,
+    });
+    expect(JSON.parse(denied.content[0]?.text ?? "{}")).toMatchObject({ ok: false });
   });
 });
