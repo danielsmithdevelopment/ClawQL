@@ -15,6 +15,7 @@ The hosted console browser is a runner capability.
 - Headless Chromium runs on the console runner, which already owns processes and can outlive the Next.js server.
 - The console shows the page by streaming the runner browser and forwarding input back.
 - Dev-server URLs are discovered from processes the thread or its terminal started. A person does not have to type the address.
+- Navigation is confined to those discovered loopback ports. A URL is a discovered port plus a path. The runner refuses any other host, including cloud metadata addresses, non-loopback hosts, and `file:` URLs. Chromium is launched with a fresh profile, no proxy, and no host credential environment. A free-form address bar needs its own ADR, because the browser's network position is the runner's.
 - Element capture — HTML, computed CSS, and a cropped image — happens on the runner so the next turn can journal and label what was sent.
 - When a thread settles, the runner stops dev servers that thread started.
 

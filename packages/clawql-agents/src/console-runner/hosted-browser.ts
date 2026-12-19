@@ -14,6 +14,55 @@ import { Context, Effect, Layer } from "effect";
 
 export const BROWSER_UNAVAILABLE_MESSAGE = "The browser is unavailable.";
 
+/** Chromium gets a normal process environment without proxy or credential variables. */
+export function hostedBrowserChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const child: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value == null) continue;
+    if (/^(https?|all|no)_proxy$/i.test(key)) continue;
+    if (/^(AWS_|AZURE_|GCP_|GOOGLE_APPLICATION_|GITHUB_TOKEN)/i.test(key)) continue;
+    if (/(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASS)$/i.test(key)) continue;
+    child[key] = value;
+  }
+  return child;
+}
+
+export const BROWSER_NAVIGATION_REFUSED =
+  "Open a discovered server from the list. The browser does not open other addresses.";
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/** A navigation target is a discovered loopback port plus a path. */
+export function confineHostedBrowserUrl(raw: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(BROWSER_NAVIGATION_REFUSED);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(BROWSER_NAVIGATION_REFUSED);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(BROWSER_NAVIGATION_REFUSED);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!LOOPBACK_HOSTS.has(host)) {
+    throw new Error(BROWSER_NAVIGATION_REFUSED);
+  }
+  const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+  const confined = new URL(parsed.toString());
+  confined.hostname = "127.0.0.1";
+  confined.port = port;
+  confined.username = "";
+  confined.password = "";
+  return confined;
+}
+
+export function hostedBrowserPort(url: URL): number {
+  return Number(url.port || (url.protocol === "https:" ? "443" : "80"));
+}
+
 export const HOSTED_BROWSER_VIEWPORT = { width: 1280, height: 800 } as const;
 
 export type HostedBrowserStatus = {
@@ -257,13 +306,17 @@ export class HostedBrowserSession {
         "--disable-background-networking",
         "--disable-sync",
         "--disable-extensions",
+        "--no-proxy-server",
         `--user-data-dir=${this.profileDir}`,
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",
         `--window-size=${HOSTED_BROWSER_VIEWPORT.width},${HOSTED_BROWSER_VIEWPORT.height}`,
         "about:blank",
       ],
-      { stdio: ["ignore", "ignore", "pipe"] }
+      {
+        stdio: ["ignore", "ignore", "pipe"],
+        env: hostedBrowserChildEnv({ ...process.env, ...env }),
+      }
     );
     this.child = child;
     try {
@@ -301,14 +354,35 @@ export class HostedBrowserSession {
 
   async navigate(url: string): Promise<HostedBrowserStatus> {
     const cdp = this.requireCdp();
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new Error("Hosted browser navigation must be http or https.");
-    }
+    const parsed = confineHostedBrowserUrl(url);
     await cdp.send("Page.navigate", { url: parsed.toString() });
     await this.waitForLoad();
-    this.currentUrl = parsed.toString();
+    try {
+      await this.assertLoopbackLocation();
+    } catch (error) {
+      await cdp.send("Page.navigate", { url: "about:blank" }).catch(() => undefined);
+      this.currentUrl = "about:blank";
+      throw error;
+    }
+    this.currentUrl = (await this.readLocation()) || parsed.toString();
     return this.status();
+  }
+
+  private async readLocation(): Promise<string> {
+    const cdp = this.requireCdp();
+    const evaluated = await cdp.send("Runtime.evaluate", {
+      expression: "location.href",
+      returnByValue: true,
+    });
+    const value = (evaluated.result as { value?: string } | undefined)?.value;
+    return typeof value === "string" ? value : "";
+  }
+
+  /** Refuse a frame or capture after the page left loopback, including by redirect. */
+  async assertLoopbackLocation(): Promise<void> {
+    const href = await this.readLocation();
+    if (!href || href === "about:blank") return;
+    confineHostedBrowserUrl(href);
   }
 
   private async waitForLoad(): Promise<void> {
@@ -326,6 +400,7 @@ export class HostedBrowserSession {
   }
 
   async frame(): Promise<HostedBrowserFrame> {
+    await this.assertLoopbackLocation();
     const cdp = this.requireCdp();
     const shot = await cdp.send("Page.captureScreenshot", {
       format: "jpeg",
@@ -405,6 +480,7 @@ export class HostedBrowserSession {
     readonly frameWidth: number;
     readonly frameHeight: number;
   }): Promise<HostedBrowserCapture> {
+    await this.assertLoopbackLocation();
     const cdp = this.requireCdp();
     const point = this.scalePoint(input.x, input.y, input.frameWidth, input.frameHeight);
     const evaluated = await cdp.send("Runtime.evaluate", {

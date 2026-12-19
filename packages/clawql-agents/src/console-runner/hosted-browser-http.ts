@@ -6,9 +6,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { discoverSessionListenPorts } from "./port-discovery.js";
 import {
+  BROWSER_NAVIGATION_REFUSED,
   BROWSER_UNAVAILABLE_MESSAGE,
   closeHostedBrowser,
+  confineHostedBrowserUrl,
   getOrStartHostedBrowser,
+  hostedBrowserPort,
   hostedBrowserRegistry,
   type HostedBrowserInput,
 } from "./hosted-browser.js";
@@ -91,6 +94,15 @@ export async function handleHostedBrowserHttp(input: {
   }
 
   if (action === "frame") {
+    try {
+      await session.assertLoopbackLocation();
+    } catch {
+      writeJson(res, 400, {
+        error: "navigation_refused",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
+      return;
+    }
     const frame = await session.frame();
     res.writeHead(200, {
       "content-type": frame.mimeType,
@@ -104,31 +116,61 @@ export async function handleHostedBrowserHttp(input: {
   }
 
   if (action === "navigate") {
-    const target =
-      typeof input.body?.url === "string" && input.body.url.trim()
-        ? input.body.url.trim()
-        : typeof input.body?.port === "number"
-          ? `http://127.0.0.1:${input.body.port}/`
-          : "";
-    if (!target) {
-      writeJson(res, 400, { error: "url_or_port_required" });
+    const workspaceRoot = ctx.workspaceRoot?.trim() || "";
+    if (!workspaceRoot) {
+      writeJson(res, 400, {
+        error: "workspace_required",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
       return;
     }
-    if (typeof input.body?.port === "number") {
-      const ports = await discoverSessionListenPorts({
-        workspaceRoot: ctx.workspaceRoot ?? input.body.workspaceRoot ?? null,
-        excludePorts: ctx.excludePorts,
-      });
-      if (!ports.some((row) => row.port === input.body?.port)) {
-        writeJson(res, 400, {
-          error: "port_not_discovered",
-          message: "Open a discovered server from the list. The browser does not guess ports.",
-        });
+    let confined: URL;
+    try {
+      if (typeof input.body?.url === "string" && input.body.url.trim()) {
+        confined = confineHostedBrowserUrl(input.body.url.trim());
+      } else if (typeof input.body?.port === "number") {
+        confined = confineHostedBrowserUrl(`http://127.0.0.1:${input.body.port}/`);
+      } else {
+        writeJson(res, 400, { error: "url_or_port_required" });
         return;
       }
+    } catch {
+      writeJson(res, 400, {
+        error: "navigation_refused",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
+      return;
     }
-    const next = await session.navigate(target);
-    writeJson(res, 200, { status: next });
+    if (
+      typeof input.body?.port === "number" &&
+      hostedBrowserPort(confined) !== input.body.port
+    ) {
+      writeJson(res, 400, {
+        error: "navigation_refused",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
+      return;
+    }
+    const ports = await discoverSessionListenPorts({
+      workspaceRoot,
+      excludePorts: ctx.excludePorts,
+    });
+    if (!ports.some((row) => row.port === hostedBrowserPort(confined))) {
+      writeJson(res, 400, {
+        error: "port_not_discovered",
+        message: "Open a discovered server from the list. The browser does not guess ports.",
+      });
+      return;
+    }
+    try {
+      const next = await session.navigate(confined.toString());
+      writeJson(res, 200, { status: next });
+    } catch {
+      writeJson(res, 400, {
+        error: "navigation_refused",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
+    }
     return;
   }
 
@@ -138,6 +180,15 @@ export async function handleHostedBrowserHttp(input: {
       return;
     }
     await session.input(input.body.input);
+    try {
+      await session.assertLoopbackLocation();
+    } catch {
+      writeJson(res, 400, {
+        error: "navigation_refused",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
+      return;
+    }
     writeJson(res, 200, { ok: true, status: session.status() });
     return;
   }
@@ -149,6 +200,15 @@ export async function handleHostedBrowserHttp(input: {
     const frameHeight = Number(input.body?.frameHeight) || 800;
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
       writeJson(res, 400, { error: "coordinates_required" });
+      return;
+    }
+    try {
+      await session.assertLoopbackLocation();
+    } catch {
+      writeJson(res, 400, {
+        error: "navigation_refused",
+        message: BROWSER_NAVIGATION_REFUSED,
+      });
       return;
     }
     const capture = await session.captureAt({ x, y, frameWidth, frameHeight });
