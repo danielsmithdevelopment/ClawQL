@@ -121,6 +121,8 @@ One action, with a generated description, plus a view of the pull request's comm
 
 **Shipped (console slice):** Changes pane **Open pull request** parks a high-tier permission (`kind=open_pull_request` in `argumentsJson`) with a generated title/body/branch. Allow-once (passkey when B3 is live) commits, pushes `origin`, and runs `gh pr create`; the session stores `pullRequest` (url, reviewers, comments). Requires a workspace `origin` remote and `CLAWQL_GITHUB_TOKEN` / `GH_TOKEN` for `gh`. No remote ⇒ explicit refusal.
 
+**Shipped (check follow-through):** After a pull request is stored, the console polls GitHub (`watch_pull_request`) for check runs and combined status. This is console polling, not a webhook. The journal records GitHub's conclusion. A pass is GitHub's success, never a finished turn or a local setup/check exit. Failed checks queue a follow-up that names them; tools stay approval-required. Missing token or a failed GitHub read records `unread` and says checks could not be read.
+
 ## Track D — The runner contract
 
 The guard against the expensive mistake: rebuilding the runner inside the console. Owns the boundary, not the console UI.

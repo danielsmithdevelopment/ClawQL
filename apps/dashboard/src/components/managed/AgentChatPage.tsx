@@ -109,6 +109,7 @@ import {
   setManagedAgentChatRepositoryCommands,
   renameManagedAgentChatSession,
   requestManagedAgentChatPullRequest,
+  watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
   stopManagedAgentChat,
@@ -268,6 +269,33 @@ export function AgentChatPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [anyRunning, busy, includeArchived, reload, selectedId, selectedRunning]);
+
+  const selectedPullRequestUrl = selected?.pullRequest?.url ?? null;
+  const selectedCheckConclusion = selected?.pullRequest?.checks?.conclusion ?? null;
+  useEffect(() => {
+    if (!selectedId || !selectedPullRequestUrl) return;
+    if (selectedCheckConclusion === "success") return;
+    let cancelled = false;
+    const poll = () => {
+      void watchManagedAgentChatPullRequest({ sessionId: selectedId })
+        .then((res) => {
+          if (cancelled) return;
+          setSessions((prev) =>
+            sortAgentChatSessionsByAttention([
+              res.session,
+              ...prev.filter((session) => session.id !== res.session.id),
+            ])
+          );
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selectedCheckConclusion, selectedId, selectedPullRequestUrl]);
 
   async function onRenameSession(session: ManagedAgentChatSession, title: string) {
     if (busy) return;
@@ -1473,6 +1501,18 @@ export function AgentChatPage() {
                       </a>
                       <p className="text-muted-foreground">
                         {selected.pullRequest.branch} → {selected.pullRequest.base}
+                      </p>
+                      <p data-testid="agent-chat-pr-checks">
+                        {selected.pullRequest.checks?.conclusion === "success" &&
+                        selected.pullRequest.checks.source === "github"
+                          ? "GitHub checks: passed"
+                          : selected.pullRequest.checks?.conclusion === "failure"
+                            ? `GitHub checks: failed (${selected.pullRequest.checks.failed.join(", ") || "unnamed"})`
+                            : selected.pullRequest.checks?.conclusion === "pending"
+                              ? "GitHub checks: pending"
+                              : selected.pullRequest.checks?.conclusion === "unread"
+                                ? selected.pullRequest.checks.detail || "Checks could not be read"
+                                : "GitHub checks: not read yet. The console polls GitHub; this is not a webhook."}
                       </p>
                       {selected.pullRequest.reviewers.length > 0 ? (
                         <p data-testid="agent-chat-pr-reviewers">
