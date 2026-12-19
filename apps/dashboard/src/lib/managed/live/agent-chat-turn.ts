@@ -78,6 +78,11 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
+  policyDecisionForAcpToolActivity,
+  publicMcpInjectionNote,
+  resolveAgentChatMcpInjectionEffect,
+} from "@/lib/managed/live/agent-chat-mcp-inject";
+import {
   attachConsoleRunnerSessionEffect,
   postConsoleRunnerEnvelopeEffect,
   resolveAgentChatRunnerHostEffect,
@@ -949,6 +954,25 @@ export const sendAgentChatTurnEffect = (input: {
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
     let activityWrite = Promise.resolve();
+    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      actorSub: input.actor,
+      env,
+    });
+    const mcpAttached = mcpInjection.attached;
+    session = {
+      ...appendAgentChatActivity(
+        session,
+        "status",
+        mcpAttached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
+        publicMcpInjectionNote(mcpInjection)
+      ),
+    };
+    yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, session),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     const recordUpdate = (update: {
       sessionUpdate?: string;
       content?: { text?: string };
@@ -998,8 +1022,15 @@ export const sendAgentChatTurnEffect = (input: {
           input.orgId,
           env,
           appendAgentChatActivity(current, kind, title, detail, {
-            // ACP tool/thought never passed the MCP gateway — no synthetic allow.
-            policyDecision: policyDecisionForAcpActivity(),
+            // Thoughts stay Outside gateway. Tools surface real gate denies when
+            // ClawQL MCP is attached; otherwise Outside gateway (ACP native / host).
+            policyDecision:
+              kind === "tool"
+                ? policyDecisionForAcpToolActivity({
+                    mcpAttached,
+                    detail,
+                  })
+                : policyDecisionForAcpActivity(),
             taintLabels,
             wormEntryId,
           })
@@ -1167,7 +1198,10 @@ export const sendAgentChatTurnEffect = (input: {
                     new Error("Workspace changed underfoot; refusing to start the agent.")
                   );
                 }
-                const created = yield* acp.newSession({ cwd: recheck.workspaceAbs });
+                const created = yield* acp.newSession({
+                  cwd: recheck.workspaceAbs,
+                  mcpServers: mcpInjection.servers,
+                });
                 attachLiveCancel(session.id, async () => {
                   await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
                   await Effect.runPromise(acp.close()).catch(() => undefined);
