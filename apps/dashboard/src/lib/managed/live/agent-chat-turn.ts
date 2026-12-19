@@ -359,6 +359,12 @@ const runRemoteRunnerTurnEffect = (input: {
         new Error("Runner did not confirm remote session.started; refusing local duplicate.")
       );
     }
+    session = appendAgentChatActivity(
+      session,
+      "status",
+      "ClawQL MCP skipped",
+      "ClawQL MCP not attached — remote runner session.start does not carry mcpServers today. NativeToolGate stays off for this turn; agent-native Edit/Bash stay Outside gateway."
+    );
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

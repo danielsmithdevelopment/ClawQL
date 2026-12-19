@@ -10,10 +10,9 @@ import {
 import { originFromRequest, rpIdFromRequest } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
-import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import {
+  extractOrgDeleteError,
   issueOrgDeleteChallengeEffect,
-  OrgDeleteError,
   runOrgAccountDeletionEffect,
   verifyOrgDeleteAssertionEffect,
 } from "@/lib/managed/live/org-delete";
@@ -152,37 +151,4 @@ export async function POST(req: Request) {
     });
     return json({ error: "Delete failed", code: "delete_failed" }, { status: 500 });
   }
-}
-
-function extractOrgDeleteError(exit: { readonly _tag: "Failure"; readonly cause: unknown }): {
-  message: string;
-  status: number;
-  code: string;
-} {
-  const walk = (c: unknown): OrgDeleteError | null => {
-    if (c instanceof OrgDeleteError) return c;
-    if (c && typeof c === "object") {
-      if ("error" in c) {
-        const hit = walk((c as { error: unknown }).error);
-        if (hit) return hit;
-      }
-      if ("_tag" in c && (c as { _tag: string })._tag === "Fail" && "error" in c) {
-        return walk((c as { error: unknown }).error);
-      }
-      if ("failures" in c && Array.isArray((c as { failures: unknown[] }).failures)) {
-        for (const f of (c as { failures: unknown[] }).failures) {
-          const hit = walk(f);
-          if (hit) return hit;
-        }
-      }
-    }
-    return null;
-  };
-  const err = walk(exit.cause);
-  if (err) return { message: err.message, status: err.status, code: err.code };
-  const fallback = effectExitFailureMessage(exit, "Delete failed");
-  if (/sign in again/i.test(fallback)) {
-    return { message: fallback, status: 401, code: "reauthentication_required" };
-  }
-  return { message: fallback || "Delete failed", status: 500, code: "delete_failed" };
 }

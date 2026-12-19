@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   credentialSourceReason,
   modelEnvKeysForProvider,
+  requireOrgVaultFromEnv,
   resolveModelSecretPrecedence,
 } from "./agent-chat-model-secrets";
 
@@ -110,6 +111,30 @@ describe("agent-chat-model-secrets precedence (ADR 0022)", () => {
         refusedHostEnv: true,
       })
     ).toBe("Credentials: org vault required (host credentials disabled)");
+  });
+
+  it("treats CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1 as strict (ACC-07)", () => {
+    expect(requireOrgVaultFromEnv({ CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT: "1" })).toBe(true);
+    expect(requireOrgVaultFromEnv({ CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT: "0" })).toBe(false);
+    expect(requireOrgVaultFromEnv({})).toBe(false);
+  });
+
+  it("never maps vault PATH / LD_PRELOAD / NODE_OPTIONS into child extras (ACC-06)", () => {
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_h",
+      providerId: "claude",
+      orgVaultEnv: {
+        ANTHROPIC_API_KEY: "sk-org",
+        PATH: "/evil/bin",
+        LD_PRELOAD: "/tmp/evil.so",
+        NODE_OPTIONS: "--require /tmp/evil.js",
+      },
+      hostEnv: {},
+    });
+    expect(resolved.localFallbackEnv.ANTHROPIC_API_KEY).toBe("sk-org");
+    expect(resolved.localFallbackEnv.PATH).toBeUndefined();
+    expect(resolved.localFallbackEnv.LD_PRELOAD).toBeUndefined();
+    expect(resolved.localFallbackEnv.NODE_OPTIONS).toBeUndefined();
   });
 
   it("still injects org vault when requireOrgVault is set", () => {

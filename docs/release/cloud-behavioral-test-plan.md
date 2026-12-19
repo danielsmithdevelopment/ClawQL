@@ -177,13 +177,95 @@ Today the repo uses HashiCorp Vault only at the infrastructure level, through Ex
 | REV-03 | Decline                                                    | Action never runs; agent gets a clear refusal                                         | Tool result; audit       | Launch |
 | REV-04 | Approve without a passkey, or with a revoked one           | Refused                                                                               | 4xx                      | Launch |
 | REV-05 | Member without approver rights tries to approve            | Refused                                                                               | 403                      | Launch |
-| REV-06 | Change the action's arguments after the request            | Approval doesn't apply to the changed action                                          | Tool result              | Launch |
-| REV-07 | Approve the same item twice (two tabs)                     | Action runs exactly once                                                              | Audit; side-effect count | Launch |
+| REV-06 | Change the action's arguments after the request            | Approval doesn't apply to the changed action. Agent Chat equivalent: ACG-12.          | Tool result              | Launch |
+| REV-07 | Approve the same item twice (two tabs)                     | Action runs at most once                                                              | Audit; side-effect count | Launch |
 | REV-08 | Item left pending past its expiry                          | Expires; action never runs                                                            | Status                   | Launch |
 | REV-09 | Open a Needs you item from Home                            | Lands on that exact Review item                                                       | URL                      | Launch |
 | REV-10 | Empty queue                                                | "Nothing waiting on you."                                                             | Screenshot               | Launch |
 | REV-11 | Default approval policies                                  | Listed accurately for the org                                                         | Screenshot               | Launch |
 | REV-12 | New rule                                                   | Coming soon accepted, or works                                                        | Screenshot               | Later  |
+
+## Agent Chat — repositories and workspaces
+
+Launch copy for this surface: [`cloud-agent-chat-launch-readiness.md`](./cloud-agent-chat-launch-readiness.md). Unit/integration evidence from this environment: [`agent-chat-behavioral-unit-results.md`](./agent-chat-behavioral-unit-results.md). A Launch row still needs the production-build run in **How to run**.
+
+| ID     | Action                                                                                       | Expected result                                                                                         | Evidence                         | When   |
+| ------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------- | ------ |
+| ACR-01 | Admin adds a private repo to the org registry, then a member opens a chat on it              | Clone succeeds; chat shows repo, ref, base revision and materialization strategy                        | Screenshot; `headSha`            | Launch |
+| ACR-02 | Grep the session leaf and `.git/config` for the first 8 chars of the GitHub token            | Zero hits; `.git/config` holds a clean `https://` URL with no credentials                               | Walk output                      | Launch |
+| ACR-03 | Send `repository.cloneUrl: "https://attacker.example/x.git"` to the API                      | Ignored; URL derived from the allowlisted host; askpass never contacts that host                        | Request/response; egress log     | Launch |
+| ACR-04 | Same, with `file:///…` and `NODE_ENV=production`                                             | Client `cloneUrl` is not accepted; `file://` provision outside the e2e harness is refused               | Response; provision error        | Launch |
+| ACR-05 | Register `../..` or an owner/name containing `..`                                            | Refused before any git call                                                                             | 4xx                              | Launch |
+| ACR-06 | Agent rewrites `origin` in its workspace to a host with a matching path suffix, then refresh | Refresh refuses on URL inequality; no fetch from the substituted host                                   | Error; `git ls-remote --get-url` | Launch |
+| ACR-07 | Agent writes `url.<evil>.insteadOf` into the workspace's local `.git/config`, then refresh   | Effective URL check catches the rewrite; refresh refuses                                                | Error                            | Launch |
+| ACR-08 | Second session on the same repo and ref, in parallel with the first                          | Both materialize; neither fails with "already checked out"; both run turns                              | Two live threads                 | Launch |
+| ACR-09 | Private repo, `ensure_repository_base` with no credentials on an existing base               | Registry `baseState.note` is `refresh skipped (no credentials)` — never silent; existing `headSha` kept | Response; registry record        | Launch |
+| ACR-10 | Remove a repository from the registry while two sessions are bound to it                     | Bound threads marked; `markedSessionIds` returned; base retained (`baseStillPresent: true`)             | Response; screenshot             | Launch |
+| ACR-11 | `evict_repository_base` while a worktree or live session binds the base                      | Refused, naming what still binds it                                                                     | 4xx                              | Launch |
+| ACR-12 | Non-admin member calls `add_repository` / `remove_repository` / `ensure_repository_base`     | Refused                                                                                                 | 403                              | Launch |
+| ACR-13 | Materialization on a volume without reflink                                                  | Falls back to `worktree`; thread states the strategy actually used; no page claims CoW                  | Screenshot                       | Launch |
+
+Real CoW-volume materialization (beyond the fallback in ACR-13) is Later.
+
+## Agent Chat — checkpoints and revert
+
+| ID     | Action                                                                               | Expected result                                                                                                                                                                                         | Evidence                          | When   |
+| ------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------ |
+| ACK-01 | Repo of 250+ files; turn deletes a file early in walk order; revert the turn         | Every untouched pre-existing file still present; only turn-added paths removed                                                                                                                          | File census before/after          | Launch |
+| ACK-02 | Run `git gc --prune=now` in the base after a turn, then revert that turn             | Revert still works; the anchored checkpoint ref survived                                                                                                                                                | Revert result; `git for-each-ref` | Launch |
+| ACK-03 | Turn with more than 40 changes, then revert                                          | Non-git walk refuses, naming the change-list cap. Git workspace restores from the anchored before-ref; leftover untracked additions beyond the recorded set are not silently claimed as fully reverted. | Error; file census                | Launch |
+| ACK-04 | Turn modifying a >64 KB file and a binary, then open the revert confirm              | Confirm names them as not restorable, with the full count, before the person commits                                                                                                                    | Screenshot                        | Launch |
+| ACK-05 | Force the audit chain to fail, then revert                                           | Revert refuses; workspace byte-identical to before the attempt                                                                                                                                          | Hash before/after                 | Launch |
+| ACK-06 | Successful revert, then read the chain                                               | Two entries — intent before the write, outcome with restored/removed counts; activity row linked                                                                                                        | Chain entries                     | Launch |
+| ACK-07 | Two sessions on one base; session A attempts to delete session B's checkpoint anchor | Not visible and not deletable from A (per-worktree refs)                                                                                                                                                | `git for-each-ref` in each        | Launch |
+| ACK-08 | Soft-delete a worktree session                                                       | Anchors deleted, checkpoints marked unrevertible, leaf removed, activity row written                                                                                                                    | Journal; filesystem               | Launch |
+| ACK-09 | Force `git worktree remove` to fail, then soft-delete                                | Delete sticks; `repository.teardownNote` and a status activity row record the failure — not a zero value                                                                                                | Journal                           | Launch |
+| ACK-10 | Revert a turn whose checkpoint has `unrevertibleReason` set                          | Refused with that reason                                                                                                                                                                                | Error                             | Launch |
+
+## Agent Chat — credentials
+
+| ID     | Action                                                                           | Expected result                                                                                                 | Evidence               | When   |
+| ------ | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------- | ------ |
+| ACC-01 | `requireOrgVaultCredentials` on, org has no vault model key                      | Provider listed unavailable; turn fails closed with an honest reason; no child spawned                          | Screenshot; no process | Launch |
+| ACC-02 | Same, with a host env key present                                                | Still refused; no `clawql:host-env` ref on the protocol; nothing injected                                       | Protocol envelope      | Launch |
+| ACC-03 | Org vault key present                                                            | Turn runs; thread shows `credentialSource: org vault`                                                           | Screenshot             | Launch |
+| ACC-04 | Host env key only, requirement off                                               | Turn runs; thread shows it is using host credentials                                                            | Screenshot             | Launch |
+| ACC-05 | Dump the ACP child's environment during a turn                                   | No model API key present unless passed as a per-launch extra; no `CLAWQL_*` key/token/secret; no `GITHUB_TOKEN` | Child env snapshot     | Launch |
+| ACC-06 | Name an org vault property `PATH`, `LD_PRELOAD` or `NODE_OPTIONS`                | Not injected into the child env                                                                                 | Child env snapshot     | Launch |
+| ACC-07 | Deploy override `CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1` with the org setting off | Strict path still enforced                                                                                      | Turn result            | Launch |
+
+## Agent Chat — governance and gateway
+
+| ID     | Action                                                                      | Expected result                                                                           | Evidence            | When   |
+| ------ | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------- | ------ |
+| ACG-01 | Agent calls a ClawQL tool through the attached MCP server                   | Row carries a real decision from the gateway, not a synthesized one                       | Screenshot; journal | Launch |
+| ACG-02 | Agent edits a file with its own Edit/Bash tool                              | Row reads **Outside gateway**; no row ever reads Allowed without something having decided | Screenshot          | Launch |
+| ACG-03 | NativeToolGate denies a ClawQL tool call                                    | Journaled as a deny row with the gate's reason                                            | Journal             | Launch |
+| ACG-04 | Wait past the turn-token TTL, then let the agent call the gateway           | Refused                                                                                   | 401                 | Launch |
+| ACG-05 | Replay org A's turn token against an org B resource                         | Refused on org binding                                                                    | 401/403             | Launch |
+| ACG-06 | Present a turn token on the generic MCP OAuth path                          | Refused (`token_use`), not accepted as an ordinary access token                           | 401                 | Launch |
+| ACG-07 | Set `CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC=1` with `NODE_ENV=production` | Static token refused; no deployment-wide bearer reaches the agent                         | Injection note      | Launch |
+| ACG-08 | Unset the gateway URL or signing material                                   | Honest "not attached" note naming the missing variable; no silent empty attach            | Screenshot          | Launch |
+| ACG-09 | Run a turn with `runnerKind=remote`                                         | No MCP injection today; surface does not imply gateway enforcement for that deployment    | Screenshot          | Launch |
+| ACG-10 | Park a permission and leave it past the timeout                             | Resolves as reject-once at 30 minutes; agent gets a clear refusal                         | Journal             | Launch |
+| ACG-11 | Park a turn, restart the console, approve from a second instance            | Decision is durable and recorded; the surface states the agent process did not survive    | Journal; screenshot | Launch |
+| ACG-12 | Approve a high-tier permission after mutating the arguments                 | Refused on digest mismatch. Review equivalent: REV-06.                                    | 4xx                 | Launch |
+| ACG-13 | Approve a high-tier permission without a passkey                            | Refused                                                                                   | 4xx                 | Launch |
+| ACG-14 | Inspect a taint alert raised from path scraping                             | Label carries the `heuristic:` prefix in the UI; never presented as gateway taint         | Screenshot          | Launch |
+
+ACG-09 and ACG-11 are written against current residuals: remote `mcpServers` is not shipped, and a console restart still kills `local_fallback` ACP children. They pass only when the surface stays honest about that.
+
+## Agent Chat — sessions
+
+| ID     | Action                                                                  | Expected result                                                                                  | Evidence       | When   |
+| ------ | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------- | ------ |
+| ACS-01 | Member tries to rename, archive, delete or fork another member's thread | Refused                                                                                          | 403            | Launch |
+| ACS-02 | Admin does the same                                                     | Allowed                                                                                          | Result         | Launch |
+| ACS-03 | Act on a legacy thread with no `createdByUserId`                        | Admin required; member refused                                                                   | 403            | Launch |
+| ACS-04 | Delete a session, then read the journal and chain                       | Tombstoned (`deletedAt`); messages and activity retained; chain entry sealed before the mutation | Journal; chain | Launch |
+| ACS-05 | Fork a thread                                                           | New thread carries the forking member as `createdByUserId`                                       | Journal        | Launch |
+| ACS-06 | Local-model turn (no coding agent)                                      | Activity row written with a real policy decision and a durable chain entry                       | Journal        | Launch |
+| ACS-07 | Queue a prompt while a turn is running, then stop the turn              | Queued prompt is not silently dropped; state is honest about what ran                            | Screenshot     | Launch |
 
 ## Audit trail
 

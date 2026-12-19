@@ -140,4 +140,25 @@ describe("git-backed Changes + porcelain remove", () => {
     );
     expect(tracked).toBe("v1\n");
   });
+
+  it("restores from the anchored ref after git gc --prune=now (ACK-02)", async () => {
+    const root = await initRepo();
+    await writeFile(join(root, "tracked.txt"), "dirty\n", "utf8");
+    const before = await captureGitBeforeState(root);
+    const ckptId = "ckpt_aabbccddee02";
+    await anchorGitCheckpointRef(root, ckptId, before!.beforeGitRef);
+    await writeFile(join(root, "tracked.txt"), "after-turn\n", "utf8");
+    await execFileAsync("git", ["-c", "gc.pruneExpire=now", "gc", "--prune=now"], { cwd: root });
+    const { stdout: still } = await execFileAsync("git", ["cat-file", "-t", before!.beforeGitRef], {
+      cwd: root,
+    });
+    expect(still.trim()).toBe("commit");
+    await applyGitBeforeRef(root, before!.beforeGitRef, {
+      beforeUntrackedPaths: before!.beforeUntrackedPaths,
+    });
+    const tracked = await import("node:fs/promises").then((fs) =>
+      fs.readFile(join(root, "tracked.txt"), "utf8")
+    );
+    expect(tracked).toBe("dirty\n");
+  });
 });

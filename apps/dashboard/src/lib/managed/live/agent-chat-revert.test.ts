@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { persistAgentChatCheckpointEffect } from "./agent-chat-checkpoints";
+import {
+  markAgentChatCheckpointsUnrevertibleEffect,
+  persistAgentChatCheckpointEffect,
+} from "./agent-chat-checkpoints";
 import { captureGitBeforeRef } from "./agent-chat-git-checkpoint";
 import {
   removablePathsFromCheckpointChanges,
@@ -143,6 +146,18 @@ describe("Agent Chat turn revert (C3)", () => {
     expect(await readFile(join(workspace, "untouched.txt"), "utf8")).toBe("still here\n");
     expect(reverted.activity.some((row) => row.title === "Reverted text changes")).toBe(true);
     expect(reverted.activity.some((row) => row.wormEntryId)).toBe(true);
+    const chainRaw = await readFile(
+      join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl"),
+      "utf8"
+    );
+    const revertEntries = chainRaw
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { action?: string; outcome?: string })
+      .filter((row) => row.action === "agent_chat.revert_turn");
+    expect(revertEntries.length).toBe(2);
+    expect(revertEntries[0]?.outcome).toMatch(/sealing before workspace restore/);
+    expect(revertEntries[1]?.outcome).toMatch(/restored|removed/);
     expect(reverted.messages.some((row) => row.text === "done")).toBe(false);
     expect(reverted.messages.some((row) => row.text === "add a file")).toBe(true);
     expect(reverted.checkpointRef).toBeNull();
@@ -547,9 +562,9 @@ describe("Agent Chat turn revert (C3)", () => {
     expect(reverted.activity.some((row) => row.title === "Reverted tracked files (git)")).toBe(
       true
     );
-    expect(reverted.activity.some((row) => row.detail?.includes("git restore covered tracked"))).toBe(
-      true
-    );
+    expect(
+      reverted.activity.some((row) => row.detail?.includes("git restore covered tracked"))
+    ).toBe(true);
     expect(reverted.messages.some((row) => row.text === "done")).toBe(false);
     expect(reverted.checkpointRef).toBeNull();
   });
@@ -636,5 +651,85 @@ describe("Agent Chat turn revert (C3)", () => {
       const name = `f${String(i).padStart(3, "0")}.txt`;
       expect(await readFile(join(workspace, name), "utf8")).toBe(`v${i}\n`);
     }
+  });
+
+  it("refuses revert when the checkpoint is marked unrevertible (ACK-10)", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_live";
+    let session = createAgentChatSession({
+      title: "Unrevertible",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local",
+      modelId: "qwen",
+    });
+    session = appendAgentChatMessage(session, "operator", "edit");
+    const tipMessage = session.messages[session.messages.length - 1]!;
+    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
+    const beforeSnap = await snapshotWorkspace(workspace);
+    await writeFile(join(workspace, "keep.txt"), "after\n", "utf8");
+
+    const checkpoint = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        messageId: tipMessage.id,
+        changes: [
+          {
+            path: "keep.txt",
+            status: "changed",
+            diff: "-before\n+after",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+        ],
+        beforeFiles: serializeWorkspaceSnapshot(beforeSnap),
+      })
+    );
+    await Effect.runPromise(
+      markAgentChatCheckpointsUnrevertibleEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        reason: "worktree teardown; checkpoint anchors removed",
+        checkpointIds: [checkpoint.id],
+      })
+    );
+
+    session = {
+      ...appendAgentChatActivity(session, "status", "Turn checkpoint", "1", {
+        checkpointRef: checkpoint.id,
+      }),
+      checkpointRef: checkpoint.id,
+      status: "idle",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: true,
+        }),
+      })
+    );
+
+    await expect(
+      Effect.runPromise(
+        revertAgentChatTurnEffect({
+          orgId,
+          actor: "dana@example.test",
+          sessionId: session.id,
+          checkpointRef: checkpoint.id,
+          env,
+        })
+      )
+    ).rejects.toThrow(/no longer revertible/);
+    expect(await readFile(join(workspace, "keep.txt"), "utf8")).toBe("after\n");
   });
 });

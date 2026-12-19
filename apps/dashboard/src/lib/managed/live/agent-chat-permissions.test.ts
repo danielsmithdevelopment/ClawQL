@@ -387,4 +387,62 @@ describe("agent chat durable permissions", () => {
       )
     ).rejects.toThrow(/Passkey required/);
   });
+
+  it("resolves reject-once when a parked permission times out (ACG-10)", async () => {
+    const home = await tempHome();
+    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    const env = liveEnv(home);
+    const permissionId = "perm_timeout";
+    const sessionId = "acs_timeout";
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const next = {
+            id: sessionId,
+            title: "Parked",
+            status: "waiting_approval" as const,
+            permissionPolicy: "approval-required" as const,
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            reason: null,
+            createdAt: "2026-12-17T08:00:00.000Z",
+            updatedAt: "2026-12-17T08:01:00.000Z",
+            messages: [],
+            pendingPermission: {
+              id: permissionId,
+              prompt: "Write src/app.ts",
+              createdAt: "2026-12-17T08:01:00.000Z",
+              argumentDigest: permissionArgumentDigest({ path: "src/app.ts" }),
+              wormEntryId: null,
+              argumentsJson: JSON.stringify({ path: "src/app.ts" }),
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+            workspaceLabel: null,
+            activity: [],
+            changes: [],
+            queued: [],
+            checkpointRef: null,
+            lastPermissionDecision: null,
+            runnerKind: null,
+            hostLabel: null,
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: true };
+        },
+      })
+    );
+    const outcome = await waitForAgentPermission({
+      permissionId,
+      timeoutMs: 80,
+      orgId: "org_live",
+      env,
+      sessionId,
+    });
+    expect(outcome).toEqual({ outcome: "selected", optionId: "reject-once" });
+  });
 });

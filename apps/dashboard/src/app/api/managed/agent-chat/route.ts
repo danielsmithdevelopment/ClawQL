@@ -11,7 +11,7 @@ import {
   type ApprovalProofInput,
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
-import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import {
   issueApproveChallengeEffect,
@@ -65,12 +65,12 @@ function isSessionForbiddenExit(exit: {
   readonly _tag: "Failure";
   readonly cause: unknown;
 }): boolean {
-  const c = exit.cause as { failures?: ReadonlyArray<{ error?: unknown }> };
-  const first = c?.failures?.[0]?.error;
-  return (
-    first instanceof AgentChatSessionForbiddenError ||
-    (first instanceof Error && first.name === "AgentChatSessionForbiddenError")
-  );
+  const first = firstEffectFailureError(exit.cause);
+  if (first instanceof AgentChatSessionForbiddenError) return true;
+  if (!first || typeof first !== "object") return false;
+  const name = "name" in first ? String((first as { name?: unknown }).name ?? "") : "";
+  const tag = "_tag" in first ? String((first as { _tag?: unknown })._tag ?? "") : "";
+  return name === "AgentChatSessionForbiddenError" || tag === "AgentChatSessionForbiddenError";
 }
 
 function managedOnly(): NextResponse | null {

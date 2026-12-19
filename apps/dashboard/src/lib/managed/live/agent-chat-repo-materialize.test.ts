@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -17,15 +17,24 @@ import {
 } from "./agent-chat-checkpoints";
 import {
   clearCowProbeCacheForTests,
+  ensureAgentChatRepositoryBaseEffect,
   ensureAndMaterializeAgentChatRepositoryEffect,
   evictAgentChatRepositoryBaseEffect,
   probeCowSupport,
   teardownSessionWorktreeEffect,
 } from "./agent-chat-repo-materialize";
+import { deleteAgentChatSessionEffect } from "./agent-chat-session-lifecycle";
 import {
   addAgentChatRegisteredRepositoryEffect,
+  listAgentChatRegisteredRepositoriesEffect,
   resolveAgentChatRepoBaseDirEffect,
 } from "./agent-chat-repository-registry";
+import {
+  createAgentChatSession,
+  listAgentChatSessionsEffect,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+} from "./agent-session-journal";
 
 async function run(cwd: string, args: string[]): Promise<void> {
   await new Promise<void>((resolve, reject) => {
@@ -182,6 +191,226 @@ describe("agent-chat-repo-materialize", () => {
       })
     );
     expect(marked?.beforeGitRef).toBeNull();
+    expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
+  });
+
+  it("materializes two leaves in parallel on the same ref (ACR-08)", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-par-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId: "org_par",
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const a = join(home, "leaf-a");
+    const b = join(home, "leaf-b");
+    await mkdir(a, { recursive: true });
+    await mkdir(b, { recursive: true });
+    const [first, second] = await Promise.all([
+      Effect.runPromise(
+        ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId: "org_par",
+          registered,
+          workspace: a,
+          env,
+          cloneUrlOverride: cloneUrl,
+        })
+      ),
+      Effect.runPromise(
+        ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId: "org_par",
+          registered,
+          workspace: b,
+          env,
+          cloneUrlOverride: cloneUrl,
+        })
+      ),
+    ]);
+    expect(first.strategy).toBe("worktree");
+    expect(second.strategy).toBe("worktree");
+    expect(await readFile(join(a, "README.md"), "utf8")).toContain("fixture");
+    expect(await readFile(join(b, "README.md"), "utf8")).toContain("fixture");
+  });
+
+  it("records refresh skipped (no credentials) on the registry base (ACR-09)", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-acr09-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+      GITHUB_TOKEN: "",
+      CLAWQL_GITHUB_TOKEN: "",
+      GH_TOKEN: "",
+    };
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId: "org_acr09",
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const first = await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId: "org_acr09",
+        registered,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    expect(first.headSha).toBeTruthy();
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        "git",
+        ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"],
+        {
+          cwd: first.baseDir,
+          stdio: "ignore",
+        }
+      );
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolve() : reject(new Error("set-url"))));
+    });
+    const listedBefore = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId: "org_acr09", env })
+    );
+    const current = listedBefore.find((row) => row.id === registered.id)!;
+    await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId: "org_acr09",
+        registered: current,
+        env,
+      })
+    );
+    const listed = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId: "org_acr09", env })
+    );
+    const row = listed.find((item) => item.id === registered.id);
+    expect(row?.baseState.note).toBe("refresh skipped (no credentials)");
+    expect(row?.baseState.headSha).toBe(first.headSha);
+    expect(row?.baseState.status).toBe("ready");
+  });
+
+  it("soft-deletes a worktree session: anchors, unrevertible, leaf, activity (ACK-08)", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-del-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_del";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const session = createAgentChatSession({
+      title: "Leaf delete",
+      codingAgent: "Cursor",
+      providerId: "cursor",
+      providerLabel: "Cursor",
+      modelId: "Agent default",
+      createdByUserId: "user_ops",
+      repository: {
+        owner: "acme",
+        name: "widgets",
+        fullName: "acme/widgets",
+        ref: "main",
+        cloneUrl: "https://github.com/acme/widgets.git",
+        headSha: null,
+        provisionedAt: null,
+        repositoryId: registered.id,
+        materialization: "worktree",
+        baseHeadSha: null,
+      },
+    });
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, session),
+          result: session,
+        }),
+      })
+    );
+    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    await mkdir(workspace, { recursive: true });
+    await Effect.runPromise(
+      ensureAndMaterializeAgentChatRepositoryEffect({
+        orgId,
+        registered,
+        workspace,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    const beforeRef = await captureGitBeforeRef(workspace, env);
+    const ckpt = await Effect.runPromise(
+      persistAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        changes: [],
+        beforeGitRef: beforeRef,
+      })
+    );
+    await anchorGitCheckpointRef(workspace, ckpt.id, beforeRef!, env);
+
+    await Effect.runPromise(
+      deleteAgentChatSessionEffect({
+        sessionId: session.id,
+        orgId,
+        actor: "ops@example.com",
+        actorUserId: "user_ops",
+        isAdmin: false,
+        env,
+      })
+    );
+    await expect(access(workspace)).rejects.toThrow();
+    const listed = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId, env, includeArchived: true, includeDeleted: true })
+    );
+    const row = listed.find((s) => s.id === session.id);
+    expect(row?.deletedAt).toBeTruthy();
+    expect(row?.activity.some((item) => item.title === "Worktree torn down")).toBe(true);
+    const marked = await Effect.runPromise(
+      getAgentChatCheckpointEffect({
+        orgId,
+        env,
+        sessionId: session.id,
+        checkpointId: ckpt.id,
+      })
+    );
     expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
   });
 });
