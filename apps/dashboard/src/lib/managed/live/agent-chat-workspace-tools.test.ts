@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { createAgentChatSession, mutateAgentChatJournalEffect } from "./agent-session-journal";
+import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
+import {
+  createAgentChatSession,
+  getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+} from "./agent-session-journal";
 import {
   listAgentChatWorkspaceFiles,
   normalizePreviewUrl,
@@ -64,14 +69,41 @@ describe("agent chat workspace tools", () => {
       await listAgentChatWorkspaceFiles({ orgId: "org_live", sessionId: session.id, env })
     ).toContain("README.md");
 
+    await expect(
+      runAgentChatWorkspaceCommand({
+        orgId: "org_live",
+        sessionId: session.id,
+        command: "exit 3",
+        kind: "shell",
+        actor: "member@example.test",
+        actorUserId: "user_member",
+        isAdmin: false,
+        env,
+      })
+    ).rejects.toThrow(/admin/i);
+    const untouched = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId: "org_live", env })
+    );
+    expect(untouched?.lastCommandResult ?? null).toBeNull();
+
     const failed = await runAgentChatWorkspaceCommand({
       orgId: "org_live",
       sessionId: session.id,
       command: "exit 3",
       kind: "shell",
+      actor: "dana@example.test",
+      actorUserId: "user_admin",
+      isAdmin: true,
       env,
     });
     expect(failed.lastCommandResult?.exitCode).toBe(3);
     expect(failed.lastCommandResult?.passed).toBe(false);
+    expect(failed.activity.some((row) => row.detail === "exit 3" && row.wormEntryId)).toBe(true);
+    const chain = await Effect.runPromise(
+      loadManagedAuditChainRecordsEffect({ orgId: "org_live", env })
+    );
+    expect(
+      chain.some((row) => row.action === "agent_chat.shell" && row.outcome.includes("exit 3"))
+    ).toBe(true);
   });
 });

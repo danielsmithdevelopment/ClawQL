@@ -418,12 +418,19 @@ export async function POST(req: Request) {
         sessionId: body.sessionId.trim(),
         command: body.command ?? "",
         kind,
+        actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
       });
       return NextResponse.json({ session, source: "live" });
     } catch (error) {
+      const forbidden =
+        error instanceof Error &&
+        (error.name === "AgentChatSessionForbiddenError" ||
+          error.message.includes("Org admin role required"));
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Workspace action failed" },
-        { status: 400 }
+        { status: forbidden ? 403 : 400 }
       );
     }
   }

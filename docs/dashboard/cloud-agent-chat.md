@@ -19,6 +19,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, Gemini CLI, and Kiro appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
 - The Board lists threads by repository with status, host, and the last recorded command result.
 - Setup and check commands are stored on the org repository. They are never read from the checkout. A check passes only when that command exits 0.
+- A Terminal shell command is limited to an org admin. It runs on the host with `bash -c`, outside the gateway. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
 
 ## Repositories (ADR 0021 / 0023)

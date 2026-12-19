@@ -20,12 +20,14 @@ export function AgentChatWorkspacePane({
   onPane,
   onSession,
   changes,
+  canRunShell,
 }: {
   readonly session: ManagedAgentChatSession | null;
   readonly pane: Pane;
   readonly onPane: (pane: Pane) => void;
   readonly onSession: (session: ManagedAgentChatSession) => void;
   readonly changes: ReactNode;
+  readonly canRunShell: boolean;
 }) {
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -135,36 +137,44 @@ export function AgentChatWorkspacePane({
       ) : null}
       {pane === "terminal" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
-          <form
-            className="flex gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!session || !shell.trim()) return;
-              void runManagedAgentChatWorkspaceCommand({
-                sessionId: session.id,
-                command: shell.trim(),
-                kind: "shell",
-              })
-                .then((next) => {
-                  onSession(next);
-                  setNote(null);
+          {canRunShell ? null : (
+            <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
+              Shell commands are limited to org admins. They run on the host, outside the gateway,
+              and each invocation is journaled and sealed on the audit chain.
+            </p>
+          )}
+          {canRunShell ? (
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!session || !shell.trim()) return;
+                void runManagedAgentChatWorkspaceCommand({
+                  sessionId: session.id,
+                  command: shell.trim(),
+                  kind: "shell",
                 })
-                .catch((error: unknown) => {
-                  setNote(error instanceof Error ? error.message : "Command failed");
-                });
-            }}
-          >
-            <input
-              data-testid="agent-chat-terminal-input"
-              className="h-8 flex-1 rounded-md border bg-background px-2 font-mono text-sm"
-              value={shell}
-              onChange={(event) => setShell(event.target.value)}
-              placeholder="Command"
-            />
-            <Button type="submit" size="sm" disabled={!session}>
-              Run
-            </Button>
-          </form>
+                  .then((next) => {
+                    onSession(next);
+                    setNote(null);
+                  })
+                  .catch((error: unknown) => {
+                    setNote(error instanceof Error ? error.message : "Command failed");
+                  });
+              }}
+            >
+              <input
+                data-testid="agent-chat-terminal-input"
+                className="h-8 flex-1 rounded-md border bg-background px-2 font-mono text-sm"
+                value={shell}
+                onChange={(event) => setShell(event.target.value)}
+                placeholder="Command"
+              />
+              <Button type="submit" size="sm" disabled={!session}>
+                Run
+              </Button>
+            </form>
+          ) : null}
           <div className="flex gap-2">
             <Button
               type="button"

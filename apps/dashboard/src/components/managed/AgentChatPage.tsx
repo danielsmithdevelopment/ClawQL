@@ -18,6 +18,7 @@ import {
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
 import { AgentChatWorkspacePane } from "@/components/managed/AgentChatWorkspacePane";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import {
   auditEntryHref,
@@ -121,6 +122,8 @@ import {
 import { cn } from "@/lib/utils";
 
 export function AgentChatPage() {
+  const managedSession = useManagedSession();
+  const canRunShell = /admin|owner/i.test(managedSession.role);
   const [sessions, setSessions] = useState<ManagedAgentChatSession[]>([]);
   const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
   const [providerId, setProviderId] = useState("");
@@ -1403,6 +1406,7 @@ export function AgentChatPage() {
         >
           <AgentChatWorkspacePane
             session={selected}
+            canRunShell={canRunShell}
             pane={pane}
             onPane={setPane}
             onSession={(session) => {

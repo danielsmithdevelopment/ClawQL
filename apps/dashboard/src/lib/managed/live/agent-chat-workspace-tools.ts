@@ -5,12 +5,20 @@
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
+import { randomBytes } from "node:crypto";
+
 import { Effect } from "effect";
 
 import {
   runRecordedCommand,
   type AgentChatCommandResult,
 } from "@/lib/managed/live/agent-chat-command-result";
+import {
+  AgentChatSessionForbiddenError,
+  assertCanMutateAgentChatSession,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   getAgentChatRegisteredRepositoryEffect,
   resolveAgentChatRepoBaseDirEffect,
@@ -20,6 +28,7 @@ import {
   getAgentChatSessionEffect,
   mutateAgentChatJournalEffect,
   type AgentChatSession,
+  appendAgentChatActivity,
 } from "@/lib/managed/live/agent-session-journal";
 
 const FILE_CAP = 200;
@@ -72,7 +81,7 @@ async function saveCommandResult(
   sessionId: string,
   result: AgentChatCommandResult,
   kind: "setup" | "check" | "shell",
-  previewUrl?: string | null
+  wormEntryId: string | null
 ): Promise<AgentChatSession> {
   return Effect.runPromise(
     mutateAgentChatJournalEffect({
@@ -81,12 +90,18 @@ async function saveCommandResult(
       mutate: (sessions) => {
         const current = sessions.find((session) => session.id === sessionId);
         if (!current) throw new Error("Session not found");
-        const next: AgentChatSession = {
+        const withResult: AgentChatSession = {
           ...current,
           lastCommandResult: { ...result, kind },
-          previewUrl: previewUrl === undefined ? (current.previewUrl ?? null) : previewUrl,
           updatedAt: new Date().toISOString(),
         };
+        const next = appendAgentChatActivity(
+          withResult,
+          "status",
+          result.passed ? `${kind} finished` : `${kind} did not pass`,
+          `${result.command} exited ${result.exitCode ?? "without a status"}`,
+          { wormEntryId }
+        );
         return {
           sessions: sessions.map((session) => (session.id === sessionId ? next : session)),
           result: next,
@@ -94,6 +109,52 @@ async function saveCommandResult(
       },
     })
   );
+}
+
+async function journalCommandInvocation(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actor: string;
+  readonly kind: "setup" | "check" | "shell";
+  readonly command: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<string> {
+  const worm = await Effect.runPromise(
+    appendManagedAuditChainEntryEffect({
+      env: input.env,
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actor,
+        action: `agent_chat.${input.kind}`,
+        outcome: `About to run ${input.kind}: ${input.command}`.slice(0, 500),
+        tone: "warn",
+      },
+    })
+  );
+  await Effect.runPromise(
+    mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current) throw new Error("Session not found");
+        const next = appendAgentChatActivity(
+          current,
+          "status",
+          `${input.kind} command`,
+          input.command,
+          { wormEntryId: worm.id }
+        );
+        return {
+          sessions: sessions.map((session) => (session.id === input.sessionId ? next : session)),
+          result: next,
+        };
+      },
+    })
+  );
+  return worm.id;
 }
 
 export async function listAgentChatWorkspaceFiles(input: {
@@ -153,9 +214,20 @@ export async function runAgentChatWorkspaceCommand(input: {
   readonly sessionId: string;
   readonly command: string;
   readonly kind: "setup" | "check" | "shell";
+  readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatSession> {
   const { session, workspaceAbs } = await sessionWorkspace(input);
+  if (input.kind === "shell" && !input.isAdmin) {
+    throw new AgentChatSessionForbiddenError("Org admin role required to run a shell command.");
+  }
+  assertCanMutateAgentChatSession({
+    session,
+    actorUserId: input.actorUserId,
+    isAdmin: input.isAdmin,
+  });
   let command = input.command.trim();
   let cwd = workspaceAbs;
   if (input.kind === "setup" || input.kind === "check") {
@@ -181,8 +253,24 @@ export async function runAgentChatWorkspaceCommand(input: {
       );
     }
   }
+  if (!command) throw new Error("A command is required.");
+  const wormEntryId = await journalCommandInvocation({
+    orgId: input.orgId,
+    sessionId: input.sessionId,
+    actor: input.actor,
+    kind: input.kind,
+    command,
+    env: input.env,
+  });
   const result = await runRecordedCommand({ cwd, command });
-  return saveCommandResult(input.orgId, input.env, input.sessionId, result, input.kind);
+  return saveCommandResult(
+    input.orgId,
+    input.env,
+    input.sessionId,
+    result,
+    input.kind,
+    wormEntryId
+  );
 }
 
 export async function setAgentChatPreviewUrl(input: {
