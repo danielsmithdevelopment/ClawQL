@@ -21,13 +21,17 @@ const FILES = [
   "lib/managed/agent-chat-diff-view.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
+  "lib/managed/live/agent-chat-automations.ts",
   "lib/managed/live/agent-chat-governance.ts",
   "lib/managed/agent-chat-governance-view.ts",
   "lib/managed/live/agent-session-journal.ts",
   "lib/managed/live/sessions.ts",
   "components/managed/AgentChatPage.tsx",
+  "components/managed/AgentChatAutomationsPanel.tsx",
   "app/agent-chat/page.tsx",
   "app/api/managed/agent-chat/route.ts",
+  "app/api/managed/agent-chat/automations/route.ts",
+  "app/api/agent-chat/hooks/[automationId]/route.ts",
 ];
 
 const FORBIDDEN = [

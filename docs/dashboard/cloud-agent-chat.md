@@ -24,6 +24,9 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - A Command pane runs one shell command for an org admin. It uses `bash -c` on the host, outside the gateway, waits up to 120 seconds, and keeps the first 8,000 characters of output. It is not an interactive terminal. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
 - The URL pane shows an http or https address a person typed. It does not start a server or list servers the thread started.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
+- An org admin can create a schedule or a webhook automation on Agent Chat. Each one is bound to one registered repository and one agent, stored under `Dashboard/agent-chat-automations.json`. A new org shows **No schedules or webhooks yet.** The managed `/automations` page stays nav-hidden.
+- A webhook URL includes an unguessable token. A missing or wrong token is refused. A valid webhook journals the trigger and starts an Agent Chat turn. If the agent cannot start, the thread records the blocked reason and does not invent a reply.
+- Schedules fire when this console process ticks due jobs (`tickAgentChatAutomationsEffect`, or the in-process poller). This is not a distributed scheduler.
 
 ## Repositories (ADR 0021 / 0023)
 
