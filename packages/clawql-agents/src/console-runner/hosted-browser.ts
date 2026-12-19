@@ -275,6 +275,24 @@ function continueOrBlockPausedRequest(cdp: CdpClient, params: CdpResult, session
     .catch(() => undefined);
 }
 
+/** Extra pages, frames, and workers get Fetch before they run. The primary page already has it. */
+export function hostedBrowserTargetNeedsFetch(
+  type: string,
+  url: string,
+  targetId: string,
+  primaryTargetId: string
+): boolean {
+  if (!targetId || targetId === primaryTargetId) return false;
+  if (url.startsWith("chrome://") || url.startsWith("chrome-extension://")) return false;
+  return (
+    type === "page" ||
+    type === "iframe" ||
+    type === "worker" ||
+    type === "shared_worker" ||
+    type === "service_worker"
+  );
+}
+
 function pageTargetId(pageWs: string): string {
   const id = new URL(pageWs).pathname.split("/").filter(Boolean).at(-1) ?? "";
   if (!id) throw new Error(BROWSER_UNAVAILABLE_MESSAGE);
@@ -452,7 +470,8 @@ export class HostedBrowserSession {
     const type = typeof info.type === "string" ? info.type : "";
     const targetId = typeof info.targetId === "string" ? info.targetId : "";
     if (!sessionId) return;
-    if ((type === "page" || type === "iframe") && targetId !== primaryTargetId) {
+    const url = typeof info.url === "string" ? info.url : "";
+    if (hostedBrowserTargetNeedsFetch(type, url, targetId, primaryTargetId)) {
       await browser.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] }, sessionId);
     }
     if (params.waitingForDebugger === true) {
