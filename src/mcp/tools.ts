@@ -68,6 +68,16 @@ import { resolvePluginCompositionFlags } from "../composition/resolve-plugin-fla
 import { handleCacheToolInput } from "./clawql-cache.js";
 import { handleAuditToolInput } from "./clawql-audit.js";
 import { wrapRegisteredMcpToolHandler } from "./mcp-tool-wrap.js";
+import {
+  agentChatListThreadsZodShape,
+  agentChatPromptChildZodShape,
+  agentChatStartChildZodShape,
+  agentChatWaitChildZodShape,
+  handleAgentChatListThreadsToolInput,
+  handleAgentChatPromptChildToolInput,
+  handleAgentChatStartChildToolInput,
+  handleAgentChatWaitChildToolInput,
+} from "./agent-chat-env-tools.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import { noteProcessRegisteredCapabilityTools } from "clawql-core";
 import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
@@ -706,6 +716,37 @@ export function registerTools(server: McpServer) {
     wrapRegisteredMcpToolHandler("sources_propose", handleSourcesProposeToolInput)
   );
   registeredNames.push("sources_propose");
+
+  server.tool(
+    "agent_chat_list_threads",
+    "List Agent Chat threads the bound parent turn may see. Bound to the turn org and session.",
+    agentChatListThreadsZodShape,
+    wrapRegisteredMcpToolHandler("agent_chat_list_threads", handleAgentChatListThreadsToolInput)
+  );
+  server.tool(
+    "agent_chat_start_child",
+    "Start a child Agent Chat thread from the bound parent turn. The child inherits the parent repository and still requires approval. A different repository is refused.",
+    agentChatStartChildZodShape,
+    wrapRegisteredMcpToolHandler("agent_chat_start_child", handleAgentChatStartChildToolInput)
+  );
+  server.tool(
+    "agent_chat_prompt_child",
+    "Send a prompt to a child of the bound parent turn. Child approvals stay on the child thread.",
+    agentChatPromptChildZodShape,
+    wrapRegisteredMcpToolHandler("agent_chat_prompt_child", handleAgentChatPromptChildToolInput)
+  );
+  server.tool(
+    "agent_chat_wait_child",
+    "Wait until a child of the bound parent turn leaves working, including waiting_approval.",
+    agentChatWaitChildZodShape,
+    wrapRegisteredMcpToolHandler("agent_chat_wait_child", handleAgentChatWaitChildToolInput)
+  );
+  registeredNames.push(
+    "agent_chat_list_threads",
+    "agent_chat_start_child",
+    "agent_chat_prompt_child",
+    "agent_chat_wait_child"
+  );
 
   // ADR 0015 catalog win: Core deep link for non-ChatGPT clients (opt-in).
   // ChatGPT Apps still use clawql_console → ui://clawql/console when extensions attach.

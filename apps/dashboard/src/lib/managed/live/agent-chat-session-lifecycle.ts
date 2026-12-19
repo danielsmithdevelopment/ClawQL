@@ -527,6 +527,8 @@ export const delegateAgentChatSessionEffect = (input: {
   readonly actor: string;
   readonly actorUserId: string;
   readonly isAdmin: boolean;
+  /** Agent Chat turn token already bound this caller to the parent session. */
+  readonly fromBoundTurn?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
@@ -538,14 +540,16 @@ export const delegateAgentChatSessionEffect = (input: {
     if (!existing || existing.deletedAt) {
       return yield* Effect.fail(new Error("Session not found"));
     }
-    try {
-      assertCanMutateAgentChatSession({
-        session: existing,
-        actorUserId: input.actorUserId,
-        isAdmin: input.isAdmin,
-      });
-    } catch (error) {
-      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+    if (input.fromBoundTurn !== true) {
+      try {
+        assertCanMutateAgentChatSession({
+          session: existing,
+          actorUserId: input.actorUserId,
+          isAdmin: input.isAdmin,
+        });
+      } catch (error) {
+        return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+      }
     }
     if (!existing.repository?.fullName?.trim()) {
       return yield* Effect.fail(

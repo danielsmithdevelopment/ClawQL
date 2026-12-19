@@ -23,6 +23,7 @@ import {
 } from "./mcp-session-idle.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
 import { runWithMcpRequestContext } from "../mcp/mcp-request-context.js";
+import { runWithAgentChatTurnContext } from "../mcp/agent-chat-turn-context.js";
 import { prefetchOrgConnectionSecrets } from "../provider-vault/org-connection-secrets.js";
 import {
   clearSessionLabelsSync,
@@ -988,6 +989,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           clawqlClaims?: {
             scope?: readonly string[];
             tenantId?: string;
+            orgId?: string;
             sub?: string;
             sessionId?: string;
             tokenUse?: string;
@@ -1030,15 +1032,24 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       try {
         await prefetchOrgConnectionSecrets(tenantId);
         await runWithOptionalX402Context(req, () =>
-          runWithMcpRequestContext(
+          runWithAgentChatTurnContext(
             {
-              sessionId: mcpSession,
-              atrScopeTokens,
-              tenantId,
+              tokenUse: claimsForScope?.tokenUse,
+              orgId: claimsForScope?.orgId?.trim() || tenantId,
+              sessionId: claimsForScope?.sessionId,
               sub: claimSub,
-              agentId: claimSub,
             },
-            () => transport!.handleRequest(req, res, req.body)
+            () =>
+              runWithMcpRequestContext(
+                {
+                  sessionId: mcpSession,
+                  atrScopeTokens,
+                  tenantId,
+                  sub: claimSub,
+                  agentId: claimSub,
+                },
+                () => transport!.handleRequest(req, res, req.body)
+              )
           )
         );
       } finally {
