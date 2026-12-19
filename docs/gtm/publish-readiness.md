@@ -22,7 +22,7 @@ Unpack for longer copy:
 | -------------------------------------- | ------------------------------------------------------------------------------------ |
 | Consecutive crashes, every write phase | **1,000**                                                                            |
 | Repeated writes                        | **0** (95% upper bound ~0.3%)                                                        |
-| Recovery (median)                      | **~12 s** (lease timeout)                                                            |
+| Recovery (median)                      | **~12 s** on stock celld 0.4.0 (lease timeout); not the 0.6.3 lab remeasure          |
 | Availability misses                    | **~1.5%** (~0.6% self-fence + ~0.9% resume deadline miss) — **liveness**, not safety |
 
 ### How writes are protected (product facts)

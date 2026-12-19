@@ -4,7 +4,7 @@
 
 ## The 12-second median is mostly the lease
 
-A survivor can take over a Durable Object only after the dead node's lease expires. With stock `CELLD_TTL_MS=10000`, failover cannot be much faster than **~10s + detection**, which matches measured resume p50 (~12s) once ownership wait is included in `resumeMs`.
+A survivor can take over a Durable Object only after the dead node's lease expires. With stock `CELLD_TTL_MS=10000` on the Oct 21 board (celld 0.4.0, not the 0.6.3 lab remeasure), failover cannot be much faster than **~10s + detection**, which matches measured resume p50 (~12s) once ownership wait is included in `resumeMs`.
 
 So the TTL pulls two ways:
 

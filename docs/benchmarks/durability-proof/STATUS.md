@@ -88,7 +88,7 @@ We cannot say yet on a shared board — Golem has not published the kind of cras
 
 **Where ClawQL is likely ahead:** never repeating a write even against an API that ignores idempotency keys. Confirmed by his “at least once unless keys” framing. “Likely” until both run against the non-idempotent mock on the dual-mode board.
 
-**Where ClawQL is probably behind:** failover speed (~12s lease floor). A mature durable runtime may recover faster — renew more often and keep leases on regional storage.
+**Where ClawQL is probably behind:** failover speed (~12s lease floor on stock celld 0.4.0; not the 0.6.3 lab remeasure). A mature durable runtime may recover faster — renew more often and keep leases on regional storage.
 
 **Where unmeasured / planned:** celld cold start; **active** agents-per-node (fair parked density is separate — [program-density](../program-density/STATUS.md)); mandate-derived keys **and** reconciliation-by-lookup so Stripe-class (and lookup-capable) APIs auto-resolve in-flight unknowns without dropping at-most-once elsewhere.
 

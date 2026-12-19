@@ -19,7 +19,7 @@ export const durabilityBenchmarkClaim = `${tierCClaim.claim} This Oct 21 board i
 export const durabilityBenchmarkMeta = {
   measuredAt: '2026-10-21',
   boardLabel: 'tier-c-fleet-phased-kill',
-  measuredLabel: 'N=1000 · 0 duplicates · ~12s failover · R2',
+  measuredLabel: 'N=1000 · 0 duplicates · ~12s failover on celld 0.4.0 · R2',
   storageProvider: 'cloudflare-r2',
   nodeCount: 2,
   celldTtlMs: 10_000,

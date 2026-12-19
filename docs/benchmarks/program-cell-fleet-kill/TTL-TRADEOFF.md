@@ -4,7 +4,7 @@ Machine-readable rows: [`ttl-tradeoff-evidence.json`](./ttl-tradeoff-evidence.js
 
 ## Why two measured rows (and one planned target)
 
-Resume p50 under stock settings is **~12s** because the survivor waits for the dead node's **10s lease** to expire, plus detection. TTL is the failover floor.
+Resume p50 under stock settings on the Oct 21 board (celld 0.4.0, not the 0.6.3 lab remeasure) is **~12s** because the survivor waits for the dead node's **10s lease** to expire, plus detection. TTL is the failover floor.
 
 | Row                    | What it is                                                         | Publish as                                                |
 | ---------------------- | ------------------------------------------------------------------ | --------------------------------------------------------- |

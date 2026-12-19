@@ -300,6 +300,12 @@ function checkTierCClaimCopies() {
   const missing = [];
   for (const rel of source.requiredIn ?? []) {
     const text = readFileSync(join(root, rel), "utf8");
+    if (rel.endsWith("durability-benchmarks.ts")) {
+      const importsSource =
+        text.includes("tier-c-claim.json") && text.includes("tierCClaim.claim");
+      if (!importsSource) missing.push(rel);
+      continue;
+    }
     if (!text.includes(claim)) missing.push(rel);
   }
   if (!claim || missing.length) {

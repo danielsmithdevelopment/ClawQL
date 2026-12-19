@@ -145,7 +145,7 @@ export const dominanceCompetitors: readonly DominanceCompetitor[] = [
     status: 'partial',
     statusLabel: 'Lab Yes · fleet Yes (R2)',
     nextStep:
-      'Public: /benchmarks#durability (N=1000, 0 dups, ~12s). Dual-column ClawQL arms; Pi Durable/Golem pending invite. Not durable execution.',
+      'Public: /benchmarks#durability (N=1000, 0 dups, ~12s on celld 0.4.0; not the 0.6.3 lab remeasure). Dual-column ClawQL arms; Pi Durable/Golem pending invite. Not durable execution.',
   },
   {
     id: 'infinity-density',

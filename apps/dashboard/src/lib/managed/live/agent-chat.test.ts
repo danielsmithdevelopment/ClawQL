@@ -212,6 +212,60 @@ describe("cloud agent chat journal", () => {
     }
   });
 
+  it("records a usage-write failure on the finished local turn", async () => {
+    const home = await tempHome();
+    const blocked = join(home, "orgs", "org_live", "Dashboard", "agent-chat-usage.json");
+    await mkdir(blocked, { recursive: true });
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          actorUserId: "user_local_owner",
+          env,
+        })
+      );
+      expect(session.status).toBe("idle");
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "pong from local model"
+        )
+      ).toBe(true);
+      const missed = session.activity?.find((row) => row.title === "Usage not recorded");
+      expect(missed?.detail).toMatch(/Agent Chat usage was not recorded/);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
   it("lists a parked permission on Review and keeps orgs apart", async () => {
     const home = await tempHome();
     const env = liveEnv(home, "");

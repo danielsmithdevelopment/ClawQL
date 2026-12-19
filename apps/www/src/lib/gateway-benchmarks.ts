@@ -480,7 +480,7 @@ export const gatewayBenchmarkLinks = [
   {
     label: 'Durability · crash boards',
     href: '/benchmarks/#durability',
-    detail: 'N=1000 fleet kill · 0 duplicates · outcome unknown · ~12s failover',
+    detail: 'N=1000 fleet kill on celld 0.4.0 · 0 duplicates · outcome unknown · ~12s failover',
   },
   {
     label: 'History density · Infinity',

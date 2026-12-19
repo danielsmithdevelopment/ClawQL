@@ -206,7 +206,7 @@ export function BenchmarksLanding() {
               </a>
               <span className="font-normal text-mist-600 dark:text-mist-400">
                 {' '}
-                — N=1000 fleet kill · 0 duplicates · ~17s resume · outcome unknown · narrative at{' '}
+                — celld 0.6.3 lab remeasure · N=1000 fleet kill · 0 duplicates · ~17s resume · outcome unknown · narrative at{' '}
               </span>
               <a
                 href="/durability"
