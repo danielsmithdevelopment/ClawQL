@@ -20,6 +20,7 @@ import {
 } from "../audit/auth-events.js";
 import type { AtrClaims } from "../gateway.js";
 import { generateCodeChallengeEffect } from "../oauth/auth-code.js";
+import { AGENT_CHAT_TURN_TOKEN_USE } from "./agent-chat-turn-token.js";
 import type { McpOAuthSigningMaterial } from "./mcp-oauth-signing.js";
 import type { McpAuthorizationCodeStore } from "./mcp-auth-code-store.js";
 import {
@@ -1044,6 +1045,18 @@ export class MCPOAuthServer {
           const claims = payload.atr as AtrClaims | undefined;
           if (!claims || typeof claims !== "object" || !claims.sub) {
             throw new Error("missing atr claim");
+          }
+          // Agent Chat turn JWTs share signing material with MCP OAuth. Refuse
+          // them here so org+session binding is enforced only via
+          // validateAgentChatTurnTokenEffect / composeGatewayBearerValidators —
+          // never as a generic access token that skips token_use / org / session.
+          const topUse =
+            typeof (payload as { token_use?: unknown }).token_use === "string"
+              ? String((payload as { token_use?: string }).token_use).trim()
+              : "";
+          const use = (claims.tokenUse?.trim() || topUse) as string;
+          if (use === AGENT_CHAT_TURN_TOKEN_USE) {
+            throw new Error("agent_chat_turn_token_requires_composed_validator");
           }
           return claims;
         },

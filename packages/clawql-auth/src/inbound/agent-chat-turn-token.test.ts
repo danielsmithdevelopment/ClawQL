@@ -55,4 +55,20 @@ describe("agent-chat turn token", () => {
       )
     ).rejects.toThrow();
   });
+
+  it("clamps TTL to minutes (rejects day-long 'per-turn' requests)", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_TTL_SECONDS: "86400",
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_a",
+        sessionId: "acs_ttl",
+        env,
+      })
+    );
+    // Out-of-range falls back to the 900s default — never 86400.
+    expect(minted.expiresIn).toBe(900);
+  });
 });

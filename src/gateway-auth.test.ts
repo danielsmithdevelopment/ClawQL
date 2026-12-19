@@ -10,7 +10,7 @@ import {
   getClawqlGatewayAuth,
   resetClawqlGatewayAuthForTests,
 } from "./composition/gateway-auth.js";
-import { mintAgentChatTurnTokenEffect } from "clawql-auth";
+import { mintAgentChatTurnTokenEffect, resolveAtrClaimsFromHeadersEffect } from "clawql-auth";
 
 describe("gateway-auth WORM sink", () => {
   afterEach(async () => {
@@ -96,9 +96,12 @@ describe("composeGatewayBearerValidators (agent-chat turn)", () => {
   const SECRET = "test-mcp-oauth-signing-secret-32b!!";
 
   afterEach(() => {
+    resetClawqlGatewayAuthForTests();
     delete process.env.CLAWQL_MCP_OAUTH_SIGNING_SECRET;
     delete process.env.CLAWQL_MCP_OAUTH_ISSUER;
     delete process.env.CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER;
+    delete process.env.CLAWQL_AUTH_MODE;
+    delete process.env.CLAWQL_API_KEY;
   });
 
   it("accepts a minted per-turn org+session Bearer", async () => {
@@ -119,6 +122,31 @@ describe("composeGatewayBearerValidators (agent-chat turn)", () => {
     const claims = await Effect.runPromise(composed!(minted.accessToken));
     expect(claims.orgId).toBe("org_live");
     expect(claims.sessionId).toBe("acs_compose1");
+    expect(claims.tokenUse).toBe("agent-chat-turn");
+  });
+
+  it("buildGatewayAuthConfig resolves turn tokens via resolveAtrClaimsFromHeadersEffect", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER: "clawql:agent-chat-turn-test",
+      CLAWQL_AUTH_MODE: "apiKey",
+      CLAWQL_API_KEY: "static-key-not-used-for-jwt",
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_live",
+        sessionId: "acs_headers1",
+        actorSub: "dana@example.test",
+        env,
+      })
+    );
+    const config = buildGatewayAuthConfig(env);
+    expect(config.mcpOAuthValidator).toBeDefined();
+    const claims = await Effect.runPromise(
+      resolveAtrClaimsFromHeadersEffect({ authorization: `Bearer ${minted.accessToken}` }, config)
+    );
+    expect(claims.orgId).toBe("org_live");
+    expect(claims.sessionId).toBe("acs_headers1");
     expect(claims.tokenUse).toBe("agent-chat-turn");
   });
 

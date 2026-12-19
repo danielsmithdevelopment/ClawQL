@@ -43,11 +43,17 @@ function resolveIssuer(env: NodeJS.ProcessEnv): string {
   );
 }
 
+/** Max TTL — a turn credential must not be tunable into a day-long bearer. */
+const MAX_TTL_SECONDS = 1_800; // 30 minutes
+const MIN_TTL_SECONDS = 60;
+
 function resolveTtlSeconds(env: NodeJS.ProcessEnv): number {
   const raw = env.CLAWQL_AGENT_CHAT_TURN_TOKEN_TTL_SECONDS?.trim();
   if (!raw) return DEFAULT_TTL_SECONDS;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 60 || n > 86_400) return DEFAULT_TTL_SECONDS;
+  if (!Number.isFinite(n) || n < MIN_TTL_SECONDS || n > MAX_TTL_SECONDS) {
+    return DEFAULT_TTL_SECONDS;
+  }
   return Math.floor(n);
 }
 
@@ -223,6 +229,32 @@ export const validateAgentChatTurnTokenEffect = (input: {
     return yield* assertTurnClaims(atr);
   });
 
+/**
+ * True when the error means an agent-chat turn JWT was recognized but must not
+ * fall through to MCP OAuth / API key (missing org/session, assert failures).
+ */
+export function isAgentChatTurnAuthHardFail(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const tag = "_tag" in err ? String((err as { _tag?: unknown })._tag ?? "") : "";
+  const reason = "reason" in err ? String((err as { reason?: unknown }).reason ?? "") : String(err);
+  if (tag === "AgentChatTurnTokenError") {
+    if (reason === "not_agent_chat_turn_token" || reason === "signing_not_configured") {
+      return false;
+    }
+    // Verify/parse ambiguity may still be a non-turn bearer — allow fallthrough.
+    if (
+      /unexpected .+ claim|issuer|audience|signature verification|JWSInvalid|Invalid Compact JWS|JWTExpired|exp.+claim|claim timestamp|verify_failed|missing atr claim/i.test(
+        reason
+      )
+    ) {
+      return false;
+    }
+    // missing_org_id, missing_session_id, invalid_session_id, sign_failed, etc.
+    return true;
+  }
+  return false;
+}
+
 /** Bearer validator suitable for {@link GatewayAuthConfig.mcpOAuthValidator} composition. */
 export function createAgentChatTurnBearerValidator(
   env: NodeJS.ProcessEnv = process.env
@@ -231,3 +263,6 @@ export function createAgentChatTurnBearerValidator(
   return (bearerToken) =>
     validateAgentChatTurnTokenEffect({ bearerToken, env }).pipe(Effect.mapError((err) => err));
 }
+
+/** Alias — same as {@link validateAgentChatTurnTokenEffect} (review / docs naming). */
+export const verifyAgentChatTurnTokenEffect = validateAgentChatTurnTokenEffect;

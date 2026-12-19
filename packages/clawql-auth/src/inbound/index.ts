@@ -241,8 +241,10 @@ export {
   AgentChatTurnTokenError,
   agentChatTurnTokenSigningConfigured,
   createAgentChatTurnBearerValidator,
+  isAgentChatTurnAuthHardFail,
   mintAgentChatTurnTokenEffect,
   validateAgentChatTurnTokenEffect,
+  verifyAgentChatTurnTokenEffect,
   type AgentChatTurnTokenMintResult,
 } from "./agent-chat-turn-token.js";
 export {

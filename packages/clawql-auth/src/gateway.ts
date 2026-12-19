@@ -146,16 +146,45 @@ function extractBearer(headers: AuthHeaderSource): string | undefined {
   return m?.[1] ?? (bearer.includes(" ") ? undefined : bearer);
 }
 
+/**
+ * Agent-chat turn JWT hard failures must not be swallowed into hybrid apiKey
+ * fallthrough — missing org/session is fail-closed, not "try the next auth".
+ */
+function isAgentChatTurnHardFail(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const tag = "_tag" in err ? String((err as { _tag?: unknown })._tag ?? "") : "";
+  if (tag !== "AgentChatTurnTokenError") return false;
+  const reason = "reason" in err ? String((err as { reason?: unknown }).reason ?? "") : "";
+  return (
+    reason === "missing_org_id" ||
+    reason === "missing_session_id" ||
+    reason === "invalid_session_id" ||
+    reason === "sign_failed" ||
+    reason === "missing_token"
+  );
+}
+
 function tryMcpOAuthValidator(
   headers: AuthHeaderSource,
   config: GatewayAuthConfig
-): Effect.Effect<AtrClaims | null> {
+): Effect.Effect<AtrClaims | null, GatewayAuthError> {
   return Effect.gen(function* () {
     const validator = config.mcpOAuthValidator;
     if (!validator) return null;
     const token = extractBearer(headers);
     if (!token) return null;
-    return yield* validator(token).pipe(Effect.catch(() => Effect.succeed(null)));
+    return yield* validator(token).pipe(
+      Effect.catch((err) => {
+        if (isAgentChatTurnHardFail(err)) {
+          const reason =
+            err && typeof err === "object" && "reason" in err
+              ? String((err as { reason?: unknown }).reason ?? "agent_chat_turn_rejected")
+              : "agent_chat_turn_rejected";
+          return Effect.fail(new GatewayAuthError({ reason, cause: err }));
+        }
+        return Effect.succeed(null);
+      })
+    );
   });
 }
 
