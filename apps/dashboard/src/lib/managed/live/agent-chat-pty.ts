@@ -263,6 +263,20 @@ export async function decideAgentChatTerminal(input: {
   if (!runner) {
     throw new Error(AGENT_CHAT_TERMINAL_UNAVAILABLE);
   }
+  const worm = await Effect.runPromise(
+    appendManagedAuditChainEntryEffect({
+      env,
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actorUserId,
+        action: "agent_chat.terminal_decision",
+        outcome: `${input.decision} session=${input.sessionId}`,
+        tone: input.decision === "allow-once" ? "warn" : "ok",
+      },
+    })
+  );
   approvals.set(approvalKey(input.orgId, input.sessionId), {
     state: input.decision,
     actorUserId: input.actorUserId,
@@ -278,6 +292,7 @@ export async function decideAgentChatTerminal(input: {
         : "A person rejected the interactive terminal.",
     outcome: input.decision === "allow-once" ? "allowed" : "blocked",
     env,
+    wormEntryId: worm.id,
   });
   if (input.decision === "reject-once") {
     try {
@@ -332,6 +347,30 @@ export async function createAgentChatTerminal(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatPtySnapshot> {
   const ready = await requireAllowedRunner(input);
+  // Seal before the runner starts the PTY. A failed seal must not open the shell.
+  const worm = await Effect.runPromise(
+    appendManagedAuditChainEntryEffect({
+      env: ready.env,
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actorUserId,
+        action: "agent_chat.terminal",
+        outcome: `About to start a PTY for session ${input.sessionId}`,
+        tone: "warn",
+      },
+    })
+  );
+  await journalTerminal({
+    orgId: input.orgId,
+    sessionId: input.sessionId,
+    title: "Terminal session starting",
+    detail: "The PTY is outside the gateway.",
+    outcome: "allowed",
+    env: ready.env,
+    wormEntryId: worm.id,
+  });
   const raw = await Effect.runPromise(
     postConsoleRunnerPtyEffect({
       baseUrl: ready.baseUrl,
@@ -348,29 +387,6 @@ export async function createAgentChatTerminal(input: {
   );
   const snap = asSnapshot(raw, input.sessionId);
   if (!snap) throw new Error("Runner did not return a PTY.");
-  const worm = await Effect.runPromise(
-    appendManagedAuditChainEntryEffect({
-      env: ready.env,
-      entry: {
-        id: `aud_${randomBytes(8).toString("hex")}`,
-        orgId: input.orgId,
-        time: clockTime(),
-        actor: input.actorUserId,
-        action: "agent_chat.terminal",
-        outcome: `Started PTY ${snap.ptyId} for session ${input.sessionId}`,
-        tone: "warn",
-      },
-    })
-  );
-  await journalTerminal({
-    orgId: input.orgId,
-    sessionId: input.sessionId,
-    title: "Terminal session started",
-    detail: `PTY ${snap.ptyId} is outside the gateway.`,
-    outcome: "allowed",
-    env: ready.env,
-    wormEntryId: worm.id,
-  });
   return snap;
 }
 

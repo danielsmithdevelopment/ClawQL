@@ -14,6 +14,7 @@ import {
   resetAgentChatTerminalApprovals,
   writeAgentChatTerminalInput,
 } from "./agent-chat-pty";
+import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
 import {
   createAgentChatSession,
   getAgentChatSessionEffect,
@@ -145,7 +146,20 @@ describe("agent chat runner PTY", () => {
       const journaled = await Effect.runPromise(
         getAgentChatSessionEffect({ id: session.id, orgId: "org_live", env })
       );
-      expect(journaled?.activity.some((row) => row.title === "Terminal session started")).toBe(true);
+      const startRow = journaled?.activity.find((row) => row.title === "Terminal session starting");
+      expect(startRow?.wormEntryId).toBeTruthy();
+      const audit = await Effect.runPromise(
+        loadManagedAuditChainRecordsEffect({ orgId: "org_live", env })
+      );
+      expect(audit.some((row) => row.action === "agent_chat.terminal_decision")).toBe(true);
+      expect(
+        audit.some(
+          (row) =>
+            row.action === "agent_chat.terminal" &&
+            row.outcome.includes(`session ${session.id}`) &&
+            row.id === startRow?.wormEntryId
+        )
+      ).toBe(true);
 
       await writeAgentChatTerminalInput({
         orgId: "org_live",
