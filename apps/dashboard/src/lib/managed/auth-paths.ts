@@ -8,9 +8,17 @@ const AUTH_PUBLIC_EXACT = new Set([
   "/auth/reset",
   "/auth/callback",
   "/auth/confirm",
+  "/agent-chat/guest",
+  "/api/managed/agent-chat/guest",
 ]);
 
-const AUTH_PUBLIC_PREFIXES = ["/api/auth/", "/v1/", "/events/", "/mcp/"] as const;
+const AUTH_PUBLIC_PREFIXES = [
+  "/api/auth/",
+  "/v1/",
+  "/events/",
+  "/mcp/",
+  "/agent-chat/guest/",
+] as const;
 
 /** Sentinel origin when callers omit one (same-origin check still rejects absolute foreign URLs). */
 export const SAFE_NEXT_DEFAULT_ORIGIN = "https://console.invalid";

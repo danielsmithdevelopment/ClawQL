@@ -15,6 +15,9 @@ describe("auth-paths", () => {
     expect(isAuthPublicPath("/v1/chat/completions")).toBe(true);
     expect(isAuthPublicPath("/events/inbound/stripe")).toBe(true);
     expect(isAuthPublicPath("/profile")).toBe(false);
+    expect(isAuthPublicPath("/agent-chat/guest")).toBe(true);
+    expect(isAuthPublicPath("/api/managed/agent-chat/guest")).toBe(true);
+    expect(isAuthPublicPath("/agent-chat")).toBe(false);
   });
 
   it("rejects open redirects in next=", () => {

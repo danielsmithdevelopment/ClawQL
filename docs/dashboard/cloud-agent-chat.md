@@ -24,6 +24,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - A Command pane runs one shell command for an org admin. It uses `bash -c` on the host, outside the gateway, waits up to 120 seconds, and keeps the first 8,000 characters of output. It is not an interactive terminal. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
 - The URL pane shows an http or https address a person typed. It does not start a server or list servers the thread started.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
+- An org member who can see a thread can create a **guest link** with an expiry (at most 7 days). The token is unguessable and stored hashed. The guest page at `/agent-chat/guest` shows the transcript and recorded decisions. It cannot send, approve, reject, or change the thread. Expired, revoked, or wrong-org tokens fail closed. Creating and revoking a link is journaled. The guest view omits clone URLs, pending argument JSON, and command output.
 
 ## Repositories (ADR 0021 / 0023)
 
@@ -77,3 +78,4 @@ When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those label
 - Gateway WORM ids correlated onto ACP tool rows.
 - Governance enforcement on agent-native Edit/Bash.
 - A `local_fallback` turn surviving a console restart. Only a reachable runner owns the ACP child.
+- A guest link as a public edit URL, a login substitute, or a way to approve or reject a parked permission.

@@ -1,0 +1,581 @@
+/**
+ * Agent Chat guest links — scoped, expiring, read-only views of a thread.
+ *
+ * This is a governance artifact, not a public edit link. Cleartext tokens are
+ * returned once at creation and never persisted. Stored rows keep a SHA-256 hash.
+ */
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { Effect } from "effect";
+
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
+import {
+  appendAgentChatActivity,
+  getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+  type AgentChatActivity,
+  type AgentChatMessage,
+  type AgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+export const AGENT_CHAT_GUEST_LINK_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const AGENT_CHAT_GUEST_LINK_MIN_TTL_MS = 60 * 1000;
+export const AGENT_CHAT_GUEST_LINK_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export type AgentChatGuestLinkStatus = "active" | "expired" | "revoked";
+
+export type AgentChatGuestLinkRecord = {
+  readonly linkId: string;
+  readonly orgId: string;
+  readonly sessionId: string;
+  /** SHA-256 hex of the cleartext token — never store cleartext. */
+  readonly tokenHash: string;
+  readonly createdByUserId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly scope: "read";
+  revokedAt: string | null;
+  revokedByUserId: string | null;
+};
+
+export type AgentChatGuestLinkPublic = {
+  readonly linkId: string;
+  readonly sessionId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly scope: "read";
+  readonly status: AgentChatGuestLinkStatus;
+  readonly revokedAt: string | null;
+};
+
+export type AgentChatGuestDecision = {
+  readonly id: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly at: string;
+  readonly outcome: "allowed" | "parked" | "blocked" | "allow-once" | "reject-once";
+  readonly ruleId: string | null;
+  readonly decidedBy: string | null;
+};
+
+export type AgentChatGuestView = {
+  readonly scope: "read";
+  readonly readOnly: true;
+  readonly expiresAt: string;
+  readonly title: string;
+  readonly status: AgentChatSession["status"];
+  readonly providerLabel: string | null;
+  readonly modelId: string | null;
+  readonly codingAgent: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly messages: readonly Pick<AgentChatMessage, "id" | "role" | "text" | "at">[];
+  readonly decisions: readonly AgentChatGuestDecision[];
+  readonly pendingDecision: {
+    readonly prompt: string;
+    readonly createdAt: string;
+  } | null;
+};
+
+type GuestLinksFile = {
+  version: 1;
+  links: Record<string, AgentChatGuestLinkRecord>;
+};
+
+const locks = new Map<string, Promise<void>>();
+
+export class AgentChatGuestLinkError extends Error {
+  readonly _tag = "AgentChatGuestLinkError" as const;
+  readonly status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "AgentChatGuestLinkError";
+    this.status = status;
+  }
+}
+
+function emptyFile(): GuestLinksFile {
+  return { version: 1, links: {} };
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${randomBytes(8).toString("hex")}`;
+}
+
+function nowIso(now?: Date): string {
+  return (now ?? new Date()).toISOString();
+}
+
+async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  locks.set(
+    key,
+    prev.then(() => next)
+  );
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (locks.get(key) === next) locks.delete(key);
+  }
+}
+
+export function hashAgentChatGuestToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+export function agentChatGuestTokensEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ba.length !== bb.length) {
+    timingSafeEqual(ba, ba);
+    return false;
+  }
+  return timingSafeEqual(ba, bb);
+}
+
+export function mintAgentChatGuestToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+export function resolveAgentChatGuestLinkPathEffect(input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> {
+  return resolveManagedStorePathEffect({
+    orgId: input.orgId,
+    segments: ["Dashboard", "agent-chat-guest-links.json"],
+    env: input.env,
+  }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+}
+
+function parseGuestLinksFile(raw: unknown): GuestLinksFile {
+  if (!raw || typeof raw !== "object") return emptyFile();
+  const row = raw as { version?: unknown; links?: unknown };
+  if (!row.links || typeof row.links !== "object") return emptyFile();
+  const links: Record<string, AgentChatGuestLinkRecord> = {};
+  for (const [id, value] of Object.entries(row.links as Record<string, unknown>)) {
+    if (!value || typeof value !== "object") continue;
+    const item = value as Record<string, unknown>;
+    if (
+      typeof item.linkId !== "string" ||
+      typeof item.orgId !== "string" ||
+      typeof item.sessionId !== "string" ||
+      typeof item.tokenHash !== "string" ||
+      typeof item.expiresAt !== "string"
+    ) {
+      continue;
+    }
+    links[id] = {
+      linkId: item.linkId,
+      orgId: item.orgId,
+      sessionId: item.sessionId,
+      tokenHash: item.tokenHash,
+      createdByUserId: typeof item.createdByUserId === "string" ? item.createdByUserId : "",
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : item.expiresAt,
+      expiresAt: item.expiresAt,
+      scope: "read",
+      revokedAt: typeof item.revokedAt === "string" ? item.revokedAt : null,
+      revokedByUserId: typeof item.revokedByUserId === "string" ? item.revokedByUserId : null,
+    };
+  }
+  return { version: 1, links };
+}
+
+async function readGuestLinks(path: string): Promise<GuestLinksFile> {
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return emptyFile();
+  return parseGuestLinksFile(parsed);
+}
+
+async function writeGuestLinks(path: string, file: GuestLinksFile): Promise<void> {
+  await writeJsonObjectFileAtomic(path, { version: 1, links: file.links });
+}
+
+function guestLinkStatus(record: AgentChatGuestLinkRecord, now: Date): AgentChatGuestLinkStatus {
+  if (record.revokedAt) return "revoked";
+  if (Date.parse(record.expiresAt) <= now.getTime()) return "expired";
+  return "active";
+}
+
+export function publicAgentChatGuestLink(
+  record: AgentChatGuestLinkRecord,
+  now: Date = new Date()
+): AgentChatGuestLinkPublic {
+  return {
+    linkId: record.linkId,
+    sessionId: record.sessionId,
+    createdAt: record.createdAt,
+    expiresAt: record.expiresAt,
+    scope: "read",
+    status: guestLinkStatus(record, now),
+    revokedAt: record.revokedAt,
+  };
+}
+
+export function parseAgentChatGuestExpiry(input: {
+  readonly expiresAt?: string | null;
+  readonly ttlMs?: number | null;
+  readonly now?: Date;
+}): string {
+  const now = input.now ?? new Date();
+  let expires: Date;
+  if (typeof input.expiresAt === "string" && input.expiresAt.trim()) {
+    const parsed = Date.parse(input.expiresAt.trim());
+    if (!Number.isFinite(parsed)) {
+      throw new AgentChatGuestLinkError("expiresAt must be an ISO timestamp");
+    }
+    expires = new Date(parsed);
+  } else if (typeof input.ttlMs === "number" && Number.isFinite(input.ttlMs)) {
+    expires = new Date(now.getTime() + input.ttlMs);
+  } else {
+    expires = new Date(now.getTime() + AGENT_CHAT_GUEST_LINK_DEFAULT_TTL_MS);
+  }
+  const ttl = expires.getTime() - now.getTime();
+  if (ttl < AGENT_CHAT_GUEST_LINK_MIN_TTL_MS) {
+    throw new AgentChatGuestLinkError("Guest link expiry must be at least one minute from now");
+  }
+  if (ttl > AGENT_CHAT_GUEST_LINK_MAX_TTL_MS) {
+    throw new AgentChatGuestLinkError("Guest link expiry cannot exceed 7 days");
+  }
+  return expires.toISOString();
+}
+
+function recordedDecisions(session: AgentChatSession): AgentChatGuestDecision[] {
+  const decisions: AgentChatGuestDecision[] = [];
+  for (const row of session.activity ?? []) {
+    if (!row.policyDecision) continue;
+    decisions.push(decisionFromActivity(row));
+  }
+  if (session.lastPermissionDecision) {
+    const last = session.lastPermissionDecision;
+    decisions.push({
+      id: last.id,
+      title: last.decision === "allow-once" ? "Allowed once" : "Rejected",
+      detail: last.decidedBy ? `Decided by ${last.decidedBy}` : "Recorded permission decision",
+      at: last.decidedAt,
+      outcome: last.decision,
+      ruleId: null,
+      decidedBy: last.decidedBy,
+    });
+  }
+  return decisions;
+}
+
+function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
+  return {
+    id: row.id,
+    title: row.title,
+    detail: row.detail,
+    at: row.at,
+    outcome: row.policyDecision?.outcome ?? "parked",
+    ruleId: row.policyDecision?.ruleId ?? null,
+    decidedBy: null,
+  };
+}
+
+/** Strip workspace, clone URLs, command output, and pending argument JSON. */
+export function toAgentChatGuestView(
+  session: AgentChatSession,
+  expiresAt: string
+): AgentChatGuestView {
+  return {
+    scope: "read",
+    readOnly: true,
+    expiresAt,
+    title: session.title,
+    status: session.status,
+    providerLabel: session.providerLabel,
+    modelId: session.modelId,
+    codingAgent: session.codingAgent,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    messages: session.messages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: message.text,
+      at: message.at,
+    })),
+    decisions: recordedDecisions(session),
+    pendingDecision: session.pendingPermission
+      ? {
+          prompt: session.pendingPermission.prompt,
+          createdAt: session.pendingPermission.createdAt,
+        }
+      : null,
+  };
+}
+
+export function guestViewContainsSecrets(
+  view: AgentChatGuestView,
+  secrets: readonly string[]
+): boolean {
+  const blob = JSON.stringify(view);
+  return secrets.some((secret) => secret.length > 0 && blob.includes(secret));
+}
+
+const INVALID_GUEST_LINK = "Guest link is not valid";
+
+function findLinkByTokenHash(
+  file: GuestLinksFile,
+  tokenHash: string
+): AgentChatGuestLinkRecord | null {
+  for (const record of Object.values(file.links)) {
+    if (agentChatGuestTokensEqual(record.tokenHash, tokenHash)) return record;
+  }
+  return null;
+}
+
+const sealGuestLinkAuditEffect = (input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string | null, never> =>
+  appendManagedAuditChainEntryEffect({
+    entry: {
+      id: `aud_${randomBytes(8).toString("hex")}`,
+      orgId: input.orgId,
+      time: clockTime(),
+      actor: input.actor,
+      action: input.action,
+      outcome: input.outcome,
+      tone: "ok",
+    },
+    env: input.env,
+  }).pipe(
+    Effect.map((row) => row.id),
+    Effect.catch(() => Effect.succeed(null))
+  );
+
+export const listAgentChatGuestLinksEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<readonly AgentChatGuestLinkPublic[], Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveAgentChatGuestLinkPathEffect(input);
+    const file = yield* Effect.tryPromise({
+      try: () => readGuestLinks(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const now = input.now ?? new Date();
+    return Object.values(file.links)
+      .filter((record) => record.orgId === input.orgId && record.sessionId === input.sessionId)
+      .map((record) => publicAgentChatGuestLink(record, now))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  });
+
+export const createAgentChatGuestLinkEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId: string;
+  readonly actor: string;
+  readonly expiresAt?: string | null;
+  readonly ttlMs?: number | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<
+  { readonly link: AgentChatGuestLinkPublic; readonly token: string; readonly path: string },
+  Error
+> =>
+  Effect.gen(function* () {
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!session || session.deletedAt) {
+      return yield* Effect.fail(new AgentChatGuestLinkError("Session not found", 404));
+    }
+    const now = input.now ?? new Date();
+    let expiresAt: string;
+    try {
+      expiresAt = parseAgentChatGuestExpiry({
+        expiresAt: input.expiresAt,
+        ttlMs: input.ttlMs,
+        now,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    const token = mintAgentChatGuestToken();
+    const tokenHash = hashAgentChatGuestToken(token);
+    const createdAt = nowIso(now);
+    const record: AgentChatGuestLinkRecord = {
+      linkId: newId("agl"),
+      orgId: input.orgId,
+      sessionId: session.id,
+      tokenHash,
+      createdByUserId: input.actorUserId,
+      createdAt,
+      expiresAt,
+      scope: "read",
+      revokedAt: null,
+      revokedByUserId: null,
+    };
+
+    const path = yield* resolveAgentChatGuestLinkPathEffect(input);
+    yield* Effect.tryPromise({
+      try: () =>
+        withLock(path, async () => {
+          const file = await readGuestLinks(path);
+          file.links[record.linkId] = record;
+          await writeGuestLinks(path, file);
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const wormEntryId = yield* sealGuestLinkAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.create_guest_link",
+      outcome: `session=${session.id}; link=${record.linkId}; expiresAt=${expiresAt}; scope=read`,
+      env: input.env,
+    });
+    yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === session.id);
+        if (!current || current.deletedAt) {
+          throw new AgentChatGuestLinkError("Session not found", 404);
+        }
+        const next = appendAgentChatActivity(
+          current,
+          "status",
+          "Guest link created",
+          `Read-only link ${record.linkId} expires ${expiresAt}`,
+          { wormEntryId }
+        );
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    });
+
+    const guestPath = `/agent-chat/guest?org=${encodeURIComponent(input.orgId)}&token=${encodeURIComponent(token)}`;
+    return { link: publicAgentChatGuestLink(record, now), token, path: guestPath };
+  });
+
+export const revokeAgentChatGuestLinkEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly linkId: string;
+  readonly actorUserId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<AgentChatGuestLinkPublic, Error> =>
+  Effect.gen(function* () {
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!session || session.deletedAt) {
+      return yield* Effect.fail(new AgentChatGuestLinkError("Session not found", 404));
+    }
+    const now = input.now ?? new Date();
+    const path = yield* resolveAgentChatGuestLinkPathEffect(input);
+    const revoked = yield* Effect.tryPromise({
+      try: () =>
+        withLock(path, async () => {
+          const file = await readGuestLinks(path);
+          const record = file.links[input.linkId];
+          if (!record || record.orgId !== input.orgId || record.sessionId !== input.sessionId) {
+            throw new AgentChatGuestLinkError("Guest link not found", 404);
+          }
+          if (!record.revokedAt) {
+            record.revokedAt = nowIso(now);
+            record.revokedByUserId = input.actorUserId;
+            file.links[record.linkId] = record;
+            await writeGuestLinks(path, file);
+          }
+          return record;
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
+    const wormEntryId = yield* sealGuestLinkAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.revoke_guest_link",
+      outcome: `session=${session.id}; link=${revoked.linkId}; scope=read`,
+      env: input.env,
+    });
+    yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === session.id);
+        if (!current || current.deletedAt) {
+          throw new AgentChatGuestLinkError("Session not found", 404);
+        }
+        const next = appendAgentChatActivity(
+          current,
+          "status",
+          "Guest link revoked",
+          `Read-only link ${revoked.linkId} no longer opens the thread`,
+          { wormEntryId }
+        );
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    });
+    return publicAgentChatGuestLink(revoked, now);
+  });
+
+export const readAgentChatGuestViewEffect = (input: {
+  readonly orgId: string;
+  readonly token: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<AgentChatGuestView, Error> =>
+  Effect.gen(function* () {
+    const token = input.token.trim();
+    const orgId = input.orgId.trim();
+    if (!token || !orgId) {
+      return yield* Effect.fail(new AgentChatGuestLinkError(INVALID_GUEST_LINK, 404));
+    }
+    const path = yield* resolveAgentChatGuestLinkPathEffect({
+      orgId,
+      env: input.env,
+    });
+    const file = yield* Effect.tryPromise({
+      try: () => readGuestLinks(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const record = findLinkByTokenHash(file, hashAgentChatGuestToken(token));
+    const now = input.now ?? new Date();
+    if (
+      !record ||
+      record.orgId !== orgId ||
+      record.scope !== "read" ||
+      guestLinkStatus(record, now) !== "active"
+    ) {
+      return yield* Effect.fail(new AgentChatGuestLinkError(INVALID_GUEST_LINK, 404));
+    }
+    const session = yield* getAgentChatSessionEffect({
+      id: record.sessionId,
+      orgId,
+      env: input.env,
+    });
+    if (!session || session.deletedAt) {
+      return yield* Effect.fail(new AgentChatGuestLinkError(INVALID_GUEST_LINK, 404));
+    }
+    return toAgentChatGuestView(session, record.expiresAt);
+  });
+
+export function refuseAgentChatGuestWrite(): AgentChatGuestLinkError {
+  return new AgentChatGuestLinkError("Guest links are read-only", 403);
+}

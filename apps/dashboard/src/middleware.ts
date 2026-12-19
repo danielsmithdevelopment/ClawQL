@@ -78,7 +78,12 @@ function withAuthPublicHeader(request: NextRequest, response: NextResponse): Nex
 
 function withInviteReferrerPolicy(pathname: string, response: NextResponse): NextResponse {
   // Invite accept URLs carry a single-use token in the query — never leak via Referer.
-  if (pathname === "/invite" || pathname.startsWith("/invite/")) {
+  if (
+    pathname === "/invite" ||
+    pathname.startsWith("/invite/") ||
+    pathname === "/agent-chat/guest" ||
+    pathname.startsWith("/agent-chat/guest/")
+  ) {
     response.headers.set("Referrer-Policy", "no-referrer");
   }
   return response;
@@ -145,6 +150,11 @@ export async function middleware(request: NextRequest) {
 
     // Auth session routes set cookies; allow without prior credential.
     if (pathname.startsWith("/api/auth/")) {
+      return nextWithAuthHeader(request);
+    }
+
+    // Guest thread views authenticate with an unguessable token, not a console session.
+    if (pathname === "/api/managed/agent-chat/guest") {
       return nextWithAuthHeader(request);
     }
 

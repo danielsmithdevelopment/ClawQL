@@ -99,15 +99,18 @@ import {
   addManagedAgentChatRepository,
   addManagedAgentChatRunner,
   archiveManagedAgentChatSession,
+  createManagedAgentChatGuestLink,
   decideManagedAgentPermission,
   deleteManagedAgentChatSession,
   fetchManagedAgentChat,
+  fetchManagedAgentChatGuestLinks,
   fetchManagedAgentChatDiff,
   fetchManagedAgentChatRepositories,
   fetchManagedAgentChatRunners,
   forkManagedAgentChatSession,
   setManagedAgentChatRepositoryCommands,
   renameManagedAgentChatSession,
+  revokeManagedAgentChatGuestLink,
   requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
@@ -115,6 +118,7 @@ import {
   type ManagedAgentChatActivity,
   type ManagedAgentChatChange,
   type ManagedAgentChatDiffScope,
+  type ManagedAgentChatGuestLink,
   type ManagedAgentChatProvider,
   type ManagedAgentChatRepository,
   type ManagedAgentChatSession,
@@ -152,6 +156,9 @@ export function AgentChatPage() {
   const [changesTruncated, setChangesTruncated] = useState(false);
   const [changesFallbackNote, setChangesFallbackNote] = useState<string | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [guestLinks, setGuestLinks] = useState<readonly ManagedAgentChatGuestLink[]>([]);
+  const [guestTtlHours, setGuestTtlHours] = useState("24");
+  const [guestShareUrl, setGuestShareUrl] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [sessionQuery, setSessionQuery] = useState("");
@@ -251,6 +258,21 @@ export function AgentChatPage() {
       cancelled = true;
     };
   }, [includeArchived]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    let cancelled = false;
+    void fetchManagedAgentChatGuestLinks(selectedId)
+      .then((res) => {
+        if (!cancelled) setGuestLinks(res.links ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setGuestLinks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
 
   const selectedRunning = selected?.status === "working" || selected?.status === "waiting_approval";
   const selectedHostBadge = selected ? formatAgentChatHostBadge(selected) : null;
@@ -991,6 +1013,108 @@ export function AgentChatPage() {
                     {sessionLabel(selected)}
                   </p>
                   <Badge variant="outline">{statusLabel(selected.status)}</Badge>
+                </div>
+                <div
+                  className="flex flex-wrap items-center gap-2 border-b px-4 py-2"
+                  data-testid="agent-chat-guest-links"
+                >
+                  <p className="text-xs text-muted-foreground">Guest link</p>
+                  <select
+                    className="h-7 rounded-md border bg-background px-2 text-xs"
+                    value={guestTtlHours}
+                    onChange={(event) => setGuestTtlHours(event.target.value)}
+                    aria-label="Guest link expiry"
+                    data-testid="agent-chat-guest-ttl"
+                  >
+                    <option value="1">1 hour</option>
+                    <option value="24">24 hours</option>
+                    <option value="168">7 days</option>
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    data-testid="agent-chat-guest-create"
+                    onClick={() => {
+                      void (async () => {
+                        setBusy(true);
+                        setError(null);
+                        try {
+                          const created = await createManagedAgentChatGuestLink({
+                            sessionId: selected.id,
+                            ttlHours: Number(guestTtlHours) || 24,
+                          });
+                          const url = `${window.location.origin}${created.path}`;
+                          setGuestShareUrl(url);
+                          const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                          setGuestLinks(listed.links ?? []);
+                          try {
+                            await navigator.clipboard.writeText(url);
+                          } catch {
+                            // Clipboard can be unavailable; the URL stays visible.
+                          }
+                        } catch (err) {
+                          setError(
+                            err instanceof Error ? err.message : "Could not create a guest link"
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      })();
+                    }}
+                  >
+                    Create read-only link
+                  </Button>
+                  {guestLinks
+                    .filter((link) => link.status === "active")
+                    .map((link) => (
+                      <Button
+                        key={link.linkId}
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        data-testid={`agent-chat-guest-revoke-${link.linkId}`}
+                        onClick={() => {
+                          void (async () => {
+                            setBusy(true);
+                            setError(null);
+                            try {
+                              await revokeManagedAgentChatGuestLink({
+                                sessionId: selected.id,
+                                linkId: link.linkId,
+                              });
+                              const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                              setGuestLinks(listed.links ?? []);
+                              setGuestShareUrl(null);
+                            } catch (err) {
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Could not revoke the guest link"
+                              );
+                            } finally {
+                              setBusy(false);
+                            }
+                          })();
+                        }}
+                      >
+                        Revoke {link.linkId.slice(-6)}
+                      </Button>
+                    ))}
+                  {guestShareUrl ? (
+                    <p
+                      className="w-full truncate text-xs text-muted-foreground"
+                      data-testid="agent-chat-guest-url"
+                    >
+                      {guestShareUrl}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Scoped, expiring, read-only. Cannot send or decide.
+                    </p>
+                  )}
                 </div>
                 {selected.repository ? (
                   <p
