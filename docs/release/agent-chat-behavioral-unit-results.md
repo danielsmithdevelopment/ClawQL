@@ -31,25 +31,27 @@ npm run test:agent-chat-privacy
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | ACR-03, ACR-04, ACR-05, ACR-06, ACR-07 | `agent-chat-provision.test.ts` — ignore attacker `cloneUrl`; refuse `file://` outside e2e; reject `..`; origin equality; `insteadOf` rewrite |
 | ACR-02                                 | HTTPS provision disk walk when a GitHub token is present; **skipped here** when no token                                                     |
-| ACR-08, ACR-11, ACR-13                 | `agent-chat-repo-materialize.test.ts` — two worktrees, evict refused, ext4 falls back to worktree                                            |
+| ACR-08, ACR-11, ACR-13                 | `agent-chat-repo-materialize.test.ts` — sequential and **parallel** worktrees (base clone lock), evict refused, ext4 falls back to worktree  |
 | ACR-10                                 | `agent-chat-repository-registry.test.ts` — two bound sessions marked; base retained                                                          |
 | ACR-12, ACS-01                         | lifecycle wire — member `add_repository` and cross-owner mutate return **403** (Cause.reasons mapping)                                       |
 | ACK-01, ACK-03, ACK-05, ACK-06, ACK-10 | `agent-chat-revert.test.ts`                                                                                                                  |
-| ACK-02, ACK-07                         | `agent-chat-git-diff.test.ts` — gc-safe anchors; per-worktree refs                                                                           |
-| ACK-08, ACK-09                         | materialize teardown + teardown-honesty test                                                                                                 |
+| ACK-02, ACK-07                         | `agent-chat-git-diff.test.ts` — gc then restore from anchored ref; per-worktree refs                                                         |
+| ACK-08, ACK-09                         | worktree session soft-delete + teardown-honesty test                                                                                         |
 | ACC-01–ACC-04, ACC-06, ACC-07          | `agent-chat-model-secrets.test.ts`                                                                                                           |
 | ACC-05                                 | `child-env.test.ts` — host keys and `GITHUB_TOKEN` stripped                                                                                  |
 | ACG-02, ACG-03, ACG-07, ACG-08, ACG-14 | mcp-inject + governance tests                                                                                                                |
-| ACG-04, ACG-05                         | turn-token TTL expiry + orgId binding                                                                                                        |
+| ACG-04, ACG-05                         | turn-token TTL expiry; compose falls through then still refuses; orgId binding                                                               |
 | ACG-06                                 | `mcp-oauth.test.ts` refuses turn JWTs                                                                                                        |
-| ACG-09                                 | remote-runner turn does not journal **ClawQL MCP attached**                                                                                  |
-| ACG-10, ACG-12, ACG-13                 | `agent-chat-permissions.test.ts`                                                                                                             |
+| ACG-09                                 | remote turn journals **ClawQL MCP skipped** naming missing `mcpServers`                                                                      |
+| ACG-10, ACG-12, ACG-13                 | permission timeout resolves `reject-once`; digest + passkey refuses                                                                          |
 | ACG-11                                 | journal wake after in-process waiters cleared; copy in `orphanWorkingAfterRestart`                                                           |
-| ACS-05, ACS-06, ACS-07                 | journal fork `createdByUserId`; local-model turn writes `policyDecision` + `wormEntryId`; queued send recorded                               |
+| ACS-04, ACS-05, ACS-06, ACS-07         | delete tombstone + retained messages + chain row; fork `createdByUserId`; local-model policy + `wormEntryId`; queued send recorded           |
 
 ## Residuals (do not claim otherwise)
 
-- **ACG-09:** remote `session.start` still carries no `mcpServers`. The case passes only as an honesty check.
+- **ACG-09:** remote `session.start` still carries no `mcpServers`. The work log now says MCP was skipped.
+- **ACK-03:** git workspaces restore from the anchored before-ref even past the 40-change walk cap; the refuse-on-cap path is the non-git walk.
+- **ACR-09:** registered ADR 0023 leaves skip re-clone (`refreshNote` stays null). Legacy provision still surfaces `refresh skipped (no credentials)`.
 - **ACG-11:** parked **decision** is durable; a console restart still kills `local_fallback` ACP children.
 - **ACS-06:** local-model turns already journal a real policy decision and chain id on `main` (the earlier “pending #1795” note is stale).
 - **Launch screenshots** (ACR-01, ACR-09, ACK-04, ACC UI labels, ACG-01/02/08/14, ACS-07) still need the production-build staging run.
@@ -58,3 +60,5 @@ npm run test:agent-chat-privacy
 ## Defect found while wiring ACS-01
 
 Ownership refusal already threw `AgentChatSessionForbiddenError`, but `/api/managed/agent-chat` mapped it to **400** because Effect 4 stores Fail errors on `cause.reasons`, not `cause.failures`. The route now returns **403**.
+
+Parallel first materialize of two leaves raced on the shared base clone (`destination path '.' already exists`). Base ensure is now serialized per org+repository.

@@ -208,4 +208,28 @@ describe("composeGatewayBearerValidators (agent-chat turn)", () => {
     expect(exit._tag).toBe("Failure");
     expect(oauthHit).toBe(false);
   });
+
+  it("refuses an expired turn token even if compose falls through to OAuth (ACG-04)", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER: "clawql:agent-chat-turn-test",
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_TTL_SECONDS: "60",
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_live",
+        sessionId: "acs_expired",
+        env,
+        nowMs: Date.now() - 120_000,
+      })
+    );
+    let oauthHit = false;
+    const composed = composeGatewayBearerValidators(env, () => {
+      oauthHit = true;
+      return Effect.fail(new Error("oauth also refuses expired bearer"));
+    });
+    const exit = await Effect.runPromiseExit(composed!(minted.accessToken));
+    expect(exit._tag).toBe("Failure");
+    expect(oauthHit).toBe(true);
+  });
 });

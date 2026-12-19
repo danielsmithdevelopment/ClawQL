@@ -14,6 +14,7 @@ import {
 import {
   AGENT_CHAT_JOURNAL_VERSION,
   appendAgentChatActivity,
+  appendAgentChatMessage,
   createAgentChatSession,
   getAgentChatSessionEffect,
   listAgentChatSessionsEffect,
@@ -383,14 +384,18 @@ describe("agent session journal schema v2", () => {
         orgId: "org_live",
         env,
         mutate: (sessions) => {
-          const next = createAgentChatSession({
-            title: "Original",
-            codingAgent: "Cursor",
-            providerId: "cursor",
-            providerLabel: "Cursor",
-            modelId: "Agent default",
-            createdByUserId: "user_ops",
-          });
+          const next = appendAgentChatMessage(
+            createAgentChatSession({
+              title: "Original",
+              codingAgent: "Cursor",
+              providerId: "cursor",
+              providerLabel: "Cursor",
+              modelId: "Agent default",
+              createdByUserId: "user_ops",
+            }),
+            "operator",
+            "keep this after delete"
+          );
           return { sessions: replaceAgentChatSession(sessions, next), result: next };
         },
       })
@@ -460,5 +465,22 @@ describe("agent session journal schema v2", () => {
       getAgentChatSessionEffect({ id: created.id, orgId: "org_live", env })
     );
     expect(gotDeleted).toBeNull();
+    const tombstoned = await Effect.runPromise(
+      listAgentChatSessionsEffect({
+        orgId: "org_live",
+        env,
+        includeArchived: true,
+        includeDeleted: true,
+      })
+    );
+    const row = tombstoned.find((s) => s.id === created.id);
+    expect(row?.deletedAt).toBeTruthy();
+    expect(row?.messages.some((m) => m.text === "keep this after delete")).toBe(true);
+    expect(row?.activity.some((item) => item.title === "Deleted thread")).toBe(true);
+    const chain = await readFile(
+      join(home, "orgs", "org_live", "Dashboard", "audit-chain.jsonl"),
+      "utf8"
+    );
+    expect(chain).toMatch(/agent_chat.delete_session/);
   });
 });

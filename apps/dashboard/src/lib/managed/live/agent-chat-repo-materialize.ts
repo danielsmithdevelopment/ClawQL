@@ -36,6 +36,25 @@ import {
 } from "@/lib/managed/live/agent-chat-repository-registry";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 
+const baseEnsureLocks = new Map<string, Promise<void>>();
+
+async function withBaseEnsureLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = baseEnsureLocks.get(key) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  baseEnsureLocks.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (baseEnsureLocks.get(key) === tail) baseEnsureLocks.delete(key);
+  }
+}
+
 export type AgentChatMaterializationResult = {
   readonly repository: AgentChatRepositoryBinding;
   readonly strategy: AgentChatMaterializationStrategy;
@@ -306,12 +325,14 @@ export const ensureAgentChatRepositoryBaseEffect = (input: {
 
     const baseResult = yield* Effect.tryPromise({
       try: () =>
-        ensureBaseCheckout({
-          baseDir,
-          registered: { ...registered, defaultRef: ref },
-          cloneUrl,
-          env,
-        }),
+        withBaseEnsureLock(`${input.orgId}:${registered.id}`, () =>
+          ensureBaseCheckout({
+            baseDir,
+            registered: { ...registered, defaultRef: ref },
+            cloneUrl,
+            env,
+          })
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(
       Effect.tapError((err) =>
