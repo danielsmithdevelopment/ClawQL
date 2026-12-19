@@ -1517,6 +1517,7 @@ function drainQueuedPrompt(
     }).pipe(
       Effect.catch((error) =>
         Effect.promise(async () => {
+          endLiveTurn(session.id);
           const current =
             (await Effect.runPromise(
               getAgentChatSessionEffect({
@@ -1525,15 +1526,21 @@ function drainQueuedPrompt(
                 env: input.env,
               })
             )) ?? cleared;
-          return saveSession(
-            input.orgId,
-            input.env ?? process.env,
-            appendAgentChatMessage(
-              current,
-              "system",
-              `Queued message did not start: ${error.message}`
-            )
-          );
+          const reason = `Queued message did not start: ${error.message}`;
+          const noted = appendAgentChatMessage(current, "system", reason);
+          // The failed send may already have saved `working`. Leaving that
+          // status with no live turn strands the thread until orphan reconcile.
+          const next =
+            current.status === "working" || current.status === "waiting_approval"
+              ? {
+                  ...noted,
+                  status: "blocked" as const,
+                  reason,
+                  pendingPermission: null,
+                  updatedAt: new Date().toISOString(),
+                }
+              : noted;
+          return saveSession(input.orgId, input.env ?? process.env, next);
         })
       )
     );

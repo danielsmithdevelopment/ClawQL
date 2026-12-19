@@ -7,14 +7,8 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
-import {
-  reconcileOrphanAgentChatSessionsEffect,
-  sendAgentChatTurnEffect,
-} from "./agent-chat-turn";
-import {
-  createAgentChatSession,
-  listAgentChatSessionsEffect,
-} from "./agent-session-journal";
+import { reconcileOrphanAgentChatSessionsEffect, sendAgentChatTurnEffect } from "./agent-chat-turn";
+import { createAgentChatSession, listAgentChatSessionsEffect } from "./agent-session-journal";
 import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
 import { listManagedReviewEffect } from "./review";
 import { listManagedSessionsEffect } from "./sessions";
@@ -558,9 +552,9 @@ describe("cloud agent chat journal", () => {
     }
     expect(latest.status).not.toBe("working");
     expect(latest.messages.some((row) => row.text.includes("Console restarted"))).toBe(false);
-    expect(
-      `${latest.reason ?? ""} ${latest.messages.map((row) => row.text).join(" ")}`
-    ).toMatch(/clone|repository|not found|failed/i);
+    expect(`${latest.reason ?? ""} ${latest.messages.map((row) => row.text).join(" ")}`).toMatch(
+      /clone|repository|not found|failed/i
+    );
   });
 
   it("marks a working local thread blocked when no live turn owns it", async () => {
@@ -588,9 +582,7 @@ describe("cloud agent chat journal", () => {
         },
       })
     );
-    await Effect.runPromise(
-      reconcileOrphanAgentChatSessionsEffect({ orgId: "org_live", env })
-    );
+    await Effect.runPromise(reconcileOrphanAgentChatSessionsEffect({ orgId: "org_live", env }));
     const rows = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
     const latest = rows.find((row) => row.id === created.id);
     expect(latest?.status).toBe("blocked");
@@ -715,12 +707,17 @@ describe("cloud agent chat journal", () => {
         break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    expect(latest.status).toBe("idle");
     expect(
       latest.messages.some((message) => message.role === "operator" && message.text === "first")
     ).toBe(true);
     expect(
       latest.messages.some((message) => message.role === "operator" && message.text === "second")
     ).toBe(true);
+    expect(
+      latest.messages.filter((message) => message.role === "agent" && message.text === "queued-ok")
+    ).toHaveLength(2);
+    expect(latest.messages.some((message) => message.text.includes("did not start"))).toBe(false);
   });
 
   it("records the coding agent's authentication reason", async () => {
