@@ -82,6 +82,7 @@ import {
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
 import {
+  gatewayTaintLabelsFromText,
   policyDecisionForAcpToolActivity,
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
@@ -1075,11 +1076,14 @@ export const sendAgentChatTurnEffect = (input: {
           `${title}: ${detail.slice(0, 200)}`,
           "ok"
         );
-        const taintLabels = await taintLabelsForActivity({
-          workspace,
-          title,
-          detail,
-        });
+        const gatewayTaint = mcpAttached ? gatewayTaintLabelsFromText(detail) : null;
+        const taintLabels =
+          gatewayTaint ??
+          (await taintLabelsForActivity({
+            workspace,
+            title,
+            detail,
+          }));
         await saveSession(
           input.orgId,
           env,
