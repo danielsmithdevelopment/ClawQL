@@ -194,6 +194,27 @@ describe("MCPOAuthServer", () => {
     await expect(Effect.runPromise(server.validateToken("not.a.jwt"))).rejects.toBeTruthy();
   });
 
+  it("refuses agent-chat turn JWTs (must use composed turn validator)", async () => {
+    const { server } = setup();
+    const { mintAgentChatTurnTokenEffect } = await import("./agent-chat-turn-token.js");
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_live",
+        sessionId: "acs_oauth_refuse",
+        env: {
+          CLAWQL_MCP_OAUTH_SIGNING_SECRET: secret,
+          // Match the MCPOAuthServer issuer so jose verify would succeed —
+          // refusal must be on token_use, not issuer mismatch.
+          CLAWQL_MCP_OAUTH_ISSUER: "https://auth.clawql.test",
+          CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER: "https://auth.clawql.test",
+        } as NodeJS.ProcessEnv,
+      })
+    );
+    await expect(Effect.runPromise(server.validateToken(minted.accessToken))).rejects.toThrow(
+      /agent_chat_turn_token_requires_composed_validator/
+    );
+  });
+
   it("exchanges ID-JAG assertions for access tokens scoped by IdP groups", async () => {
     resetIdJagJwksCacheForTests();
     const events: AuthEvent[] = [];

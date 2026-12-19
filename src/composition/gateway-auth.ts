@@ -12,6 +12,7 @@ import {
   type ClawQLAuth,
   type GatewayAuthConfig,
 } from "clawql-auth/gateway";
+import { createAgentChatTurnBearerValidator } from "clawql-auth";
 import { Effect } from "effect";
 import { validateVirtualKey } from "clawql-inference/keys";
 import { resolveHostAuthEventSink } from "./auth-process-worm-sink.js";
@@ -137,13 +138,50 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
   return gatewayAuth;
 }
 
+/**
+ * Compose Agent Chat turn-token validation ahead of MCP OAuth so a per-turn
+ * org+session JWT is accepted without falling through to a static API key.
+ */
+export function composeGatewayBearerValidators(
+  env: NodeJS.ProcessEnv = process.env,
+  mcpOAuthValidator?: (bearer: string) => Effect.Effect<AtrClaims, unknown>
+): ((bearer: string) => Effect.Effect<AtrClaims, unknown>) | undefined {
+  const agentChat = createAgentChatTurnBearerValidator(env);
+  if (!agentChat && !mcpOAuthValidator) return undefined;
+  return (bearer) => {
+    if (agentChat) {
+      return agentChat(bearer).pipe(
+        Effect.catch((err) => {
+          const reason =
+            err && typeof err === "object" && "reason" in err
+              ? String((err as { reason?: unknown }).reason ?? "")
+              : String(err ?? "");
+          // Strict agent-chat failures stay closed. Only fall through when the
+          // bearer is not an agent-chat turn JWT (or cannot be checked as one).
+          const fallthrough =
+            reason === "not_agent_chat_turn_token" ||
+            reason === "signing_not_configured" ||
+            /unexpected .+ claim|issuer|audience|signature verification|JWSInvalid|Invalid Compact JWS|JWTExpired|exp.+claim|claim timestamp/i.test(
+              reason
+            );
+          if (fallthrough && mcpOAuthValidator) return mcpOAuthValidator(bearer);
+          if (fallthrough && !mcpOAuthValidator) return Effect.fail(err);
+          return Effect.fail(err);
+        })
+      );
+    }
+    return mcpOAuthValidator!(bearer);
+  };
+}
+
 export function buildGatewayAuthConfig(
   env: NodeJS.ProcessEnv = process.env,
   mcpOAuthValidator?: (bearer: string) => Effect.Effect<AtrClaims, unknown>
 ): GatewayAuthConfig {
   const config = getClawqlGatewayAuth(env).config;
-  if (mcpOAuthValidator == null) return config;
-  return { ...config, mcpOAuthValidator };
+  const composed = composeGatewayBearerValidators(env, mcpOAuthValidator);
+  if (composed == null) return config;
+  return { ...config, mcpOAuthValidator: composed };
 }
 
 /** Test helper — rebuild auth on next get. */
