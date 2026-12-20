@@ -1,0 +1,701 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import {
+  BROWSER_UNAVAILABLE_MESSAGE,
+  HostedBrowserSession,
+  hostedBrowserRequestAllowed,
+  hostedBrowserTargetNeedsFetch,
+  resolveHostedChromiumPath,
+} from "./hosted-browser.js";
+
+/** Debug port of the hosted Chromium that currently has this page open. */
+async function debugPortForPage(pageUrl: string): Promise<number> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    for (const pid of readdirSync("/proc")) {
+      if (!/^\d+$/.test(pid)) continue;
+      let command: string;
+      try {
+        command = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      } catch {
+        continue;
+      }
+      if (!command.includes("clawql-hosted-browser-")) continue;
+      const dirs = command
+        .split("\0")
+        .filter((part) => part.startsWith("--user-data-dir="))
+        .map((part) => part.slice("--user-data-dir=".length));
+      const dir =
+        dirs.find((value) => value.includes("clawql-hosted-browser-")) ?? dirs.at(-1) ?? "";
+      if (!dir) continue;
+      let port: number;
+      try {
+        port = Number(readFileSync(join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]);
+      } catch {
+        continue;
+      }
+      if (!port) continue;
+      try {
+        const list = (await fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(1000),
+        }).then((res) => res.json())) as Array<{
+          url?: string;
+        }>;
+        if (list.some((row) => row.url === pageUrl)) return port;
+      } catch {
+        // A leftover profile can refuse the debug port; keep scanning.
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("No hosted Chromium debug port for that page.");
+}
+
+/** Attach to the popup page and record why its later request failed. */
+async function popupRequestFailures(debugPort: number, secretUrl: string): Promise<string[]> {
+  const deadline = Date.now() + 5000;
+  let popupWs = "";
+  while (Date.now() < deadline && !popupWs) {
+    const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
+      signal: AbortSignal.timeout(1000),
+    }).then((res) => res.json())) as Array<{ url?: string; webSocketDebuggerUrl?: string }>;
+    popupWs = list.find((row) => row.url?.includes("/popup"))?.webSocketDebuggerUrl ?? "";
+    if (!popupWs) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (!popupWs) throw new Error("The page did not open a popup.");
+  const socket = new WebSocket(popupWs);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("popup debugger open timed out")), 5000);
+    socket.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error("popup debugger open failed"));
+      },
+      { once: true }
+    );
+  });
+  const failures: string[] = [];
+  const requestUrls = new Map<string, string>();
+  let nextId = 1;
+  const pending = new Map<number, () => void>();
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number;
+      method?: string;
+      params?: { requestId?: string; request?: { url?: string }; errorText?: string };
+    };
+    if (typeof message.id === "number") {
+      pending.get(message.id)?.();
+      pending.delete(message.id);
+      return;
+    }
+    if (message.method === "Network.requestWillBeSent" && message.params?.requestId) {
+      requestUrls.set(message.params.requestId, message.params.request?.url ?? "");
+    }
+    if (message.method === "Network.loadingFailed") {
+      const url = requestUrls.get(message.params?.requestId ?? "") ?? "";
+      failures.push(`${url} ${message.params?.errorText ?? ""}`);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => reject(new Error("Network.enable timed out")), 3000);
+    pending.set(id, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.send(JSON.stringify({ id, method: "Network.enable", params: {} }));
+  });
+  const waitUntil = Date.now() + 5000;
+  while (Date.now() < waitUntil) {
+    if (failures.some((row) => row.includes(secretUrl))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  socket.close();
+  return failures;
+}
+
+/** Attach to a worker target and record why its later request failed. */
+async function workerRequestFailures(
+  debugPort: number,
+  type: string,
+  urlPart: string,
+  secretUrl: string
+): Promise<string[]> {
+  const deadline = Date.now() + 5000;
+  let workerWs = "";
+  while (Date.now() < deadline && !workerWs) {
+    const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
+      signal: AbortSignal.timeout(1000),
+    }).then((res) => res.json())) as Array<{
+      type?: string;
+      url?: string;
+      webSocketDebuggerUrl?: string;
+    }>;
+    workerWs =
+      list.find((row) => row.type === type && row.url?.includes(urlPart))?.webSocketDebuggerUrl ??
+      "";
+    if (!workerWs) await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (!workerWs) throw new Error(`The page did not start a ${type}.`);
+  const socket = new WebSocket(workerWs);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${type} debugger open timed out`)), 5000);
+    socket.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error(`${type} debugger open failed`));
+      },
+      { once: true }
+    );
+  });
+  const failures: string[] = [];
+  const requestUrls = new Map<string, string>();
+  let nextId = 1;
+  const pending = new Map<number, () => void>();
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number;
+      method?: string;
+      params?: { requestId?: string; request?: { url?: string }; errorText?: string };
+    };
+    if (typeof message.id === "number") {
+      pending.get(message.id)?.();
+      pending.delete(message.id);
+      return;
+    }
+    if (message.method === "Network.requestWillBeSent" && message.params?.requestId) {
+      requestUrls.set(message.params.requestId, message.params.request?.url ?? "");
+    }
+    if (message.method === "Network.loadingFailed") {
+      const url = requestUrls.get(message.params?.requestId ?? "") ?? "";
+      failures.push(`${url} ${message.params?.errorText ?? ""}`);
+    }
+  });
+  await new Promise<void>((resolve, reject) => {
+    const id = nextId++;
+    const timer = setTimeout(() => reject(new Error(`${type} Network.enable timed out`)), 3000);
+    pending.set(id, () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.send(JSON.stringify({ id, method: "Network.enable", params: {} }));
+  });
+  const waitUntil = Date.now() + 5000;
+  while (Date.now() < waitUntil) {
+    if (failures.some((row) => row.includes(secretUrl))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  socket.close();
+  return failures;
+}
+
+/**
+ * A dedicated worker's own debugger socket accepts a connection and then
+ * answers no CDP commands, including Network.enable. The page session can
+ * attach that worker and read the failure code from there.
+ */
+async function dedicatedWorkerRequestFailures(
+  debugPort: number,
+  pageUrl: string,
+  secretUrl: string
+): Promise<string[]> {
+  const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
+    signal: AbortSignal.timeout(1000),
+  }).then((res) => res.json())) as Array<{ url?: string; webSocketDebuggerUrl?: string }>;
+  const pageWs = list.find((row) => row.url === pageUrl)?.webSocketDebuggerUrl ?? "";
+  if (!pageWs) throw new Error("The hosted page debugger was missing.");
+  const socket = new WebSocket(pageWs);
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("page debugger open timed out")), 5000);
+    socket.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error("page debugger open failed"));
+      },
+      { once: true }
+    );
+  });
+  const failures: string[] = [];
+  const requestUrls = new Map<string, string>();
+  let nextId = 1;
+  const pending = new Map<number, () => void>();
+  let workerSession = "";
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data)) as {
+      id?: number;
+      method?: string;
+      sessionId?: string;
+      params?: {
+        requestId?: string;
+        request?: { url?: string };
+        errorText?: string;
+        sessionId?: string;
+        targetInfo?: { type?: string };
+      };
+    };
+    if (typeof message.id === "number") {
+      pending.get(message.id)?.();
+      pending.delete(message.id);
+      return;
+    }
+    if (
+      message.method === "Target.attachedToTarget" &&
+      message.params?.targetInfo?.type === "worker"
+    ) {
+      workerSession = message.params.sessionId ?? "";
+    }
+    if (message.method === "Network.requestWillBeSent" && message.params?.requestId) {
+      requestUrls.set(
+        `${message.sessionId ?? ""}:${message.params.requestId}`,
+        message.params.request?.url ?? ""
+      );
+    }
+    if (message.method === "Network.loadingFailed") {
+      const url =
+        requestUrls.get(`${message.sessionId ?? ""}:${message.params?.requestId ?? ""}`) ?? "";
+      failures.push(`${url} ${message.params?.errorText ?? ""}`);
+    }
+  });
+  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
+    new Promise<void>((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 3000);
+      pending.set(id, () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      socket.send(
+        JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params })
+      );
+    });
+  await send("Target.setAutoAttach", {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+  });
+  const attachDeadline = Date.now() + 5000;
+  while (!workerSession && Date.now() < attachDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (!workerSession) throw new Error("The page did not start a dedicated worker.");
+  await send("Network.enable", {}, workerSession);
+  const waitUntil = Date.now() + 5000;
+  while (Date.now() < waitUntil) {
+    if (failures.some((row) => row.includes(secretUrl))) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  socket.close();
+  return failures;
+}
+
+describe("hosted browser session lifecycle", () => {
+  it("allows loopback page requests and refuses metadata and external hosts", () => {
+    expect(hostedBrowserRequestAllowed("http://127.0.0.1:4173/app.js")).toBe(true);
+    expect(hostedBrowserRequestAllowed("http://169.254.169.254/latest/meta-data/")).toBe(false);
+    expect(hostedBrowserRequestAllowed("https://example.com/")).toBe(false);
+    expect(hostedBrowserRequestAllowed("http://metadata.google.internal/")).toBe(false);
+    expect(
+      hostedBrowserTargetNeedsFetch("service_worker", "http://127.0.0.1:4173/sw.js", "sw", "page")
+    ).toBe(true);
+    expect(
+      hostedBrowserTargetNeedsFetch(
+        "shared_worker",
+        "http://127.0.0.1:4173/shared.js",
+        "sh",
+        "page"
+      )
+    ).toBe(true);
+    expect(hostedBrowserTargetNeedsFetch("worker", "", "w", "page")).toBe(true);
+    expect(hostedBrowserTargetNeedsFetch("page", "http://127.0.0.1:4173/", "page", "page")).toBe(
+      false
+    );
+    expect(
+      hostedBrowserTargetNeedsFetch("service_worker", "chrome-extension://abc/sw.js", "ext", "page")
+    ).toBe(false);
+  });
+
+  it("reports the browser unavailable when Chromium cannot start", async () => {
+    const session = new HostedBrowserSession("acs_missing_chrome");
+    const status = await session.start({
+      ...process.env,
+      CLAWQL_AGENT_CHAT_CHROMIUM: "/no/such/clawql-chromium",
+    });
+    expect(status.available).toBe(false);
+    expect(status.running).toBe(false);
+    expect(status.reason).toBe(BROWSER_UNAVAILABLE_MESSAGE);
+    await session.close();
+  });
+
+  it("starts Chromium, serves a frame, and stops", async () => {
+    const chromium = await resolveHostedChromiumPath(process.env);
+    expect(chromium).toBeTruthy();
+    const session = new HostedBrowserSession("acs_browser_life");
+    try {
+      const started = await session.start(process.env);
+      expect(started.available).toBe(true);
+      expect(started.running).toBe(true);
+      const frame = await session.frame();
+      expect(frame.bytes.length).toBeGreaterThan(20);
+      expect(frame.mimeType).toBe("image/jpeg");
+    } finally {
+      await session.close();
+    }
+    expect(session.running).toBe(false);
+  }, 20_000);
+
+  it("captures element HTML, computed CSS, and a cropped PNG", async () => {
+    const chromium = await resolveHostedChromiumPath(process.env);
+    expect(chromium).toBeTruthy();
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(
+        `<!doctype html><html><body style="margin:0">
+          <button id="save" style="position:absolute;left:20px;top:30px;width:120px;height:40px">Save</button>
+        </body></html>`
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const session = new HostedBrowserSession("acs_browser_capture");
+    try {
+      const started = await session.start(process.env);
+      expect(started.running).toBe(true);
+      await session.navigate(`http://127.0.0.1:${address.port}/`);
+      const capture = await session.captureAt({
+        x: 40,
+        y: 50,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
+      expect(capture.html).toMatch(/<button[^>]*id="save"/i);
+      expect(capture.html).toMatch(/Save/);
+      expect(capture.css.length).toBeGreaterThan(10);
+      expect(capture.pngBase64.length).toBeGreaterThan(20);
+      expect(capture.selector).toContain("button");
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  }, 20_000);
+
+  it("blocks a page from fetching metadata or an external host", async () => {
+    const chromium = await resolveHostedChromiumPath(process.env);
+    expect(chromium).toBeTruthy();
+    const server = createServer((req, res) => {
+      if (req.url === "/same") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("local-ok");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><html><body>
+        <p id="out">pending</p>
+        <script>
+          Promise.all([
+            fetch("http://169.254.169.254/latest/meta-data/").then((r) => r.text()).catch(() => "blocked-ip"),
+            fetch("https://example.com/").then((r) => r.text()).catch(() => "blocked-name"),
+            fetch("/same").then((r) => r.text()).catch(() => "blocked-local")
+          ]).then((parts) => { document.getElementById("out").textContent = parts.join("|"); });
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const session = new HostedBrowserSession("acs_browser_subresource");
+    try {
+      const started = await session.start(process.env);
+      expect(started.running).toBe(true);
+      await session.navigate(`http://127.0.0.1:${address.port}/`);
+      const deadline = Date.now() + 8000;
+      let text = "";
+      while (Date.now() < deadline) {
+        const capture = await session.captureAt({
+          x: 10,
+          y: 10,
+          frameWidth: 1280,
+          frameHeight: 800,
+        });
+        text = capture.html;
+        if (text.includes("blocked-ip|blocked-name|local-ok")) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(text).toContain("blocked-ip|blocked-name|local-ok");
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  }, 20_000);
+
+  it("intercepts requests from a window the page opens", async () => {
+    const chromium = await resolveHostedChromiumPath(process.env);
+    expect(chromium).toBeTruthy();
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
+    expect(lan).toBeTruthy();
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(`${req.headers.host ?? ""}${req.url ?? ""}`);
+      if (req.url === "/popup") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end(`<!doctype html><html><body>
+          <script>
+            setTimeout(() => {
+              Promise.all([
+                fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
+                fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
+              ]).then((parts) => {
+                if (window.opener) window.opener.postMessage(parts.join("|"), "*");
+              });
+            }, 1500);
+          </script>
+        </body></html>`);
+        return;
+      }
+      if (req.url === "/secret" || req.url === "/same") {
+        res.writeHead(200, {
+          "content-type": "text/plain",
+          "access-control-allow-origin": "*",
+        });
+        res.end(req.url === "/same" ? "local-ok" : "SECRET-OK");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><html><body style="margin:0">
+        <button id="go" style="position:absolute;left:20px;top:20px;width:160px;height:40px">open</button>
+        <p id="out" style="position:absolute;left:20px;top:80px">pending</p>
+        <script>
+          window.addEventListener("message", (event) => {
+            document.getElementById("out").textContent = "msg:" + event.data;
+          });
+          document.getElementById("go").onclick = () => { window.open("/popup", "p"); };
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const session = new HostedBrowserSession("acs_browser_popup");
+    try {
+      const started = await session.start(process.env);
+      expect(started.running).toBe(true);
+      const pageUrl = `http://127.0.0.1:${address.port}/`;
+      await session.navigate(pageUrl);
+      const debugPort = await debugPortForPage(pageUrl);
+      await session.input({
+        kind: "click",
+        x: 40,
+        y: 40,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
+      const secretUrl = `http://${lan}:${address.port}/secret`;
+      const failures = await popupRequestFailures(debugPort, secretUrl);
+      const deadline = Date.now() + 8000;
+      let text = "";
+      while (Date.now() < deadline) {
+        const capture = await session.captureAt({
+          x: 30,
+          y: 90,
+          frameWidth: 1280,
+          frameHeight: 800,
+        });
+        text = capture.html;
+        if (text.includes("msg:lan-blocked|local-ok")) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(text).toContain("msg:lan-blocked|local-ok");
+      expect(text).not.toContain("SECRET-OK");
+      expect(hits.some((hit) => hit.includes(`${lan}:`) && hit.includes("/secret"))).toBe(false);
+      expect(
+        failures.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+      ).toBe(true);
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  }, 40_000);
+
+  it("intercepts requests from workers the page starts", async () => {
+    const chromium = await resolveHostedChromiumPath(process.env);
+    expect(chromium).toBeTruthy();
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
+    expect(lan).toBeTruthy();
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(`${req.headers.host ?? ""}${req.url ?? ""}`);
+      if (req.url === "/secret" || req.url === "/same") {
+        res.writeHead(200, {
+          "content-type": "text/plain",
+          "access-control-allow-origin": "*",
+        });
+        res.end(req.url === "/same" ? "local-ok" : "SECRET-OK");
+        return;
+      }
+      if (req.url === "/worker.js") {
+        res.writeHead(200, { "content-type": "text/javascript" });
+        res.end(`setTimeout(() => {
+          Promise.all([
+            fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
+            fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
+          ]).then((parts) => postMessage("worker:" + parts.join("|")));
+        }, 1500);`);
+        return;
+      }
+      if (req.url === "/shared.js") {
+        res.writeHead(200, { "content-type": "text/javascript" });
+        res.end(`onconnect = (event) => {
+          const port = event.ports[0];
+          setTimeout(() => {
+            Promise.all([
+              fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
+              fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
+            ]).then((parts) => port.postMessage("shared:" + parts.join("|")));
+          }, 1500);
+        };`);
+        return;
+      }
+      if (req.url === "/sw.js") {
+        res.writeHead(200, { "content-type": "text/javascript" });
+        res.end(`
+          self.addEventListener("install", () => self.skipWaiting());
+          self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+          self.addEventListener("message", (event) => {
+            event.waitUntil(new Promise((resolve) => setTimeout(resolve, 1500)).then(() => Promise.all([
+              fetch("http://${lan}:" + self.location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
+              fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
+            ])).then((parts) => event.source && event.source.postMessage("sw:" + parts.join("|"))));
+          });
+        `);
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(`<!doctype html><html><body style="margin:0">
+        <p id="out" style="position:absolute;left:8px;top:8px">pending</p>
+        <script>
+          const out = [];
+          const done = () => { document.getElementById("out").textContent = out.join(" "); };
+          new Worker("/worker.js").onmessage = (event) => { out.push(event.data); done(); };
+          const shared = new SharedWorker("/shared.js");
+          shared.port.onmessage = (event) => { out.push(event.data); done(); };
+          shared.port.start();
+          navigator.serviceWorker.register("/sw.js").then(async (reg) => {
+            await navigator.serviceWorker.ready;
+            navigator.serviceWorker.addEventListener("message", (event) => { out.push(event.data); done(); });
+            (reg.active || navigator.serviceWorker.controller).postMessage("go");
+          }).catch((error) => { out.push("sw-error:" + error.message); done(); });
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const session = new HostedBrowserSession("acs_browser_worker");
+    try {
+      const started = await session.start(process.env);
+      expect(started.running).toBe(true);
+      const pageUrl = `http://127.0.0.1:${address.port}/`;
+      await session.navigate(pageUrl);
+      const debugPort = await debugPortForPage(pageUrl);
+      const secretUrl = `http://${lan}:${address.port}/secret`;
+      const dedicatedFailures = dedicatedWorkerRequestFailures(debugPort, pageUrl, secretUrl);
+      const sharedFailures = workerRequestFailures(
+        debugPort,
+        "shared_worker",
+        "/shared.js",
+        secretUrl
+      );
+      const serviceFailures = workerRequestFailures(
+        debugPort,
+        "service_worker",
+        "/sw.js",
+        secretUrl
+      );
+      const deadline = Date.now() + 8000;
+      let text = "";
+      while (Date.now() < deadline) {
+        const capture = await session.captureAt({
+          x: 20,
+          y: 16,
+          frameWidth: 1280,
+          frameHeight: 800,
+        });
+        text = capture.html;
+        if (
+          text.includes("worker:lan-blocked|local-ok") &&
+          text.includes("shared:lan-blocked|local-ok") &&
+          text.includes("sw:lan-blocked|local-ok")
+        ) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const [dedicated, shared, service] = await Promise.all([
+        dedicatedFailures,
+        sharedFailures,
+        serviceFailures,
+      ]);
+      expect(text).toContain("worker:lan-blocked|local-ok");
+      expect(text).toContain("shared:lan-blocked|local-ok");
+      expect(text).toContain("sw:lan-blocked|local-ok");
+      expect(text).not.toContain("SECRET-OK");
+      expect(hits.some((hit) => hit.includes(`${lan}:`) && hit.includes("/secret"))).toBe(false);
+      expect(
+        dedicated.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+      ).toBe(true);
+      expect(
+        shared.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+      ).toBe(true);
+      expect(
+        service.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+      ).toBe(true);
+    } finally {
+      await session.close();
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  }, 40_000);
+});

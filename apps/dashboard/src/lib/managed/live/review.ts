@@ -196,7 +196,9 @@ export const listManagedReviewEffect = (
             title: pending.prompt,
             badge: "Approval required",
             badgeTone: "warn",
-            listMeta: `${session.title}, ${relativeTime(pending.createdAt)}`,
+            listMeta: session.parentSessionId
+              ? `${session.title}, child of ${session.parentSessionId}, ${relativeTime(pending.createdAt)}`
+              : `${session.title}, ${relativeTime(pending.createdAt)}`,
             statusLine: "Waiting on a person",
             statusTone: "warn",
             argumentDigest: pending.argumentDigest ?? null,

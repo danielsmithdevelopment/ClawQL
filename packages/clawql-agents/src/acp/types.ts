@@ -44,6 +44,18 @@ export type AcpNewSessionResult = {
   readonly sessionId: string;
   readonly modes?: unknown;
   readonly configOptions?: unknown;
+  /** Legacy ACP session model state, used when an agent still speaks `session/set_model`. */
+  readonly models?: unknown;
+};
+
+export type AcpSetConfigOptionResult = {
+  readonly configOptions?: unknown;
+  readonly [k: string]: unknown;
+};
+
+export type AcpSetModelResult = {
+  readonly models?: unknown;
+  readonly [k: string]: unknown;
 };
 
 export type AcpPromptResult = {

@@ -32,7 +32,7 @@ Cursor’s **Agent SDK** (`@grok/agent-sdk`, formerly `@cursor/bdk`) is a parall
    - the agent has no ACP (or ACP-bridge) surface, **or**
    - a required ClawQL capability is missing from ACP (e.g. a permission/mandate binding ACP cannot carry), **and** the gap is documented in the adapter README.
 3. **Absorb protocol change in the standard.** Prefer upgrading the shared ACP client (versions, auth methods, permission outcomes) over forking per-agent request shapes.
-4. **MCP remains the ClawQL tool plane.** ACP drives the **coding agent session**; ClawQL tools stay on MCP (stdio / Streamable HTTP / gRPC). Do not re-implement `search` / `execute` / mandates as ACP extension methods.
+4. **MCP remains the ClawQL tool plane.** ACP drives the **coding agent session**; ClawQL tools stay on MCP (stdio / Streamable HTTP / gRPC). Do not re-implement `search` / `execute` / mandates as ACP extension methods. `session/new` MCP servers use the Agent Client Protocol HTTP shape: `type: "http"` and `headers` as `{ name, value }` pairs. The console envelope may carry `transport: "streamable-http"` and a header map; the ACP client maps that descriptor before `session/new`. Claude rejects the unmapped shape.
 5. **Human approval stays ClawQL’s.** ACP `session/request_permission` (and Cursor extensions like `cursor/create_plan`) are **agent/editor UX**. ClawQL mandates remain **people bound to exact args-hashes** with deterministic policy and WORM — see competitive split in [cursor-agent-sdk.md](../integrations/cursor-agent-sdk.md#competitive-signal).
 6. **ontology-layer split unchanged** ([ADR 0015](./0015-program-mode-alongside-search-execute.md)): publishable runtime/runner bits may speak ACP; **mandates, IFC, risk, audit/WORM stay ClawQL**.
 

@@ -89,7 +89,10 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     });
   }
 
-  async function seedSession(title = "Lifecycle seed"): Promise<string> {
+  async function seedSession(
+    title = "Lifecycle seed",
+    repository: Parameters<typeof createAgentChatSession>[0]["repository"] = null
+  ): Promise<string> {
     const saved = await Effect.runPromise(
       mutateAgentChatJournalEffect({
         orgId: ORG,
@@ -100,6 +103,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
             providerId: "cursor",
             providerLabel: "Cursor",
             modelId: "Agent default",
+            repository,
             createdByUserId: "user-s1",
           });
           return { sessions: replaceAgentChatSession(sessions, next), result: next };
@@ -177,6 +181,46 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     expect(deletedGet.status).toBe(404);
   });
 
+  it("starts a child thread from the parent", async () => {
+    const token = "tok-s1-delegate";
+    register(token);
+    const sessionId = await seedSession("Parent", {
+      owner: "acme",
+      name: "widgets",
+      fullName: "acme/widgets",
+      ref: "main",
+      cloneUrl: "https://github.com/acme/widgets.git",
+      headSha: null,
+      provisionedAt: null,
+      repositoryId: "repo_abc123",
+      materialization: null,
+      baseHeadSha: null,
+    });
+    const { POST } = await import("./route");
+    const res = await POST(
+      agentChatRequest(token, {
+        method: "POST",
+        body: JSON.stringify({ action: "delegate_session", sessionId }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      session?: {
+        id?: string;
+        title?: string;
+        status?: string;
+        parentSessionId?: string | null;
+        permissionPolicy?: string;
+      };
+    };
+    expect(body.session?.id).toBeTruthy();
+    expect(body.session?.id).not.toBe(sessionId);
+    expect(body.session?.title).toBe("Parent (child)");
+    expect(body.session?.status).toBe("idle");
+    expect(body.session?.parentSessionId).toBe(sessionId);
+    expect(body.session?.permissionPolicy).toBe("approval-required");
+  });
+
   it("forks a session into a new idle thread", async () => {
     const token = "tok-s1-fork";
     register(token);
@@ -230,7 +274,13 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
       })
     ).then((row) => row.id);
     const { POST } = await import("./route");
-    for (const action of ["rename_session", "archive_session", "delete_session", "fork_session"]) {
+    for (const action of [
+      "rename_session",
+      "archive_session",
+      "delete_session",
+      "fork_session",
+      "delegate_session",
+    ]) {
       const res = await POST(
         agentChatRequest(otherToken, {
           method: "POST",
@@ -243,6 +293,28 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
       );
       expect(res.status, action).toBe(403);
     }
+  });
+
+  it("refuses a non-admin set_repository_mcp", async () => {
+    const token = "tok-s1-member-mcp";
+    stub.users.set(token, {
+      id: "user-member",
+      email: "member@example.com",
+      app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
+      user_metadata: {},
+    });
+    const { POST } = await import("./route");
+    const res = await POST(
+      agentChatRequest(token, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "set_repository_mcp",
+          repositoryId: "repo_aaaaaaaaaaaa",
+          mcpServers: [{ name: "acme-tools", url: "https://mcp.example.test/mcp" }],
+        }),
+      })
+    );
+    expect(res.status).toBe(403);
   });
 
   it("refuses a non-admin add_repository (ACR-12)", async () => {

@@ -147,6 +147,120 @@ describe("cloud agent chat journal", () => {
     ).rejects.toThrow(/Choose a repository/i);
   });
 
+  it("refuses a local model id on a coding agent", async () => {
+    const home = await tempHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      await expect(
+        Effect.runPromise(
+          sendAgentChatTurnEffect({
+            prompt: "ping",
+            providerId: "claude",
+            modelId: "qwen2.5:0.5b",
+            orgId: "org_live",
+            actor: "dana@example.test",
+            repository: stubRepository,
+            env,
+          })
+        )
+      ).rejects.toThrow(/local model/);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("keeps a local-model turn on the console when a runner is reachable", async () => {
+    const home = await tempHome();
+    let runnerHits = 0;
+    const runner = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      runnerHits += 1;
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Runner prompt requires a coding agent." }));
+    });
+    const model = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => runner.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+    const runnerAddress = runner.address();
+    const modelAddress = model.address();
+    if (!runnerAddress || typeof runnerAddress === "string") throw new Error("no runner port");
+    if (!modelAddress || typeof modelAddress === "string") throw new Error("no model port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${modelAddress.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${runnerAddress.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          actorUserId: "user_local_runner",
+          env,
+        })
+      );
+      expect(runnerHits).toBe(0);
+      expect(session.runnerKind).toBe("local_fallback");
+      expect(session.status).toBe("idle");
+      expect(
+        session.messages.some((message) => message.text.includes("Runner has no live session"))
+      ).toBe(false);
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "pong from local model"
+        )
+      ).toBe(true);
+      expect(session.activity?.some((row) => row.title === "Local turn completed")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        runner.close((err) => (err ? reject(err) : resolve()))
+      );
+      await new Promise<void>((resolve, reject) =>
+        model.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
   it("answers from a local model and labels the session", async () => {
     const home = await tempHome();
     const server = createServer((req, res) => {
@@ -377,7 +491,40 @@ describe("cloud agent chat journal", () => {
       "grok",
       "antigravity",
       "gemini",
+      "kiro",
+      "copilot",
+      "goose",
+      "cline",
+      "qwen",
+      "muse",
+      "fx",
+      "droid",
     ]);
+  });
+
+  it("launches added agents with their published ACP arguments", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const expected: Record<string, readonly string[]> = {
+      copilot: ["--acp"],
+      goose: ["acp"],
+      cline: ["--acp"],
+      qwen: ["--acp"],
+      muse: ["acp"],
+      fx: ["acp"],
+      droid: ["exec", "--output-format", "acp"],
+    };
+    for (const id of Object.keys(expected)) {
+      const path = join(bin, id);
+      await writeFile(path, "#!/bin/sh\nexit 0\n", "utf8");
+      await chmod(path, 0o755);
+    }
+    const agents = await Effect.runPromise(listOfficialCodingAgentsEffect(liveEnv(home, bin)));
+    for (const [id, args] of Object.entries(expected)) {
+      const row = agents.find((agent) => agent.id === id);
+      expect(row?.launch).toEqual({ command: join(bin, id), args });
+    }
   });
 
   it("stores only the assistant reply and keeps the agent's model label", async () => {
@@ -474,11 +621,18 @@ describe("cloud agent chat journal", () => {
     expect(JSON.stringify(session.activity)).not.toMatch(/tok_must_not_leak/);
 
     const captured = JSON.parse(await readFile(capturePath, "utf8")) as {
-      mcpServers?: Array<{ name?: string; url?: string; headers?: Record<string, string> }>;
+      mcpServers?: Array<{
+        type?: string;
+        name?: string;
+        url?: string;
+        headers?: Array<{ name?: string; value?: string }>;
+      }>;
     };
+    expect(captured.mcpServers?.[0]?.type).toBe("http");
     expect(captured.mcpServers?.[0]?.name).toBe("clawql");
     expect(captured.mcpServers?.[0]?.url).toBe("https://gw.example.test/mcp");
-    const auth = captured.mcpServers?.[0]?.headers?.Authorization ?? "";
+    const auth =
+      captured.mcpServers?.[0]?.headers?.find((row) => row.name === "Authorization")?.value ?? "";
     expect(auth.startsWith("Bearer ")).toBe(true);
     expect(auth).not.toContain("tok_must_not_leak");
     expect(auth.split(".").length).toBe(3); // JWT
@@ -848,7 +1002,7 @@ describe("cloud agent chat journal", () => {
       );
       expect(session.status).toBe("idle");
       expect(session.providerLabel).toBe("Pi");
-      expect(session.modelId).toBe("fake/model");
+      expect(session.modelId).toBe("qwen2.5:0.5b");
       expect(
         session.messages.some(
           (message) => message.role === "agent" && message.text === "pi-local-ok"
@@ -869,6 +1023,8 @@ describe("cloud agent chat journal", () => {
     await writeFile(opencodePath, fakeAcpAgent({ reply: "should-not-run" }), "utf8");
     await chmod(opencodePath, 0o755);
 
+    const repository = await fixtureRepository();
+    let startedWorkspace = "";
     const server = createServer((req, res) => {
       if (req.url === "/health") {
         res.writeHead(200, { "content-type": "application/json" });
@@ -882,8 +1038,11 @@ describe("cloud agent chat journal", () => {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
             sessionId: string;
             seq: number;
-            event: { type: string };
+            event: { type: string; workspaceRoot?: string };
           };
+          if (body.event.type === "session.start" && body.event.workspaceRoot) {
+            startedWorkspace = body.event.workspaceRoot;
+          }
           if (body.event.type === "session.start") {
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
@@ -964,12 +1123,18 @@ describe("cloud agent chat journal", () => {
           modelId: "Agent default",
           orgId: "org_live",
           actor: "dana@example.test",
-          repository: stubRepository,
+          repository,
           env,
         })
       );
       expect(session.runnerKind).toBe("remote");
       expect(session.repository?.fullName).toBe("acme/widgets");
+      expect(session.repository?.provisionedAt).toBeTruthy();
+      expect(startedWorkspace.startsWith("/")).toBe(true);
+      expect(startedWorkspace.endsWith(`/agent-workspaces/${session.id}`)).toBe(true);
+      expect(await readFile(join(startedWorkspace, "README.md"), "utf8")).toContain(
+        "agent-chat fixture"
+      );
       expect(session.hostLabel).toBe("runner-host-ci");
       expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
       expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
@@ -1036,6 +1201,12 @@ process.stdin.on("data", (chunk) => {
       } else {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake", configOptions: [{ id: "model", category: "model", currentValue: "fake/model" }] } }) + "\\n");
       }
+    } else if (msg.method === "session/set_config_option") {
+      const value = msg.params && msg.params.value ? msg.params.value : "fake/model";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [{ id: "model", category: "model", currentValue: value }] } }) + "\\n");
+    } else if (msg.method === "session/set_model") {
+      const value = msg.params && msg.params.modelId ? msg.params.modelId : "fake/model";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { models: { currentModelId: value } } }) + "\\n");
     } else if (msg.method === "session/cancel") {
       return;
     } else if (msg.method === "session/prompt") {

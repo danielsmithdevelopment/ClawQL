@@ -1,3 +1,5 @@
+import { readableErrorText } from "clawql-core";
+
 /**
  * Extract a human-readable message from an Effect Exit Failure.
  * Effect 4 stores Fail reasons on `cause.reasons`; older shapes used
@@ -43,17 +45,15 @@ export function effectExitFailureMessage(
     message?: string;
   };
   const first = firstEffectFailureError(exit.cause);
-  if (first instanceof Error && first.message) return first.message;
-  if (typeof first === "string" && first.trim()) return first;
-  if (first && typeof first === "object" && "message" in first) {
-    const m = (first as { message?: unknown }).message;
-    if (typeof m === "string" && m.trim()) return m;
+  if (first !== undefined) {
+    const text = readableErrorText(first, "");
+    if (text) return text;
   }
   if (c && typeof c === "object") {
-    if (typeof c.failure?.message === "string") return c.failure.message;
-    if (typeof c.message === "string") return c.message;
-    const s = String(c);
-    if (s && s !== "[object Object]") return s;
+    const fromFailure = readableErrorText(c.failure, "");
+    if (fromFailure) return fromFailure;
+    const fromCause = readableErrorText(c, "");
+    if (fromCause) return fromCause;
   }
   return fallback;
 }

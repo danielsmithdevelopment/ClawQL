@@ -18,6 +18,8 @@
  * | session-control  | 10 / min | 20 / min |
  * | memory           | 10 / min | 20 / min |
  * | agent-chat       | 30 / min | 60 / min |
+ * | agent-chat-terminal | 2400 / min | 4800 / min |
+ * | secrets-manager  | 20 / min | 40 / min |
  *
  * Override any row with `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_PER_MIN` (user budget);
  * IP budget is 2× user unless `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_IP_PER_MIN` is set.
@@ -77,6 +79,8 @@ export type ManagedRateLimitRoute =
   | "session-control"
   | "memory"
   | "agent-chat"
+  | "agent-chat-terminal"
+  | "secrets-manager"
   | "account-delete"
   | "passkey-recovery";
 
@@ -117,6 +121,8 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "session-control": 10,
   memory: 10,
   "agent-chat": 30,
+  "agent-chat-terminal": 2400,
+  "secrets-manager": 20,
   "account-delete": 5,
   "passkey-recovery": 10,
 };

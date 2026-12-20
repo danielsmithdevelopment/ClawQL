@@ -67,9 +67,19 @@ export function runBinaryScan(root) {
  * @param {Array<{ file: string; id: string; match: string }>} hits
  * @param {typeof FORBIDDEN_SOURCE_PATTERNS} patterns
  */
+function stripAttributionHeaders(text) {
+  return text.replace(
+    /\/\* BEGIN LICENSE ATTRIBUTION \*\/[\s\S]*?\/\* END LICENSE ATTRIBUTION \*\//g,
+    ""
+  );
+}
+
 function scanText(file, text, hits, patterns) {
+  const attributionIds = new Set(["third-party-cockpit-t3", "third-party-cockpit-ping"]);
+  const withoutAttribution = stripAttributionHeaders(text);
   for (const { id, re } of patterns) {
-    const m = text.match(re);
+    const scanned = attributionIds.has(id) ? withoutAttribution : text;
+    const m = scanned.match(re);
     if (m) {
       hits.push({ file, id, match: m[0] });
     }

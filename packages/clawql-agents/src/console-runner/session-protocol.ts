@@ -71,6 +71,8 @@ export const SessionMcpServerSchema = Schema.Struct({
   url: Schema.optionalKey(Schema.String),
   transport: Schema.optionalKey(Schema.String),
   headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  command: Schema.optionalKey(Schema.String),
+  args: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type SessionMcpServer = typeof SessionMcpServerSchema.Type;
 
@@ -99,6 +101,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     modelSecretRefs: Schema.optionalKey(Schema.Array(ModelSecretRefSchema)),
     /** Per-turn ClawQL MCP servers for ACP session/new. */
     mcpServers: Schema.optionalKey(Schema.Array(SessionMcpServerSchema)),
+    /** Admin-recorded skill directories attached to ACP session/new. */
+    additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   Schema.Struct({
     type: Schema.Literal("session.prompt"),

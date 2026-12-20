@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import { DisabledAction } from "@/components/managed/DisabledAction";
@@ -390,7 +391,7 @@ export function SettingsPage() {
                 setRequireOrgVaultDraft(value);
                 setSaveMessage(
                   value
-                    ? "Agent Chat will refuse host credentials for this org."
+                    ? "Agent Chat will run a key-based agent only with an org vault key."
                     : "Agent Chat may use host credentials when the org vault has no key."
                 );
               } catch (cause) {
@@ -514,8 +515,10 @@ function AdvancedSection({
       >
         <h2 className="text-sm font-semibold text-slate-900">Agent Chat credentials</h2>
         <p className="mt-1 text-sm text-slate-500">
-          When enabled, coding-agent model API keys must come from this org&apos;s provider vault /
-          Connections. Host environment keys are never injected and never sent to a remote runner.
+          When enabled, a key-based coding agent runs only with a key from this org&apos;s provider
+          vault / Connections. Host environment keys are never injected and never sent to a remote
+          runner. An agent with no vault binding stays unavailable. A self-authenticating agent such
+          as Claude Code signs in with its own login; this setting does not cover that login.
           Self-hosted installs that rely on process env should leave this off (or set vault keys).
           Deploy override:{" "}
           <code className="rounded bg-slate-100 px-1 text-xs">
@@ -539,7 +542,7 @@ function AdvancedSection({
           <span>
             Require org vault for Agent Chat model credentials
             <span className="mt-0.5 block text-xs text-slate-500">
-              Fail closed when only host credentials would resolve.
+              Fail closed unless the agent has an org vault key. Claude Code keeps its own login.
             </span>
           </span>
         </label>
@@ -556,6 +559,17 @@ function AdvancedSection({
             {saveError}
           </p>
         ) : null}
+        <p className="mt-4 text-sm text-slate-600">
+          Org admins can import model keys from a Connect-compatible secrets manager on the{" "}
+          <Link
+            href="/secrets"
+            className="underline underline-offset-2"
+            data-testid="settings-secrets-link"
+          >
+            Secrets
+          </Link>{" "}
+          page. Imported values stay write-only.
+        </p>
       </section>
 
       <section

@@ -48,4 +48,8 @@ Agent Chat must prefer those org vault values for coding-agent model logins, wit
 
 ## Follow-up: require org vault (enforcement)
 
-Optional org setting `agentChatRequireOrgVaultCredentials` (Settings → Advanced) and deploy override `CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1` refuse host_env entirely: no injection, no `clawql:host-env:…` refs, provider marked unavailable when host was the only path, turns fail closed with an honest reason. Default off so self-hosted installs that rely on process env keep working.
+Optional org setting `agentChatRequireOrgVaultCredentials` (Settings → Advanced) and deploy override `CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1` refuse host_env entirely: no injection, no `clawql:host-env:…` refs. A key-based provider is available only when a vault binding resolved for it. A missing key, and an agent with no catalogued vault keys, stay unavailable and the turn fails closed with an honest reason. Claude Code signs in with its own login; the setting does not cover that login, and the surface says so. Default off so self-hosted installs that rely on process env keep working.
+
+## Follow-up: secrets manager import
+
+Org admins may configure a Connect-compatible HTTP manager (Connect host or service-account token against that same API) and import selected fields into the vault properties in the table above. Listing is title-only. Imported values stay write-only. Unreachable manager fails closed and does not treat host env as a successful import. Live 1Password cloud is out of scope until measured with real credentials.

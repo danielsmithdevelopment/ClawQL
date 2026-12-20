@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
+import { AgentChatWorkspacePane } from "@/components/managed/AgentChatWorkspacePane";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import {
   auditEntryHref,
@@ -28,6 +30,11 @@ import {
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
+import {
+  threadDisplayTitle,
+  threadListTitle,
+  threadPromptText,
+} from "@/lib/managed/agent-chat-thread-title";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -96,20 +103,26 @@ import {
 import {
   addManagedAgentChatRepository,
   archiveManagedAgentChatSession,
+  createManagedAgentChatGuestLink,
   decideManagedAgentPermission,
   deleteManagedAgentChatSession,
+  delegateManagedAgentChatSession,
   fetchManagedAgentChat,
+  fetchManagedAgentChatGuestLinks,
   fetchManagedAgentChatDiff,
   fetchManagedAgentChatRepositories,
   forkManagedAgentChatSession,
   renameManagedAgentChatSession,
+  revokeManagedAgentChatGuestLink,
   requestManagedAgentChatPullRequest,
+  watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
   type ManagedAgentChatChange,
   type ManagedAgentChatDiffScope,
+  type ManagedAgentChatGuestLink,
   type ManagedAgentChatProvider,
   type ManagedAgentChatRepository,
   type ManagedAgentChatSession,
@@ -117,6 +130,8 @@ import {
 import { cn } from "@/lib/utils";
 
 export function AgentChatPage() {
+  const managedSession = useManagedSession();
+  const canRunShell = /admin|owner/i.test(managedSession.role);
   const [sessions, setSessions] = useState<ManagedAgentChatSession[]>([]);
   const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
   const [providerId, setProviderId] = useState("");
@@ -145,6 +160,9 @@ export function AgentChatPage() {
   const [changesTruncated, setChangesTruncated] = useState(false);
   const [changesFallbackNote, setChangesFallbackNote] = useState<string | null>(null);
   const [includeArchived, setIncludeArchived] = useState(false);
+  const [guestLinks, setGuestLinks] = useState<readonly ManagedAgentChatGuestLink[]>([]);
+  const [guestTtlHours, setGuestTtlHours] = useState("24");
+  const [guestShareUrl, setGuestShareUrl] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [sessionQuery, setSessionQuery] = useState("");
@@ -155,6 +173,9 @@ export function AgentChatPage() {
   }>(null);
   const [diffComments, setDiffComments] = useState<Record<string, string>>({});
   const [rerunPrompt, setRerunPrompt] = useState<string | null>(null);
+  const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
+  const [visualReplyPng, setVisualReplyPng] = useState<string | null>(null);
+  const [boardOpen, setBoardOpen] = useState(false);
 
   const selected = composingNew
     ? null
@@ -231,6 +252,21 @@ export function AgentChatPage() {
     };
   }, [includeArchived]);
 
+  useEffect(() => {
+    if (!selectedId) return;
+    let cancelled = false;
+    void fetchManagedAgentChatGuestLinks(selectedId)
+      .then((res) => {
+        if (!cancelled) setGuestLinks(res.links ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setGuestLinks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+
   const selectedRunning = selected?.status === "working" || selected?.status === "waiting_approval";
   const selectedHostBadge = selected ? formatAgentChatHostBadge(selected) : null;
   const anyRunning = sessions.some(
@@ -247,6 +283,33 @@ export function AgentChatPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [anyRunning, busy, includeArchived, reload, selectedId, selectedRunning]);
+
+  const selectedPullRequestUrl = selected?.pullRequest?.url ?? null;
+  const selectedCheckConclusion = selected?.pullRequest?.checks?.conclusion ?? null;
+  useEffect(() => {
+    if (!selectedId || !selectedPullRequestUrl) return;
+    if (selectedCheckConclusion === "success") return;
+    let cancelled = false;
+    const poll = () => {
+      void watchManagedAgentChatPullRequest({ sessionId: selectedId })
+        .then((res) => {
+          if (cancelled) return;
+          setSessions((prev) =>
+            sortAgentChatSessionsByAttention([
+              res.session,
+              ...prev.filter((session) => session.id !== res.session.id),
+            ])
+          );
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    const timer = window.setInterval(poll, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selectedCheckConclusion, selectedId, selectedPullRequestUrl]);
 
   async function onRenameSession(session: ManagedAgentChatSession, title: string) {
     if (busy) return;
@@ -332,12 +395,31 @@ export function AgentChatPage() {
     }
   }
 
-  async function onForkSession(session: ManagedAgentChatSession) {
+  async function onDelegateSession(session: ManagedAgentChatSession) {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await forkManagedAgentChatSession({ sessionId: session.id });
+      const res = await delegateManagedAgentChatSession({ sessionId: session.id });
+      const listed = await fetchManagedAgentChat(undefined, { includeArchived });
+      setSessions(sortAgentChatSessionsByAttention(listed.sessions ?? [res.session]));
+      setSelectedId(res.session.id);
+      setComposingNew(false);
+      setChangeAgent(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start a child thread");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onForkSession(session: ManagedAgentChatSession, handoff = false) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await forkManagedAgentChatSession({ sessionId: session.id, handoff });
+      if (handoff) setChangeAgent(true);
       setSessions((prev) =>
         sortAgentChatSessionsByAttention([
           res.session,
@@ -355,14 +437,18 @@ export function AgentChatPage() {
 
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
-  const boundModelId =
-    selected?.modelId && !composingNew && !changeAgent ? selected.modelId : modelId;
   const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
-  const modelChoices = selectedProvider?.models.includes(boundModelId)
-    ? selectedProvider.models
-    : boundModelId
-      ? [...(selectedProvider?.models ?? []), boundModelId]
-      : (selectedProvider?.models ?? []);
+  const threadModelId =
+    selected?.providerId === boundProviderId && !composingNew && !changeAgent
+      ? (selected.modelId ?? "")
+      : "";
+  const boundModelId =
+    threadModelId && selectedProvider?.models.includes(threadModelId)
+      ? threadModelId
+      : modelId && selectedProvider?.models.includes(modelId)
+        ? modelId
+        : (selectedProvider?.models[0] ?? "");
+  const modelChoices = selectedProvider?.models ?? [];
   const codingAgentSelected = selectedProvider?.kind === "coding-agent";
   const needsRepository = composingNew && codingAgentSelected;
   const repositoryReady = Boolean(repoFullName.trim().includes("/"));
@@ -396,6 +482,7 @@ export function AgentChatPage() {
         repositoryId: composingNew && repositoryReady ? repoId : null,
       });
       setDraft("");
+      setVisualReplyPng(null);
       setComposingNew(false);
       setChangeAgent(false);
       setSessions((prev) => [
@@ -488,8 +575,11 @@ export function AgentChatPage() {
     }
   }
 
-  async function onDecide(decision: "allow-once" | "reject-once") {
-    const pending = selected?.pendingPermission;
+  async function onDecide(
+    decision: "allow-once" | "reject-once",
+    session: ManagedAgentChatSession | null = selected
+  ) {
+    const pending = session?.pendingPermission;
     const permissionId = pending?.id;
     if (!permissionId || busy) return;
     setBusy(true);
@@ -502,11 +592,11 @@ export function AgentChatPage() {
         argumentDigest: pending.argumentDigest,
         argumentsJson: pending.argumentsJson,
       });
-      setSessions((prev) => [
-        res.session,
-        ...prev.filter((session) => session.id !== res.session.id),
-      ]);
-      setSelectedId(res.session.id);
+      const listed = await fetchManagedAgentChat(undefined, { includeArchived });
+      setSessions(sortAgentChatSessionsByAttention(listed.sessions ?? [res.session]));
+      if (selected?.id === res.session.id) {
+        setSelectedId(res.session.id);
+      }
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record the decision");
@@ -588,16 +678,26 @@ export function AgentChatPage() {
 
   return (
     <PageChrome
+      fill
       crumbs={["Agent Chat"]}
       title="Agent Chat"
-      description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs. The work log and file changes stay with the thread."
+      description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs."
+      actions={
+        <Link
+          href="/agent-chat/setup"
+          className="text-sm text-sky-700 hover:underline"
+          data-testid="agent-chat-setup-link"
+        >
+          Setup
+        </Link>
+      }
     >
-      <p className="mb-3 text-xs text-muted-foreground" data-testid="agent-chat-source">
+      <p className="mb-2 shrink-0 text-xs text-muted-foreground" data-testid="agent-chat-source">
         Agent Chat source: Org session journal
       </p>
       {pendingConfirm ? (
         <div
-          className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+          className="mb-2 flex shrink-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
           data-testid="agent-chat-confirm"
         >
           <span>{pendingConfirm.message}</span>
@@ -621,7 +721,7 @@ export function AgentChatPage() {
       ) : null}
       {rerunPrompt ? (
         <div
-          className="mb-3 flex flex-wrap items-center gap-2 text-sm"
+          className="mb-2 flex shrink-0 flex-wrap items-center gap-2 text-sm"
           data-testid="agent-chat-rerun"
         >
           <span>Turn reverted. Re-run the last prompt?</span>
@@ -638,10 +738,22 @@ export function AgentChatPage() {
         </div>
       ) : null}
 
-      <div className="grid min-h-[36rem] gap-3 xl:h-[min(74vh,52rem)] xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
-        <aside className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
+      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
+        <aside className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-            <h2 className="text-sm font-medium">Threads</h2>
+            <h2 className="min-w-0 truncate text-sm font-medium">
+              {boardOpen ? "Board" : "Threads"}
+            </h2>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              data-testid="agent-chat-board-toggle"
+              onClick={() => setBoardOpen((value) => !value)}
+            >
+              {boardOpen ? "Threads" : "Board"}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -657,12 +769,11 @@ export function AgentChatPage() {
               New
             </Button>
           </div>
-          <label className="block px-3 pb-2">
-            <span className="sr-only">Search threads</span>
+          <label className="block px-3 pb-2 text-xs text-muted-foreground">
+            Search threads
             <input
               data-testid="agent-chat-session-search"
-              className="w-full rounded-md border bg-background px-2 py-1 text-sm"
-              placeholder="Search threads"
+              className="mt-1 w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground"
               value={sessionQuery}
               onChange={(event) => setSessionQuery(event.target.value)}
             />
@@ -680,8 +791,53 @@ export function AgentChatPage() {
             />
             Show archived
           </label>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            {loading ? (
+          <div
+            className="min-h-[14rem] flex-1 overflow-y-auto px-2 pb-2"
+            data-testid="agent-chat-thread-scroll"
+          >
+            {boardOpen ? (
+              <div className="flex flex-col gap-2 pt-1" data-testid="agent-chat-board">
+                {Object.entries(
+                  sessions.reduce<Record<string, ManagedAgentChatSession[]>>((groups, session) => {
+                    const key = session.repository?.fullName ?? "No repository";
+                    groups[key] = [...(groups[key] ?? []), session];
+                    return groups;
+                  }, {})
+                ).map(([repo, rows]) => (
+                  <section key={repo}>
+                    <h3 className="px-1 text-xs font-medium text-muted-foreground">{repo}</h3>
+                    <ul>
+                      {rows.map((session) => (
+                        <li key={session.id}>
+                          <button
+                            type="button"
+                            className="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
+                            onClick={() => {
+                              setSelectedId(session.id);
+                              setComposingNew(false);
+                              setBoardOpen(false);
+                            }}
+                          >
+                            <span className="block truncate" title={threadPromptText(session)}>
+                              {threadListTitle(session, sessions)}
+                            </span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {session.status}
+                              {session.hostLabel ? ` · ${session.hostLabel}` : ""}
+                              {session.lastCommandResult
+                                ? ` · ${session.lastCommandResult.kind} ${
+                                    session.lastCommandResult.passed ? "passed" : "failed"
+                                  }`
+                                : ""}
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+              </div>
+            ) : loading ? (
               <p className="px-2 py-6 text-sm text-muted-foreground">Loading threads</p>
             ) : sessions.length === 0 ? (
               <Empty className="border-0 p-4" data-testid="agent-chat-empty">
@@ -702,6 +858,7 @@ export function AgentChatPage() {
                     if (!q) return true;
                     return (
                       session.title.toLowerCase().includes(q) ||
+                      threadListTitle(session, sessions).toLowerCase().includes(q) ||
                       session.id.toLowerCase().includes(q) ||
                       (session.messages ?? []).some((message) =>
                         message.text.toLowerCase().includes(q)
@@ -764,11 +921,14 @@ export function AgentChatPage() {
                               setComposingNew(false);
                               setChangeAgent(false);
                               setSelectedId(session.id);
+                              if (session.providerId) setProviderId(session.providerId);
+                              if (session.modelId) setModelId(session.modelId);
                             }}
                             className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                            title={threadPromptText(session)}
                           >
                             <p className="truncate text-sm font-medium">
-                              {session.title}
+                              {threadListTitle(session, sessions)}
                               {session.archivedAt ? (
                                 <span className="ml-1 text-xs font-normal text-muted-foreground">
                                   (archived)
@@ -780,14 +940,23 @@ export function AgentChatPage() {
                               data-testid={`agent-chat-session-label-${session.id}`}
                             >
                               {sessionLabel(session)}
+                              {session.parentSessionId ? " · child thread" : ""}
                             </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {statusLabel(session.status)}
-                              {session.repository
-                                ? ` · ${session.repository.fullName}`
-                                : session.workspaceLabel
-                                  ? ` · ${session.workspaceLabel}`
-                                  : ""}
+                            <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                              <span
+                                className={cn(
+                                  "rounded-full px-1.5 py-0.5 font-medium",
+                                  session.status === "waiting_approval" &&
+                                    "bg-amber-100 text-amber-900",
+                                  session.status === "blocked" && "bg-rose-100 text-rose-800",
+                                  session.status === "working" && "bg-sky-100 text-sky-800",
+                                  session.status === "done" && "bg-emerald-100 text-emerald-800",
+                                  session.status === "idle" && "bg-slate-100 text-slate-700"
+                                )}
+                              >
+                                {statusLabel(session.status)}
+                              </span>
+                              <span>{relativeThreadTime(session.updatedAt)}</span>
                             </p>
                           </button>
                           <DropdownMenu>
@@ -803,7 +972,7 @@ export function AgentChatPage() {
                             >
                               <MoreHorizontalIcon className="size-4" />
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuContent align="end" className="w-52">
                               <DropdownMenuItem
                                 data-testid={`agent-chat-rename-${session.id}`}
                                 onClick={() => {
@@ -813,6 +982,16 @@ export function AgentChatPage() {
                               >
                                 Rename
                               </DropdownMenuItem>
+                              {session.repository && !session.parentSessionId ? (
+                                <DropdownMenuItem
+                                  data-testid={`agent-chat-delegate-${session.id}`}
+                                  onClick={() => {
+                                    void onDelegateSession(session);
+                                  }}
+                                >
+                                  Start child thread
+                                </DropdownMenuItem>
+                              ) : null}
                               <DropdownMenuItem
                                 data-testid={`agent-chat-fork-${session.id}`}
                                 onClick={() => {
@@ -820,6 +999,14 @@ export function AgentChatPage() {
                                 }}
                               >
                                 Fork
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                data-testid={`agent-chat-handoff-${session.id}`}
+                                onClick={() => {
+                                  void onForkSession(session, true);
+                                }}
+                              >
+                                Copy for another agent
                               </DropdownMenuItem>
                               {!session.archivedAt ? (
                                 <DropdownMenuItem
@@ -849,9 +1036,16 @@ export function AgentChatPage() {
               </ul>
             )}
           </div>
+          <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+            Runners, schedules, and repository commands are on{" "}
+            <Link href="/agent-chat/setup" className="text-sky-700 hover:underline">
+              Agent Chat setup
+            </Link>
+            .
+          </p>
         </aside>
 
-        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
+        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0">
           <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
             {!selected ? (
               <Empty className="flex-1 border-0" data-testid="agent-chat-start">
@@ -868,49 +1062,179 @@ export function AgentChatPage() {
               </Empty>
             ) : (
               <>
-                <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
-                  <p className="truncate text-sm font-medium" data-testid="agent-chat-thread-label">
-                    {sessionLabel(selected)}
-                  </p>
+                <div className="flex items-start justify-between gap-3 border-b px-4 py-2.5">
+                  <div className="min-w-0">
+                    <p
+                      className="truncate text-sm font-medium"
+                      data-testid="agent-chat-thread-title"
+                      title={threadPromptText(selected)}
+                    >
+                      {threadDisplayTitle(selected)}
+                    </p>
+                    <p
+                      className="mt-0.5 truncate text-xs text-muted-foreground"
+                      data-testid="agent-chat-thread-label"
+                    >
+                      {sessionLabel(selected)}
+                      {selected.updatedAt ? ` · ${relativeThreadTime(selected.updatedAt)}` : ""}
+                    </p>
+                  </div>
                   <Badge variant="outline">{statusLabel(selected.status)}</Badge>
                 </div>
-                {selected.repository ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-repository"
-                  >
-                    {selected.repository.fullName}@{selected.repository.ref}
-                    {selected.repository.headSha
-                      ? ` · ${selected.repository.headSha.slice(0, 7)}`
-                      : ""}
-                    {selected.repository.materialization
-                      ? ` · ${selected.repository.materialization}`
-                      : ""}
-                    {selected.repository.refreshNote ? ` · ${selected.repository.refreshNote}` : ""}
-                    {selected.repository.teardownNote
-                      ? ` · ${selected.repository.teardownNote}`
-                      : ""}
-                  </p>
-                ) : selected.workspaceLabel ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-workspace"
-                  >
-                    Workspace {selected.workspaceLabel}
-                  </p>
-                ) : null}
-                {selectedHostBadge ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-host"
-                  >
-                    {selectedHostBadge}
-                  </p>
+                {selected.repository ||
+                selected.workspaceLabel ||
+                selectedHostBadge ||
+                selected.parentSessionId ||
+                sessions.some((row) => row.parentSessionId === selected.id) ? (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground">
+                    {selected.repository ? (
+                      <p data-testid="agent-chat-repository">
+                        {selected.repository.fullName}@{selected.repository.ref}
+                        {selected.repository.headSha
+                          ? ` · ${selected.repository.headSha.slice(0, 7)}`
+                          : ""}
+                        {selected.repository.materialization
+                          ? ` · ${selected.repository.materialization}`
+                          : ""}
+                        {selected.repository.refreshNote
+                          ? ` · ${selected.repository.refreshNote}`
+                          : ""}
+                        {selected.repository.teardownNote
+                          ? ` · ${selected.repository.teardownNote}`
+                          : ""}
+                      </p>
+                    ) : selected.workspaceLabel ? (
+                      <p data-testid="agent-chat-workspace">Workspace {selected.workspaceLabel}</p>
+                    ) : null}
+                    {selectedHostBadge ? (
+                      <p data-testid="agent-chat-host">{selectedHostBadge}</p>
+                    ) : null}
+                    {selected.parentSessionId ? (
+                      <p data-testid="agent-chat-parent-link">
+                        Child of {selected.parentSessionId}. Repository stays{" "}
+                        {selected.repository?.fullName ?? "unbound"}. Approval remains required.
+                      </p>
+                    ) : null}
+                    {sessions.filter((row) => row.parentSessionId === selected.id).length > 0 ? (
+                      <p data-testid="agent-chat-child-list">
+                        Child threads:{" "}
+                        {sessions
+                          .filter((row) => row.parentSessionId === selected.id)
+                          .map((row) => row.id)
+                          .join(", ")}
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null}
                 <GovernanceSummary session={selected} />
+                <details className="border-b px-4 py-1.5" data-testid="agent-chat-guest-links">
+                  <summary className="cursor-pointer text-xs text-muted-foreground">
+                    Guest link
+                  </summary>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      Expiry
+                      <select
+                        className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
+                        value={guestTtlHours}
+                        onChange={(event) => setGuestTtlHours(event.target.value)}
+                        data-testid="agent-chat-guest-ttl"
+                      >
+                        <option value="1">1 hour</option>
+                        <option value="24">24 hours</option>
+                        <option value="168">7 days</option>
+                      </select>
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      data-testid="agent-chat-guest-create"
+                      onClick={() => {
+                        void (async () => {
+                          setBusy(true);
+                          setError(null);
+                          try {
+                            const created = await createManagedAgentChatGuestLink({
+                              sessionId: selected.id,
+                              ttlHours: Number(guestTtlHours) || 24,
+                            });
+                            const url = `${window.location.origin}${created.path}`;
+                            setGuestShareUrl(url);
+                            const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                            setGuestLinks(listed.links ?? []);
+                            try {
+                              await navigator.clipboard.writeText(url);
+                            } catch {
+                              // Clipboard can be unavailable; the URL stays visible.
+                            }
+                          } catch (err) {
+                            setError(
+                              err instanceof Error ? err.message : "Could not create a guest link"
+                            );
+                          } finally {
+                            setBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      Create read-only link
+                    </Button>
+                    {guestLinks
+                      .filter((link) => link.status === "active")
+                      .map((link) => (
+                        <Button
+                          key={link.linkId}
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          data-testid={`agent-chat-guest-revoke-${link.linkId}`}
+                          onClick={() => {
+                            void (async () => {
+                              setBusy(true);
+                              setError(null);
+                              try {
+                                await revokeManagedAgentChatGuestLink({
+                                  sessionId: selected.id,
+                                  linkId: link.linkId,
+                                });
+                                const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                                setGuestLinks(listed.links ?? []);
+                                setGuestShareUrl(null);
+                              } catch (err) {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Could not revoke the guest link"
+                                );
+                              } finally {
+                                setBusy(false);
+                              }
+                            })();
+                          }}
+                        >
+                          Revoke {link.linkId.slice(-6)}
+                        </Button>
+                      ))}
+                    {guestShareUrl ? (
+                      <p
+                        className="w-full truncate text-xs text-muted-foreground"
+                        data-testid="agent-chat-guest-url"
+                      >
+                        {guestShareUrl}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Scoped, expiring, read-only. Cannot send or decide.
+                      </p>
+                    )}
+                  </div>
+                </details>
                 <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-                  <MessageScroller className="min-h-0 flex-1">
-                    <MessageScrollerViewport className="px-4 py-4">
+                  <MessageScroller className="h-auto min-h-0 flex-1">
+                    <MessageScrollerViewport className="px-4 py-5">
                       <MessageScrollerContent className="gap-5">
                         {selected.messages.map((message) => (
                           <MessageScrollerItem
@@ -933,15 +1257,61 @@ export function AgentChatPage() {
                         ) : null}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
-                    <MessageScrollerButton />
+                    <MessageScrollerButton className="bottom-3" />
                   </MessageScroller>
                 </MessageScrollerProvider>
               </>
             )}
           </div>
 
+          {selected
+            ? sessions
+                .filter((row) => row.parentSessionId === selected.id && row.pendingPermission)
+                .map((child) => (
+                  <Item
+                    key={child.id}
+                    variant="outline"
+                    className="mx-3 mb-2"
+                    data-testid={`agent-chat-child-permission-${child.id}`}
+                  >
+                    <ItemMedia>
+                      <ShieldIcon />
+                    </ItemMedia>
+                    <ItemContent>
+                      <ItemTitle>Child permission requested</ItemTitle>
+                      <ItemDescription>
+                        {child.pendingPermission?.prompt} · parent {selected.id} · child {child.id}
+                      </ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void onDecide("allow-once", child)}
+                      >
+                        Allow once
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void onDecide("reject-once", child)}
+                      >
+                        Reject
+                      </Button>
+                    </ItemActions>
+                  </Item>
+                ))
+            : null}
+
           {selected?.pendingPermission ? (
-            <Item variant="outline" className="mx-3 mb-2" data-testid="agent-chat-permission">
+            <Item
+              variant="outline"
+              className="mx-3 mb-2 border-amber-300 bg-amber-50"
+              data-testid="agent-chat-permission"
+            >
               <ItemMedia>
                 <ShieldIcon />
               </ItemMedia>
@@ -994,7 +1364,7 @@ export function AgentChatPage() {
               void onSend();
             }}
           >
-            <InputGroup className="h-auto" data-testid="agent-chat-target">
+            <InputGroup className="h-auto items-stretch" data-testid="agent-chat-target">
               <InputGroupAddon align="block-start" className="justify-between">
                 <p
                   className="text-sm font-medium text-foreground"
@@ -1020,27 +1390,29 @@ export function AgentChatPage() {
               </InputGroupAddon>
               {composingNew && codingAgentSelected ? (
                 <div
-                  className="mb-2 flex flex-wrap items-center gap-2 px-0.5"
+                  className="mb-2 flex flex-wrap items-end gap-2 px-0.5"
                   data-testid="agent-chat-repository-picker"
                 >
-                  <label className="sr-only" htmlFor="agent-chat-repo">
+                  <label
+                    className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground"
+                    htmlFor="agent-chat-repo"
+                  >
                     Repository
+                    <input
+                      id="agent-chat-repo"
+                      data-testid="agent-chat-repo"
+                      list="agent-chat-repo-choices"
+                      className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                      value={repoFullName}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setRepoFullName(value);
+                        const match = repoChoices.find((row) => row.fullName === value.trim());
+                        if (match?.defaultBranch) setRepoRef(match.defaultBranch);
+                        setRepoId(match?.id ?? null);
+                      }}
+                    />
                   </label>
-                  <input
-                    id="agent-chat-repo"
-                    data-testid="agent-chat-repo"
-                    list="agent-chat-repo-choices"
-                    className="h-8 min-w-[12rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
-                    placeholder="owner/repo"
-                    value={repoFullName}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setRepoFullName(value);
-                      const match = repoChoices.find((row) => row.fullName === value.trim());
-                      if (match?.defaultBranch) setRepoRef(match.defaultBranch);
-                      setRepoId(match?.id ?? null);
-                    }}
-                  />
                   <datalist id="agent-chat-repo-choices">
                     {repoChoices.map((row) => (
                       <option
@@ -1054,17 +1426,19 @@ export function AgentChatPage() {
                       />
                     ))}
                   </datalist>
-                  <label className="sr-only" htmlFor="agent-chat-repo-ref">
+                  <label
+                    className="flex flex-col gap-1 text-xs text-muted-foreground"
+                    htmlFor="agent-chat-repo-ref"
+                  >
                     Branch
+                    <input
+                      id="agent-chat-repo-ref"
+                      data-testid="agent-chat-repo-ref"
+                      className="h-8 w-36 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                      value={repoRef}
+                      onChange={(event) => setRepoRef(event.target.value)}
+                    />
                   </label>
-                  <input
-                    id="agent-chat-repo-ref"
-                    data-testid="agent-chat-repo-ref"
-                    className="h-8 w-36 rounded-md border border-input bg-background px-2 text-sm"
-                    placeholder="branch"
-                    value={repoRef}
-                    onChange={(event) => setRepoRef(event.target.value)}
-                  />
                   <Button
                     type="button"
                     variant="outline"
@@ -1095,12 +1469,24 @@ export function AgentChatPage() {
                   </Button>
                 </div>
               ) : null}
-              <label className="sr-only" htmlFor="agent-chat-composer">
+              {visualReplyPng ? (
+                <img
+                  alt="Captured element"
+                  data-testid="agent-chat-visual-reply"
+                  className="mb-2 max-h-24 rounded-md border"
+                  src={`data:image/png;base64,${visualReplyPng}`}
+                />
+              ) : null}
+              <label
+                className="w-full px-3 pt-1 text-left text-xs text-muted-foreground"
+                htmlFor="agent-chat-composer"
+              >
                 Message
               </label>
               <InputGroupTextarea
                 id="agent-chat-composer"
                 data-testid="agent-chat-composer"
+                className="mx-3 mb-1 min-h-20 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -1118,25 +1504,70 @@ export function AgentChatPage() {
                 rows={3}
                 placeholder="Describe the change you want"
               />
-              <label className="px-3 text-xs text-muted-foreground">
-                Attach a text file
-                <input
-                  data-testid="agent-chat-attach"
-                  type="file"
-                  accept=".txt,.md,.json,.ts,.tsx,.js,.py"
-                  className="ml-2"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (!file) return;
-                    void file.text().then((text) => {
-                      setDraft(
-                        (prev) => `${prev}${prev ? "\n\n" : ""}[attachment ${file.name}]\n${text}`
-                      );
-                    });
-                    event.target.value = "";
+              <div className="flex w-full flex-wrap items-center justify-start gap-3 px-3">
+                <label className="text-xs text-muted-foreground">
+                  Attach a text file
+                  <input
+                    data-testid="agent-chat-attach"
+                    type="file"
+                    accept=".txt,.md,.json,.ts,.tsx,.js,.py"
+                    className="ml-2"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((text) => {
+                        setDraft(
+                          (prev) => `${prev}${prev ? "\n\n" : ""}[attachment ${file.name}]\n${text}`
+                        );
+                      });
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-testid="agent-chat-dictate"
+                  onClick={() => {
+                    const speechWindow = window as Window & {
+                      SpeechRecognition?: new () => {
+                        onresult:
+                          | ((event: {
+                              results: ArrayLike<ArrayLike<{ transcript?: string }>>;
+                            }) => void)
+                          | null;
+                        start: () => void;
+                      };
+                      webkitSpeechRecognition?: new () => {
+                        onresult:
+                          | ((event: {
+                              results: ArrayLike<ArrayLike<{ transcript?: string }>>;
+                            }) => void)
+                          | null;
+                        start: () => void;
+                      };
+                    };
+                    const Speech =
+                      speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition;
+                    if (!Speech) {
+                      setError("This browser does not support dictation.");
+                      return;
+                    }
+                    const recognition = new Speech();
+                    recognition.onresult = (event) => {
+                      const text = Array.from(event.results)
+                        .map((result) => result[0]?.transcript ?? "")
+                        .join(" ")
+                        .trim();
+                      if (text) setDraft((prev) => `${prev}${prev ? " " : ""}${text}`);
+                    };
+                    recognition.start();
                   }}
-                />
-              </label>
+                >
+                  Dictate
+                </Button>
+              </div>
               <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <DropdownMenu>
@@ -1149,19 +1580,23 @@ export function AgentChatPage() {
                       <ChevronDownIcon />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent side="top" className="w-64">
-                      {providers.map((provider) => (
-                        <DropdownMenuItem
-                          key={provider.id}
-                          disabled={provider.models.length === 0}
-                          data-testid={`agent-chat-provider-option-${provider.id}`}
-                          onClick={() => {
-                            setProviderId(provider.id);
-                            setModelId(provider.models[0] ?? "");
-                          }}
-                        >
-                          {provider.available ? provider.label : `${provider.label} — unavailable`}
-                        </DropdownMenuItem>
-                      ))}
+                      {providers
+                        .filter((provider) => !provider.id.startsWith("acp_") || provider.available)
+                        .map((provider) => (
+                          <DropdownMenuItem
+                            key={provider.id}
+                            disabled={provider.models.length === 0}
+                            data-testid={`agent-chat-provider-option-${provider.id}`}
+                            onClick={() => {
+                              setProviderId(provider.id);
+                              setModelId(provider.models[0] ?? "");
+                            }}
+                          >
+                            {provider.available
+                              ? provider.label
+                              : `${provider.label} — unavailable`}
+                          </DropdownMenuItem>
+                        ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <DropdownMenu>
@@ -1203,7 +1638,7 @@ export function AgentChatPage() {
                     variant="default"
                     size="sm"
                     disabled={draft.trim().length === 0 || !canSend}
-                    className="max-w-full"
+                    className="h-8 max-w-full px-3 font-medium"
                     data-testid="agent-chat-send"
                   >
                     <span className="truncate">
@@ -1231,199 +1666,263 @@ export function AgentChatPage() {
                   ? "Credentials: org vault"
                   : selectedProvider.credentialSource === "host_env"
                     ? "Credentials: using host credentials"
-                    : "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication."}
+                    : (selectedProvider.reason ??
+                      "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication.")}
               </p>
             ) : null}
           </form>
         </section>
 
         <aside
-          className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0"
+          className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0"
           data-testid="agent-chat-changes"
         >
-          <div className="border-b px-3 py-2.5">
-            <h2 className="text-sm font-medium">Changes</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Files this thread changed in its workspace.
-            </p>
-            {changesTruncated ? (
-              <p
-                className="mt-1 text-xs text-muted-foreground"
-                data-testid="agent-chat-changes-truncated"
-              >
-                Change list hit the display cap. Later files are omitted.
-              </p>
-            ) : null}
-            {changesFallbackNote ? (
-              <p
-                className="mt-1 text-xs text-muted-foreground"
-                data-testid="agent-chat-changes-fallback"
-              >
-                {changesFallbackNote}
-              </p>
-            ) : null}
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={
-                  busy ||
-                  !selected ||
-                  selected.status === "working" ||
-                  selected.status === "waiting_approval" ||
-                  Boolean(selected.pullRequest?.url)
-                }
-                data-testid="agent-chat-open-pr"
-                onClick={() => void onRequestPullRequest()}
-              >
-                Open pull request
-              </Button>
-            </div>
-            {selected?.pullRequest?.url ? (
-              <div
-                className="mt-2 space-y-1 rounded-md border px-2 py-2 text-xs"
-                data-testid="agent-chat-pr-panel"
-              >
-                <a
-                  href={selected.pullRequest.url}
-                  className="font-medium text-sky-700 hover:underline"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {selected.pullRequest.title || selected.pullRequest.url}
-                </a>
-                <p className="text-muted-foreground">
-                  {selected.pullRequest.branch} → {selected.pullRequest.base}
-                </p>
-                {selected.pullRequest.reviewers.length > 0 ? (
-                  <p data-testid="agent-chat-pr-reviewers">
-                    Reviewers: {selected.pullRequest.reviewers.join(", ")}
+          <AgentChatWorkspacePane
+            session={selected}
+            canRunShell={canRunShell}
+            pane={pane}
+            onPane={setPane}
+            onSession={(session) => {
+              setSessions((prev) =>
+                sortAgentChatSessionsByAttention([
+                  session,
+                  ...prev.filter((row) => row.id !== session.id),
+                ])
+              );
+            }}
+            onVisualReply={(draft, pngBase64) => {
+              setDraft((prev) => `${prev}${prev ? "\n\n" : ""}${draft}`);
+              setVisualReplyPng(pngBase64);
+            }}
+            changes={
+              <>
+                <div className="border-b px-3 py-2.5">
+                  <h2 className="text-sm font-medium">Changes</h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Files this thread changed in its workspace.
                   </p>
-                ) : (
-                  <p className="text-muted-foreground">No reviewers listed yet.</p>
-                )}
-                {selected.pullRequest.comments.length > 0 ? (
-                  <ul className="space-y-1" data-testid="agent-chat-pr-comments">
-                    {selected.pullRequest.comments.map((comment, index) => (
-                      <li key={`${comment.author}-${index}`}>
-                        <span className="font-medium">{comment.author || "comment"}:</span>{" "}
-                        {comment.body}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-            <div className="mt-2 flex flex-col gap-2" data-testid="agent-chat-diff-modes">
-              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <span>Scope</span>
-                <select
-                  data-testid="agent-chat-diff-scope"
-                  className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                  value={diffScope}
-                  onChange={(event) =>
-                    setDiffScope(event.target.value as ManagedAgentChatDiffScope)
-                  }
-                >
-                  <option value="turn">Per turn</option>
-                  <option value="branch">Whole branch</option>
-                  <option value="unstaged">Unstaged</option>
-                </select>
-              </label>
-              {diffScope === "turn" && turnCheckpoints.length > 0 ? (
-                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                  <span>Turn</span>
-                  <select
-                    data-testid="agent-chat-checkpoint-select"
-                    className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                    value={checkpointView}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setCheckpointView(value === "latest" ? "latest" : value);
-                    }}
-                  >
-                    <option value="latest">Latest turn</option>
-                    {turnCheckpoints.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-                <span>Layout</span>
-                <select
-                  data-testid="agent-chat-diff-layout"
-                  className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
-                  value={diffLayout}
-                  onChange={(event) => setDiffLayout(event.target.value as AgentChatDiffLayout)}
-                >
-                  <option value="unified">Unified</option>
-                  <option value="split">Split</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  data-testid="agent-chat-diff-hide-whitespace"
-                  checked={hideWhitespace}
-                  onChange={(event) => setHideWhitespace(event.target.checked)}
-                />
-                Hide whitespace
-              </label>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  data-testid="agent-chat-diff-person-only"
-                  checked={personOnly}
-                  onChange={(event) => setPersonOnly(event.target.checked)}
-                />
-                Person edits only
-              </label>
-              {(checkpointView !== "latest" || selected?.checkpointRef) && !selectedRunning ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="agent-chat-revert-turn"
-                  disabled={busy}
-                  onClick={() => void onRevertTurn()}
-                >
-                  Revert text changes
-                </Button>
-              ) : null}
-            </div>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {changes.length === 0 ? (
-              <p className="px-2 py-4 text-sm text-muted-foreground">
-                No file changes recorded for this thread yet.
-              </p>
-            ) : (
-              <ChangeTree
-                changes={changes}
-                openPath={openDiff?.path ?? null}
-                onOpen={setOpenChange}
-              />
-            )}
-            {openDiff ? <ChangeDiff change={openDiff} layout={diffLayout} /> : null}
-            {openDiff ? (
-              <label className="mt-2 block px-2 text-xs text-muted-foreground">
-                Comment on {openDiff.path}
-                <textarea
-                  data-testid="agent-chat-diff-comment"
-                  className="mt-1 w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground"
-                  rows={2}
-                  value={diffComments[openDiff.path] ?? ""}
-                  onChange={(event) =>
-                    setDiffComments((prev) => ({ ...prev, [openDiff.path]: event.target.value }))
-                  }
-                />
-              </label>
-            ) : null}
-          </div>
+                  {selected?.lastCommandResult ? (
+                    <p
+                      className="mt-1 text-xs text-muted-foreground"
+                      data-testid="agent-chat-last-command"
+                    >
+                      Last {selected.lastCommandResult.kind} command{" "}
+                      {selected.lastCommandResult.passed ? "passed" : "failed"}
+                      {selected.lastCommandResult.exitCode !== null
+                        ? ` · exit ${selected.lastCommandResult.exitCode}`
+                        : ""}
+                      . A finished turn is not a check pass.
+                    </p>
+                  ) : null}
+                  {changesTruncated ? (
+                    <p
+                      className="mt-1 text-xs text-muted-foreground"
+                      data-testid="agent-chat-changes-truncated"
+                    >
+                      Change list hit the display cap. Later files are omitted.
+                    </p>
+                  ) : null}
+                  {changesFallbackNote ? (
+                    <p
+                      className="mt-1 text-xs text-muted-foreground"
+                      data-testid="agent-chat-changes-fallback"
+                    >
+                      {changesFallbackNote}
+                    </p>
+                  ) : null}
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        busy ||
+                        !selected ||
+                        selected.status === "working" ||
+                        selected.status === "waiting_approval" ||
+                        Boolean(selected.pullRequest?.url)
+                      }
+                      data-testid="agent-chat-open-pr"
+                      onClick={() => void onRequestPullRequest()}
+                    >
+                      Open pull request
+                    </Button>
+                  </div>
+                  {selected?.pullRequest?.url ? (
+                    <div
+                      className="mt-2 space-y-1 rounded-md border px-2 py-2 text-xs"
+                      data-testid="agent-chat-pr-panel"
+                    >
+                      <a
+                        href={selected.pullRequest.url}
+                        className="font-medium text-sky-700 hover:underline"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {selected.pullRequest.title || selected.pullRequest.url}
+                      </a>
+                      <p className="text-muted-foreground">
+                        {selected.pullRequest.branch} → {selected.pullRequest.base}
+                      </p>
+                      <p data-testid="agent-chat-pr-checks">
+                        {selected.pullRequest.checks?.conclusion === "success" &&
+                        selected.pullRequest.checks.source === "github"
+                          ? "GitHub checks: passed"
+                          : selected.pullRequest.checks?.conclusion === "failure"
+                            ? `GitHub checks: failed (${selected.pullRequest.checks.failed.join(", ") || "unnamed"})`
+                            : selected.pullRequest.checks?.conclusion === "pending"
+                              ? "GitHub checks: pending"
+                              : selected.pullRequest.checks?.conclusion === "unread"
+                                ? selected.pullRequest.checks.detail || "Checks could not be read"
+                                : "GitHub checks: not read yet. The console polls GitHub; this is not a webhook."}
+                      </p>
+                      {selected.pullRequest.reviewers.length > 0 ? (
+                        <p data-testid="agent-chat-pr-reviewers">
+                          Reviewers: {selected.pullRequest.reviewers.join(", ")}
+                        </p>
+                      ) : (
+                        <p className="text-muted-foreground">No reviewers listed yet.</p>
+                      )}
+                      {selected.pullRequest.comments.length > 0 ? (
+                        <ul className="space-y-1" data-testid="agent-chat-pr-comments">
+                          {selected.pullRequest.comments.map((comment, index) => (
+                            <li key={`${comment.author}-${index}`}>
+                              <span className="font-medium">{comment.author || "comment"}:</span>{" "}
+                              {comment.body}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="mt-2 flex flex-col gap-2" data-testid="agent-chat-diff-modes">
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      <span>Scope</span>
+                      <select
+                        data-testid="agent-chat-diff-scope"
+                        className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                        value={diffScope}
+                        onChange={(event) =>
+                          setDiffScope(event.target.value as ManagedAgentChatDiffScope)
+                        }
+                      >
+                        <option value="turn">Per turn</option>
+                        <option value="branch">Whole branch</option>
+                        <option value="unstaged">Unstaged</option>
+                      </select>
+                    </label>
+                    {diffScope === "turn" && turnCheckpoints.length > 0 ? (
+                      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                        <span>Turn</span>
+                        <select
+                          data-testid="agent-chat-checkpoint-select"
+                          className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                          value={checkpointView}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setCheckpointView(value === "latest" ? "latest" : value);
+                          }}
+                        >
+                          <option value="latest">Latest turn</option>
+                          {turnCheckpoints.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      <span>Layout</span>
+                      <select
+                        data-testid="agent-chat-diff-layout"
+                        className="rounded-md border bg-background px-2 py-1.5 text-sm text-foreground"
+                        value={diffLayout}
+                        onChange={(event) =>
+                          setDiffLayout(event.target.value as AgentChatDiffLayout)
+                        }
+                      >
+                        <option value="unified">Unified</option>
+                        <option value="split">Split</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        data-testid="agent-chat-diff-hide-whitespace"
+                        checked={hideWhitespace}
+                        onChange={(event) => setHideWhitespace(event.target.checked)}
+                      />
+                      Hide whitespace
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        data-testid="agent-chat-diff-person-only"
+                        checked={personOnly}
+                        onChange={(event) => setPersonOnly(event.target.checked)}
+                      />
+                      Person edits only
+                    </label>
+                    {(checkpointView !== "latest" || selected?.checkpointRef) &&
+                    !selectedRunning ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="agent-chat-revert-turn"
+                        disabled={busy}
+                        onClick={() => void onRevertTurn()}
+                      >
+                        Revert text changes
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                  {changes.length === 0 ? (
+                    <p className="px-2 py-4 text-sm text-muted-foreground">
+                      No file changes recorded for this thread yet.
+                    </p>
+                  ) : (
+                    <ChangeTree
+                      changes={changes}
+                      openPath={openDiff?.path ?? null}
+                      onOpen={setOpenChange}
+                    />
+                  )}
+                  {openDiff ? <ChangeDiff change={openDiff} layout={diffLayout} /> : null}
+                  {openDiff ? (
+                    <label className="mt-2 block px-2 text-xs text-muted-foreground">
+                      Comment on {openDiff.path}
+                      <textarea
+                        data-testid="agent-chat-diff-comment"
+                        className="mt-1 w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground"
+                        rows={2}
+                        value={diffComments[openDiff.path] ?? ""}
+                        onChange={(event) =>
+                          setDiffComments((prev) => ({
+                            ...prev,
+                            [openDiff.path]: event.target.value,
+                          }))
+                        }
+                      />
+                    </label>
+                  ) : null}
+                </div>
+              </>
+            }
+          />
+          <p
+            className="border-t px-3 py-2 text-xs text-muted-foreground"
+            data-testid="agent-chat-setup-note"
+          >
+            Setup, check, and start commands, include paths, MCP servers, and skills are stored on{" "}
+            <Link href="/agent-chat/setup" className="text-sky-700 hover:underline">
+              Agent Chat setup
+            </Link>
+            . They are never read from the checkout.
+          </p>
         </aside>
       </div>
     </PageChrome>
@@ -1517,18 +2016,35 @@ function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
     summary.parked + summary.blocked + summary.flagged + summary.allowed + summary.outsideGateway;
   if (total === 0 && !session.pendingPermission) return null;
   return (
-    <div
-      className="flex flex-wrap gap-3 border-b px-4 py-2 text-xs text-muted-foreground"
-      data-testid="agent-chat-governance-summary"
-    >
-      <span>Parked {summary.parked}</span>
-      <span>Blocked {summary.blocked}</span>
-      <span>Flagged {summary.flagged}</span>
-      <span>Allowed {summary.allowed}</span>
-      {summary.outsideGateway > 0 ? (
-        <span data-testid="agent-chat-outside-gateway-count">
-          Outside gateway {summary.outsideGateway}
+    <div className="border-b px-4 py-2" data-testid="agent-chat-governance-summary">
+      <div className="flex flex-wrap gap-2">
+        <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800">
+          <span className="font-semibold tabular-nums">{summary.allowed}</span> Allowed
         </span>
+        <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-900">
+          <span className="font-semibold tabular-nums">{summary.parked}</span> Parked
+        </span>
+        <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-xs text-rose-800">
+          <span className="font-semibold tabular-nums">{summary.blocked}</span> Blocked
+        </span>
+        <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-900">
+          <span className="font-semibold tabular-nums">{summary.flagged}</span> Flagged
+        </span>
+        {summary.outsideGateway > 0 ? (
+          <span
+            className="shrink-0 rounded-full border border-dashed border-slate-400 px-2 py-0.5 text-xs text-slate-600"
+            data-testid="agent-chat-outside-gateway-count"
+          >
+            <span className="font-semibold tabular-nums">{summary.outsideGateway}</span> Outside
+            gateway
+          </span>
+        ) : null}
+      </div>
+      {summary.outsideGateway > 0 ? (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          Outside gateway means the call did not pass through ClawQL&apos;s gateway, so nothing
+          decided it.
+        </p>
       ) : null}
     </div>
   );
@@ -1584,12 +2100,13 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
   const taintCopy = taintAlertCopy(row.taintLabels);
   return (
     <div
-      className="mt-1 flex flex-wrap items-center gap-2 text-xs"
+      className="ml-auto flex shrink-0 items-center gap-2 text-xs"
       data-testid="agent-chat-row-gov"
     >
       {badge && row.policyDecision ? (
         <Link
           href={ruleHref(row.policyDecision.ruleId)}
+          title={row.policyDecision.ruleId ?? undefined}
           className={cn(
             "rounded border px-1.5 py-0.5 font-medium",
             row.policyDecision.outcome === "allowed" && "border-emerald-300 text-emerald-800",
@@ -1599,7 +2116,6 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
           data-testid={`agent-chat-policy-${row.policyDecision.outcome}`}
         >
           {badge}
-          {row.policyDecision.ruleId ? ` · ${row.policyDecision.ruleId}` : ""}
         </Link>
       ) : row.kind === "tool" ? (
         <span
@@ -1649,10 +2165,10 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
 
   if (!detail) {
     return (
-      <div>
-        <TraceLine status={status}>
+      <div className="flex w-full min-w-0 items-center gap-2">
+        <TraceLine status={status} className="min-w-0 flex-1">
           {icon ? <TraceIcon>{icon}</TraceIcon> : null}
-          <TraceTitle>{row.title}</TraceTitle>
+          <TraceTitle className="truncate">{row.title}</TraceTitle>
         </TraceLine>
         <ActivityGovernance row={row} />
       </div>
@@ -1661,18 +2177,20 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
 
   return (
     <div>
-      <TraceCollapsible open={open} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger>
-          <TraceLine status={status}>
-            {icon ? <TraceIcon>{icon}</TraceIcon> : null}
-            <TraceTitle>{row.title}</TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
-          <p className="whitespace-pre-wrap text-sm">{detail}</p>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-      <ActivityGovernance row={row} />
+      <div className="flex w-full min-w-0 items-center gap-2">
+        <TraceCollapsible open={open} onOpenChange={setOpen} className="min-w-0 flex-1">
+          <TraceCollapsibleTrigger>
+            <TraceLine status={status}>
+              {icon ? <TraceIcon>{icon}</TraceIcon> : null}
+              <TraceTitle className="truncate">{row.title}</TraceTitle>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent>
+            <p className="whitespace-pre-wrap text-sm">{detail}</p>
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+        <ActivityGovernance row={row} />
+      </div>
     </div>
   );
 }
@@ -1864,6 +2382,17 @@ function sessionLabel(session: ManagedAgentChatSession): string {
   if (provider && model) return `${provider} · ${model}`;
   if (provider) return provider;
   return "Provider not recorded";
+}
+
+function relativeThreadTime(iso: string): string {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return "";
+  const minutes = Math.max(0, Math.round((Date.now() - then) / 60_000));
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
 }
 
 function turnCheckpointOptions(

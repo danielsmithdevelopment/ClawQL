@@ -52,10 +52,17 @@ VLT-05 before the Google Workspace MCP requirement.
 - Live Stripe credentials, a production cluster, and a human support inbox.
 - Scripts for VLT-21, VLT-22, and VLT-23. Those rows are in the plan and still
   need witnesses.
+- Scripts for the Agent Chat rows (ACR, ACK, ACC, ACG, ACS, ACB, ACT, ACD,
+  ACW, ACI, ACX, ACM, ACH, ACO). Those Launch rows are walked on the
+  production build and are not scored by this runner.
 - Walkthrough videos and screenshots from the previous VM. The scripts can
   record new evidence on the next run.
 
 Do not set `CLAWQL_E2E_HARNESS` while the matrix is running.
+
+TEAM-14 removes Max from Org A and leaves that membership in `left`. A later
+row that needs Max as a member fails with 401 until Max is invited and accepts
+again. Restore Max after TEAM-14, or run member rows before that removal.
 
 VLT-17 seals the throwaway Vault and then unseals it. Set `VAULT_UNSEAL_KEY`
 from that Vault's unseal key before `run-matrix.sh`. The key is not stored in

@@ -22,6 +22,31 @@ import {
 
 type TrailSvc = Context.Service.Shape<typeof WORMAuditTrailService>;
 
+/** Prefer `reason`, then `message`, then a nested cause, so boot failures are readable. */
+export function auditFailureText(cause: unknown): string {
+  if (
+    typeof cause === "object" &&
+    cause &&
+    "reason" in cause &&
+    (cause as { reason?: unknown }).reason
+  ) {
+    const reason = String((cause as { reason: unknown }).reason);
+    const nested = "cause" in cause ? (cause as { cause?: unknown }).cause : undefined;
+    const nestedText =
+      nested instanceof Error && nested.message
+        ? nested.message
+        : typeof nested === "object" &&
+            nested &&
+            "reason" in nested &&
+            (nested as { reason?: unknown }).reason
+          ? String((nested as { reason: unknown }).reason)
+          : "";
+    return nestedText && !reason.includes(nestedText) ? `${reason}: ${nestedText}` : reason;
+  }
+  if (cause instanceof Error && cause.message) return cause.message;
+  return String(cause);
+}
+
 let trailSvc: TrailSvc | null = null;
 let appendSem: Semaphore.Semaphore | null = null;
 let bootState: "idle" | "booting" | "ready" | "disabled" | "failed" = "idle";
@@ -144,7 +169,7 @@ export const bootProcessWormFromEnvEffect = (
       try: () => bootFiber!,
       catch: (cause) =>
         new AuditError({
-          reason: `WORM boot failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          reason: `WORM boot failed: ${auditFailureText(cause)}`,
           cause,
         }),
     });

@@ -121,7 +121,7 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
         return {
           servers: [server],
           attached: true,
-          note: `ClawQL MCP attached with per-turn token (org+session bound, ${minted.row.expiresIn}s TTL). NativeToolGate applies to ClawQL tools. Agent-native Edit/Bash stay Outside gateway.`,
+          note: `ClawQL MCP attached with per-turn token (org+session bound, ${minted.row.expiresIn}s TTL). NativeToolGate applies to ClawQL tools, including Agent Chat environment tools that list, start, prompt, and wait on child threads. Agent-native Edit/Bash stay Outside gateway.`,
         };
       }
       return {

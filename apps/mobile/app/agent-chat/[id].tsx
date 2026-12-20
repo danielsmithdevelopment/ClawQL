@@ -1,21 +1,22 @@
 /**
- * Track E3 — follow an Agent Chat thread end-to-end on the phone:
- * work log, file diffs, approve / reject, and cancel an in-flight turn.
+ * Track E3 — follow and reply on an Agent Chat thread on the phone:
+ * work log, file diffs, composer send, approve / reject, and cancel.
  */
 import { Effect } from "effect";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import { View } from "react-native";
+import { TextInput, View } from "react-native";
 
 import {
   decideAgentChatPermissionEffect,
   getAgentChatSessionEffect,
+  sendAgentChatTurnEffect,
   stopAgentChatTurnEffect,
   type MobileAgentChatSession,
 } from "@/src/services/api";
 import { hapticErrorEffect, hapticSuccessEffect } from "@/src/services/device-ux";
 import { useSession } from "@/src/state/SessionContext";
-import { color, space } from "@/src/theme";
+import { brand, color, space } from "@/src/theme";
 import {
   Body,
   Column,
@@ -38,6 +39,7 @@ export default function AgentChatThreadScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
 
   const load = useCallback(async () => {
     if (!session || !id) return;
@@ -103,6 +105,34 @@ export default function AgentChatThreadScreen() {
     }
   }
 
+  async function sendReply() {
+    if (!session || !thread) return;
+    const prompt = draft.trim();
+    if (!prompt) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          session,
+          sessionId: thread.id,
+          prompt,
+          providerId: thread.providerId ?? "",
+          modelId: thread.modelId ?? "",
+        })
+      );
+      setThread(next);
+      setDraft("");
+      setNote("Sent.");
+      await Effect.runPromise(hapticSuccessEffect());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not send the reply.");
+      await Effect.runPromise(hapticErrorEffect());
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const subtitle = [thread?.providerLabel ?? null, thread?.status ?? null]
     .filter(Boolean)
     .join(" · ");
@@ -160,6 +190,40 @@ export default function AgentChatThreadScreen() {
               disabled={busy}
               onPress={() => void cancelTurn()}
             />
+          ) : null}
+
+          {thread && !loading ? (
+            <SurfaceCard testID="agent-chat-composer">
+              <Column spacing={space.sm}>
+                <Meta>Reply</Meta>
+                <TextInput
+                  testID="agent-chat-composer-input"
+                  value={draft}
+                  onChangeText={setDraft}
+                  placeholder="Reply on this thread"
+                  placeholderTextColor={brand.inkFaint}
+                  accessibilityLabel="Agent Chat reply"
+                  multiline
+                  editable={!busy}
+                  style={{
+                    padding: space.md,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: brand.border,
+                    color: brand.ink,
+                    backgroundColor: brand.surface,
+                    minHeight: 72,
+                    textAlignVertical: "top",
+                  }}
+                />
+                <PrimaryButton
+                  testID="agent-chat-send"
+                  label={busy ? "Working…" : "Send"}
+                  disabled={busy || !draft.trim()}
+                  onPress={() => void sendReply()}
+                />
+              </Column>
+            </SurfaceCard>
           ) : null}
 
           {messages.length > 0 ? (

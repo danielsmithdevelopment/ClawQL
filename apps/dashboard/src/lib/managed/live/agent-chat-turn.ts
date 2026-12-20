@@ -9,13 +9,20 @@ import { join } from "node:path";
 import {
   AgentClientProtocol,
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  applyAcpSessionModelEffect,
   makeAgentClientProtocolLayer,
   type AcpPermissionOutcome,
   type SessionEnvelope,
 } from "clawql-agents";
+import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
-import { listOfficialCodingAgentsEffect } from "@/lib/managed/live/agent-chat-inventory";
+import { threadTitleFromPrompt } from "@/lib/managed/agent-chat-thread-title";
+import { listAgentChatRegisteredAcpAgentsEffect } from "@/lib/managed/live/agent-chat-acp-hatch";
+import {
+  listOfficialCodingAgentsEffect,
+  type AgentLaunch,
+} from "@/lib/managed/live/agent-chat-inventory";
 import {
   modelsFromConfig,
   readProviderModels,
@@ -59,6 +66,8 @@ import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-cha
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   credentialSourceReason,
+  isSelfAuthenticatingAgent,
+  orgVaultGateBlocks,
   requireOrgVaultFromEnv,
   resolveAgentChatModelSecretsEffect,
 } from "@/lib/managed/live/agent-chat-model-secrets";
@@ -87,6 +96,11 @@ import {
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
+import {
+  mergeProjectMcpInjection,
+  resolveProjectTurnAttachmentsEffect,
+  type AgentChatResolvedProjectTurn,
+} from "@/lib/managed/live/agent-chat-project-mcp";
 import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 
 async function recordAgentChatUsageOrNote(input: {
@@ -130,9 +144,13 @@ import {
   type AgentChatRepositoryInput,
 } from "@/lib/managed/live/agent-chat-provision";
 import { ensureAndMaterializeAgentChatRepositoryEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import { includeSkipNote } from "@/lib/managed/live/agent-chat-worktree-include";
+import { runRecordedCommand } from "@/lib/managed/live/agent-chat-command-result";
+import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   findAgentChatRegisteredRepositoryByFullNameEffect,
   getAgentChatRegisteredRepositoryEffect,
+  type AgentChatRegisteredRepository,
 } from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   appendAgentChatActivity,
@@ -146,22 +164,14 @@ import {
   type AgentChatChange,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import {
+  childRepositoryConflict,
+  surfaceChildApprovalOnParentEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 const PROMPT_LIMIT = 8_000;
 
 export function agentErrorMessage(error: unknown): string {
-  const seen = new Set<unknown>();
-  let current: unknown = error;
-  while (current && typeof current === "object" && !seen.has(current)) {
-    seen.add(current);
-    const reason = (current as { reason?: unknown }).reason;
-    if (typeof reason === "string" && reason.trim()) return reason.trim();
-    const message = (current as { message?: unknown }).message;
-    if (typeof message === "string" && message.trim()) return message.trim();
-    current =
-      (current as { cause?: unknown }).cause ?? (current as { error?: unknown }).error ?? null;
-  }
-  if (typeof error === "string" && error.trim()) return error.trim();
-  return "The coding agent stopped without an error message.";
+  return readableErrorText(error, "The coding agent stopped without an error message.");
 }
 
 function envKeyPresent(env: NodeJS.ProcessEnv, names: readonly string[]): boolean {
@@ -204,8 +214,21 @@ export function visibleAgentReply(text: string, providerId: string): string {
 }
 
 function titleFromPrompt(prompt: string): string {
-  const line = prompt.trim().split(/\s+/).slice(0, 8).join(" ");
-  return line.length > 0 ? line : "Agent Chat session";
+  return threadTitleFromPrompt(prompt);
+}
+
+function journalProjectTurnAttachments(
+  session: AgentChatSession,
+  project: AgentChatResolvedProjectTurn
+): AgentChatSession {
+  let next = session;
+  for (const note of project.customerNotes) {
+    next = appendAgentChatActivity(next, "status", "Customer MCP attached", note);
+  }
+  for (const note of project.skillNotes) {
+    next = appendAgentChatActivity(next, "status", "Project skills attached", note);
+  }
+  return next;
 }
 
 function withRunnerHost(
@@ -303,6 +326,131 @@ function applyRunnerEnvelopeToSession(
   }
 }
 
+const prepareAgentChatTurnWorkspaceEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId?: string | null;
+  readonly env: NodeJS.ProcessEnv;
+  readonly registered: AgentChatRegisteredRepository | null;
+}): Effect.Effect<{ readonly session: AgentChatSession; readonly workspace: string }, Error> =>
+  Effect.gen(function* () {
+    let session = input.session;
+    const confirmed = yield* assertSessionWorkspaceEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+      workspaceLabel: session.workspaceLabel,
+      createIfMissing: true,
+    });
+    const workspace = confirmed.workspaceAbs;
+    session = {
+      ...session,
+      workspaceLabel: confirmed.label,
+    };
+    if (session.repository) {
+      let provisioned: AgentChatRepositoryBinding;
+      const registryId = session.repository.repositoryId?.trim() || input.registered?.id || null;
+      const registeredForProvision =
+        registryId != null
+          ? (input.registered ??
+            (yield* getAgentChatRegisteredRepositoryEffect({
+              orgId: input.orgId,
+              repositoryId: registryId,
+              env: input.env,
+            })))
+          : null;
+      if (registeredForProvision) {
+        const materialized = yield* ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId: input.orgId ?? "",
+          registered: registeredForProvision,
+          workspace,
+          ref: session.repository.ref,
+          env: input.env,
+          cloneUrlOverride: session.repository.cloneUrl,
+        });
+        provisioned = materialized.repository;
+        if (materialized.includedPaths.length > 0) {
+          session = appendAgentChatActivity(
+            session,
+            "status",
+            "Copied local files into the workspace",
+            `Copied ${materialized.includedPaths.join(", ")} from the org base. These files can contain secrets, and the agent can read them.`
+          );
+        }
+        const skippedNote = includeSkipNote(materialized.skippedIncludePaths);
+        if (skippedNote) {
+          session = appendAgentChatActivity(
+            session,
+            "status",
+            "Include path skipped",
+            `Skipped include paths: ${skippedNote}. Nothing was copied for those paths.`
+          );
+        }
+      } else {
+        const legacy = yield* provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: session.repository,
+          env: input.env,
+        });
+        provisioned = {
+          ...legacy,
+          materialization: "clone",
+          repositoryId: null,
+          baseHeadSha: null,
+        };
+      }
+      const strategyNote = provisioned.materialization ? ` · ${provisioned.materialization}` : "";
+      session = {
+        ...appendAgentChatActivity(
+          session,
+          "status",
+          "Repository ready",
+          `${provisioned.fullName}@${provisioned.ref}${
+            provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
+          }${strategyNote}${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
+        ),
+        repository: {
+          ...provisioned,
+          cloneUrl: deriveHttpsCloneUrl(provisioned.owner, provisioned.name, input.env),
+        },
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, input.env, session),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const setupCommand = registeredForProvision?.setupCommand?.trim() ?? "";
+      const alreadySetup =
+        session.lastCommandResult?.kind === "setup" && session.lastCommandResult.passed;
+      if (setupCommand && !alreadySetup && registeredForProvision) {
+        const setupCwd =
+          provisioned.materialization === "cow"
+            ? yield* resolveAgentChatRepoBaseDirEffect({
+                orgId: input.orgId ?? "",
+                repositoryId: registeredForProvision.id,
+                env: input.env,
+              })
+            : workspace;
+        const setupResult = yield* Effect.tryPromise({
+          try: () => runRecordedCommand({ cwd: setupCwd, command: setupCommand }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        session = {
+          ...appendAgentChatActivity(
+            session,
+            "status",
+            setupResult.passed ? "Setup passed" : "Setup failed",
+            `${setupCommand} exited ${setupResult.exitCode ?? "without a status"}`
+          ),
+          lastCommandResult: { ...setupResult, kind: "setup" },
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, input.env, session),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      }
+    }
+    return { session, workspace };
+  });
+
 const runRemoteRunnerTurnEffect = (input: {
   readonly session: AgentChatSession;
   readonly host: AgentChatRunnerHostBinding;
@@ -311,6 +459,7 @@ const runRemoteRunnerTurnEffect = (input: {
   readonly modelId: string;
   readonly orgId?: string | null;
   readonly env: NodeJS.ProcessEnv;
+  readonly workspaceAbs: string;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const baseUrl = input.host.runnerBaseUrl;
@@ -344,19 +493,44 @@ const runRemoteRunnerTurnEffect = (input: {
           requireOrgVault,
         })
       : null;
-    if (secrets?.requireOrgVault && secrets.refusedHostEnv) {
+    if (
+      secrets &&
+      orgVaultGateBlocks({
+        requireOrgVault: secrets.requireOrgVault,
+        providerId: input.provider.id,
+        credentialSource: secrets.credentialSource,
+      })
+    ) {
       return yield* Effect.fail(
         new Error(
-          "This organization requires model API keys from the org vault. Host credentials are disabled."
+          credentialSourceReason(secrets.credentialSource, {
+            requireOrgVault: true,
+            refusedHostEnv: secrets.refusedHostEnv,
+          }) ?? "Credentials: org vault required — add keys in Provider secrets / Connections"
         )
       );
     }
-    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+    const gatewayInjection = yield* resolveAgentChatMcpInjectionEffect({
       orgId: orgId || input.orgId || "",
       sessionId: session.id,
       actorSub: undefined,
       env: input.env,
     });
+    const remoteWorkspace = yield* assertSessionWorkspaceEffect({
+      orgId: orgId || input.orgId || "",
+      sessionId: session.id,
+      env: input.env,
+      workspaceLabel: session.workspaceLabel,
+      createIfMissing: true,
+    });
+    const projectTurn = yield* resolveProjectTurnAttachmentsEffect({
+      orgId: orgId || input.orgId || "",
+      repositoryId: session.repository?.repositoryId,
+      fullName: session.repository?.fullName,
+      workspaceAbs: remoteWorkspace.workspaceAbs,
+      env: input.env,
+    });
+    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -366,7 +540,7 @@ const runRemoteRunnerTurnEffect = (input: {
       event: {
         type: "session.start",
         orgId: orgId || input.orgId || "",
-        workspaceRoot: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
+        workspaceRoot: input.workspaceAbs,
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
         hostPreference: "runner",
@@ -382,6 +556,9 @@ const runRemoteRunnerTurnEffect = (input: {
           ? { modelSecretRefs: [...secrets.modelSecretRefs] }
           : {}),
         ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
+        ...(projectTurn.additionalDirectories.length > 0
+          ? { additionalDirectories: [...projectTurn.additionalDirectories] }
+          : {}),
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
@@ -404,6 +581,7 @@ const runRemoteRunnerTurnEffect = (input: {
       mcpInjection.attached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
       publicMcpInjectionNote(mcpInjection)
     );
+    session = journalProjectTurnAttachments(session, projectTurn);
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -546,13 +724,43 @@ const loadRequireOrgVaultEffect = (input: {
     return stored?.agentChatRequireOrgVaultCredentials === true;
   });
 
+type LaunchableCodingAgent = {
+  readonly id: string;
+  readonly label: string;
+  readonly launch: AgentLaunch | null;
+  readonly registered: boolean;
+};
+
+const listLaunchableCodingAgentsEffect = (
+  env: NodeJS.ProcessEnv,
+  orgId?: string | null
+): Effect.Effect<readonly LaunchableCodingAgent[], Error> =>
+  Effect.gen(function* () {
+    const official = yield* listOfficialCodingAgentsEffect(env);
+    const registered = orgId ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env }) : [];
+    return [
+      ...official.map((agent) => ({
+        id: agent.id,
+        label: agent.label,
+        launch: agent.launch,
+        registered: false,
+      })),
+      ...registered.map((agent) => ({
+        id: agent.id,
+        label: agent.name,
+        launch: agent.launch,
+        registered: true,
+      })),
+    ];
+  });
+
 export const listAgentChatProvidersEffect = (
   env: NodeJS.ProcessEnv = process.env,
   orgId?: string | null
-): Effect.Effect<readonly AgentChatProvider[]> =>
+): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
-    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
       ? yield* loadRequireOrgVaultEffect({ orgId, env })
       : requireOrgVaultFromEnv(env);
@@ -581,20 +789,29 @@ export const listAgentChatProvidersEffect = (
         ? credentialSourceReason(credentialSource, {
             requireOrgVault: secrets?.requireOrgVault,
             refusedHostEnv: secrets?.refusedHostEnv,
+            selfAuthenticating: isSelfAuthenticatingAgent(agent.id),
           })
         : null;
       const installReason = ready ? null : `${agent.label} is not installed on this server.`;
-      // Fail-closed listing: when host_env was the only path and org forbids it, mark
-      // the provider unavailable so the UI cannot pretend a turn will work.
-      const vaultBlocked = Boolean(secrets?.requireOrgVault && secrets.refusedHostEnv);
+      // Default-deny: with the org setting on, a key-based provider needs a vault
+      // binding. Missing keys and uncatalogued agents stay unavailable.
+      const vaultBlocked = Boolean(
+        secrets &&
+        orgVaultGateBlocks({
+          requireOrgVault: secrets.requireOrgVault,
+          providerId: agent.id,
+          credentialSource,
+        })
+      );
       coding.push({
         id: agent.id,
         label: agent.label,
         kind: "coding-agent",
         available: ready && !vaultBlocked,
-        // Keep Agent default selectable when the CLI is missing so a send can
-        // journal a blocked thread with the install reason (ADR 0020).
-        models: ready ? models : ["Agent default"],
+        // Official missing CLIs keep Agent default so a send can journal the
+        // install reason (ADR 0020). A registered agent is selectable only
+        // when its command is on PATH.
+        models: ready ? models : agent.registered ? [] : ["Agent default"],
         reason: installReason ?? credentialReason,
         credentialSource: ready && !vaultBlocked ? credentialSource : "none",
         // Loopback local endpoint may back this ACP agent (OPENAI_BASE_URL extras).
@@ -614,6 +831,44 @@ function historyForLocal(
       role: message.role === "operator" ? ("user" as const) : ("assistant" as const),
       content: message.text,
     }));
+}
+
+/** Prior operator/agent lines, excluding the current operator prompt when it is already stored. */
+function priorConversationLines(session: AgentChatSession, currentPrompt: string): string[] {
+  const rows = session.messages
+    .filter((message) => message.role === "operator" || message.role === "agent")
+    .map((message) => ({
+      role: message.role,
+      text: message.text,
+    }));
+  const last = rows[rows.length - 1];
+  if (last?.role === "operator" && last.text === currentPrompt) {
+    rows.pop();
+  }
+  return rows.map((row) =>
+    row.role === "operator" ? `User: ${row.text}` : `Assistant: ${row.text}`
+  );
+}
+
+/**
+ * After a provider or model change, the next coding-agent prompt must include
+ * the thread so far. Same-provider follow-ups keep the latest user message.
+ */
+function codingAgentPromptText(
+  session: AgentChatSession,
+  currentPrompt: string,
+  carryContext: boolean
+): string {
+  if (!carryContext) return currentPrompt;
+  const prior = priorConversationLines(session, currentPrompt);
+  if (prior.length === 0) return currentPrompt;
+  return [
+    "Prior conversation in this thread:",
+    ...prior,
+    "",
+    "Current message:",
+    currentPrompt,
+  ].join("\n");
 }
 
 export const sendAgentChatTurnEffect = (input: {
@@ -676,7 +931,13 @@ export const sendAgentChatTurnEffect = (input: {
           name: registered.name,
           fullName: registered.fullName,
           ref: requestedRepository?.ref ?? registered.defaultRef,
-          cloneUrl: deriveHttpsCloneUrl(registered.owner, registered.name, env),
+          cloneUrl:
+            requestedRepository?.cloneUrl &&
+            /^file:\/\//i.test(requestedRepository.cloneUrl) &&
+            env.NODE_ENV !== "production" &&
+            env.CLAWQL_E2E_HARNESS === "1"
+              ? requestedRepository.cloneUrl
+              : deriveHttpsCloneUrl(registered.owner, registered.name, env),
           headSha: registered.baseState.headSha,
           provisionedAt: null,
           repositoryId: registered.id,
@@ -700,14 +961,55 @@ export const sendAgentChatTurnEffect = (input: {
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
     }
+    if (existing) {
+      const conflict = childRepositoryConflict({
+        session: existing,
+        repositoryId,
+        requestedFullName: requestedRepository?.fullName ?? null,
+      });
+      if (conflict) {
+        return yield* Effect.fail(new Error(conflict));
+      }
+    }
     if (existing?.providerId && existing.providerId !== providerId && input.changeAgent !== true) {
       return yield* Effect.fail(
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
-    const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
+    const priorProviderId = existing?.providerId ?? null;
+    const priorModelId = existing?.modelId ?? null;
+    const hadConversation = Boolean(
+      existing?.messages?.some((message) => message.role === "operator" || message.role === "agent")
+    );
+    // A coding-agent picker value is not the model the agent runs. Comparing it
+    // with the model the agent reported would treat an ordinary follow-up as a switch.
+    const localModelChanged =
+      provider.kind === "local" && priorModelId != null && priorModelId !== modelId;
+    const carryContext =
+      hadConversation &&
+      (input.changeAgent === true ||
+        (priorProviderId != null && priorProviderId !== providerId) ||
+        localModelChanged);
+    const localModels =
+      provider.kind === "coding-agent"
+        ? (providers.find((row) => row.id === "local")?.models ?? [])
+        : [];
+    const foreignLocalModel =
+      provider.kind === "coding-agent" &&
+      localModels.includes(modelId) &&
+      !provider.models.includes(modelId);
+    const modelAllowed =
+      !foreignLocalModel &&
+      (provider.models.includes(modelId) ||
+        (existing?.providerId === provider.id && existing.modelId === modelId));
     if (!modelAllowed) {
-      return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
+      return yield* Effect.fail(
+        new Error(
+          foreignLocalModel
+            ? `${modelId} is a local model. ${provider.label} cannot run it.`
+            : (provider.reason ?? "That model is not available.")
+        )
+      );
     }
     if (existing && input.resume !== true) {
       const orphan = orphanWorkingAfterRestart({
@@ -773,12 +1075,21 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       providerId: provider.id,
       providerLabel: provider.label,
-      modelId,
+      // A coding-agent follow-up with Agent default keeps the model the agent
+      // already reported. A specific picker model is applied on the next ACP start.
+      modelId:
+        provider.kind === "coding-agent" &&
+        existing?.providerId === provider.id &&
+        existing.modelId &&
+        modelId === "Agent default"
+          ? existing.modelId
+          : modelId,
       codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
     };
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", prompt);
     }
+    const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
     session = {
       ...session,
       workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
@@ -787,7 +1098,12 @@ export const sendAgentChatTurnEffect = (input: {
       queued: session.queued ?? [],
     };
 
-    const host = yield* resolveAgentChatRunnerHostEffect({ env });
+    const host = yield* resolveAgentChatRunnerHostEffect({
+      env,
+      // A local-model turn is completed by the console. Labeling it remote
+      // makes a later reattach ask the runner for a session it never started.
+      prefer: provider.kind === "local" ? "local_fallback" : "runner",
+    });
     session = withRunnerHost(session, host);
 
     if (!provider.available) {
@@ -868,23 +1184,31 @@ export const sendAgentChatTurnEffect = (input: {
       return running;
     }
 
-    // Track D2: when a runner is reachable, the console is a view over it.
-    // Do not spawn a local CLI or local-model loop on that path.
-    if (host.runnerKind === "remote") {
-      return yield* runRemoteRunnerTurnEffect({
+    // Track D2: when a runner is reachable, the console is a view over it
+    // for coding-agent turns. A local-model turn has no ACP session for the
+    // runner to own, so it stays on the console even when a runner is up.
+    if (host.runnerKind === "remote" && provider.kind !== "local") {
+      const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
         session,
+        orgId: input.orgId,
+        env,
+        registered,
+      });
+      return yield* runRemoteRunnerTurnEffect({
+        session: prepared.session,
         host,
-        prompt,
+        prompt: turnPrompt,
         provider,
         modelId,
         orgId: input.orgId,
         env,
+        workspaceAbs: prepared.workspace,
       });
     }
 
     // Local (no-agent) is a fallback after the shared workspace pipeline — not an
     // early return that skips journal fields, checkpoints, or ownership.
-    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const agents = yield* listLaunchableCodingAgentsEffect(env, input.orgId);
     const launch =
       provider.kind === "coding-agent"
         ? (agents.find((agent) => agent.id === provider.id)?.launch ?? null)
@@ -932,74 +1256,14 @@ export const sendAgentChatTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    const confirmed = yield* assertSessionWorkspaceEffect({
+    const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
+      session,
       orgId: input.orgId,
-      sessionId: session.id,
       env,
-      workspaceLabel: session.workspaceLabel,
-      createIfMissing: true,
+      registered,
     });
-    const workspace = confirmed.workspaceAbs;
-    session = {
-      ...session,
-      workspaceLabel: confirmed.label,
-    };
-    if (session.repository) {
-      let provisioned: AgentChatRepositoryBinding;
-      const registryId = session.repository.repositoryId?.trim() || registered?.id || null;
-      const registeredForProvision =
-        registryId != null
-          ? (registered ??
-            (yield* getAgentChatRegisteredRepositoryEffect({
-              orgId: input.orgId,
-              repositoryId: registryId,
-              env,
-            })))
-          : null;
-      if (registeredForProvision) {
-        const materialized = yield* ensureAndMaterializeAgentChatRepositoryEffect({
-          orgId: input.orgId,
-          registered: registeredForProvision,
-          workspace,
-          ref: session.repository.ref,
-          env,
-          cloneUrlOverride: session.repository.cloneUrl,
-        });
-        provisioned = materialized.repository;
-      } else {
-        const legacy = yield* provisionAgentChatWorkspaceEffect({
-          workspace,
-          repository: session.repository,
-          env,
-        });
-        provisioned = {
-          ...legacy,
-          materialization: "clone",
-          repositoryId: null,
-          baseHeadSha: null,
-        };
-      }
-      const strategyNote = provisioned.materialization ? ` · ${provisioned.materialization}` : "";
-      session = {
-        ...appendAgentChatActivity(
-          session,
-          "status",
-          "Repository ready",
-          `${provisioned.fullName}@${provisioned.ref}${
-            provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
-          }${strategyNote}${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
-        ),
-        // Persist allowlisted HTTPS cloneUrl in the journal — never file:// paths.
-        repository: {
-          ...provisioned,
-          cloneUrl: deriveHttpsCloneUrl(provisioned.owner, provisioned.name, env),
-        },
-      };
-      yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, session),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-    }
+    session = prepared.session;
+    const workspace = prepared.workspace;
     const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
     const before = beforeCapture.files;
     // L2: when `.git` exists, capture stash/HEAD + pre-turn untracked so revert/diff
@@ -1106,12 +1370,20 @@ export const sendAgentChatTurnEffect = (input: {
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
     let activityWrite = Promise.resolve();
-    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+    const gatewayInjection = yield* resolveAgentChatMcpInjectionEffect({
       orgId: input.orgId,
       sessionId: session.id,
       actorSub: input.actor,
       env,
     });
+    const projectTurn = yield* resolveProjectTurnAttachmentsEffect({
+      orgId: input.orgId,
+      repositoryId: session.repository?.repositoryId,
+      fullName: session.repository?.fullName,
+      workspaceAbs: workspace,
+      env,
+    });
+    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
     const mcpAttached = mcpInjection.attached;
     session = {
       ...appendAgentChatActivity(
@@ -1121,6 +1393,7 @@ export const sendAgentChatTurnEffect = (input: {
         publicMcpInjectionNote(mcpInjection)
       ),
     };
+    session = journalProjectTurnAttachments(session, projectTurn);
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -1204,11 +1477,20 @@ export const sendAgentChatTurnEffect = (input: {
       providerId: provider.id,
       requireOrgVault,
     });
-    // Fail closed when host_env was the only resolution path and the org forbids it.
-    if (modelSecrets.requireOrgVault && modelSecrets.refusedHostEnv) {
+    // Default-deny: a key-based provider runs only with an org vault binding.
+    if (
+      orgVaultGateBlocks({
+        requireOrgVault: modelSecrets.requireOrgVault,
+        providerId: provider.id,
+        credentialSource: modelSecrets.credentialSource,
+      })
+    ) {
       return yield* Effect.fail(
         new Error(
-          "This organization requires model API keys from the org vault. Host credentials are disabled."
+          credentialSourceReason(modelSecrets.credentialSource, {
+            requireOrgVault: true,
+            refusedHostEnv: modelSecrets.refusedHostEnv,
+          }) ?? "Credentials: org vault required — add keys in Provider secrets / Connections"
         )
       );
     }
@@ -1260,12 +1542,14 @@ export const sendAgentChatTurnEffect = (input: {
           );
           if (parked) {
             const prompt = permissionPrompt(request.params);
+            const parentId = parked.parentSessionId?.trim() || "";
             const wormEntryId = await audit(
               input.orgId,
               input.actor,
               "agent_chat.permission_parked",
-              permissionId,
-              "warn"
+              parentId ? `${permissionId}; parent=${parentId}; child=${parked.id}` : permissionId,
+              "warn",
+              env
             );
             const argumentsJson = JSON.stringify(request.params ?? null);
             const argumentDigest = permissionArgumentDigest(request.params ?? null);
@@ -1282,7 +1566,7 @@ export const sendAgentChatTurnEffect = (input: {
                 wormEntryId,
               }
             );
-            await saveSession(input.orgId, env, {
+            const parkedChild = await saveSession(input.orgId, env, {
               ...withPark,
               status: "waiting_approval",
               pendingPermission: {
@@ -1298,6 +1582,18 @@ export const sendAgentChatTurnEffect = (input: {
               },
               updatedAt: new Date().toISOString(),
             });
+            if (parkedChild.parentSessionId) {
+              await Effect.runPromise(
+                surfaceChildApprovalOnParentEffect({
+                  orgId: input.orgId,
+                  child: parkedChild,
+                  kind: "parked",
+                  permissionId,
+                  wormEntryId,
+                  env,
+                })
+              );
+            }
             // Track E2: never block the park path on push delivery.
             void Effect.runPromise(
               notifyAgentChatParkedEffect({
@@ -1364,6 +1660,7 @@ export const sendAgentChatTurnEffect = (input: {
                 const created = yield* acp.newSession({
                   cwd: recheck.workspaceAbs,
                   mcpServers: mcpInjection.servers,
+                  additionalDirectories: projectTurn.additionalDirectories,
                 });
                 attachLiveCancel(session.id, async () => {
                   await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
@@ -1373,15 +1670,30 @@ export const sendAgentChatTurnEffect = (input: {
                   yield* acp.cancel(created.sessionId);
                   return { stopReason: "cancelled" };
                 }
-                const reportedModels = modelsFromConfig(created.configOptions);
-                const reportedModel = modelFromConfig(created.configOptions);
+                const applied = yield* applyAcpSessionModelEffect({
+                  sessionId: created.sessionId,
+                  session: created,
+                  requestedModelId: modelId,
+                });
+                const reportedModels = modelsFromConfig(
+                  applied.configOptions ?? created.configOptions
+                );
+                const reportedModel =
+                  applied.reportedModel ?? modelFromConfig(created.configOptions);
                 if (reportedModels.length > 0) {
                   yield* Effect.promise(() =>
                     rememberProviderModels(input.orgId, provider.id, reportedModels, env)
                   );
                 }
-                if (reportedModel) {
-                  session = { ...session, modelId: reportedModel };
+                const threadModelId = applied.applied
+                  ? (reportedModel ?? session.modelId)
+                  : (reportedModel ??
+                    (session.modelId === modelId ? "Agent default" : session.modelId));
+                session = {
+                  ...session,
+                  ...(threadModelId ? { modelId: threadModelId } : {}),
+                };
+                if (threadModelId || applied.note) {
                   yield* Effect.promise(async () => {
                     const current =
                       (await Effect.runPromise(
@@ -1391,16 +1703,24 @@ export const sendAgentChatTurnEffect = (input: {
                           env,
                         })
                       )) ?? session;
+                    const withNote = applied.note
+                      ? appendAgentChatMessage(current, "system", applied.note)
+                      : current;
                     await saveSession(input.orgId, env, {
-                      ...current,
-                      modelId: reportedModel,
+                      ...withNote,
+                      ...(threadModelId ? { modelId: threadModelId } : {}),
                       updatedAt: new Date().toISOString(),
                     });
+                    session = {
+                      ...session,
+                      messages: withNote.messages,
+                      ...(threadModelId ? { modelId: threadModelId } : {}),
+                    };
                   });
                 }
                 return yield* acp.prompt({
                   sessionId: created.sessionId,
-                  prompt: [{ type: "text", text: prompt }],
+                  prompt: [{ type: "text", text: turnPrompt }],
                 });
               }),
               acp.close()
@@ -1799,13 +2119,17 @@ export const decideAgentChatPermissionEffect = (input: {
       });
     }
 
+    const parentId = current.parentSessionId?.trim() || "";
     const wormEntryId = yield* Effect.promise(() =>
       audit(
         input.orgId,
         input.actor,
         "agent_chat.permission_decided",
-        `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
-        input.decision === "allow-once" ? "ok" : "warn"
+        parentId
+          ? `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}; parent=${parentId}; child=${current.id}`
+          : `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
+        input.decision === "allow-once" ? "ok" : "warn",
+        env
       )
     );
 
@@ -1905,6 +2229,18 @@ export const decideAgentChatPermissionEffect = (input: {
         };
       },
     }).pipe(
+      Effect.flatMap((decided) => {
+        if (!decided.parentSessionId) return Effect.succeed(decided);
+        return surfaceChildApprovalOnParentEffect({
+          orgId: input.orgId,
+          child: decided,
+          kind: "decided",
+          permissionId: input.permissionId,
+          decision: input.decision,
+          wormEntryId,
+          env,
+        }).pipe(Effect.map(() => decided));
+      }),
       Effect.flatMap((decided) => {
         if (input.decision !== "allow-once") return Effect.succeed(decided);
         const openPrArgs = parseOpenPullRequestArgs(pending.argumentsJson);

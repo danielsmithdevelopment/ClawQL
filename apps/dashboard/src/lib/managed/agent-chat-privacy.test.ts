@@ -7,6 +7,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const FILES = [
   "lib/managed/live/agent-chat-inventory.ts",
+  "lib/managed/live/agent-chat-acp-hatch.ts",
   "lib/managed/live/agent-chat-local.ts",
   "lib/managed/live/agent-chat-pi.ts",
   "lib/managed/live/agent-chat-models.ts",
@@ -21,13 +22,19 @@ const FILES = [
   "lib/managed/agent-chat-diff-view.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
+  "lib/managed/live/agent-chat-automations.ts",
   "lib/managed/live/agent-chat-governance.ts",
   "lib/managed/agent-chat-governance-view.ts",
   "lib/managed/live/agent-session-journal.ts",
   "lib/managed/live/sessions.ts",
   "components/managed/AgentChatPage.tsx",
+  "components/managed/AgentChatSetupPage.tsx",
+  "components/managed/AgentChatAutomationsPanel.tsx",
   "app/agent-chat/page.tsx",
+  "app/agent-chat/setup/page.tsx",
   "app/api/managed/agent-chat/route.ts",
+  "app/api/managed/agent-chat/automations/route.ts",
+  "app/api/agent-chat/hooks/[automationId]/route.ts",
 ];
 
 const FORBIDDEN = [
@@ -39,14 +46,34 @@ const FORBIDDEN = [
   /allow-always/,
 ];
 
+const ATTRIBUTION_ONLY = new Set(["t3code", "pingdotgg"]);
+
+/** License headers may name an upstream project. The same names stay forbidden elsewhere. */
+export function stripAttributionHeaders(source: string): string {
+  return source.replace(
+    /\/\* BEGIN LICENSE ATTRIBUTION \*\/[\s\S]*?\/\* END LICENSE ATTRIBUTION \*\//g,
+    ""
+  );
+}
+
 describe("cloud agent chat privacy guard", () => {
   it("does not mention credential files, third-party cockpit imports, or Full access", () => {
     for (const rel of FILES) {
       const text = readFileSync(join(root, rel), "utf8");
+      const withoutAttribution = stripAttributionHeaders(text);
       for (const pattern of FORBIDDEN) {
-        expect(text, `${rel} matched ${pattern}`).not.toMatch(pattern);
+        const scanned = ATTRIBUTION_ONLY.has(pattern.source) ? withoutAttribution : text;
+        expect(scanned, `${rel} matched ${pattern}`).not.toMatch(pattern);
       }
     }
+  });
+
+  it("allows a project name only inside a license attribution header", () => {
+    const header =
+      "/* BEGIN LICENSE ATTRIBUTION */\nCopied from t3code at a pinned commit.\n/* END LICENSE ATTRIBUTION */\nexport const ok = true;\n";
+    expect(stripAttributionHeaders(header)).not.toMatch(/t3code/i);
+    expect(stripAttributionHeaders("import x from 't3code'")).toMatch(/t3code/i);
+    expect(header).toMatch(/t3code/i);
   });
 
   it("defaults Cloud sessions to approval required", () => {
