@@ -462,6 +462,7 @@ export type ManagedAgentChatRepository = {
   readonly baseStatus?: "missing" | "ready" | "refreshing" | "error";
   readonly setupCommand?: string | null;
   readonly checkCommand?: string | null;
+  readonly startCommand?: string | null;
   readonly source?: "registry" | "github";
 };
 
@@ -581,13 +582,32 @@ export async function setManagedAgentChatRepositoryCommands(input: {
   repositoryId: string;
   setupCommand: string;
   checkCommand: string;
+  startCommand?: string;
 }): Promise<void> {
   await postAgentChatJson({
     action: "set_repository_commands",
     repositoryId: input.repositoryId,
     setupCommand: input.setupCommand,
     checkCommand: input.checkCommand,
+    startCommand: input.startCommand ?? "",
   });
+}
+
+export async function startManagedAgentChatDevServer(input: { sessionId: string }): Promise<{
+  session: ManagedAgentChatSession;
+  ports: ManagedAgentChatBrowserPort[];
+  pid: number | null;
+}> {
+  const body = await postAgentChatJson<{
+    session?: ManagedAgentChatSession;
+    ports?: ManagedAgentChatBrowserPort[];
+    pid?: number | null;
+  }>({
+    action: "start_dev_server",
+    sessionId: input.sessionId,
+  });
+  if (!body.session) throw new Error("Starting the managed dev server did not return a session.");
+  return { session: body.session, ports: body.ports ?? [], pid: body.pid ?? null };
 }
 
 export async function fetchManagedAgentChatWorkspaceFiles(

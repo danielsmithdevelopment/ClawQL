@@ -47,6 +47,8 @@ export type AgentChatRegisteredRepository = {
   readonly setupCommand: string | null;
   /** Org-stored check command. A pass is this command's exit status. */
   readonly checkCommand: string | null;
+  /** Org-stored start command for a managed dev server. Never read from the checkout. */
+  readonly startCommand: string | null;
 };
 
 type RegistryFile = {
@@ -133,6 +135,7 @@ function normalizeRegistered(
     baseState: normalizeBaseState(row.baseState),
     setupCommand: normalizeStoredCommand(row.setupCommand),
     checkCommand: normalizeStoredCommand(row.checkCommand),
+    startCommand: normalizeStoredCommand(row.startCommand),
   };
 }
 
@@ -280,6 +283,7 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
       baseState: emptyBaseState(),
       setupCommand: null,
       checkCommand: null,
+      startCommand: null,
     };
     yield* Effect.tryPromise({
       try: () =>
@@ -406,6 +410,7 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
   readonly repositoryId: string;
   readonly setupCommand?: string | null;
   readonly checkCommand?: string | null;
+  readonly startCommand?: string | null;
   readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatRegisteredRepository, Error> =>
@@ -436,6 +441,10 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
         input.checkCommand === undefined
           ? existing.checkCommand
           : normalizeStoredCommand(input.checkCommand),
+      startCommand:
+        input.startCommand === undefined
+          ? existing.startCommand
+          : normalizeStoredCommand(input.startCommand),
     };
     yield* Effect.tryPromise({
       try: () =>

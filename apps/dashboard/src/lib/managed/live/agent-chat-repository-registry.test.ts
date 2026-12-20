@@ -11,6 +11,7 @@ import {
   listAgentChatRegisteredRepositoriesEffect,
   removeAgentChatRegisteredRepositoryEffect,
   resolveAgentChatRepoBaseDirEffect,
+  updateAgentChatRepositoryCommandsEffect,
   REPOSITORY_ID_RE,
 } from "./agent-chat-repository-registry";
 import {
@@ -56,6 +57,7 @@ describe("agent-chat-repository-registry", () => {
     );
     expect(listed).toHaveLength(1);
     expect(listed[0]?.id).toBe(created.id);
+    expect(listed[0]?.startCommand).toBeNull();
 
     const found = await Effect.runPromise(
       findAgentChatRegisteredRepositoryByFullNameEffect({
@@ -196,6 +198,38 @@ describe("agent-chat-repository-registry", () => {
       getAgentChatSessionEffect({ id: session2.id, orgId, env })
     );
     expect(marked2?.repository?.refreshNote).toBe("removed from org registry");
+  });
+
+  it("stores a start command on the org record", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-repo-start-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+    };
+    const created = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId: "org_test",
+        fullName: "acme/widgets",
+        actor: "admin@example.test",
+        env,
+      })
+    );
+    const updated = await Effect.runPromise(
+      updateAgentChatRepositoryCommandsEffect({
+        orgId: "org_test",
+        repositoryId: created.id,
+        startCommand: "node recorded-start.mjs",
+        actor: "admin@example.test",
+        env,
+      })
+    );
+    expect(updated.startCommand).toBe("node recorded-start.mjs");
+    const listed = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId: "org_test", env })
+    );
+    expect(listed[0]?.startCommand).toBe("node recorded-start.mjs");
   });
 
   it("rejects traversal and client-style evil names", async () => {

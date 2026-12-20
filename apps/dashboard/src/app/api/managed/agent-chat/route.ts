@@ -215,6 +215,7 @@ export async function GET(req: Request) {
       baseStatus: row.baseState.status,
       setupCommand: row.setupCommand,
       checkCommand: row.checkCommand,
+      startCommand: row.startCommand,
       source: "registry" as const,
     }));
     const discovered = await Effect.runPromise(
@@ -373,6 +374,7 @@ export async function POST(req: Request) {
     title?: string;
     setupCommand?: string | null;
     checkCommand?: string | null;
+    startCommand?: string | null;
     command?: string;
     kind?: "setup" | "check" | "shell";
     path?: string;
@@ -426,6 +428,7 @@ export async function POST(req: Request) {
         repositoryId: body.repositoryId.trim(),
         setupCommand: body.setupCommand,
         checkCommand: body.checkCommand,
+        startCommand: body.startCommand,
         actor: admin.session.email || admin.session.userId,
       })
     );
@@ -436,6 +439,46 @@ export async function POST(req: Request) {
       );
     }
     return NextResponse.json({ repository: exit.value, source: "live" });
+  }
+
+  if (body.action === "start_dev_server") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    try {
+      const { startAgentChatDevServer } = await import("@/lib/managed/live/agent-chat-dev-server");
+      const started = await startAgentChatDevServer({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
+        url: body.url ?? null,
+        command: body.command ?? null,
+      });
+      return NextResponse.json({
+        session: started.session,
+        ports: started.ports,
+        pid: started.pid,
+        source: "live",
+      });
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error && typeof error.code === "string"
+          ? error.code
+          : null;
+      const forbidden =
+        error instanceof Error &&
+        (error.name === "AgentChatSessionForbiddenError" ||
+          error.message.includes("Org admin role required"));
+      return NextResponse.json(
+        {
+          error: error instanceof Error ? error.message : "Could not start the managed dev server",
+          ...(code ? { code } : {}),
+        },
+        { status: forbidden ? 403 : code === "dev_server_url_refused" ? 400 : 400 }
+      );
+    }
   }
 
   if (body.action === "hosted_browser") {
@@ -493,7 +536,9 @@ export async function POST(req: Request) {
           input: body.input,
         },
       });
-      return NextResponse.json(result.body, { status: result.status === 200 ? 200 : result.status });
+      return NextResponse.json(result.body, {
+        status: result.status === 200 ? 200 : result.status,
+      });
     } catch (error) {
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "The browser is unavailable." },

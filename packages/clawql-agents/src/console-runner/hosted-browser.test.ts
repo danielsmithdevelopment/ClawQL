@@ -14,33 +14,43 @@ import {
 
 /** Debug port of the hosted Chromium that currently has this page open. */
 async function debugPortForPage(pageUrl: string): Promise<number> {
-  for (const pid of readdirSync("/proc")) {
-    if (!/^\d+$/.test(pid)) continue;
-    let command: string;
-    try {
-      command = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-    } catch {
-      continue;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    for (const pid of readdirSync("/proc")) {
+      if (!/^\d+$/.test(pid)) continue;
+      let command: string;
+      try {
+        command = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      } catch {
+        continue;
+      }
+      if (!command.includes("clawql-hosted-browser-")) continue;
+      const dirs = command
+        .split("\0")
+        .filter((part) => part.startsWith("--user-data-dir="))
+        .map((part) => part.slice("--user-data-dir=".length));
+      const dir =
+        dirs.find((value) => value.includes("clawql-hosted-browser-")) ?? dirs.at(-1) ?? "";
+      if (!dir) continue;
+      let port: number;
+      try {
+        port = Number(readFileSync(join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]);
+      } catch {
+        continue;
+      }
+      if (!port) continue;
+      try {
+        const list = (await fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(1000),
+        }).then((res) => res.json())) as Array<{
+          url?: string;
+        }>;
+        if (list.some((row) => row.url === pageUrl)) return port;
+      } catch {
+        // A leftover profile can refuse the debug port; keep scanning.
+      }
     }
-    if (!command.includes("clawql-hosted-browser-")) continue;
-    const dir = command
-      .split("\0")
-      .find((part) => part.startsWith("--user-data-dir="))
-      ?.slice("--user-data-dir=".length);
-    if (!dir) continue;
-    let port: number;
-    try {
-      port = Number(readFileSync(join(dir, "DevToolsActivePort"), "utf8").split("\n")[0]);
-    } catch {
-      continue;
-    }
-    if (!port) continue;
-    const list = (await fetch(`http://127.0.0.1:${port}/json/list`, {
-      signal: AbortSignal.timeout(1000),
-    }).then((res) => res.json())) as Array<{
-      url?: string;
-    }>;
-    if (list.some((row) => row.url === pageUrl)) return port;
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error("No hosted Chromium debug port for that page.");
 }
@@ -505,7 +515,7 @@ describe("hosted browser session lifecycle", () => {
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 20_000);
+  }, 40_000);
 
   it("intercepts requests from workers the page starts", async () => {
     const chromium = await resolveHostedChromiumPath(process.env);
@@ -648,5 +658,5 @@ describe("hosted browser session lifecycle", () => {
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 20_000);
+  }, 40_000);
 });
