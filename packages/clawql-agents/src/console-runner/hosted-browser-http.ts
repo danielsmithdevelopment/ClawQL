@@ -141,10 +141,7 @@ export async function handleHostedBrowserHttp(input: {
       });
       return;
     }
-    if (
-      typeof input.body?.port === "number" &&
-      hostedBrowserPort(confined) !== input.body.port
-    ) {
+    if (typeof input.body?.port === "number" && hostedBrowserPort(confined) !== input.body.port) {
       writeJson(res, 400, {
         error: "navigation_refused",
         message: BROWSER_NAVIGATION_REFUSED,
