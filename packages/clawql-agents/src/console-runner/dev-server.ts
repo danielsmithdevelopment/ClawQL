@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 
 import { Context, Effect, Layer } from "effect";
 
+import { filterBuildChildEnv } from "../acp/child-env.js";
 import { discoverSessionListenPorts, type DiscoveredListenPort } from "./port-discovery.js";
 
 export const DEV_SERVER_URL_REFUSED = "dev_server_url_refused";
@@ -182,7 +183,7 @@ export async function startManagedDevServer(input: {
   const cwd = resolve(workspaceRoot);
   const child = spawn("bash", ["-c", command], {
     cwd,
-    env: process.env,
+    env: filterBuildChildEnv(process.env),
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

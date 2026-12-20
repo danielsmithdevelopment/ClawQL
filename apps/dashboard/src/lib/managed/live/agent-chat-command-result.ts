@@ -4,6 +4,8 @@
  */
 import { spawn } from "node:child_process";
 
+import { filterBuildChildEnv } from "clawql-agents";
+
 export type AgentChatCommandResult = {
   readonly command: string;
   readonly exitCode: number | null;
@@ -32,7 +34,7 @@ export async function runRecordedCommand(input: {
   return await new Promise((resolve, reject) => {
     const child = spawn("bash", ["-c", command], {
       cwd: input.cwd,
-      env: process.env,
+      env: filterBuildChildEnv(process.env),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";

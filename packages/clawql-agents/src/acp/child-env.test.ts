@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterAcpChildEnv } from "./child-env.js";
+import { filterAcpChildEnv, filterBuildChildEnv } from "./child-env.js";
 
 describe("filterAcpChildEnv (audit 5.05)", () => {
   it("strips gateway secrets, cloud credentials, and host model keys", () => {
@@ -23,6 +23,9 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
       STRIPE_SECRET_KEY: "sk_live",
       GITHUB_TOKEN: "ghp_should_not_leak",
       CLAWQL_ENABLE_MEMORY: "1",
+      CLAWQL_OBSIDIAN_VAULT_PATH: "/data/vault",
+      CLAWQL_AGENT_CHAT_CONSOLE_URL: "http://127.0.0.1:13040",
+      CLAWQL_ADAPTER_ALLOW_UNAUTHENTICATED: "1",
       PI_CODING_AGENT_DIR: "/tmp/pi-agent",
     });
     expect(filtered.PATH).toBe("/usr/bin");
@@ -38,6 +41,9 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
     expect(filtered.CURSOR_API_KEY).toBeUndefined();
     expect(filtered.CLAUDE_API_KEY).toBeUndefined();
     expect(filtered.CLAWQL_ENABLE_MEMORY).toBe("1");
+    expect(filtered.CLAWQL_OBSIDIAN_VAULT_PATH).toBeUndefined();
+    expect(filtered.CLAWQL_AGENT_CHAT_CONSOLE_URL).toBeUndefined();
+    expect(filtered.CLAWQL_ADAPTER_ALLOW_UNAUTHENTICATED).toBeUndefined();
     expect(filtered.CLAWQL_OBSERVABILITY_API_KEY).toBeUndefined();
     expect(filtered.CLAWQL_NATS_TOKEN).toBeUndefined();
     expect(filtered.AWS_SECRET_ACCESS_KEY).toBeUndefined();
@@ -62,5 +68,28 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
     expect(filtered.OPENAI_API_KEY).toBe("sk-from-vault");
     expect(filtered.CODEX_API_KEY).toBe("codex-from-vault");
     expect(filtered.CUSTOM_FLAG).toBe("1");
+  });
+});
+
+describe("filterBuildChildEnv", () => {
+  it("keeps build variables and drops runner credentials", () => {
+    const filtered = filterBuildChildEnv({
+      PATH: "/usr/bin",
+      HOME: "/home/builder",
+      TMPDIR: "/tmp",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      CLAWQL_SYNC_ACCESS_KEY_ID: "sync-id",
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-token",
+      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+      GITHUB_TOKEN: "gh",
+    });
+    expect(filtered).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/home/builder",
+      TMPDIR: "/tmp",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+    });
   });
 });

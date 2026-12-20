@@ -1,4 +1,4 @@
-export { filterAcpChildEnv } from "./child-env.js";
+export { filterAcpChildEnv, filterBuildChildEnv } from "./child-env.js";
 export { AcpError } from "./errors.js";
 export {
   AgentClientProtocol,

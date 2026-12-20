@@ -197,6 +197,7 @@ export {
   AcpError,
   AgentClientProtocol,
   filterAcpChildEnv,
+  filterBuildChildEnv,
   makeAgentClientProtocolDuplexLayer,
   makeAgentClientProtocolLayer,
   makeAcpTestPair,

@@ -19,4 +19,21 @@ describe("recorded command result", () => {
     expect(commandPassed(null, null)).toBe(false);
     expect(commandPassed(0, "SIGTERM")).toBe(false);
   });
+
+  it("does not pass runner credentials into the command environment", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "clawql-check-env-"));
+    const previous = process.env.CLAWQL_SYNC_ACCESS_KEY_ID;
+    process.env.CLAWQL_SYNC_ACCESS_KEY_ID = "must-not-leak";
+    try {
+      const result = await runRecordedCommand({
+        cwd,
+        command: "printf '%s' \"${CLAWQL_SYNC_ACCESS_KEY_ID-absent}\"",
+      });
+      expect(result.passed).toBe(true);
+      expect(result.output).toBe("absent");
+    } finally {
+      if (previous === undefined) delete process.env.CLAWQL_SYNC_ACCESS_KEY_ID;
+      else process.env.CLAWQL_SYNC_ACCESS_KEY_ID = previous;
+    }
+  });
 });

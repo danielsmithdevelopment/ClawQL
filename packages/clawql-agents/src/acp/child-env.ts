@@ -24,7 +24,6 @@ const ACP_ENV_ALLOWLIST = new Set([
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
   "CLAWQL_HOME",
-  "CLAWQL_OBSIDIAN_VAULT_PATH",
   "CLAWQL_ENABLE_MEMORY",
   "CLAWQL_BUNDLED_OFFLINE",
   "DISPLAY",
@@ -50,14 +49,40 @@ export function filterAcpChildEnv(
     if (v == null) continue;
     if (/^CLAWQL_.*(KEY|TOKEN|SECRET|PASSWORD)/i.test(k) && k !== "CLAWQL_HOME") continue;
     if (/^(AWS_|AZURE_|GCP_|GOOGLE_APPLICATION_|STRIPE_|GITHUB_TOKEN)/i.test(k)) continue;
-    if (ACP_ENV_ALLOWLIST.has(k) || k.startsWith("CLAWQL_")) {
+    if (ACP_ENV_ALLOWLIST.has(k) || k.startsWith("LC_")) {
       childEnv[k] = v;
-      continue;
     }
-    if (/(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASS)$/i.test(k)) continue;
   }
   for (const [k, v] of Object.entries(extras)) {
     if (v != null) childEnv[k] = v;
+  }
+  return childEnv;
+}
+
+/**
+ * Setup, check, shell, and dev-server commands run inside a repository clone.
+ * They get the variables a build needs, and nothing else from the runner.
+ */
+const BUILD_ENV_ALLOWLIST = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "TZ",
+  "LANG",
+]);
+
+export function filterBuildChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value == null) continue;
+    if (BUILD_ENV_ALLOWLIST.has(key) || key.startsWith("LC_") || key.startsWith("XDG_")) {
+      childEnv[key] = value;
+    }
   }
   return childEnv;
 }
