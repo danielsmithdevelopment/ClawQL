@@ -960,6 +960,67 @@ export async function registerManagedAgentChatAcpAgent(input: {
   return { agent: body.agent, source: "live" };
 }
 
+export type ManagedAgentChatAutomation = {
+  readonly id: string;
+  readonly kind: "schedule" | "webhook";
+  readonly name: string;
+  readonly repositoryId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly prompt: string;
+  readonly intervalMs: number | null;
+  readonly nextRunAt: string | null;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly lastFiredAt: string | null;
+  readonly webhookPath: string | null;
+};
+
+export type ManagedAgentChatAutomationTrigger = {
+  readonly id: string;
+  readonly automationId: string;
+  readonly source: "schedule" | "webhook";
+  readonly at: string;
+  readonly sessionId: string | null;
+  readonly status: "started" | "blocked" | "failed";
+  readonly reason: string | null;
+};
+
+export async function fetchManagedAgentChatAutomations(): Promise<{
+  automations: readonly ManagedAgentChatAutomation[];
+  triggers: readonly ManagedAgentChatAutomationTrigger[];
+  source: "live";
+  scheduler: "in-process";
+}> {
+  return getJson("/api/managed/agent-chat/automations");
+}
+
+export async function createManagedAgentChatAutomation(input: {
+  kind: "schedule" | "webhook";
+  name?: string;
+  repositoryId: string;
+  providerId: string;
+  modelId: string;
+  prompt: string;
+  intervalMs?: number;
+}): Promise<{ automation: ManagedAgentChatAutomation; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat/automations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    automation?: ManagedAgentChatAutomation;
+    error?: string;
+  };
+  if (!res.ok || !body.automation) {
+    throw new Error(body.error || `Create automation failed (${res.status})`);
+  }
+  return { automation: body.automation, source: "live" };
+}
+
+}
+
 export async function addManagedAgentChatRepository(input: {
   fullName: string;
   defaultRef?: string;

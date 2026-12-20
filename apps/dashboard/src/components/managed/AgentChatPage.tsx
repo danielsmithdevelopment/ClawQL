@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
+import { AgentChatAutomationsPanel } from "@/components/managed/AgentChatAutomationsPanel";
 import { AgentChatWorkspacePane } from "@/components/managed/AgentChatWorkspacePane";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
@@ -1042,6 +1043,11 @@ export function AgentChatPage() {
               </Button>
             </form>
           </div>
+          <AgentChatAutomationsPanel
+            canManage={canRunShell}
+            repositories={repoChoices}
+            providers={providers}
+          />
         </aside>
 
         <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
