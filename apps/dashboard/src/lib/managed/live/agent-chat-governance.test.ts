@@ -15,7 +15,10 @@ import {
   policyDecisionForAcpActivity,
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
-import { createAgentChatSession, appendAgentChatActivity } from "@/lib/managed/live/agent-session-journal";
+import {
+  createAgentChatSession,
+  appendAgentChatActivity,
+} from "@/lib/managed/live/agent-session-journal";
 
 describe("agent chat governance honesty", () => {
   it("does not invent an allowed decision for ACP tool or thought rows", () => {
@@ -95,5 +98,20 @@ describe("agent chat governance honesty", () => {
     });
     expect(policyBadgeLabel(session.activity[0]?.policyDecision)).toBeNull();
     expect(policyBadgeLabel(session.activity[2]?.policyDecision)).toBe("Allowed");
+  });
+
+  it("does not count a blocked thread that has no blocked work-log row", () => {
+    const session = {
+      ...createAgentChatSession({
+        title: "blocked",
+        codingAgent: "Claude Code",
+        providerId: "claude",
+        providerLabel: "Claude Code",
+        modelId: "Agent default",
+      }),
+      status: "blocked" as const,
+      reason: "Authentication required",
+    };
+    expect(governanceSummaryFromSession(session).blocked).toBe(0);
   });
 });

@@ -950,6 +950,8 @@ describe("cloud agent chat journal", () => {
     expect(session.status).toBe("blocked");
     expect(session.reason).toMatch(/Authentication required/);
     expect(session.messages.some((message) => message.role === "agent")).toBe(false);
+    const blockedRow = session.activity.find((row) => row.title === "Turn blocked");
+    expect(blockedRow?.policyDecision?.outcome).toBe("blocked");
   });
 
   it("starts Pi against the loopback local model when Pi has no model of its own", async () => {

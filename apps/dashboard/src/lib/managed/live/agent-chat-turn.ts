@@ -314,7 +314,15 @@ function applyRunnerEnvelopeToSession(
       };
     case "session.error":
       return {
-        ...appendAgentChatMessage(session, "system", event.message),
+        ...appendAgentChatActivity(
+          appendAgentChatMessage(session, "system", event.message),
+          "status",
+          "Turn blocked",
+          event.message,
+          {
+            policyDecision: { outcome: "blocked", ruleId: AGENT_CHAT_RULE.turnBlocked },
+          }
+        ),
         status: "blocked",
         reason: event.message,
         updatedAt: envelope.at,
@@ -1794,8 +1802,20 @@ export const sendAgentChatTurnEffect = (input: {
 
     if ("failed" in turn) {
       const reason = `The coding agent did not finish: ${turn.message}`;
+      const wormEntryId = yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger", env)
+      );
       const blockedBase = {
-        ...appendAgentChatMessage(latest, "system", reason),
+        ...appendAgentChatActivity(
+          appendAgentChatMessage(latest, "system", reason),
+          "status",
+          "Turn blocked",
+          reason,
+          {
+            policyDecision: { outcome: "blocked", ruleId: AGENT_CHAT_RULE.turnBlocked },
+            wormEntryId,
+          }
+        ),
         status: "blocked" as const,
         reason,
         pendingPermission: null,
@@ -1816,9 +1836,6 @@ export const sendAgentChatTurnEffect = (input: {
         diffSource: diff.source,
         diffFallbackNote: diff.fallbackNote,
       });
-      yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger")
-      );
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, blocked),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -1961,6 +1978,100 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
     }
+  });
+
+const CONSOLE_STARTED_AT = new Date().toISOString();
+
+/**
+ * A blocked thread must have a work-log row a reviewer can open. Older journals
+ * stored the reason only on the thread.
+ */
+export const reconcileBlockedAgentChatSessionsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessions = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
+    for (const session of sessions) {
+      if (session.status !== "blocked" || !session.reason) continue;
+      if (session.activity.some((row) => row.policyDecision?.outcome === "blocked")) continue;
+      const wormEntryId = yield* Effect.promise(() =>
+        audit(
+          input.orgId,
+          "agent-chat",
+          "agent_chat.turn_failed",
+          session.reason ?? "",
+          "danger",
+          env
+        )
+      );
+      const next = appendAgentChatActivity(session, "status", "Turn blocked", session.reason, {
+        policyDecision: { outcome: "blocked", ruleId: AGENT_CHAT_RULE.turnBlocked },
+        wormEntryId,
+      });
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, next),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+  });
+
+/**
+ * After this console process starts, say whether the agent process is still
+ * on the runner. Replies in the journal are not that process.
+ */
+export const noteAgentChatConsoleRestartEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (input.session.createdAt >= CONSOLE_STARTED_AT) return input.session;
+    if (
+      input.session.activity.some(
+        (row) => row.title === "Console restart" && row.at >= CONSOLE_STARTED_AT
+      )
+    ) {
+      return input.session;
+    }
+    let survived = false;
+    if (input.session.runnerKind === "remote") {
+      const host = yield* resolveAgentChatRunnerHostEffect({ env });
+      if (host.runnerKind === "remote" && host.runnerBaseUrl) {
+        const envelopes = yield* attachConsoleRunnerSessionEffect({
+          baseUrl: host.runnerBaseUrl,
+          sessionId: input.session.id,
+          orgId: input.orgId,
+          env,
+        }).pipe(Effect.orElseSucceed(() => [] as SessionEnvelope[]));
+        survived = envelopes.some(
+          (envelope) =>
+            !(envelope.event.type === "session.error" && envelope.event.code === "unknown_session")
+        );
+      }
+    }
+    const detail =
+      input.session.runnerKind === "remote"
+        ? survived
+          ? "Decisions on this thread stay in the journal. The runner still has the agent process."
+          : "Decisions on this thread stay in the journal. The runner has no live agent process for this thread."
+        : "Decisions on this thread stay in the journal. A local coding-agent process does not survive a console restart.";
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(input.orgId, "agent-chat", "agent_chat.console_restart", detail, "warn", env)
+    );
+    const next = appendAgentChatActivity(input.session, "status", "Console restart", detail, {
+      wormEntryId,
+    });
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, next),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
   });
 
 /**
@@ -2318,6 +2429,18 @@ export function attachTurnCheckpointEffect(input: {
       ? ` Change list hit the ${changeCap}-change cap and is incomplete.`
       : "";
     const fallbackNote = input.diffFallbackNote ? ` ${input.diffFallbackNote}` : "";
+    const wormEntryId = input.orgId
+      ? yield* Effect.promise(() =>
+          audit(
+            input.orgId!,
+            "agent-chat",
+            "agent_chat.checkpoint",
+            `${checkpoint.id} session=${input.session.id}`,
+            "ok",
+            input.env
+          )
+        )
+      : null;
     return appendAgentChatActivity(
       withTip,
       "status",
@@ -2325,7 +2448,7 @@ export function attachTurnCheckpointEffect(input: {
       input.changes.length === 0
         ? `No file changes this turn.${truncatedNote}${fallbackNote}`
         : `${input.changes.length} file change${input.changes.length === 1 ? "" : "s"} this turn.${truncatedNote}${fallbackNote}`,
-      { checkpointRef: checkpoint.id }
+      { checkpointRef: checkpoint.id, wormEntryId }
     );
   });
 }

@@ -396,7 +396,7 @@ ACG-11 is written against the remaining residual: a console restart still kills 
 | ACO-07 | Open the Board view with threads across several repositories   | Threads group by repository and status; counts match the thread list. Precondition: the Board shows those groups and statuses without clipping the list to a couple of rows. | Screenshot           | Launch |
 | ACO-08 | Start each newly listed agent with its CLI on `PATH`           | An ACP session starts with the documented launch arguments                                                                                                                   | Journal              | Launch |
 | ACO-09 | Start a listed agent whose CLI is absent                       | Blocked with a reason naming the missing binary — never a synthesized success                                                                                                | Screenshot           | Launch |
-| ACO-10 | An org admin registers an ACP agent by name and launch command | The agent appears in the picker only when the command is on `PATH`. A missing command stays unavailable. Shell pipelines and shell metacharacters are refused.               | Screenshot; response | Launch |
+| ACO-10 | An org admin registers an ACP agent by name and launch command | A registered agent whose command is missing stays listed in the picker as unavailable. Shell pipelines and shell metacharacters are refused.                                 | Screenshot; response | Launch |
 
 ## Audit trail
 

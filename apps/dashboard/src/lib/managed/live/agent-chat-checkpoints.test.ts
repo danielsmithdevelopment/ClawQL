@@ -36,8 +36,22 @@ describe("Agent Chat turn checkpoints (C1)", () => {
         sessionId: "acs_demo",
         messageId: "msg_1",
         changes: [
-          { path: "a.txt", status: "added", diff: "--- before\n+++ after\n+hello", kind: "text", renamedFrom: null, authoredBy: "agent" },
-          { path: "b.txt", status: "changed", diff: "--- before\n+++ after\n-old\n+new", kind: "text", renamedFrom: null, authoredBy: "agent" },
+          {
+            path: "a.txt",
+            status: "added",
+            diff: "--- before\n+++ after\n+hello",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+          {
+            path: "b.txt",
+            status: "changed",
+            diff: "--- before\n+++ after\n-old\n+new",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
         ],
       })
     );
@@ -99,11 +113,21 @@ describe("Agent Chat turn checkpoints (C1)", () => {
         orgId: "org_live",
         env,
         session,
-        changes: [{ path: "one.txt", status: "added", diff: "+one", kind: "text", renamedFrom: null, authoredBy: "agent" }],
+        changes: [
+          {
+            path: "one.txt",
+            status: "added",
+            diff: "+one",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+        ],
       })
     );
     expect(turn1.checkpointRef).toBeTruthy();
     expect(turn1.activity.at(-1)?.checkpointRef).toBe(turn1.checkpointRef);
+    expect(turn1.activity.at(-1)?.wormEntryId).toMatch(/^aud_/);
     expect(turn1.changes.map((c) => c.path)).toEqual(["one.txt"]);
 
     const turn2Base = {
@@ -123,7 +147,16 @@ describe("Agent Chat turn checkpoints (C1)", () => {
         orgId: "org_live",
         env,
         session: turn2Base,
-        changes: [{ path: "two.txt", status: "added", diff: "+two", kind: "text", renamedFrom: null, authoredBy: "agent" }],
+        changes: [
+          {
+            path: "two.txt",
+            status: "added",
+            diff: "+two",
+            kind: "text",
+            renamedFrom: null,
+            authoredBy: "agent",
+          },
+        ],
       })
     );
     expect(turn2.checkpointRef).not.toBe(turn1.checkpointRef);

@@ -176,7 +176,10 @@ async function journalDevServerStart(input: {
           "status",
           "Managed dev server start",
           input.command,
-          { wormEntryId: worm.id }
+          {
+            wormEntryId: worm.id,
+            policyDecision: { outcome: "allowed", ruleId: "agent-chat.dev-server.start" },
+          }
         );
         return {
           sessions: sessions.map((session) => (session.id === input.sessionId ? next : session)),
@@ -249,7 +252,10 @@ export async function startAgentChatDevServer(input: {
           "status",
           "Managed dev server started",
           pid ? `pid ${pid}` : stored.command,
-          { wormEntryId }
+          {
+            wormEntryId,
+            policyDecision: { outcome: "allowed", ruleId: "agent-chat.dev-server.start" },
+          }
         );
         return {
           sessions: sessions.map((row) => (row.id === input.sessionId ? next : row)),
