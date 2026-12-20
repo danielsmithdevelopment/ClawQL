@@ -164,6 +164,9 @@ export const startAgentChatEnvChildEffect = (
         new Error("A child thread starts only from the bound parent turn session.")
       );
     }
+    if (caller.parentSessionId?.trim()) {
+      return yield* Effect.fail(new Error("A child thread cannot start another child."));
+    }
     const conflict = refuseRepositoryChoice({
       session: caller,
       repository: bind.repository,

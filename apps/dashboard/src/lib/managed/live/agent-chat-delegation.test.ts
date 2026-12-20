@@ -98,6 +98,19 @@ describe("agent chat child delegation", () => {
       getAgentChatSessionEffect({ id: parent.id, orgId: "org_live", env })
     );
     expect(reloadedParent?.activity.some((row) => row.title === "Started child thread")).toBe(true);
+
+    await expect(
+      Effect.runPromise(
+        delegateAgentChatSessionEffect({
+          sessionId: child.id,
+          orgId: "org_live",
+          actor: "ops@example.com",
+          actorUserId: "user_ops",
+          isAdmin: false,
+          env,
+        })
+      )
+    ).rejects.toThrow(/cannot start another child/);
     expect(reloadedParent?.activity.some((row) => row.detail.includes(child.id))).toBe(true);
 
     const otherOrg = await Effect.runPromise(

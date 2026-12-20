@@ -725,7 +725,7 @@ export function registerTools(server: McpServer) {
   );
   server.tool(
     "agent_chat_start_child",
-    "Start a child Agent Chat thread from the bound parent turn. The child inherits the parent repository and still requires approval. A different repository is refused.",
+    "Start a child Agent Chat thread from the bound parent turn. The child inherits the parent repository and still requires approval. A child cannot start another child. A parent can start at most 8 child threads. A different repository is refused.",
     agentChatStartChildZodShape,
     wrapRegisteredMcpToolHandler("agent_chat_start_child", handleAgentChatStartChildToolInput)
   );

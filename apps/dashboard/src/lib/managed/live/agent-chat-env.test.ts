@@ -123,7 +123,18 @@ describe("agent chat environment operations", () => {
           env,
         })
       )
-    ).rejects.toThrow(/cannot choose a different repository/);
+    ).rejects.toThrow(/cannot start another child/);
+
+    await expect(
+      Effect.runPromise(
+        startAgentChatEnvChildEffect({
+          orgId: "org_live",
+          sessionId: started.child.id,
+          actor: "agent-chat:child",
+          env,
+        })
+      )
+    ).rejects.toThrow(/cannot start another child/);
 
     await expect(
       Effect.runPromise(
@@ -193,5 +204,31 @@ describe("agent chat environment operations", () => {
     expect(waited.child.status).toBe("waiting_approval");
     expect(waited.pendingPermissionId).toBe("perm_child_wait");
     expect(waited.child.waitingApproval).toBe(true);
+  });
+
+  it("refuses a ninth child from the same parent", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const parent = await seedParent(env);
+    for (let index = 0; index < 8; index += 1) {
+      await Effect.runPromise(
+        startAgentChatEnvChildEffect({
+          orgId: "org_live",
+          sessionId: parent.id,
+          actor: "agent-chat:parent",
+          env,
+        })
+      );
+    }
+    await expect(
+      Effect.runPromise(
+        startAgentChatEnvChildEffect({
+          orgId: "org_live",
+          sessionId: parent.id,
+          actor: "agent-chat:parent",
+          env,
+        })
+      )
+    ).rejects.toThrow(/at most 8 child threads/);
   });
 });

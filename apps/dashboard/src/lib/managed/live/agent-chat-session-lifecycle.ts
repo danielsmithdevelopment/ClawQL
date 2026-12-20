@@ -17,12 +17,39 @@ import type { AgentChatRepositoryBinding } from "@/lib/managed/live/agent-chat-p
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
+  listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
 const TITLE_MAX = 120;
+
+/** A parent fans out to workers. A child cannot start another child. */
+export const AGENT_CHAT_CHILD_DEPTH_LIMIT = 1;
+/** Bound on live children one parent may start. */
+export const AGENT_CHAT_MAX_CHILDREN_PER_PARENT = 8;
+
+export const AGENT_CHAT_CHILD_CANNOT_START_CHILD = "A child thread cannot start another child.";
+export const AGENT_CHAT_CHILD_COUNT_LIMIT = "A parent thread can start at most 8 child threads.";
+
+function liveChildCount(sessions: readonly AgentChatSession[], parentId: string): number {
+  return sessions.filter((session) => session.parentSessionId === parentId && !session.deletedAt)
+    .length;
+}
+
+function refuseDelegationTree(input: {
+  readonly parent: AgentChatSession;
+  readonly sessions: readonly AgentChatSession[];
+}): string | null {
+  if (input.parent.parentSessionId?.trim()) {
+    return AGENT_CHAT_CHILD_CANNOT_START_CHILD;
+  }
+  if (liveChildCount(input.sessions, input.parent.id) >= AGENT_CHAT_MAX_CHILDREN_PER_PARENT) {
+    return AGENT_CHAT_CHILD_COUNT_LIMIT;
+  }
+  return null;
+}
 
 export class AgentChatSessionForbiddenError extends Error {
   readonly _tag = "AgentChatSessionForbiddenError" as const;
@@ -556,6 +583,14 @@ export const delegateAgentChatSessionEffect = (input: {
         new Error("Start a child thread only from a parent that has a repository.")
       );
     }
+    const sessionsNow = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env: input.env,
+    });
+    const treeRefusal = refuseDelegationTree({ parent: existing, sessions: sessionsNow });
+    if (treeRefusal) {
+      return yield* Effect.fail(new Error(treeRefusal));
+    }
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -573,6 +608,10 @@ export const delegateAgentChatSessionEffect = (input: {
         }
         if (!current.repository?.fullName?.trim()) {
           throw new Error("Start a child thread only from a parent that has a repository.");
+        }
+        const raced = refuseDelegationTree({ parent: current, sessions });
+        if (raced) {
+          throw new Error(raced);
         }
         const at = new Date().toISOString();
         const childId = `acs_${randomBytes(6).toString("hex")}`;

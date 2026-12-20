@@ -137,6 +137,6 @@ describe("agent chat env API", () => {
     );
     expect(refused.status).toBe(400);
     const refusedBody = (await refused.json()) as { error?: string };
-    expect(refusedBody.error).toMatch(/cannot choose a different repository/);
+    expect(refusedBody.error).toMatch(/cannot start another child/);
   });
 });
