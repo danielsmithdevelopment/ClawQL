@@ -65,6 +65,15 @@ describe("agent chat workspace tools", () => {
       env,
     });
     expect(read.content).toBe("after\n");
+    await expect(
+      writeAgentChatWorkspaceFile({
+        orgId: "org_live",
+        sessionId: session.id,
+        path: "README.md",
+        content: "x".repeat(200_001),
+        env,
+      })
+    ).rejects.toThrow(/200000 characters/);
     expect(
       await listAgentChatWorkspaceFiles({ orgId: "org_live", sessionId: session.id, env })
     ).toContain("README.md");

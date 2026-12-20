@@ -27,6 +27,7 @@ describe("hosted browser navigation confinement", () => {
       "file:///etc/passwd",
       "http://user:pass@127.0.0.1:4173/",
       "http://127.0.0.1.example.com/",
+      "http://localtest.me:4173/",
     ]) {
       expect(() => confineHostedBrowserUrl(raw)).toThrow(/discovered server/);
     }

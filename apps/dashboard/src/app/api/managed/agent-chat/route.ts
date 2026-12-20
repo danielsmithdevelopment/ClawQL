@@ -387,13 +387,6 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
-    req,
-    route: "agent-chat",
-    userId: auth.session.userId,
-  });
-  if (limited) return limited;
-
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
     prompt?: string;
@@ -447,6 +440,21 @@ export async function POST(req: Request) {
     linkId?: string;
   };
 
+  const terminalAction =
+    body.action === "pty_status" ||
+    body.action === "pty_decide" ||
+    body.action === "pty_create" ||
+    body.action === "pty_attach" ||
+    body.action === "pty_input" ||
+    body.action === "pty_resize" ||
+    body.action === "pty_read";
+  const limited = enforceManagedRateLimit({
+    req,
+    route: terminalAction ? "agent-chat-terminal" : "agent-chat",
+    userId: auth.session.userId,
+  });
+  if (limited) return limited;
+
   if (body.action === "register_acp_agent") {
     const admin = await requireManagedAdminSession(req);
     if (!admin.ok) return admin.response;
@@ -467,7 +475,6 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ agent: exit.value, source: "live" });
   }
-
 
   if (body.action === "create_guest_link") {
     if (!body.sessionId?.trim()) {

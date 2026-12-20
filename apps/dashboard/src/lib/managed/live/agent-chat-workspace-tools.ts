@@ -32,7 +32,11 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 
 const FILE_CAP = 200;
-const TEXT_CAP = 200_000;
+export const TEXT_CAP = 200_000;
+
+function textCapError(): Error {
+  return new Error(`File is too large to edit here. The limit is ${TEXT_CAP} characters.`);
+}
 
 export function resolveWorkspaceRelativePath(workspaceAbs: string, relativePath: string): string {
   const cleaned = relativePath.replaceAll("\\", "/").replace(/^\/+/, "");
@@ -190,7 +194,7 @@ export async function readAgentChatWorkspaceFile(input: {
   const abs = resolveWorkspaceRelativePath(workspaceAbs, input.path);
   const info = await stat(abs);
   if (!info.isFile()) throw new Error("Not a file.");
-  if (info.size > TEXT_CAP) throw new Error("File is too large to edit here.");
+  if (info.size > TEXT_CAP) throw textCapError();
   return { path: input.path, content: await readFile(abs, "utf8") };
 }
 
@@ -201,7 +205,7 @@ export async function writeAgentChatWorkspaceFile(input: {
   readonly content: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly path: string }> {
-  if (input.content.length > TEXT_CAP) throw new Error("File is too large to edit here.");
+  if (input.content.length > TEXT_CAP) throw textCapError();
   const { workspaceAbs } = await sessionWorkspace(input);
   const abs = resolveWorkspaceRelativePath(workspaceAbs, input.path);
   await mkdir(dirname(abs), { recursive: true });

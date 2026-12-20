@@ -186,6 +186,81 @@ describe("cloud agent chat journal", () => {
     }
   });
 
+  it("keeps a local-model turn on the console when a runner is reachable", async () => {
+    const home = await tempHome();
+    let runnerHits = 0;
+    const runner = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      runnerHits += 1;
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Runner prompt requires a coding agent." }));
+    });
+    const model = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => runner.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+    const runnerAddress = runner.address();
+    const modelAddress = model.address();
+    if (!runnerAddress || typeof runnerAddress === "string") throw new Error("no runner port");
+    if (!modelAddress || typeof modelAddress === "string") throw new Error("no model port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${modelAddress.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${runnerAddress.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+    };
+    try {
+      const session = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          actorUserId: "user_local_runner",
+          env,
+        })
+      );
+      expect(runnerHits).toBe(0);
+      expect(session.runnerKind).toBe("local_fallback");
+      expect(session.status).toBe("idle");
+      expect(
+        session.messages.some((message) => message.text.includes("Runner has no live session"))
+      ).toBe(false);
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "pong from local model"
+        )
+      ).toBe(true);
+      expect(session.activity?.some((row) => row.title === "Local turn completed")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        runner.close((err) => (err ? reject(err) : resolve()))
+      );
+      await new Promise<void>((resolve, reject) =>
+        model.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
   it("answers from a local model and labels the session", async () => {
     const home = await tempHome();
     const server = createServer((req, res) => {

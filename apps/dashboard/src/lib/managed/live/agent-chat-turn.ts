@@ -144,6 +144,7 @@ import {
   type AgentChatRepositoryInput,
 } from "@/lib/managed/live/agent-chat-provision";
 import { ensureAndMaterializeAgentChatRepositoryEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
+import { includeSkipNote } from "@/lib/managed/live/agent-chat-worktree-include";
 import { runRecordedCommand } from "@/lib/managed/live/agent-chat-command-result";
 import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import {
@@ -373,6 +374,15 @@ const prepareAgentChatTurnWorkspaceEffect = (input: {
             "status",
             "Copied local files into the workspace",
             `Copied ${materialized.includedPaths.join(", ")} from the org base. These files can contain secrets, and the agent can read them.`
+          );
+        }
+        const skippedNote = includeSkipNote(materialized.skippedIncludePaths);
+        if (skippedNote) {
+          session = appendAgentChatActivity(
+            session,
+            "status",
+            "Include path skipped",
+            `Skipped include paths: ${skippedNote}. Nothing was copied for those paths.`
           );
         }
       } else {
@@ -1088,7 +1098,12 @@ export const sendAgentChatTurnEffect = (input: {
       queued: session.queued ?? [],
     };
 
-    const host = yield* resolveAgentChatRunnerHostEffect({ env });
+    const host = yield* resolveAgentChatRunnerHostEffect({
+      env,
+      // A local-model turn is completed by the console. Labeling it remote
+      // makes a later reattach ask the runner for a session it never started.
+      prefer: provider.kind === "local" ? "local_fallback" : "runner",
+    });
     session = withRunnerHost(session, host);
 
     if (!provider.available) {
@@ -1169,9 +1184,10 @@ export const sendAgentChatTurnEffect = (input: {
       return running;
     }
 
-    // Track D2: when a runner is reachable, the console is a view over it.
-    // Do not spawn a local CLI or local-model loop on that path.
-    if (host.runnerKind === "remote") {
+    // Track D2: when a runner is reachable, the console is a view over it
+    // for coding-agent turns. A local-model turn has no ACP session for the
+    // runner to own, so it stays on the console even when a runner is up.
+    if (host.runnerKind === "remote" && provider.kind !== "local") {
       const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
         session,
         orgId: input.orgId,
