@@ -625,6 +625,105 @@ export async function writeManagedAgentChatWorkspaceFile(input: {
   });
 }
 
+export type ManagedAgentChatTerminalStatus = {
+  available: boolean;
+  reason: string | null;
+  approval: "required" | "allowed" | "rejected";
+  pty: {
+    ptyId: string;
+    sessionId: string;
+    cwd: string;
+    cols: number;
+    rows: number;
+    alive: boolean;
+    scrollback: string;
+    seq: number;
+  } | null;
+  hostLabel: string | null;
+};
+
+export type ManagedAgentChatPtySnapshot = NonNullable<ManagedAgentChatTerminalStatus["pty"]>;
+
+export async function fetchManagedAgentChatTerminal(
+  sessionId: string
+): Promise<ManagedAgentChatTerminalStatus> {
+  const body = await postAgentChatJson<{ terminal?: ManagedAgentChatTerminalStatus }>({
+    action: "pty_status",
+    sessionId,
+  });
+  if (!body.terminal) throw new Error("Terminal status was not returned.");
+  return body.terminal;
+}
+
+export async function decideManagedAgentChatTerminal(input: {
+  sessionId: string;
+  decision: "allow-once" | "reject-once";
+}): Promise<ManagedAgentChatTerminalStatus> {
+  const body = await postAgentChatJson<{ terminal?: ManagedAgentChatTerminalStatus }>({
+    action: "pty_decide",
+    sessionId: input.sessionId,
+    decision: input.decision,
+  });
+  if (!body.terminal) throw new Error("Terminal decision was not saved.");
+  return body.terminal;
+}
+
+export async function attachManagedAgentChatTerminal(input: {
+  sessionId: string;
+  cols?: number;
+  rows?: number;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_attach",
+    sessionId: input.sessionId,
+    cols: input.cols,
+    rows: input.rows,
+  });
+  if (!body.pty) throw new Error("Terminal did not attach.");
+  return body.pty;
+}
+
+export async function writeManagedAgentChatTerminal(input: {
+  sessionId: string;
+  data: string;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_input",
+    sessionId: input.sessionId,
+    data: input.data,
+  });
+  if (!body.pty) throw new Error("Terminal did not accept input.");
+  return body.pty;
+}
+
+export async function resizeManagedAgentChatTerminal(input: {
+  sessionId: string;
+  cols: number;
+  rows: number;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_resize",
+    sessionId: input.sessionId,
+    cols: input.cols,
+    rows: input.rows,
+  });
+  if (!body.pty) throw new Error("Terminal did not resize.");
+  return body.pty;
+}
+
+export async function readManagedAgentChatTerminal(input: {
+  sessionId: string;
+  afterSeq?: number;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_read",
+    sessionId: input.sessionId,
+    afterSeq: input.afterSeq,
+  });
+  if (!body.pty) throw new Error("Terminal did not return scrollback.");
+  return body.pty;
+}
+
 export async function runManagedAgentChatWorkspaceCommand(input: {
   sessionId: string;
   command?: string;

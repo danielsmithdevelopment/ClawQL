@@ -51,4 +51,10 @@ export {
   resolveConsoleRunnerBindHost,
 } from "./http-server.js";
 export type { ConsoleRunnerLaunch, ConsoleRunnerServerOptions } from "./http-server.js";
+export {
+  ConsoleRunnerPtyRegistry,
+  assertPtyWorkspace,
+  createConsoleRunnerPtyEffect,
+} from "./pty.js";
+export type { ConsoleRunnerPtySnapshot } from "./pty.js";
 export type { ConformanceFixture } from "./conformance.js";

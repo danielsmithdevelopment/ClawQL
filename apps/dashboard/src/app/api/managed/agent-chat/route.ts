@@ -53,6 +53,15 @@ import {
   writeAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
 import {
+  attachAgentChatTerminal,
+  createAgentChatTerminal,
+  decideAgentChatTerminal,
+  readAgentChatTerminalScrollback,
+  readAgentChatTerminalStatus,
+  resizeAgentChatTerminal,
+  writeAgentChatTerminalInput,
+} from "@/lib/managed/live/agent-chat-pty";
+import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
   reattachAgentChatSessionEffect,
@@ -337,6 +346,10 @@ export async function POST(req: Request) {
     runnerLabel?: string;
     runnerUrl?: string;
     handoff?: boolean;
+    data?: string;
+    cols?: number;
+    rows?: number;
+    afterSeq?: number;
   };
 
   if (body.action === "add_repository") {
@@ -407,6 +420,86 @@ export async function POST(req: Request) {
       );
     }
     return NextResponse.json({ repository: exit.value, source: "live" });
+  }
+
+  if (
+    body.action === "pty_status" ||
+    body.action === "pty_decide" ||
+    body.action === "pty_create" ||
+    body.action === "pty_attach" ||
+    body.action === "pty_input" ||
+    body.action === "pty_resize" ||
+    body.action === "pty_read"
+  ) {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const actor = {
+      orgId: auth.session.orgId,
+      sessionId: body.sessionId.trim(),
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    };
+    try {
+      if (body.action === "pty_status") {
+        const terminal = await readAgentChatTerminalStatus(actor);
+        return NextResponse.json({ terminal, source: "live" });
+      }
+      if (body.action === "pty_decide") {
+        if (body.decision !== "allow-once" && body.decision !== "reject-once") {
+          return NextResponse.json({ error: "decision is required" }, { status: 400 });
+        }
+        const terminal = await decideAgentChatTerminal({ ...actor, decision: body.decision });
+        return NextResponse.json({ terminal, source: "live" });
+      }
+      if (body.action === "pty_create") {
+        const pty = await createAgentChatTerminal({
+          ...actor,
+          cols: body.cols,
+          rows: body.rows,
+        });
+        return NextResponse.json({ pty, source: "live" });
+      }
+      if (body.action === "pty_attach") {
+        const pty = await attachAgentChatTerminal({
+          ...actor,
+          cols: body.cols,
+          rows: body.rows,
+        });
+        return NextResponse.json({ pty, source: "live" });
+      }
+      if (body.action === "pty_input") {
+        if (typeof body.data !== "string") {
+          return NextResponse.json({ error: "data is required" }, { status: 400 });
+        }
+        const pty = await writeAgentChatTerminalInput({ ...actor, data: body.data });
+        return NextResponse.json({ pty, source: "live" });
+      }
+      if (body.action === "pty_resize") {
+        const pty = await resizeAgentChatTerminal({
+          ...actor,
+          cols: body.cols ?? 80,
+          rows: body.rows ?? 24,
+        });
+        return NextResponse.json({ pty, source: "live" });
+      }
+      const pty = await readAgentChatTerminalScrollback({
+        ...actor,
+        afterSeq: body.afterSeq,
+      });
+      return NextResponse.json({ pty, source: "live" });
+    } catch (error) {
+      const forbidden =
+        error instanceof Error &&
+        (error.name === "AgentChatSessionForbiddenError" ||
+          error.message.includes("Org admin role required"));
+      const unavailable =
+        error instanceof Error && error.message.includes("terminal is unavailable");
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "Terminal action failed" },
+        { status: forbidden ? 403 : unavailable ? 503 : 400 }
+      );
+    }
   }
 
   if (
