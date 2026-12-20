@@ -908,7 +908,7 @@ export function AgentChatPage() {
                               >
                                 Rename
                               </DropdownMenuItem>
-                              {session.repository ? (
+                              {session.repository && !session.parentSessionId ? (
                                 <DropdownMenuItem
                                   data-testid={`agent-chat-delegate-${session.id}`}
                                   onClick={() => {

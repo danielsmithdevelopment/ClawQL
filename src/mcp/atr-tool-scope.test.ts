@@ -13,6 +13,7 @@ describe("atr-tool-scope (S3 / T3)", () => {
     expect(atrScopeFamilyForTool("audit")).toBe("core");
     expect(atrScopeFamilyForTool("docs_search")).toBe("core");
     expect(atrScopeFamilyForTool("console_link")).toBe("core");
+    expect(atrScopeFamilyForTool("agent_chat_start_child")).toBe("agent_chat");
   });
 
   it("T3: read/passthrough natives outside core stay in their families", () => {
