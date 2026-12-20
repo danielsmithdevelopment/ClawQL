@@ -58,7 +58,10 @@ export function AgentChatAutomationsPanel(props: {
     <div className="border-t px-3 py-2" data-testid="agent-chat-automations">
       <p className="text-xs font-medium">Schedules and webhooks</p>
       <p className="mt-1 text-xs text-muted-foreground">
-        Bound to one repository and one agent. Schedules fire in this console process.
+        Bound to one repository and one agent. Schedules fire in this console process. The poller
+        starts when an admin loads or saves automations, and a console restart stops it. A schedule
+        that came due while the poller was stopped fires once on the next tick after it starts
+        again.
       </p>
       {automations.length === 0 ? (
         <p

@@ -4,7 +4,8 @@
  * Durable per org under Dashboard/agent-chat-automations.json.
  * A deploy-level token-hash index lets an inbound webhook find the org
  * without a console session. Schedules fire in this process via a tick;
- * this is not a distributed scheduler.
+ * this is not a distributed scheduler. The poller starts when an admin loads
+ * or saves automations. A console restart stops it until that happens again.
  *
  * The managed /automations console page stays nav-hidden. The working
  * surface is Agent Chat.
