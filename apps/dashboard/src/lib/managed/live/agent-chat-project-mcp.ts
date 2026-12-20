@@ -15,7 +15,10 @@ import { Effect } from "effect";
 
 import { isPathContained } from "@/lib/managed/live/agent-chat-workspace-invariant";
 import type { AgentChatMcpInjection } from "@/lib/managed/live/agent-chat-mcp-inject";
-import { type AgentChatProjectMcpServer } from "@/lib/managed/live/agent-chat-project-mcp-config";
+import {
+  parseProjectMcpCommand,
+  type AgentChatProjectMcpServer,
+} from "@/lib/managed/live/agent-chat-project-mcp-config";
 import {
   findAgentChatRegisteredRepositoryByFullNameEffect,
   getAgentChatRegisteredRepositoryEffect,
@@ -28,6 +31,7 @@ export {
   PROJECT_MCP_NAME_RE,
   normalizeProjectMcpServers,
   normalizeSkillPathList,
+  parseProjectMcpCommand,
   parseProjectMcpServersInput,
   parseSkillPathListInput,
   type AgentChatProjectMcpServer,
@@ -69,11 +73,11 @@ export function acpServerFromProjectMcp(server: AgentChatProjectMcpServer): AcpM
       transport: "streamable-http",
     };
   }
-  const command = server.command?.trim() ?? "";
-  const parts = splitRecordedCommand(command);
+  const parsed = parseProjectMcpCommand(server.command ?? "");
+  const parts = splitRecordedCommand(parsed.command);
   return {
     name: server.name,
-    command: parts[0] ?? command,
+    command: parts[0] ?? parsed.command,
     args: parts.slice(1),
   };
 }

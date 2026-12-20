@@ -9,6 +9,7 @@ import { access } from "node:fs/promises";
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
 import {
   allowedAgentChatGitHosts,
   deriveHttpsCloneUrl,
@@ -19,7 +20,7 @@ import {
   appendAgentChatActivity,
   mutateAgentChatJournalEffect,
 } from "@/lib/managed/live/agent-session-journal";
-import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { appendManagedAuditRuntimeEffect, clockTime } from "@/lib/managed/live/impersonation";
 import {
   normalizeProjectMcpServers,
   normalizeSkillPathList,
@@ -531,6 +532,18 @@ export const updateAgentChatRepositoryProjectMcpEffect = (input: {
       skillPaths,
       skillAllowlist,
     };
+    yield* appendManagedAuditChainEntryEffect({
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actor,
+        action: "agent_chat.repository.mcp",
+        outcome: `Stored MCP servers and skill paths for ${existing.fullName}`,
+        tone: "ok",
+      },
+      env,
+    });
     yield* Effect.tryPromise({
       try: () =>
         writeRegistry(path, {
@@ -541,13 +554,6 @@ export const updateAgentChatRepositoryProjectMcpEffect = (input: {
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.actor,
-      action: "agent_chat.repository.mcp",
-      outcome: `Stored MCP servers and skill paths for ${existing.fullName}`,
-      tone: "ok",
-    }).pipe(Effect.ignore);
     return next;
   });
 

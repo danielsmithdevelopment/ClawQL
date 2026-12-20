@@ -12,7 +12,11 @@ import {
   resolveProjectSkillPath,
   resolveProjectTurnAttachmentsEffect,
 } from "./agent-chat-project-mcp";
-import { parseProjectMcpServersInput } from "./agent-chat-project-mcp-config";
+import {
+  parseProjectMcpCommand,
+  parseProjectMcpServersInput,
+} from "./agent-chat-project-mcp-config";
+import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
 import {
   addAgentChatRegisteredRepositoryEffect,
   updateAgentChatRepositoryProjectMcpEffect,
@@ -177,6 +181,18 @@ describe("agent-chat project MCP (P12)", () => {
     expect(allowed.startsWith(allowedRoot)).toBe(true);
   });
 
+  it("refuses a customer MCP command with shell metacharacters or a path", () => {
+    expect(() => parseProjectMcpCommand("npx -y @example/mcp")).not.toThrow();
+    expect(() => parseProjectMcpCommand("npx -y pkg; rm -rf /")).toThrow(/metacharacters/);
+    expect(() => parseProjectMcpCommand("/usr/bin/npx -y pkg")).toThrow(/PATH/);
+    expect(() =>
+      parseProjectMcpServersInput([{ name: "local-tools", command: "npx -y @example/mcp" }])
+    ).not.toThrow();
+    expect(() =>
+      parseProjectMcpServersInput([{ name: "local-tools", command: "npx $(whoami)" }])
+    ).toThrow(/metacharacters/);
+  });
+
   it("refuses the reserved clawql name", () => {
     expect(() =>
       parseProjectMcpServersInput([{ name: "clawql", url: "https://mcp.example.test/mcp" }])
@@ -216,6 +232,8 @@ describe("agent-chat project MCP (P12)", () => {
         env,
       })
     );
+    const chain = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(chain.some((row) => row.action === "agent_chat.repository.mcp")).toBe(true);
     const repository = await fixtureRepository();
     const session = await Effect.runPromise(
       sendAgentChatTurnEffect({

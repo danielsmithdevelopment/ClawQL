@@ -1685,8 +1685,9 @@ export function AgentChatPage() {
             >
               <p className="text-xs text-muted-foreground">
                 Customer MCP servers stay Outside gateway. ClawQL does not enforce NativeToolGate on
-                a server the gateway never saw. Commands and skill paths are stored by the org and
-                never read from the checkout. Skills stay hidden from launch nav.
+                a server the gateway never saw. A command must name a program on PATH, with no shell
+                metacharacters. Commands and skill paths are stored by the org and never read from
+                the checkout. Skills stay hidden from launch nav.
               </p>
               <input
                 className="h-7 rounded-md border bg-background px-2 text-xs"

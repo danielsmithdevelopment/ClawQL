@@ -7,6 +7,46 @@ export const PROJECT_MCP_MAX_SERVERS = 8;
 export const PROJECT_MCP_MAX_SKILL_PATHS = 16;
 export const PROJECT_MCP_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
+const PROJECT_MCP_COMMAND_LIMIT = 500;
+const PROJECT_MCP_SHELL_METACHARACTERS = /[|&;<>$`(){}[\]!*?#~\\\n\r]/;
+
+/**
+ * Customer MCP commands are argv only. The program must be a PATH name.
+ * Shell pipelines and metacharacters are refused.
+ */
+export function parseProjectMcpCommand(raw: string): {
+  readonly command: string;
+  readonly args: readonly string[];
+} {
+  const command = raw.trim();
+  if (!command) {
+    throw new Error("MCP command is required.");
+  }
+  if (command.length > PROJECT_MCP_COMMAND_LIMIT) {
+    throw new Error("MCP command is too long.");
+  }
+  if (PROJECT_MCP_SHELL_METACHARACTERS.test(command) || command.includes("|")) {
+    throw new Error(
+      "MCP command must be a program and arguments. Shell pipelines and shell metacharacters are refused."
+    );
+  }
+  const argv = command.split(/\s+/).filter((part) => part.length > 0);
+  const binary = argv[0] ?? "";
+  if (
+    !binary ||
+    binary.includes("/") ||
+    binary.includes("\\") ||
+    binary === "." ||
+    binary === ".."
+  ) {
+    throw new Error("MCP command must name a program on PATH.");
+  }
+  if (!/^[A-Za-z0-9._+-]+$/.test(binary)) {
+    throw new Error("MCP command must name a program on PATH.");
+  }
+  return { command, args: argv.slice(1) };
+}
+
 export type AgentChatProjectMcpServer = {
   readonly name: string;
   readonly url: string | null;
@@ -64,6 +104,13 @@ export function parseProjectMcpServersInput(raw: unknown): AgentChatProjectMcpSe
         throw new Error("The name clawql is reserved for the ClawQL gateway.");
       }
     }
+    if (item && typeof item === "object" && "command" in item) {
+      const commandRaw = String((item as { command?: unknown }).command ?? "").trim();
+      const urlRaw = String((item as { url?: unknown }).url ?? "").trim();
+      if (commandRaw && !urlRaw) {
+        parseProjectMcpCommand(commandRaw);
+      }
+    }
     const normalized = normalizeOneProjectMcpServer(item);
     if (!normalized) {
       throw new Error("Each MCP server needs a name and either a URL or a command.");
@@ -102,8 +149,13 @@ function normalizeOneProjectMcpServer(raw: unknown): AgentChatProjectMcpServer |
     if (!url) return null;
     return { name, url, command: null };
   }
-  if (commandRaw && commandRaw.length <= 2000) {
-    return { name, url: null, command: commandRaw };
+  if (commandRaw) {
+    try {
+      const parsed = parseProjectMcpCommand(commandRaw);
+      return { name, url: null, command: parsed.command };
+    } catch {
+      return null;
+    }
   }
   return null;
 }
