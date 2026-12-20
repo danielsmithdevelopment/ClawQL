@@ -34,13 +34,14 @@ async function runInferenceServeImpl(options: InferenceServeOptions = {}): Promi
   registerInferencePoolShutdownHooks();
   await maybeInitInferenceOtelTracing(env);
   const gateway = await createInferenceGatewayAsync({ env });
-  const { port, host } = await runInferenceHttpServer({
+  const { port, host, tls } = await runInferenceHttpServer({
     gateway,
     env,
     port: options.port,
     host: options.host,
   });
-  console.log(`clawql-inference listening on http://${host}:${port}`);
+  const scheme = tls ? "https" : "http";
+  console.log(`clawql-inference listening on ${scheme}://${host}:${port}`);
   console.log("  GET  /healthz");
   console.log("  GET  /v1/models");
   console.log("  POST /v1/chat/completions  (OpenAI-compatible; supports stream: true)");

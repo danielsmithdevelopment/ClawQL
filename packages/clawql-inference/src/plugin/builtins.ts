@@ -19,8 +19,15 @@ export const OPENROUTER_PROVIDER_PLUGIN_ID = "openrouter";
 export type OpenAiCompatProviderSpec = {
   id: string;
   apiKeyEnv: string;
+  /** Additional env vars checked after {@link apiKeyEnv} (operator-set only). */
+  apiKeyEnvFallbacks?: readonly string[];
   baseUrlEnv: string;
   defaultBaseUrl: string;
+  /**
+   * When set, used if no API key env is present. Local OpenAI-compatible
+   * runtimes (MLX, llama.cpp, vLLM, Muse) typically need no vendor key.
+   */
+  defaultApiKey?: string;
 };
 
 export const OPENAI_COMPAT_BYOK_PROVIDERS: readonly OpenAiCompatProviderSpec[] = [
@@ -72,8 +79,58 @@ export const OPENAI_COMPAT_BYOK_PROVIDERS: readonly OpenAiCompatProviderSpec[] =
     apiKeyEnv: "MLX_API_KEY",
     baseUrlEnv: "CLAWQL_MLX_BASE_URL",
     defaultBaseUrl: "http://127.0.0.1:8082/v1",
+    defaultApiKey: "local",
   },
 ];
+
+/**
+ * Local OpenAI-compatible HTTP upstreams. These sit behind clawql-inference;
+ * they are not Agent Chat providers.
+ */
+export const OPENAI_COMPAT_LOCAL_PROVIDERS: readonly OpenAiCompatProviderSpec[] = [
+  {
+    id: "llamacpp",
+    apiKeyEnv: "CLAWQL_LLAMACPP_API_KEY",
+    baseUrlEnv: "CLAWQL_LLAMACPP_BASE_URL",
+    defaultBaseUrl: "http://127.0.0.1:8081/v1",
+    defaultApiKey: "local",
+  },
+  {
+    id: "vllm",
+    apiKeyEnv: "CLAWQL_VLLM_API_KEY",
+    baseUrlEnv: "CLAWQL_VLLM_BASE_URL",
+    defaultBaseUrl: "http://127.0.0.1:8000/v1",
+    defaultApiKey: "local",
+  },
+  {
+    id: "muse",
+    apiKeyEnv: "CLAWQL_MUSE_INFERENCE_API_KEY",
+    baseUrlEnv: "CLAWQL_MUSE_INFERENCE_BASE_URL",
+    defaultBaseUrl: "http://127.0.0.1:8000/v1",
+    defaultApiKey: "local",
+  },
+  {
+    id: "hermes",
+    apiKeyEnv: "CLAWQL_HERMES_API_KEY",
+    apiKeyEnvFallbacks: ["HERMES_API_SERVER_KEY"],
+    baseUrlEnv: "CLAWQL_HERMES_BASE_URL",
+    defaultBaseUrl: "http://127.0.0.1:8642/v1",
+  },
+  {
+    id: "openclaw",
+    apiKeyEnv: "CLAWQL_OPENCLAW_GATEWAY_TOKEN",
+    apiKeyEnvFallbacks: ["OPENCLAW_GATEWAY_TOKEN"],
+    baseUrlEnv: "CLAWQL_OPENCLAW_BASE_URL",
+    defaultBaseUrl: "http://127.0.0.1:18789/v1",
+  },
+];
+
+export const LLAMACPP_PROVIDER_PLUGIN_ID = "llamacpp";
+export const VLLM_PROVIDER_PLUGIN_ID = "vllm";
+export const MUSE_PROVIDER_PLUGIN_ID = "muse";
+export const HERMES_PROVIDER_PLUGIN_ID = "hermes";
+export const OPENCLAW_PROVIDER_PLUGIN_ID = "openclaw";
+export const MLX_PROVIDER_PLUGIN_ID = "mlx";
 
 export function createOpenAiProviderPlugin(): InferenceProviderPlugin {
   return {
@@ -144,6 +201,18 @@ export function createOpenRouterProviderPlugin(): InferenceProviderPlugin {
   };
 }
 
+function resolveCompatApiKey(
+  spec: OpenAiCompatProviderSpec,
+  env: NodeJS.ProcessEnv
+): string | undefined {
+  const names = [spec.apiKeyEnv, ...(spec.apiKeyEnvFallbacks ?? [])];
+  for (const name of names) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return spec.defaultApiKey;
+}
+
 export function createOpenAiCompatByokProviderPlugin(
   spec: OpenAiCompatProviderSpec
 ): InferenceProviderPlugin {
@@ -152,12 +221,11 @@ export function createOpenAiCompatByokProviderPlugin(
     version: "1.0.0",
     builtin: true,
     onRegister({ env, registry }) {
-      const localDefaultKey = spec.id === "mlx" ? "local" : undefined;
       registry.set(
         spec.id,
         createOpenAiCompatibleAdapter({
           provider: spec.id,
-          apiKey: env[spec.apiKeyEnv]?.trim() || localDefaultKey,
+          apiKey: resolveCompatApiKey(spec, env),
           baseUrl: env[spec.baseUrlEnv]?.trim() || spec.defaultBaseUrl,
           apiKeyEnvName: spec.apiKeyEnv,
         })
@@ -168,4 +236,8 @@ export function createOpenAiCompatByokProviderPlugin(
 
 export function createOpenAiCompatByokProviderPlugins(): InferenceProviderPlugin[] {
   return OPENAI_COMPAT_BYOK_PROVIDERS.map(createOpenAiCompatByokProviderPlugin);
+}
+
+export function createOpenAiCompatLocalProviderPlugins(): InferenceProviderPlugin[] {
+  return OPENAI_COMPAT_LOCAL_PROVIDERS.map(createOpenAiCompatByokProviderPlugin);
 }

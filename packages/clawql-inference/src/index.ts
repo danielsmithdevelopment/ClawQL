@@ -187,11 +187,19 @@ export {
   createOpenRouterProviderPlugin,
   createOpenAiCompatByokProviderPlugin,
   createOpenAiCompatByokProviderPlugins,
+  createOpenAiCompatLocalProviderPlugins,
   OPENAI_COMPAT_BYOK_PROVIDERS,
+  OPENAI_COMPAT_LOCAL_PROVIDERS,
   OPENAI_PROVIDER_PLUGIN_ID,
   ANTHROPIC_PROVIDER_PLUGIN_ID,
   OLLAMA_PROVIDER_PLUGIN_ID,
   OPENROUTER_PROVIDER_PLUGIN_ID,
+  LLAMACPP_PROVIDER_PLUGIN_ID,
+  VLLM_PROVIDER_PLUGIN_ID,
+  MUSE_PROVIDER_PLUGIN_ID,
+  HERMES_PROVIDER_PLUGIN_ID,
+  OPENCLAW_PROVIDER_PLUGIN_ID,
+  MLX_PROVIDER_PLUGIN_ID,
   createOpenAiAdapter,
   createAnthropicAdapter,
   createOllamaAdapter,
@@ -217,7 +225,29 @@ export {
   resolveInferencePort,
   resolveInferenceHost,
   type CreateInferenceHttpAppOptions,
+  type RunInferenceHttpServerResult,
 } from "./api/server.js";
+export {
+  resolveInferenceCorsOrigin,
+  resolveInferenceCorsOriginEffect,
+  parseInferenceCorsOrigin,
+  createInferenceCorsMiddleware,
+  InferenceCorsOriginError,
+  INFERENCE_CORS_ORIGIN_ENV,
+  PUBLIC_APP_ORIGIN_ENV,
+  type CreateInferenceCorsMiddlewareOptions,
+} from "./api/cors.js";
+export {
+  resolveInferenceTlsConfig,
+  resolveInferenceTlsConfigEffect,
+  assertInferenceTlsConfig,
+  loadInferenceTlsMaterial,
+  loadInferenceTlsMaterialEffect,
+  InferenceTlsConfigError,
+  INFERENCE_TLS_CERT_ENV,
+  INFERENCE_TLS_KEY_ENV,
+  type InferenceTlsConfig,
+} from "./api/tls.js";
 export { resolveRequestModel, toPublicModelId } from "./api/model-resolve.js";
 export { collectListedModels } from "./api/models.js";
 

@@ -43,6 +43,12 @@ describe("inference model catalog", () => {
     expect(providerCredentialPresent("deepseek", { DEEPSEEK_API_KEY: "sk-test" })).toBe(true);
     expect(providerCredentialPresent("ollama", {})).toBe(true);
     expect(providerCredentialPresent("mlx", {})).toBe(true);
+    expect(providerCredentialPresent("llamacpp", {})).toBe(true);
+    expect(providerCredentialPresent("vllm", {})).toBe(true);
+    expect(providerCredentialPresent("muse", {})).toBe(true);
+    expect(providerCredentialPresent("hermes", {})).toBe(false);
+    expect(providerCredentialPresent("hermes", { HERMES_API_SERVER_KEY: "k" })).toBe(true);
+    expect(providerCredentialPresent("openclaw", { OPENCLAW_GATEWAY_TOKEN: "t" })).toBe(true);
     expect(providerCredentialPresent("openrouter", { OPENROUTER_API_KEY: "sk-or" })).toBe(true);
   });
 });
