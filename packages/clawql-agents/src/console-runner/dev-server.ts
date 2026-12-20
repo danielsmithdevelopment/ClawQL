@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 
 import { Context, Effect, Layer } from "effect";
 
-import { filterBuildChildEnv } from "../acp/child-env.js";
+import { buildNpmCacheDir, buildScratchHome, prepareBuildChildEnv } from "../acp/child-env.js";
 import { discoverSessionListenPorts, type DiscoveredListenPort } from "./port-discovery.js";
 
 export const DEV_SERVER_URL_REFUSED = "dev_server_url_refused";
@@ -181,9 +181,13 @@ export async function startManagedDevServer(input: {
   if (existing) input.registry.delete(input.sessionId);
 
   const cwd = resolve(workspaceRoot);
+  const env = await prepareBuildChildEnv({
+    scratchHome: buildScratchHome(cwd, input.sessionId),
+    cacheDir: buildNpmCacheDir(process.env),
+  });
   const child = spawn("bash", ["-c", command], {
     cwd,
-    env: filterBuildChildEnv(process.env),
+    env,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -4,7 +4,7 @@
  */
 import { spawn } from "node:child_process";
 
-import { filterBuildChildEnv } from "clawql-agents";
+import { buildNpmCacheDir, buildScratchHome, prepareBuildChildEnv } from "clawql-agents";
 
 export type AgentChatCommandResult = {
   readonly command: string;
@@ -24,6 +24,7 @@ export function commandPassed(exitCode: number | null, signal: string | null): b
 export async function runRecordedCommand(input: {
   readonly cwd: string;
   readonly command: string;
+  readonly sessionId: string;
   readonly timeoutMs?: number;
 }): Promise<AgentChatCommandResult> {
   const command = input.command.trim();
@@ -31,10 +32,14 @@ export async function runRecordedCommand(input: {
     throw new Error("A command is required.");
   }
   const timeoutMs = input.timeoutMs ?? 120_000;
+  const env = await prepareBuildChildEnv({
+    scratchHome: buildScratchHome(input.cwd, input.sessionId),
+    cacheDir: buildNpmCacheDir(process.env),
+  });
   return await new Promise((resolve, reject) => {
     const child = spawn("bash", ["-c", command], {
       cwd: input.cwd,
-      env: filterBuildChildEnv(process.env),
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";

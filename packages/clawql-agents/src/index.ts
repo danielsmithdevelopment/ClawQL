@@ -196,8 +196,11 @@ export type {
 export {
   AcpError,
   AgentClientProtocol,
+  buildNpmCacheDir,
+  buildScratchHome,
   filterAcpChildEnv,
   filterBuildChildEnv,
+  prepareBuildChildEnv,
   makeAgentClientProtocolDuplexLayer,
   makeAgentClientProtocolLayer,
   makeAcpTestPair,

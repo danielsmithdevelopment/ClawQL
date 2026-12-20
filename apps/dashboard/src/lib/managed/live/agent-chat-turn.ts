@@ -430,7 +430,8 @@ const prepareAgentChatTurnWorkspaceEffect = (input: {
               })
             : workspace;
         const setupResult = yield* Effect.tryPromise({
-          try: () => runRecordedCommand({ cwd: setupCwd, command: setupCommand }),
+          try: () =>
+            runRecordedCommand({ cwd: setupCwd, command: setupCommand, sessionId: session.id }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         session = {

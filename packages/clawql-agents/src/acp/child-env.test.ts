@@ -1,5 +1,8 @@
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filterAcpChildEnv, filterBuildChildEnv } from "./child-env.js";
+import { filterAcpChildEnv, filterBuildChildEnv, prepareBuildChildEnv } from "./child-env.js";
 
 describe("filterAcpChildEnv (audit 5.05)", () => {
   it("strips gateway secrets, cloud credentials, and host model keys", () => {
@@ -76,6 +79,7 @@ describe("filterBuildChildEnv", () => {
     const filtered = filterBuildChildEnv({
       PATH: "/usr/bin",
       HOME: "/home/builder",
+      XDG_CONFIG_HOME: "/home/builder/.config",
       TMPDIR: "/tmp",
       LANG: "C.UTF-8",
       LC_ALL: "C.UTF-8",
@@ -86,10 +90,30 @@ describe("filterBuildChildEnv", () => {
     });
     expect(filtered).toEqual({
       PATH: "/usr/bin",
-      HOME: "/home/builder",
       TMPDIR: "/tmp",
       LANG: "C.UTF-8",
       LC_ALL: "C.UTF-8",
     });
+    expect(filtered.HOME).toBeUndefined();
+    expect(filtered.XDG_CONFIG_HOME).toBeUndefined();
+  });
+
+  it("points HOME at a scratch directory so a planted npm token stays unreadable there", async () => {
+    const runnerHome = await mkdtemp(join(tmpdir(), "clawql-runner-home-"));
+    await writeFile(join(runnerHome, ".npmrc"), "//registry.example/:_authToken=planted-token\n");
+    const scratch = await mkdtemp(join(tmpdir(), "clawql-scratch-home-"));
+    const cache = await mkdtemp(join(tmpdir(), "clawql-npm-cache-"));
+    const env = await prepareBuildChildEnv({
+      source: { PATH: "/usr/bin", HOME: runnerHome, XDG_CONFIG_HOME: join(runnerHome, ".config") },
+      scratchHome: scratch,
+      cacheDir: cache,
+    });
+    expect(env.HOME).toBe(scratch);
+    expect(env.XDG_CONFIG_HOME).toBe(join(scratch, ".config"));
+    expect(env.npm_config_cache).toBe(cache);
+    const scratchNpmrc = await readFile(join(scratch, ".npmrc"), "utf8");
+    expect(scratchNpmrc).not.toContain("planted-token");
+    const runnerNpmrc = await readFile(join(runnerHome, ".npmrc"), "utf8");
+    expect(runnerNpmrc).toContain("planted-token");
   });
 });

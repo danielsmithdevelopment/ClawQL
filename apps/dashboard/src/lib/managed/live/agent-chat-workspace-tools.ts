@@ -266,7 +266,7 @@ export async function runAgentChatWorkspaceCommand(input: {
     command,
     env: input.env,
   });
-  const result = await runRecordedCommand({ cwd, command });
+  const result = await runRecordedCommand({ cwd, command, sessionId: input.sessionId });
   return saveCommandResult(
     input.orgId,
     input.env,
