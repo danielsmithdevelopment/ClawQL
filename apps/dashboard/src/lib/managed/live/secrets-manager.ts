@@ -13,8 +13,11 @@ import { Effect } from "effect";
 import { chmod, mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
+import { randomBytes } from "node:crypto";
+
 import { AGENT_CHAT_MODEL_VAULT_BY_ENV } from "@/lib/managed/live/agent-chat-model-secrets";
-import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { clockTime } from "@/lib/managed/live/impersonation";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -89,24 +92,67 @@ export function parseSecretsManagerEndpoint(raw: string): string {
     throw new SecretsManagerError(
       "Secrets manager endpoint must be an http or https URL",
       400,
-      "invalid_endpoint",
+      "invalid_endpoint"
     );
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new SecretsManagerError(
       "Secrets manager endpoint must be an http or https URL",
       400,
-      "invalid_endpoint",
+      "invalid_endpoint"
     );
   }
   if (!url.hostname) {
     throw new SecretsManagerError(
       "Secrets manager endpoint must include a host",
       400,
-      "invalid_endpoint",
+      "invalid_endpoint"
+    );
+  }
+  if (url.username || url.password) {
+    throw new SecretsManagerError(
+      "Secrets manager endpoint must not include credentials",
+      400,
+      "invalid_endpoint"
+    );
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    host === "metadata.google.internal" ||
+    host === "metadata" ||
+    /^169\.254\./.test(host) ||
+    host.startsWith("fe80:")
+  ) {
+    throw new SecretsManagerError(
+      "Secrets manager endpoint must not be a link-local or metadata address",
+      400,
+      "invalid_endpoint"
     );
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+async function sealSecretsManagerAudit(input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  await Effect.runPromise(
+    appendManagedAuditChainEntryEffect({
+      entry: {
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: clockTime(),
+        actor: input.actor,
+        action: input.action,
+        outcome: input.outcome,
+        tone: "ok",
+      },
+      env: input.env,
+    })
+  );
 }
 
 function sanitizeManagerFailure(status: number, code: string): SecretsManagerError {
@@ -114,14 +160,10 @@ function sanitizeManagerFailure(status: number, code: string): SecretsManagerErr
     return new SecretsManagerError(
       "Secrets manager refused the stored token",
       502,
-      "manager_unauthorized",
+      "manager_unauthorized"
     );
   }
-  return new SecretsManagerError(
-    "Secrets manager is unreachable or returned an error",
-    502,
-    code,
-  );
+  return new SecretsManagerError("Secrets manager is unreachable or returned an error", 502, code);
 }
 
 async function orgHome(orgId: string, env: NodeJS.ProcessEnv): Promise<string> {
@@ -193,13 +235,17 @@ async function managerFetch(input: {
         Authorization: `Bearer ${input.token}`,
         Accept: "application/json",
       },
+      redirect: "manual",
       signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
     });
   } catch {
+    throw new SecretsManagerError("Secrets manager is unreachable", 502, "manager_unreachable");
+  }
+  if (res.status >= 300 && res.status < 400) {
     throw new SecretsManagerError(
-      "Secrets manager is unreachable",
+      "Secrets manager redirected the request",
       502,
-      "manager_unreachable",
+      "manager_redirect"
     );
   }
   if (!res.ok) {
@@ -211,7 +257,7 @@ async function managerFetch(input: {
     throw new SecretsManagerError(
       "Secrets manager returned an unreadable response",
       502,
-      "manager_parse_failed",
+      "manager_parse_failed"
     );
   }
 }
@@ -221,7 +267,7 @@ function asObjectArray(value: unknown): Record<string, unknown>[] {
     throw new SecretsManagerError(
       "Secrets manager returned an unexpected list",
       502,
-      "manager_parse_failed",
+      "manager_parse_failed"
     );
   }
   return value.filter((row): row is Record<string, unknown> => {
@@ -262,7 +308,7 @@ function fieldRowsFromItem(payload: unknown): {
     throw new SecretsManagerError(
       "Secrets manager returned an unexpected item",
       502,
-      "manager_parse_failed",
+      "manager_parse_failed"
     );
   }
   const fieldsRaw = (payload as { fields?: unknown }).fields;
@@ -290,7 +336,7 @@ function fieldRowsFromItem(payload: unknown): {
 
 async function requireConfigured(
   orgId: string,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv
 ): Promise<{ home: string; stored: SecretsManagerStored }> {
   const home = await orgHome(orgId, env);
   const stored = await readStored(configPath(home));
@@ -298,7 +344,7 @@ async function requireConfigured(
     throw new SecretsManagerError(
       "Secrets manager is not configured for this org",
       400,
-      "not_configured",
+      "not_configured"
     );
   }
   return { home, stored };
@@ -328,7 +374,7 @@ export const getSecretsManagerStatusEffect = (input: {
         : new SecretsManagerError(
             cause instanceof Error ? cause.message : String(cause),
             500,
-            "status_failed",
+            "status_failed"
           ),
   });
 
@@ -347,7 +393,7 @@ export const configureSecretsManagerEffect = (input: {
         throw new SecretsManagerError(
           "mode must be connect or service_account",
           400,
-          "invalid_mode",
+          "invalid_mode"
         );
       }
       const endpoint = parseSecretsManagerEndpoint(input.endpoint);
@@ -371,29 +417,21 @@ export const configureSecretsManagerEffect = (input: {
         token,
         updatedAt: new Date().toISOString(),
       };
+      await sealSecretsManagerAudit({
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "secrets_manager.configure",
+        outcome: `Configured ${input.mode} secrets manager`,
+        env,
+      });
       await writeJsonObjectFileAtomic(configPath(home), stored, { mode: 0o600 });
       await chmod(configPath(home), 0o600);
-      await Effect.runPromise(
-        appendManagedAuditRuntimeEffect({
-          orgId: input.session.orgId,
-          actor: input.session.displayName || input.session.email,
-          action: "secrets_manager.configure",
-          outcome: `Configured ${input.mode} secrets manager`,
-          tone: "ok",
-        }),
-      );
-      return Effect.runPromise(
-        getSecretsManagerStatusEffect({ orgId: input.session.orgId, env }),
-      );
+      return Effect.runPromise(getSecretsManagerStatusEffect({ orgId: input.session.orgId, env }));
     },
     catch: (cause) =>
       cause instanceof SecretsManagerError
         ? cause
-        : new SecretsManagerError(
-            "Secrets manager configure failed",
-            502,
-            "configure_failed",
-          ),
+        : new SecretsManagerError("Secrets manager configure failed", 502, "configure_failed"),
   });
 
 export const disconnectSecretsManagerEffect = (input: {
@@ -404,24 +442,20 @@ export const disconnectSecretsManagerEffect = (input: {
     try: async () => {
       const env = input.env ?? process.env;
       const home = await orgHome(input.session.orgId, env);
+      await sealSecretsManagerAudit({
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "secrets_manager.disconnect",
+        outcome: "Disconnected secrets manager",
+        env,
+      });
       try {
         await unlink(configPath(home));
       } catch (cause) {
         const code = (cause as NodeJS.ErrnoException)?.code;
         if (code !== "ENOENT") throw cause;
       }
-      await Effect.runPromise(
-        appendManagedAuditRuntimeEffect({
-          orgId: input.session.orgId,
-          actor: input.session.displayName || input.session.email,
-          action: "secrets_manager.disconnect",
-          outcome: "Disconnected secrets manager",
-          tone: "ok",
-        }),
-      );
-      return Effect.runPromise(
-        getSecretsManagerStatusEffect({ orgId: input.session.orgId, env }),
-      );
+      return Effect.runPromise(getSecretsManagerStatusEffect({ orgId: input.session.orgId, env }));
     },
     catch: (cause) =>
       cause instanceof SecretsManagerError
@@ -531,7 +565,7 @@ export const importSecretsManagerFieldEffect = (input: {
         throw new SecretsManagerError(
           "vaultProperty must be an Agent Chat model credential property",
           400,
-          "invalid_vault_property",
+          "invalid_vault_property"
         );
       }
       const vaultId = input.vaultId.trim();
@@ -554,35 +588,25 @@ export const importSecretsManagerFieldEffect = (input: {
         (fieldLabel && values.get(`label:${fieldLabel.toLowerCase()}`)) ||
         "";
       if (!value.trim()) {
-        throw new SecretsManagerError(
-          "Selected field has no importable value",
-          400,
-          "field_empty",
-        );
+        throw new SecretsManagerError("Selected field has no importable value", 400, "field_empty");
       }
       const path = providersPath(home);
       const current = await readProviders(path);
       const next = { ...current, [vaultProperty]: value.trim() };
       await mkdir(join(home, "vault"), { recursive: true });
+      await sealSecretsManagerAudit({
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "secrets_manager.import",
+        outcome: `Imported ${vaultProperty} into org vault`,
+        env,
+      });
       await writeJsonObjectFileAtomic(path, next, { mode: 0o600 });
       await chmod(path, 0o600);
-      await Effect.runPromise(
-        appendManagedAuditRuntimeEffect({
-          orgId: input.session.orgId,
-          actor: input.session.displayName || input.session.email,
-          action: "secrets_manager.import",
-          outcome: `Imported ${vaultProperty} into org vault`,
-          tone: "ok",
-        }),
-      );
       return { imported: true as const, vaultProperty, configured: true as const };
     },
     catch: (cause) =>
       cause instanceof SecretsManagerError
         ? cause
-        : new SecretsManagerError(
-            "Secrets manager import failed",
-            502,
-            "manager_unreachable",
-          ),
+        : new SecretsManagerError("Secrets manager import failed", 502, "manager_unreachable"),
   });

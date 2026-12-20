@@ -52,7 +52,7 @@ Coding-agent threads need a real checkout. Org repositories live in `Dashboard/r
 
 ## Secrets manager import
 
-Org admins can open `/secrets` (also linked from Settings → Advanced) to configure a Connect-compatible HTTP endpoint with a Connect token or a service-account token. The token is stored under the org vault (`vault/secrets-manager.json`, mode `0600`) and is never returned by the API.
+Org admins can open `/secrets` (also linked from Settings → Advanced) to configure a Connect-compatible HTTP endpoint with a Connect token or a service-account token. The token is stored under the org vault (`vault/secrets-manager.json`, mode `0600`) and is never returned by the API. Configure, import, and disconnect are sealed on the audit chain before the vault write. The endpoint must be http or https, must not carry URL credentials, and must not be a link-local or metadata address. Loopback and private Connect hosts are allowed. A redirect from the manager is refused, so the stored token is not forwarded.
 
 The page lists vaults and items **by title only**. An admin can import a selected field into an ADR 0022 org-vault property (`openaiApiKey`, `anthropicApiKey`, …). Imported values are write-only in the UI.
 

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 import { resolveAgentChatModelSecretsEffect } from "@/lib/managed/live/agent-chat-model-secrets";
+import { loadManagedAuditChainRecordsEffect } from "@/lib/managed/live/audit-chain";
 
 import {
   configureSecretsManagerEffect,
@@ -128,8 +129,15 @@ describe("secrets manager Connect import", () => {
     };
   }
 
-  it("rejects non-http endpoints", () => {
+  it("rejects non-http endpoints and metadata addresses", () => {
     expect(() => parseSecretsManagerEndpoint("file:///tmp/op")).toThrow(SecretsManagerError);
+    expect(() => parseSecretsManagerEndpoint("http://169.254.169.254/")).toThrow(
+      SecretsManagerError
+    );
+    expect(() => parseSecretsManagerEndpoint("http://user:pass@127.0.0.1:8080")).toThrow(
+      SecretsManagerError
+    );
+    expect(parseSecretsManagerEndpoint("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
   });
 
   it("configures, lists titles only, imports write-only, and prefers org vault", async () => {
@@ -147,7 +155,7 @@ describe("secrets manager Connect import", () => {
         endpoint: fake.url,
         token: TOKEN,
         env,
-      }),
+      })
     );
     expect(configured.configured).toBe(true);
     expect(configured.tokenLastFour).toBe("WXYZ");
@@ -155,7 +163,7 @@ describe("secrets manager Connect import", () => {
     expect(JSON.stringify(configured)).not.toContain(IMPORTED);
 
     const stored = JSON.parse(
-      await readFile(join(home, "orgs", orgId, SECRETS_MANAGER_VAULT_REL_PATH), "utf8"),
+      await readFile(join(home, "orgs", orgId, SECRETS_MANAGER_VAULT_REL_PATH), "utf8")
     ) as { token: string };
     expect(stored.token).toBe(TOKEN);
 
@@ -164,7 +172,7 @@ describe("secrets manager Connect import", () => {
     expect(JSON.stringify(vaults)).not.toContain(IMPORTED);
 
     const items = await Effect.runPromise(
-      listSecretsManagerItemsEffect({ orgId, vaultId: "vault-eng", env }),
+      listSecretsManagerItemsEffect({ orgId, vaultId: "vault-eng", env })
     );
     expect(items.map((i) => i.title)).toEqual(["OpenAI model key", "Unrelated login"]);
     expect(JSON.stringify(items)).not.toContain(IMPORTED);
@@ -175,7 +183,7 @@ describe("secrets manager Connect import", () => {
         vaultId: "vault-eng",
         itemId: "item-openai",
         env,
-      }),
+      })
     );
     expect(fields.map((f) => f.label).sort()).toEqual(["credential", "username"]);
     expect(JSON.stringify(fields)).not.toContain(IMPORTED);
@@ -188,7 +196,7 @@ describe("secrets manager Connect import", () => {
         fieldId: "credential",
         vaultProperty: "openaiApiKey",
         env,
-      }),
+      })
     );
     expect(imported).toEqual({
       imported: true,
@@ -198,7 +206,7 @@ describe("secrets manager Connect import", () => {
     expect(JSON.stringify(imported)).not.toContain(IMPORTED);
 
     const vault = JSON.parse(
-      await readFile(join(home, "orgs", orgId, "vault", "providers.json"), "utf8"),
+      await readFile(join(home, "orgs", orgId, "vault", "providers.json"), "utf8")
     ) as { openaiApiKey: string };
     expect(vault.openaiApiKey).toBe(IMPORTED);
 
@@ -211,10 +219,51 @@ describe("secrets manager Connect import", () => {
         orgId,
         providerId: "codex",
         env,
-      }),
+      })
     );
     expect(resolved.credentialSource).toBe("org_vault");
     expect(resolved.localFallbackEnv.OPENAI_API_KEY).toBe(IMPORTED);
+
+    const chain = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(chain.some((row) => row.action === "secrets_manager.configure")).toBe(true);
+    expect(chain.some((row) => row.action === "secrets_manager.import")).toBe(true);
+    expect(JSON.stringify(chain)).not.toContain(TOKEN);
+    expect(JSON.stringify(chain)).not.toContain(IMPORTED);
+  });
+
+  it("refuses a manager redirect and does not import", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-secrets-redir-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const orgId = "org_secrets_redir";
+    const env = envFor(home);
+    const server = createServer((_req, res) => {
+      res.writeHead(302, { Location: "http://169.254.169.254/" });
+      res.end();
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const addr = server.address() as AddressInfo;
+    try {
+      await expect(
+        Effect.runPromise(
+          configureSecretsManagerEffect({
+            session: session(orgId),
+            mode: "connect",
+            endpoint: `http://127.0.0.1:${addr.port}`,
+            token: TOKEN,
+            env,
+          })
+        )
+      ).rejects.toMatchObject({ code: "manager_redirect" });
+      const status = await Effect.runPromise(getSecretsManagerStatusEffect({ orgId, env }));
+      expect(status.configured).toBe(false);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 
   it("accepts a service-account token against the same fake Connect server", async () => {
@@ -232,7 +281,7 @@ describe("secrets manager Connect import", () => {
         endpoint: fake.url,
         token: "ops_service_account_TEST",
         env,
-      }),
+      })
     );
     expect(configured.mode).toBe("service_account");
     const vaults = await Effect.runPromise(listSecretsManagerVaultsEffect({ orgId, env }));
@@ -254,13 +303,13 @@ describe("secrets manager Connect import", () => {
         endpoint: fake.url,
         token: TOKEN,
         env,
-      }),
+      })
     );
 
     fake.setDown(true);
 
     await expect(
-      Effect.runPromise(listSecretsManagerVaultsEffect({ orgId, env })),
+      Effect.runPromise(listSecretsManagerVaultsEffect({ orgId, env }))
     ).rejects.toMatchObject({ code: "manager_http_503" });
 
     await expect(
@@ -272,8 +321,8 @@ describe("secrets manager Connect import", () => {
           fieldId: "credential",
           vaultProperty: "openaiApiKey",
           env,
-        }),
-      ),
+        })
+      )
     ).rejects.toBeInstanceOf(SecretsManagerError);
 
     let providers: string | null = null;
@@ -289,7 +338,7 @@ describe("secrets manager Connect import", () => {
         orgId,
         providerId: "codex",
         env,
-      }),
+      })
     );
     expect(resolved.localFallbackEnv.OPENAI_API_KEY).toBe(HOST_FALLBACK);
     expect(resolved.credentialSource).toBe("host_env");
@@ -310,8 +359,8 @@ describe("secrets manager Connect import", () => {
           endpoint: "http://127.0.0.1:1",
           token: TOKEN,
           env,
-        }),
-      ),
+        })
+      )
     ).rejects.toMatchObject({ code: "manager_unreachable" });
 
     const status = await Effect.runPromise(getSecretsManagerStatusEffect({ orgId, env }));
@@ -332,16 +381,16 @@ describe("secrets manager Connect import", () => {
         endpoint: fake.url,
         token: TOKEN,
         env,
-      }),
+      })
     );
 
     const statusB = await Effect.runPromise(
-      getSecretsManagerStatusEffect({ orgId: "org_secrets_iso_b", env }),
+      getSecretsManagerStatusEffect({ orgId: "org_secrets_iso_b", env })
     );
     expect(statusB.configured).toBe(false);
 
     await expect(
-      Effect.runPromise(listSecretsManagerVaultsEffect({ orgId: "org_secrets_iso_b", env })),
+      Effect.runPromise(listSecretsManagerVaultsEffect({ orgId: "org_secrets_iso_b", env }))
     ).rejects.toMatchObject({ code: "not_configured" });
   });
 });
