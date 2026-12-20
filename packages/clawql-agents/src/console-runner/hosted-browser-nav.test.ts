@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
@@ -33,7 +33,16 @@ describe("hosted browser navigation confinement", () => {
   });
 
   it("opens a discovered loopback URL and refuses an undiscovered or external URL", async () => {
-    const workspace = await mkdtemp(join(tmpdir(), "clawql-browser-nav-"));
+    const home = await mkdtemp(join(tmpdir(), "clawql-browser-nav-"));
+    const workspace = join(
+      home,
+      "orgs",
+      "org_live",
+      "Dashboard",
+      "agent-workspaces",
+      "acs_browser_nav"
+    );
+    await mkdir(workspace, { recursive: true });
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end("<!doctype html><title>preview</title><p>ok</p>");
@@ -45,7 +54,7 @@ describe("hosted browser navigation confinement", () => {
     const { server: runner } = createConsoleRunnerServer({
       hostLabel: "runner-browser-nav",
       authToken: RUNNER_SECRET,
-      env: { ...process.env, ...SIGNING_ENV },
+      env: { ...process.env, ...SIGNING_ENV, CLAWQL_HOME: home, CLAWQL_MANAGED_MULTI_TENANT: "1" },
       resolveLaunch: () => null,
     });
     await new Promise<void>((resolve) => runner.listen(0, "127.0.0.1", resolve));
@@ -68,7 +77,11 @@ describe("hosted browser navigation confinement", () => {
           authorization: `Bearer ${RUNNER_SECRET}`,
           "x-clawql-runner-credential": minted.accessToken,
         },
-        body: JSON.stringify({ sessionId, workspaceRoot: workspace, ...body }),
+        body: JSON.stringify({
+          sessionId,
+          workspaceRoot: "agent-workspaces/acs_browser_nav",
+          ...body,
+        }),
       });
       const payload = (await res.json()) as Record<string, unknown>;
       return { status: res.status, body: payload };

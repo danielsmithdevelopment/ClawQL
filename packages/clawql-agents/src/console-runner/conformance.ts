@@ -27,7 +27,8 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       event: {
         type: "session.start",
         orgId: "org_demo",
-        workspaceRoot: "/work/demo",
+        // Label only. The runner derives the spawn cwd from the credential.
+        workspaceRoot: "agent-workspaces/sess_demo",
         codingAgent: "cursor",
         modelId: "composer",
         hostPreference: "runner",
@@ -51,7 +52,7 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       event: {
         type: "session.started",
         hostLabel: "runner-host-1",
-        workspaceRoot: "/work/demo",
+        workspaceRoot: "agent-workspaces/sess_demo",
         codingAgent: "cursor",
         runnerKind: "remote",
       },
@@ -171,7 +172,7 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       event: {
         type: "session.started",
         hostLabel: "local-cli",
-        workspaceRoot: "/tmp/ws",
+        workspaceRoot: "agent-workspaces/sess_local",
         codingAgent: "claude",
         runnerKind: "local_fallback",
       },

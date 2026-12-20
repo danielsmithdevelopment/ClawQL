@@ -50,9 +50,8 @@ export async function handleManagedDevServerHttp(input: {
   const { res, ctx } = input;
   const registry = managedDevServerRegistry(ctx.owner);
   const action = input.body?.action?.trim() || "status";
-  const workspaceRoot =
-    ctx.workspaceRoot?.trim() ||
-    (typeof input.body?.workspaceRoot === "string" ? input.body.workspaceRoot.trim() : "");
+  // The HTTP host derives this path. A body workspaceRoot is not a cwd.
+  const workspaceRoot = ctx.workspaceRoot?.trim() || "";
 
   if (typeof input.body?.url === "string" && input.body.url.trim()) {
     writeJson(res, 400, {

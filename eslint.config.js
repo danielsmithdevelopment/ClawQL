@@ -1,6 +1,7 @@
 import eslint from "@eslint/js";
 import gdp from "@gdp-ts/core/lint/eslint";
 import tseslint from "typescript-eslint";
+import { readableErrorMessageRule } from "./eslint-rules/readable-error-message.mjs";
 
 /**
  * Type-aware rules are skipped for now (single tsconfig excludes tests). Recommended rules only.
@@ -36,6 +37,15 @@ export default tseslint.config(
       ],
       "@typescript-eslint/no-explicit-any": "warn",
       "@typescript-eslint/no-require-imports": "off",
+    },
+  },
+  {
+    files: ["packages/**/*.ts", "src/**/*.ts"],
+    plugins: {
+      clawql: { rules: { "readable-error-message": readableErrorMessageRule } },
+    },
+    rules: {
+      "clawql/readable-error-message": "error",
     },
   },
   {

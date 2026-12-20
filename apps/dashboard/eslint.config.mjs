@@ -1,4 +1,5 @@
 import nextVitals from 'eslint-config-next/core-web-vitals'
+import { readableErrorMessageRule } from '../../eslint-rules/readable-error-message.mjs'
 
 /** Next `__barrel_optimize__` omits these Effect exports — see next.config.mjs. */
 const effectBarrelUnsafeMessage =
@@ -11,6 +12,9 @@ const effectCauseShapeMessage =
 const config = [
   ...nextVitals,
   {
+    plugins: {
+      clawql: { rules: { 'readable-error-message': readableErrorMessageRule } },
+    },
     rules: {
       '@next/next/no-img-element': 'off',
       'no-restricted-properties': [
@@ -51,6 +55,7 @@ const config = [
           ],
         },
       ],
+      'clawql/readable-error-message': 'error',
       'no-restricted-syntax': [
         'error',
         {

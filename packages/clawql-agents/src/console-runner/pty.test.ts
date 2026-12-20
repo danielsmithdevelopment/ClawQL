@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
@@ -77,11 +77,13 @@ describe("console runner PTY", () => {
   });
 
   it("exposes create, attach, input, resize, and scrollback over HTTP", async () => {
-    const cwd = await mkdtemp(join(tmpdir(), "clawql-pty-http-"));
+    const home = await mkdtemp(join(tmpdir(), "clawql-pty-http-"));
+    const cwd = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", "acs_pty_http");
+    await mkdir(cwd, { recursive: true });
     const { server } = createConsoleRunnerServer({
       hostLabel: "runner-pty-test",
       authToken: RUNNER_SECRET,
-      env: SIGNING_ENV,
+      env: { ...SIGNING_ENV, CLAWQL_HOME: home, CLAWQL_MANAGED_MULTI_TENANT: "1" },
       resolveLaunch: () => null,
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -92,7 +94,7 @@ describe("console runner PTY", () => {
     try {
       const created = await postPty(baseUrl, sessionId, {
         action: "create",
-        workspaceRoot: cwd,
+        workspaceRoot: "/tmp/caller-supplied-pty-cwd",
         cols: 80,
         rows: 24,
       });

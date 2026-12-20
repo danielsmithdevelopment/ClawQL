@@ -81,7 +81,11 @@ describe("agent chat runner PTY", () => {
     const { server } = createConsoleRunnerServer({
       hostLabel: "pty-dashboard-test",
       authToken: "runner-pty-secret",
-      env: { CLAWQL_MCP_OAUTH_SIGNING_SECRET: SIGNING },
+      env: {
+        CLAWQL_HOME: home,
+        CLAWQL_MANAGED_MULTI_TENANT: "0",
+        CLAWQL_MCP_OAUTH_SIGNING_SECRET: SIGNING,
+      },
       resolveLaunch: () => null,
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

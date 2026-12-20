@@ -312,6 +312,29 @@ async function main() {
     `remove Max ${removeMax.status} ${removeMax.text.slice(0, 180)}; Max memory after ${maxMem.status}`,
     [evid("TEAM-14", "remove-max.json", { remove: removeMax.json ?? removeMax.text.slice(0, 400), maxAfter: maxMem.status, keysBefore: keysBefore.status })],
   );
+  // TEAM-14 leaves Max removed. Later member rows need him active again.
+  const reinvite = await req("/api/managed/team", {
+    method: "POST",
+    tok: JWTS.ana,
+    body: JSON.stringify({
+      email: "max@org-a.example",
+      name: "Max",
+      role: "Member",
+      sendEmail: false,
+      acceptCanApprove: true,
+      acceptSecurityKeys: true,
+      acceptAuditRecorded: true,
+    }),
+  });
+  const restoreToken =
+    reinvite.json?.inviteToken || reinvite.json?.token || reinvite.json?.person?.inviteToken;
+  if (restoreToken) {
+    await req("/api/managed/team/accept", {
+      method: "POST",
+      tok: JWTS.max,
+      body: JSON.stringify({ token: restoreToken }),
+    });
+  }
 
   // UX-02 via playwright abort
   try {

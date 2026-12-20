@@ -146,7 +146,9 @@ export function AgentChatWorkspacePane({
           </Button>
         ))}
       </div>
-      {pane === "changes" ? changes : null}
+      {pane === "changes" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{changes}</div>
+      ) : null}
       {pane === "files" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-files">
           {!session ? (
@@ -211,12 +213,15 @@ export function AgentChatWorkspacePane({
           </p>
           {canRunShell ? null : (
             <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
-              The terminal is limited to org admins. It runs on the runner, outside the gateway,
-              and opening it still requires approval.
+              The terminal is limited to org admins. It runs on the runner, outside the gateway, and
+              opening it still requires approval.
             </p>
           )}
           {canRunShell && terminal && !terminal.available ? (
-            <p className="text-sm text-muted-foreground" data-testid="agent-chat-terminal-unavailable">
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="agent-chat-terminal-unavailable"
+            >
               {terminal.reason ??
                 "The terminal is unavailable because the console runner is not reachable."}
             </p>
@@ -240,7 +245,9 @@ export function AgentChatWorkspacePane({
                     })
                       .then(setTerminal)
                       .catch((error: unknown) => {
-                        setNote(error instanceof Error ? error.message : "Could not allow terminal");
+                        setNote(
+                          error instanceof Error ? error.message : "Could not allow terminal"
+                        );
                       });
                   }}
                 >

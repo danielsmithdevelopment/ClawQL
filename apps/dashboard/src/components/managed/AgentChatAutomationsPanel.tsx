@@ -55,8 +55,8 @@ export function AgentChatAutomationsPanel(props: {
   }, []);
 
   return (
-    <div className="border-t px-3 py-2" data-testid="agent-chat-automations">
-      <p className="text-xs font-medium">Schedules and webhooks</p>
+    <div data-testid="agent-chat-automations">
+      <p className="text-sm font-medium">Schedules and webhooks</p>
       <p className="mt-1 text-xs text-muted-foreground">
         Bound to one repository and one agent. Schedules fire in this console process. The poller
         starts when an admin loads or saves automations, and a console restart stops it. A schedule
@@ -135,80 +135,102 @@ export function AgentChatAutomationsPanel(props: {
               .finally(() => setBusy(false));
           }}
         >
-          <select
-            className="h-7 rounded-md border bg-background px-2 text-xs"
-            value={kind}
-            onChange={(event) => setKind(event.target.value === "webhook" ? "webhook" : "schedule")}
-            data-testid="agent-chat-automation-kind"
-          >
-            <option value="schedule">Schedule</option>
-            <option value="webhook">Webhook</option>
-          </select>
-          <input
-            className="h-7 rounded-md border bg-background px-2 text-xs"
-            placeholder="Name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-          <select
-            className="h-7 rounded-md border bg-background px-2 text-xs"
-            value={selectedRepositoryId}
-            onChange={(event) => setRepositoryId(event.target.value)}
-            data-testid="agent-chat-automation-repo"
-          >
-            {registered.length === 0 ? <option value="">Register a repository first</option> : null}
-            {registered.map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.fullName}
-              </option>
-            ))}
-          </select>
-          <select
-            className="h-7 rounded-md border bg-background px-2 text-xs"
-            value={selectedProviderId}
-            onChange={(event) => {
-              const next = event.target.value;
-              setProviderId(next);
-              const provider = props.providers.find((row) => row.id === next);
-              setModelId(provider?.models[0] ?? "Agent default");
-            }}
-            data-testid="agent-chat-automation-agent"
-          >
-            {props.providers.map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.label}
-              </option>
-            ))}
-          </select>
-          <select
-            className="h-7 rounded-md border bg-background px-2 text-xs"
-            value={selectedModelId}
-            onChange={(event) => setModelId(event.target.value)}
-          >
-            {(selectedProvider?.models ?? ["Agent default"]).map((model) => (
-              <option key={model} value={model}>
-                {model}
-              </option>
-            ))}
-          </select>
-          {kind === "schedule" ? (
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Kind
+            <select
+              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              value={kind}
+              onChange={(event) =>
+                setKind(event.target.value === "webhook" ? "webhook" : "schedule")
+              }
+              data-testid="agent-chat-automation-kind"
+            >
+              <option value="schedule">Schedule</option>
+              <option value="webhook">Webhook</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Name
             <input
-              className="h-7 rounded-md border bg-background px-2 text-xs"
-              type="number"
-              min={1}
-              placeholder="Interval minutes"
-              value={intervalMinutes}
-              onChange={(event) => setIntervalMinutes(event.target.value)}
-              data-testid="agent-chat-automation-interval"
+              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
             />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Repository
+            <select
+              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              value={selectedRepositoryId}
+              onChange={(event) => setRepositoryId(event.target.value)}
+              data-testid="agent-chat-automation-repo"
+            >
+              {registered.length === 0 ? (
+                <option value="">Register a repository first</option>
+              ) : null}
+              {registered.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.fullName}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Agent
+            <select
+              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              value={selectedProviderId}
+              onChange={(event) => {
+                const next = event.target.value;
+                setProviderId(next);
+                const provider = props.providers.find((row) => row.id === next);
+                setModelId(provider?.models[0] ?? "Agent default");
+              }}
+              data-testid="agent-chat-automation-agent"
+            >
+              {props.providers.map((row) => (
+                <option key={row.id} value={row.id}>
+                  {row.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Model
+            <select
+              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              value={selectedModelId}
+              onChange={(event) => setModelId(event.target.value)}
+            >
+              {(selectedProvider?.models ?? ["Agent default"]).map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          </label>
+          {kind === "schedule" ? (
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              Interval minutes
+              <input
+                className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+                type="number"
+                min={1}
+                value={intervalMinutes}
+                onChange={(event) => setIntervalMinutes(event.target.value)}
+                data-testid="agent-chat-automation-interval"
+              />
+            </label>
           ) : null}
-          <textarea
-            className="min-h-14 rounded-md border bg-background px-2 py-1 text-xs"
-            placeholder="Prompt for each run"
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            data-testid="agent-chat-automation-prompt"
-          />
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Prompt for each run
+            <textarea
+              className="min-h-14 rounded-md border bg-background px-2 py-1 text-sm text-foreground"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              data-testid="agent-chat-automation-prompt"
+            />
+          </label>
           <Button
             type="submit"
             size="sm"
