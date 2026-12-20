@@ -50,6 +50,14 @@ Coding-agent threads need a real checkout. Org repositories live in `Dashboard/r
 8. Answers an unanswered permission request with reject.
 9. Each coding agent keeps its own login. Model API keys prefer the **org provider vault** (`vault/providers.json` / Connections with matching vault properties — ADR 0022). When only the host `process.env` has a key, the UI says **Credentials: using host credentials**. On `local_fallback` the console injects resolved keys into the ACP child; a remote runner receives **opaque secret refs** on `session.start`, never raw host env. The console does not read another application's credential files.
 
+## Secrets manager import
+
+Org admins can open `/secrets` (also linked from Settings → Advanced) to configure a Connect-compatible HTTP endpoint with a Connect token or a service-account token. The token is stored under the org vault (`vault/secrets-manager.json`, mode `0600`) and is never returned by the API.
+
+The page lists vaults and items **by title only**. An admin can import a selected field into an ADR 0022 org-vault property (`openaiApiKey`, `anthropicApiKey`, …). Imported values are write-only in the UI.
+
+If the manager is unreachable or refuses the token, configure / list / import fail. The console does not copy host environment keys and call that a successful import. This integration is tested against a local fake Connect server. It is not a claim that ClawQL has been measured against the live 1Password service.
+
 Sessions (`/sessions`) reads the same journal.
 
 ## Known limitation — parked permissions

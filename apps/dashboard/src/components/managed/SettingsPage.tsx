@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import { DisabledAction } from "@/components/managed/DisabledAction";
@@ -556,6 +557,13 @@ function AdvancedSection({
             {saveError}
           </p>
         ) : null}
+        <p className="mt-4 text-sm text-slate-600">
+          Org admins can import model keys from a Connect-compatible secrets manager on the{" "}
+          <Link href="/secrets" className="underline underline-offset-2" data-testid="settings-secrets-link">
+            Secrets
+          </Link>{" "}
+          page. Imported values stay write-only.
+        </p>
       </section>
 
       <section

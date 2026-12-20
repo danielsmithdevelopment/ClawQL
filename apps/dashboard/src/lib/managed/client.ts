@@ -1005,6 +1005,81 @@ export async function verifyManagedAuditChainNow(): Promise<{
   return { chain: body.chain, source: body.source ?? "live" };
 }
 
+export type SecretsManagerStatus = {
+  configured: boolean;
+  mode: "connect" | "service_account" | null;
+  endpoint: string | null;
+  tokenLastFour: string | null;
+  modelProperties: Record<string, boolean>;
+};
+
+export type SecretsManagerTitleRow = { id: string; title: string };
+export type SecretsManagerFieldRow = { id: string; label: string };
+
+async function postSecretsManager<T>(body: Record<string, unknown>): Promise<T> {
+  const res = await fetch("/api/managed/secrets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(json.error || `Secrets manager request failed (${res.status})`);
+  }
+  return json;
+}
+
+export async function fetchManagedSecretsStatus(): Promise<SecretsManagerStatus> {
+  return getJson("/api/managed/secrets");
+}
+
+export async function configureManagedSecretsManager(input: {
+  mode: "connect" | "service_account";
+  endpoint: string;
+  token: string;
+}): Promise<SecretsManagerStatus> {
+  return postSecretsManager({ action: "configure", ...input });
+}
+
+export async function disconnectManagedSecretsManager(): Promise<SecretsManagerStatus> {
+  return postSecretsManager({ action: "disconnect" });
+}
+
+export async function listManagedSecretsVaults(): Promise<SecretsManagerTitleRow[]> {
+  const res = await postSecretsManager<{ vaults: SecretsManagerTitleRow[] }>({
+    action: "list_vaults",
+  });
+  return Array.isArray(res.vaults) ? res.vaults : [];
+}
+
+export async function listManagedSecretsItems(vaultId: string): Promise<SecretsManagerTitleRow[]> {
+  const res = await postSecretsManager<{ items: SecretsManagerTitleRow[] }>({
+    action: "list_items",
+    vaultId,
+  });
+  return Array.isArray(res.items) ? res.items : [];
+}
+
+export async function listManagedSecretsFields(input: {
+  vaultId: string;
+  itemId: string;
+}): Promise<SecretsManagerFieldRow[]> {
+  const res = await postSecretsManager<{ fields: SecretsManagerFieldRow[] }>({
+    action: "list_fields",
+    ...input,
+  });
+  return Array.isArray(res.fields) ? res.fields : [];
+}
+
+export async function importManagedSecretsField(input: {
+  vaultId: string;
+  itemId: string;
+  fieldId: string;
+  vaultProperty: string;
+}): Promise<{ imported: true; vaultProperty: string; configured: true }> {
+  return postSecretsManager({ action: "import", ...input });
+}
+
 export async function fetchManagedSettings(): Promise<
   ManagedSettingsBundle & { source: "live" | "fixture" }
 > {
