@@ -276,6 +276,7 @@ async function createPullRequest(input: {
     body: input.body,
     comments,
     reviewers,
+    checks: null,
   };
 }
 

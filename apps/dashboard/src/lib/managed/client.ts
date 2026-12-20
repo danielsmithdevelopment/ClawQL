@@ -412,6 +412,15 @@ export type ManagedAgentChatSession = {
     readonly body: string;
     readonly comments: readonly { readonly author: string; readonly body: string }[];
     readonly reviewers: readonly string[];
+    readonly checks?: {
+      readonly conclusion: "success" | "failure" | "pending" | "unread";
+      readonly failed: readonly string[];
+      readonly detail: string;
+      readonly sha: string | null;
+      readonly at: string;
+      readonly source: "github" | null;
+      readonly followUpFingerprint: string | null;
+    } | null;
   } | null;
   /** ADR 0021 / 0023: repository checkout bound to this thread. */
   readonly repository?: {
@@ -1023,6 +1032,24 @@ export async function requestManagedAgentChatPullRequest(input: {
   };
   if (!res.ok || !body.session) {
     throw new Error(body.error || `Open pull request failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function watchManagedAgentChatPullRequest(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "watch_pull_request", sessionId: input.sessionId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Watch pull request failed (${res.status})`);
   }
   return { session: body.session, source: "live" };
 }

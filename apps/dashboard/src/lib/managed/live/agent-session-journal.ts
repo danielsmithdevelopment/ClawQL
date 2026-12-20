@@ -86,6 +86,20 @@ export type AgentChatSessionStatus = "working" | "waiting_approval" | "blocked" 
 /** Console ↔ runner host kind (Track D2). */
 export type AgentChatRunnerKind = "remote" | "local_fallback";
 
+/** GitHub check conclusion recorded from the forge, never from a finished turn. */
+export type AgentChatPullRequestCheckConclusion = "success" | "failure" | "pending" | "unread";
+
+export type AgentChatPullRequestChecks = {
+  readonly conclusion: AgentChatPullRequestCheckConclusion;
+  readonly failed: readonly string[];
+  readonly detail: string;
+  readonly sha: string | null;
+  readonly at: string;
+  /** `github` when the forge answered; null when checks could not be read. */
+  readonly source: "github" | null;
+  readonly followUpFingerprint: string | null;
+};
+
 /** Track C4 — pull request opened from an Agent Chat thread. */
 export type AgentChatPullRequest = {
   readonly url: string;
@@ -96,7 +110,46 @@ export type AgentChatPullRequest = {
   readonly body: string;
   readonly comments: readonly { readonly author: string; readonly body: string }[];
   readonly reviewers: readonly string[];
+  readonly checks?: AgentChatPullRequestChecks | null;
 };
+
+const CHECK_CONCLUSIONS = new Set<AgentChatPullRequestCheckConclusion>([
+  "success",
+  "failure",
+  "pending",
+  "unread",
+]);
+
+export function normalizeAgentChatPullRequestChecks(
+  raw: unknown
+): AgentChatPullRequestChecks | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (
+    typeof row.conclusion !== "string" ||
+    !CHECK_CONCLUSIONS.has(row.conclusion as AgentChatPullRequestCheckConclusion)
+  ) {
+    return null;
+  }
+  const conclusion = row.conclusion as AgentChatPullRequestCheckConclusion;
+  const source = conclusion === "unread" ? null : row.source === "github" ? "github" : null;
+  // A success row without a forge source is discarded — never keep an inferred pass.
+  if (conclusion === "success" && source !== "github") return null;
+  return {
+    conclusion,
+    failed: Array.isArray(row.failed)
+      ? row.failed.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+      : [],
+    detail: typeof row.detail === "string" ? row.detail : "",
+    sha: typeof row.sha === "string" && row.sha.trim() ? row.sha.trim() : null,
+    at: typeof row.at === "string" && row.at ? row.at : nowIso(),
+    source,
+    followUpFingerprint:
+      typeof row.followUpFingerprint === "string" && row.followUpFingerprint
+        ? row.followUpFingerprint
+        : null,
+  };
+}
 
 export function normalizeAgentChatPullRequest(raw: unknown): AgentChatPullRequest | null {
   if (!raw || typeof raw !== "object") return null;
@@ -123,6 +176,7 @@ export function normalizeAgentChatPullRequest(raw: unknown): AgentChatPullReques
     reviewers: Array.isArray(row.reviewers)
       ? row.reviewers.filter((item): item is string => typeof item === "string")
       : [],
+    checks: normalizeAgentChatPullRequestChecks(row.checks),
   };
 }
 
