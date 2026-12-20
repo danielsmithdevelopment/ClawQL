@@ -1,0 +1,208 @@
+/**
+ * Local-inference onboarding actions for the managed console.
+ */
+import { Effect } from "effect";
+
+import {
+  assertRegisterableLocalInferenceUrl,
+  isLocalInferenceCertTier,
+  normalizeLocalInferenceUrl,
+  type LocalInferenceCertTier,
+} from "@/lib/managed/local-inference-url";
+import {
+  browserReportedHardware,
+  consoleHostLooksLocal,
+  probeConsoleHostHardwareEffect,
+  type BrowserHardwareReport,
+} from "@/lib/managed/live/local-inference-hardware";
+import { planLocalInferenceInstall } from "@/lib/managed/live/local-inference-install";
+import { consumeMeshAuthKeyEffect } from "@/lib/managed/live/local-inference-mesh";
+import {
+  loadLocalInferenceEffect,
+  saveLocalInferenceEffect,
+  withCompletedStep,
+  type LocalInferenceMeshControlPlane,
+  type StoredLocalInference,
+} from "@/lib/managed/live/local-inference-store";
+import {
+  localInferenceTelemetryEnabled,
+  recordLocalInferenceFunnelEventEffect,
+} from "@/lib/managed/live/local-inference-telemetry";
+import {
+  applyLocalInferenceVerifyReportEffect,
+  parseVerifyReport,
+} from "@/lib/managed/live/local-inference-verify";
+
+export type LocalInferenceStateView = StoredLocalInference & {
+  readonly hostProbeAvailable: boolean;
+  readonly telemetryEnabled: boolean;
+  readonly hostedConsoleCannotPollTailnet: true;
+};
+
+function meshControlPlane(value: unknown): LocalInferenceMeshControlPlane {
+  if (value === "headscale" || value === "tailscale") return value;
+  throw new Error("Mesh and certificate: choose Headscale or hosted Tailscale.");
+}
+
+export const getLocalInferenceStateEffect = (input: {
+  readonly orgId: string;
+  readonly hostHeader?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<LocalInferenceStateView, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    return {
+      ...stored,
+      hostProbeAvailable: consoleHostLooksLocal(input.hostHeader),
+      telemetryEnabled: localInferenceTelemetryEnabled(env),
+      hostedConsoleCannotPollTailnet: true as const,
+    };
+  });
+
+export const detectLocalInferenceHardwareEffect = (input: {
+  readonly orgId: string;
+  readonly hostHeader?: string | null;
+  readonly browserReport?: BrowserHardwareReport | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    const hostLocal = consoleHostLooksLocal(input.hostHeader);
+    const detect = hostLocal
+      ? yield* probeConsoleHostHardwareEffect()
+      : input.browserReport
+        ? browserReportedHardware(input.browserReport)
+        : yield* Effect.fail(
+            new Error(
+              "Detect machine: this hosted console cannot see visitor hardware. The page must report a browser probe (navigator and optional WebGPU).",
+            ),
+          );
+    const next = withCompletedStep({ ...stored, detect }, "detect");
+    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "detect", env });
+    return saved;
+  });
+
+export const saveLocalInferenceInstallEffect = (input: {
+  readonly orgId: string;
+  readonly consoleOrigin: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    if (!stored.detect) {
+      return yield* Effect.fail(
+        new Error("Show install command: detect the machine first so the command matches this hardware."),
+      );
+    }
+    const plan = planLocalInferenceInstall({
+      platform: stored.detect.platform,
+      memoryBytes: stored.detect.memoryBytes,
+      gpuModel: stored.detect.gpuModel,
+      consoleOrigin: input.consoleOrigin,
+    });
+    const next = withCompletedStep(
+      {
+        ...stored,
+        installCommand: plan.command,
+        selectedModel: plan.model,
+        memoryFloorGb: plan.memoryFloorGb,
+      },
+      "install",
+    );
+    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "install", env });
+    return saved;
+  });
+
+export const consumeLocalInferenceMeshEffect = (input: {
+  readonly orgId: string;
+  readonly authKey: string;
+  readonly controlPlane: unknown;
+  readonly certTier: unknown;
+  readonly loginServer?: string | null;
+  readonly hostHeader?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ stored: StoredLocalInference; meshDetail: string }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const controlPlane = meshControlPlane(input.controlPlane);
+    if (!isLocalInferenceCertTier(input.certTier)) {
+      return yield* Effect.fail(
+        new Error("Mesh and certificate: choose own-domain, internal-acme, or airgap."),
+      );
+    }
+    const certTier: LocalInferenceCertTier = input.certTier;
+    const join = yield* consumeMeshAuthKeyEffect({
+      authKey: input.authKey,
+      controlPlane,
+      loginServer: input.loginServer,
+      consoleHostIsLocal: consoleHostLooksLocal(input.hostHeader),
+    });
+    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    const next = withCompletedStep(
+      {
+        ...stored,
+        meshControlPlane: controlPlane,
+        certTier,
+      },
+      "mesh",
+    );
+    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "mesh", env });
+    return { stored: saved, meshDetail: join.detail };
+  });
+
+export const registerLocalInferenceEndpointEffect = (input: {
+  readonly orgId: string;
+  readonly httpsUrl: string;
+  readonly nodeName?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const url = assertRegisterableLocalInferenceUrl(input.httpsUrl);
+    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    const host = url.hostname;
+    const next = withCompletedStep(
+      {
+        ...stored,
+        httpsUrl: normalizeLocalInferenceUrl(url.toString()),
+        nodeName: input.nodeName?.trim() || host,
+        registeredAt: new Date().toISOString(),
+        lastVerify: stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
+          ? stored.lastVerify
+          : null,
+      },
+      "register",
+    );
+    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "register", env });
+    return saved;
+  });
+
+export const markLocalInferencePwaEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    if (!stored.httpsUrl) {
+      return yield* Effect.fail(
+        new Error("PWA: register the node HTTPS endpoint first so the phone needs no second setup."),
+      );
+    }
+    const next = withCompletedStep(stored, "pwa");
+    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "pwa", env });
+    return saved;
+  });
+
+export {
+  applyLocalInferenceVerifyReportEffect,
+  parseVerifyReport,
+};

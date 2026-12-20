@@ -1,0 +1,234 @@
+/**
+ * Org-scoped local-inference registration under Dashboard/local-inference.json.
+ * Never persists a tailnet auth key, prompt, or model completion text.
+ */
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { Effect } from "effect";
+
+import {
+  assertRegisterableLocalInferenceUrl,
+  isLocalInferenceCertTier,
+  normalizeLocalInferenceUrl,
+  type LocalInferenceCertTier,
+} from "@/lib/managed/local-inference-url";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+export type LocalInferenceVerifyStatus = "ok" | "failed";
+
+export type LocalInferenceLastVerify = {
+  readonly status: LocalInferenceVerifyStatus;
+  readonly at: string;
+  readonly detail: string;
+};
+
+export type LocalInferenceDetectRecord = {
+  readonly source: "console-host" | "browser-reported";
+  readonly at: string;
+  readonly memoryBytes: number | null;
+  readonly cpuCount: number | null;
+  readonly platform: string | null;
+  readonly gpuModel: string | null;
+  readonly webgpu: boolean | null;
+};
+
+export type LocalInferenceMeshControlPlane = "headscale" | "tailscale";
+
+export type StoredLocalInference = {
+  readonly version: 1;
+  readonly httpsUrl: string | null;
+  readonly nodeName: string | null;
+  readonly certTier: LocalInferenceCertTier | null;
+  readonly registeredAt: string | null;
+  readonly lastVerify: LocalInferenceLastVerify | null;
+  readonly meshControlPlane: LocalInferenceMeshControlPlane | null;
+  readonly detect: LocalInferenceDetectRecord | null;
+  readonly installCommand: string | null;
+  readonly selectedModel: string | null;
+  readonly memoryFloorGb: number | null;
+  readonly stepsCompleted: readonly string[];
+};
+
+export const EMPTY_LOCAL_INFERENCE: StoredLocalInference = {
+  version: 1,
+  httpsUrl: null,
+  nodeName: null,
+  certTier: null,
+  registeredAt: null,
+  lastVerify: null,
+  meshControlPlane: null,
+  detect: null,
+  installCommand: null,
+  selectedModel: null,
+  memoryFloorGb: null,
+  stepsCompleted: [],
+};
+
+const AUTH_KEY_FIELD_RE =
+  /^(auth[_-]?key|tailnet[_-]?auth[_-]?key|headscale[_-]?auth[_-]?key|tskey)$/i;
+
+export const resolveLocalInferencePathEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> =>
+  resolveManagedStorePathEffect({
+    orgId: input.orgId,
+    segments: ["Dashboard", "local-inference.json"],
+    env: input.env,
+  }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function parseLastVerify(value: unknown, path: string): LocalInferenceLastVerify | null {
+  if (value == null) return null;
+  if (!value || typeof value !== "object") {
+    throw new Error(`corrupt local-inference file (lastVerify): ${path}`);
+  }
+  const row = value as Record<string, unknown>;
+  if (row.status !== "ok" && row.status !== "failed") {
+    throw new Error(`corrupt local-inference file (lastVerify.status): ${path}`);
+  }
+  if (typeof row.at !== "string" || !row.at.trim()) {
+    throw new Error(`corrupt local-inference file (lastVerify.at): ${path}`);
+  }
+  if (typeof row.detail !== "string") {
+    throw new Error(`corrupt local-inference file (lastVerify.detail): ${path}`);
+  }
+  return { status: row.status, at: row.at, detail: row.detail };
+}
+
+function parseDetect(value: unknown, path: string): LocalInferenceDetectRecord | null {
+  if (value == null) return null;
+  if (!value || typeof value !== "object") {
+    throw new Error(`corrupt local-inference file (detect): ${path}`);
+  }
+  const row = value as Record<string, unknown>;
+  if (row.source !== "console-host" && row.source !== "browser-reported") {
+    throw new Error(`corrupt local-inference file (detect.source): ${path}`);
+  }
+  if (typeof row.at !== "string" || !row.at.trim()) {
+    throw new Error(`corrupt local-inference file (detect.at): ${path}`);
+  }
+  return {
+    source: row.source,
+    at: row.at,
+    memoryBytes: typeof row.memoryBytes === "number" ? row.memoryBytes : null,
+    cpuCount: typeof row.cpuCount === "number" ? row.cpuCount : null,
+    platform: asNullableString(row.platform),
+    gpuModel: asNullableString(row.gpuModel),
+    webgpu: typeof row.webgpu === "boolean" ? row.webgpu : null,
+  };
+}
+
+function parseStored(path: string, parsed: Record<string, unknown>): StoredLocalInference {
+  if (parsed.version !== 1) {
+    throw new Error(`corrupt local-inference file (unsupported version): ${path}`);
+  }
+  for (const key of Object.keys(parsed)) {
+    if (AUTH_KEY_FIELD_RE.test(key)) {
+      throw new Error(`corrupt local-inference file (auth key field): ${path}`);
+    }
+  }
+  const certTierRaw = parsed.certTier;
+  const certTier =
+    certTierRaw == null
+      ? null
+      : isLocalInferenceCertTier(certTierRaw)
+        ? certTierRaw
+        : (() => {
+            throw new Error(`corrupt local-inference file (certTier): ${path}`);
+          })();
+  const meshRaw = parsed.meshControlPlane;
+  const meshControlPlane =
+    meshRaw == null
+      ? null
+      : meshRaw === "headscale" || meshRaw === "tailscale"
+        ? meshRaw
+        : (() => {
+            throw new Error(`corrupt local-inference file (meshControlPlane): ${path}`);
+          })();
+  const steps = Array.isArray(parsed.stepsCompleted)
+    ? parsed.stepsCompleted.filter((step): step is string => typeof step === "string")
+    : [];
+  return {
+    version: 1,
+    httpsUrl: asNullableString(parsed.httpsUrl),
+    nodeName: asNullableString(parsed.nodeName),
+    certTier,
+    registeredAt: asNullableString(parsed.registeredAt),
+    lastVerify: parseLastVerify(parsed.lastVerify, path),
+    meshControlPlane,
+    detect: parseDetect(parsed.detect, path),
+    installCommand: asNullableString(parsed.installCommand),
+    selectedModel: asNullableString(parsed.selectedModel),
+    memoryFloorGb:
+      typeof parsed.memoryFloorGb === "number" && Number.isFinite(parsed.memoryFloorGb)
+        ? parsed.memoryFloorGb
+        : null,
+    stepsCompleted: steps,
+  };
+}
+
+async function readStored(path: string): Promise<StoredLocalInference | null> {
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return null;
+  return parseStored(path, parsed);
+}
+
+function stripSecrets(record: StoredLocalInference): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...record };
+  for (const key of Object.keys(payload)) {
+    if (AUTH_KEY_FIELD_RE.test(key)) {
+      throw new Error("local-inference store refused an auth key field");
+    }
+  }
+  return payload;
+}
+
+export const loadLocalInferenceEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveLocalInferencePathEffect(input);
+    const stored = yield* Effect.tryPromise({
+      try: () => readStored(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return stored ?? EMPTY_LOCAL_INFERENCE;
+  });
+
+export const saveLocalInferenceEffect = (input: {
+  readonly orgId: string;
+  readonly next: StoredLocalInference;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveLocalInferencePathEffect(input);
+    const next: StoredLocalInference = { ...input.next, version: 1 };
+    const payload = stripSecrets(next);
+    yield* Effect.tryPromise({
+      try: () => writeJsonObjectFileAtomic(path, payload, { mode: 0o600 }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return next;
+  });
+
+export function withCompletedStep(
+  stored: StoredLocalInference,
+  step: string,
+): StoredLocalInference {
+  if (stored.stepsCompleted.includes(step)) return stored;
+  return { ...stored, stepsCompleted: [...stored.stepsCompleted, step] };
+}
+
+export function registeredLocalInferenceUrl(stored: StoredLocalInference): string | null {
+  if (!stored.httpsUrl) return null;
+  try {
+    assertRegisterableLocalInferenceUrl(stored.httpsUrl);
+    return normalizeLocalInferenceUrl(stored.httpsUrl);
+  } catch {
+    return null;
+  }
+}

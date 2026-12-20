@@ -1800,3 +1800,121 @@ export async function decideManagedReview(input: {
   }
   return { ok: true, id: body.id, status: body.status };
 }
+
+export type ManagedLocalInferenceState = {
+  httpsUrl: string | null;
+  nodeName: string | null;
+  certTier: "own-domain" | "internal-acme" | "airgap" | null;
+  registeredAt: string | null;
+  lastVerify: { status: "ok" | "failed"; at: string; detail: string } | null;
+  meshControlPlane: "headscale" | "tailscale" | null;
+  detect: {
+    source: "console-host" | "browser-reported";
+    at: string;
+    memoryBytes: number | null;
+    cpuCount: number | null;
+    platform: string | null;
+    gpuModel: string | null;
+    webgpu: boolean | null;
+  } | null;
+  installCommand: string | null;
+  selectedModel: string | null;
+  memoryFloorGb: number | null;
+  stepsCompleted: string[];
+  hostProbeAvailable?: boolean;
+  telemetryEnabled?: boolean;
+  hostedConsoleCannotPollTailnet?: true;
+  meshDetail?: string;
+};
+
+async function postLocalInference(body: Record<string, unknown>): Promise<ManagedLocalInferenceState> {
+  const res = await fetch("/api/managed/local-inference", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as ManagedLocalInferenceState & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error || `Local inference request failed (${res.status})`);
+  }
+  return json;
+}
+
+export async function fetchManagedLocalInference(): Promise<ManagedLocalInferenceState> {
+  return getJson("/api/managed/local-inference");
+}
+
+export async function detectManagedLocalInference(browserReport?: {
+  memoryBytes?: number | null;
+  cpuCount?: number | null;
+  platform?: string | null;
+  gpuModel?: string | null;
+  webgpu?: boolean | null;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "detect", browserReport });
+}
+
+export async function installManagedLocalInference(
+  consoleOrigin: string,
+): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "install", consoleOrigin });
+}
+
+export async function meshManagedLocalInference(input: {
+  authKey: string;
+  controlPlane: "headscale" | "tailscale";
+  certTier: "own-domain" | "internal-acme" | "airgap";
+  loginServer?: string;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "mesh", ...input });
+}
+
+export async function registerManagedLocalInference(input: {
+  httpsUrl: string;
+  nodeName?: string;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "register", ...input });
+}
+
+export async function verifyManagedLocalInference(report: {
+  healthOk: boolean;
+  healthStatus: number | null;
+  completionOk: boolean;
+  completionChars: number;
+  completionTimedOut: boolean;
+  browserError: string | null;
+  mixedContent: boolean;
+  corsBlocked: boolean;
+  endpointIsHttp: boolean;
+  pageIsHttps: boolean;
+}): Promise<{
+  advanced: boolean;
+  stored: ManagedLocalInferenceState;
+  diagnosis: { step: string; remedy: string; detail: string } | null;
+}> {
+  const res = await fetch("/api/managed/local-inference", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "verify", ...report }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    advanced?: boolean;
+    stored?: ManagedLocalInferenceState;
+    diagnosis?: { step: string; remedy: string; detail: string } | null;
+    error?: string;
+  };
+  if (!res.ok || typeof json.advanced !== "boolean" || !json.stored) {
+    throw new Error(json.error || `Verify report failed (${res.status})`);
+  }
+  return {
+    advanced: json.advanced,
+    stored: json.stored,
+    diagnosis: json.diagnosis ?? null,
+  };
+}
+
+export async function pwaManagedLocalInference(): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "pwa" });
+}

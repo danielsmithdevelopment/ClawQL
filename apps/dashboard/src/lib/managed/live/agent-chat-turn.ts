@@ -772,7 +772,7 @@ export const listAgentChatProvidersEffect = (
   orgId?: string | null
 ): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
-    const local = yield* probeLocalModelProviderEffect(env);
+    const local = yield* probeLocalModelProviderEffect(env, orgId);
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
       ? yield* loadRequireOrgVaultEffect({ orgId, env })
@@ -1310,6 +1310,7 @@ export const sendAgentChatTurnEffect = (input: {
               model: modelId,
               messages: historyForLocal(session),
               env,
+              orgId: input.orgId,
             }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
@@ -1518,7 +1519,7 @@ export const sendAgentChatTurnEffect = (input: {
       });
     };
 
-    const local = yield* probeLocalModelProviderEffect(env);
+    const local = yield* probeLocalModelProviderEffect(env, input.orgId);
     const requireOrgVault = yield* loadRequireOrgVaultEffect({
       orgId: input.orgId,
       env,

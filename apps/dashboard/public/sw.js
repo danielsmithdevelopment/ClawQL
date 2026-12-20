@@ -16,6 +16,8 @@ const NETWORK_ONLY_PREFIXES = [
   "/review",
   "/sessions",
   "/audit",
+  "/local-inference",
+  "/api/managed/local-inference",
   "/console/",
 ];
 
