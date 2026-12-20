@@ -271,11 +271,22 @@ function recordedDecisions(session: AgentChatSession): AgentChatGuestDecision[] 
   return decisions;
 }
 
+const GUEST_PATH_RE =
+  /(?:file:\/\/)?(?:\/(?:Users|home|tmp|var|opt|private|workspace)\/[^\s"'`]+|agent-workspaces\/[^\s"'`]+)/g;
+const GUEST_CLONE_URL_RE = /https?:\/\/[^\s"'`]*@[^\s"'`]+|https?:\/\/[^\s"'`]*\.git\b/gi;
+
+/** Drop absolute workspace paths and clone URLs from guest-visible decision text. */
+export function redactAgentChatGuestText(text: string): string {
+  return text
+    .replace(GUEST_CLONE_URL_RE, "[clone URL omitted]")
+    .replace(GUEST_PATH_RE, "[path omitted]");
+}
+
 function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
   return {
     id: row.id,
-    title: row.title,
-    detail: row.detail,
+    title: redactAgentChatGuestText(row.title),
+    detail: redactAgentChatGuestText(row.detail),
     at: row.at,
     outcome: row.policyDecision?.outcome ?? "parked",
     ruleId: row.policyDecision?.ruleId ?? null,
@@ -283,7 +294,7 @@ function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
   };
 }
 
-/** Strip workspace, clone URLs, command output, and pending argument JSON. */
+/** Strip workspace, clone URLs, command output, pending argument JSON, and visual captures. */
 export function toAgentChatGuestView(
   session: AgentChatSession,
   expiresAt: string
@@ -308,7 +319,7 @@ export function toAgentChatGuestView(
     decisions: recordedDecisions(session),
     pendingDecision: session.pendingPermission
       ? {
-          prompt: session.pendingPermission.prompt,
+          prompt: redactAgentChatGuestText(session.pendingPermission.prompt),
           createdAt: session.pendingPermission.createdAt,
         }
       : null,

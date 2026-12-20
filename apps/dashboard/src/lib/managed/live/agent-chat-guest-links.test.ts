@@ -8,6 +8,7 @@ import {
   createAgentChatGuestLinkEffect,
   guestViewContainsSecrets,
   hashAgentChatGuestToken,
+  mintAgentChatGuestToken,
   readAgentChatGuestViewEffect,
   refuseAgentChatGuestWrite,
   resolveAgentChatGuestLinkPathEffect,
@@ -65,11 +66,18 @@ async function seedThread(input: {
         });
         next = appendAgentChatMessage(next, "operator", "please add a file");
         next = appendAgentChatMessage(next, "agent", "added README.md");
-        next = appendAgentChatActivity(next, "tool", "Write README.md", "parked for a person", {
-          policyDecision: { outcome: "parked", ruleId: "agent-chat.acp.permission.park" },
-        });
+        next = appendAgentChatActivity(
+          next,
+          "tool",
+          "Write README.md",
+          "parked for a person at /tmp/clawql-guest-home/Dashboard/agent-workspaces/acs_guest/README.md via https://x-access-token:ghp_secretclone@github.com/acme/widgets.git",
+          {
+            policyDecision: { outcome: "parked", ruleId: "agent-chat.acp.permission.park" },
+          }
+        );
         next = {
           ...next,
+          workspaceLabel: "/tmp/clawql-guest-home/Dashboard/agent-workspaces/acs_guest",
           lastPermissionDecision: {
             id: "perm_guest",
             decision: "allow-once",
@@ -122,7 +130,8 @@ describe("Agent Chat guest links", () => {
         env,
       })
     );
-    expect(created.token.length).toBeGreaterThanOrEqual(32);
+    expect(created.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(mintAgentChatGuestToken()).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(created.path).toContain("/agent-chat/guest?");
     expect(created.link.scope).toBe("read");
 
@@ -141,8 +150,14 @@ describe("Agent Chat guest links", () => {
         "sk-live-secret",
         "AWS_SECRET_ACCESS_KEY",
         "should-not-leak",
+        "/tmp/clawql-guest-home/Dashboard/agent-workspaces/acs_guest",
+        "agent-workspaces/acs_guest",
       ])
     ).toBe(false);
+    expect(JSON.stringify(view)).not.toMatch(/visualReply|data:image/);
+    expect(view).not.toHaveProperty("workspaceLabel");
+    expect(view).not.toHaveProperty("repository");
+    expect(view).not.toHaveProperty("lastCommandResult");
 
     const storedPath = await Effect.runPromise(resolveAgentChatGuestLinkPathEffect({ orgId, env }));
     const stored = await readFile(storedPath, "utf8");
