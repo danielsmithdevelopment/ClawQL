@@ -9,6 +9,7 @@ import { join } from "node:path";
 import {
   AgentClientProtocol,
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  applyAcpSessionModelEffect,
   makeAgentClientProtocolLayer,
   type AcpPermissionOutcome,
   type SessionEnvelope,
@@ -827,10 +828,13 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       providerId: provider.id,
       providerLabel: provider.label,
-      // Coding agents cannot be told the picker model through ACP. Keep the
-      // model already stored on this thread until the agent reports one.
+      // A coding-agent follow-up with Agent default keeps the model the agent
+      // already reported. A specific picker model is applied on the next ACP start.
       modelId:
-        provider.kind === "coding-agent" && existing?.providerId === provider.id && existing.modelId
+        provider.kind === "coding-agent" &&
+        existing?.providerId === provider.id &&
+        existing.modelId &&
+        modelId === "Agent default"
           ? existing.modelId
           : modelId,
       codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
@@ -1463,15 +1467,30 @@ export const sendAgentChatTurnEffect = (input: {
                   yield* acp.cancel(created.sessionId);
                   return { stopReason: "cancelled" };
                 }
-                const reportedModels = modelsFromConfig(created.configOptions);
-                const reportedModel = modelFromConfig(created.configOptions);
+                const applied = yield* applyAcpSessionModelEffect({
+                  sessionId: created.sessionId,
+                  session: created,
+                  requestedModelId: modelId,
+                });
+                const reportedModels = modelsFromConfig(
+                  applied.configOptions ?? created.configOptions
+                );
+                const reportedModel =
+                  applied.reportedModel ?? modelFromConfig(created.configOptions);
                 if (reportedModels.length > 0) {
                   yield* Effect.promise(() =>
                     rememberProviderModels(input.orgId, provider.id, reportedModels, env)
                   );
                 }
-                if (reportedModel) {
-                  session = { ...session, modelId: reportedModel };
+                const threadModelId = applied.applied
+                  ? (reportedModel ?? session.modelId)
+                  : (reportedModel ??
+                    (session.modelId === modelId ? "Agent default" : session.modelId));
+                session = {
+                  ...session,
+                  ...(threadModelId ? { modelId: threadModelId } : {}),
+                };
+                if (threadModelId || applied.note) {
                   yield* Effect.promise(async () => {
                     const current =
                       (await Effect.runPromise(
@@ -1481,11 +1500,19 @@ export const sendAgentChatTurnEffect = (input: {
                           env,
                         })
                       )) ?? session;
+                    const withNote = applied.note
+                      ? appendAgentChatMessage(current, "system", applied.note)
+                      : current;
                     await saveSession(input.orgId, env, {
-                      ...current,
-                      modelId: reportedModel,
+                      ...withNote,
+                      ...(threadModelId ? { modelId: threadModelId } : {}),
                       updatedAt: new Date().toISOString(),
                     });
+                    session = {
+                      ...session,
+                      messages: withNote.messages,
+                      ...(threadModelId ? { modelId: threadModelId } : {}),
+                    };
                   });
                 }
                 return yield* acp.prompt({

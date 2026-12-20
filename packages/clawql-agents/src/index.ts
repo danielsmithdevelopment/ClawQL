@@ -201,6 +201,9 @@ export {
   makeAgentClientProtocolLayer,
   makeAcpTestPair,
   ACP_PROTOCOL_VERSION,
+  ACP_AGENT_DEFAULT_MODEL,
+  applyAcpSessionModelEffect,
+  requestedAcpModelId,
 } from "./acp/index.js";
 export type {
   AgentClientProtocolApi,
@@ -219,10 +222,13 @@ export type {
   AcpPermissionOutcome,
   AcpPromptResult,
   AcpSessionUpdate,
+  AcpSetConfigOptionResult,
+  AcpSetModelResult,
   AcpSpawnConfig,
   AcpTextBlock,
   AcpUpdateHandler,
 } from "./acp/index.js";
+export type { AcpModelApplyMethod, AcpModelApplyResult } from "./acp/index.js";
 
 /** coding-agent / runner: ACP-first route + combined drive stack. */
 export {
