@@ -69,10 +69,23 @@ async function popupRequestFailures(debugPort: number, secretUrl: string): Promi
   if (!popupWs) throw new Error("The page did not open a popup.");
   const socket = new WebSocket(popupWs);
   await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener("error", () => reject(new Error("popup debugger open failed")), {
-      once: true,
-    });
+    const timer = setTimeout(() => reject(new Error("popup debugger open timed out")), 5000);
+    socket.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error("popup debugger open failed"));
+      },
+      { once: true }
+    );
   });
   const failures: string[] = [];
   const requestUrls = new Map<string, string>();
@@ -140,10 +153,23 @@ async function workerRequestFailures(
   if (!workerWs) throw new Error(`The page did not start a ${type}.`);
   const socket = new WebSocket(workerWs);
   await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener("error", () => reject(new Error(`${type} debugger open failed`)), {
-      once: true,
-    });
+    const timer = setTimeout(() => reject(new Error(`${type} debugger open timed out`)), 5000);
+    socket.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error(`${type} debugger open failed`));
+      },
+      { once: true }
+    );
   });
   const failures: string[] = [];
   const requestUrls = new Map<string, string>();
@@ -203,10 +229,23 @@ async function dedicatedWorkerRequestFailures(
   if (!pageWs) throw new Error("The hosted page debugger was missing.");
   const socket = new WebSocket(pageWs);
   await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener("error", () => reject(new Error("page debugger open failed")), {
-      once: true,
-    });
+    const timer = setTimeout(() => reject(new Error("page debugger open timed out")), 5000);
+    socket.addEventListener(
+      "open",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        clearTimeout(timer);
+        reject(new Error("page debugger open failed"));
+      },
+      { once: true }
+    );
   });
   const failures: string[] = [];
   const requestUrls = new Map<string, string>();

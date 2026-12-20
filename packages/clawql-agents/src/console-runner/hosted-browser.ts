@@ -218,7 +218,20 @@ class CdpClient {
       sessionId ? { id, method, params, sessionId } : { id, method, params }
     );
     const result = new Promise<CdpResult>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Chromium DevTools ${method} timed out.`));
+      }, 15_000);
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
     });
     this.socket.send(payload);
     return result;
@@ -332,7 +345,7 @@ async function pageWebSocketUrl(browserWs: string): Promise<string> {
   const deadline = Date.now() + 8_000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(listUrl);
+      const res = await fetch(listUrl, { signal: AbortSignal.timeout(1000) });
       if (res.ok) {
         const rows = (await res.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
         const page = rows.find((row) => row.type === "page" && row.webSocketDebuggerUrl);
