@@ -70,6 +70,7 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     expect(publicMcpInjectionNote(injection)).not.toMatch(/tok_static/);
     expect(publicMcpInjectionNote(injection)).toMatch(/per-turn token/);
     expect(publicMcpInjectionNote(injection)).toMatch(/Outside gateway/);
+    expect(publicMcpInjectionNote(injection)).toMatch(/environment tools/);
   });
 
   it("allows static token only with explicit labs escape hatch outside production", async () => {

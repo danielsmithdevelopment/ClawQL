@@ -23,6 +23,7 @@ import {
 } from "./sources-cli.js";
 import { runToolkitList, runToolkitShow } from "./toolkit-cli.js";
 import { runResume } from "./resume-cli.js";
+import { runAgentChatEnvCli } from "./agent-chat-env-cli.js";
 import { runHarness, runHarnessNonInteractive, type HarnessId } from "./harness-cli.js";
 import {
   parseImageDigestFlags,
@@ -203,6 +204,7 @@ type Command =
   | "streams"
   | "payments"
   | "security"
+  | "agent-chat-env"
   | "worm"
   | "claude"
   | "codex"
@@ -414,6 +416,12 @@ function parse(argv: string[]): {
     else if (a === "--display-name") flags.displayName = argv[++i] ?? "";
     else if (a === "--request-id") flags.requestId = argv[++i] ?? "";
     else if (a === "--token" || a === "--invite-token") flags.inviteToken = argv[++i] ?? "";
+    else if (a === "--turn-token") flags.turnToken = argv[++i] ?? "";
+    else if (a === "--console-url") flags.consoleUrl = argv[++i] ?? "";
+    else if (a === "--child-session-id") flags.childSessionId = argv[++i] ?? "";
+    else if (a === "--prompt") flags.prompt = argv[++i] ?? "";
+    else if (a === "--timeout-ms") flags.timeoutMs = argv[++i] ?? "";
+    else if (a === "--repository") flags.repository = argv[++i] ?? "";
     else if (a === "--role") flags.requestRole = argv[++i] ?? "";
     else if (a === "--status") flags.requestStatus = argv[++i] ?? "";
     else if (a === "--tax-year") flags.taxYear = argv[++i] ?? "";
@@ -461,7 +469,8 @@ function parse(argv: string[]): {
     cmd === "gateway" ||
     cmd === "streams" ||
     cmd === "payments" ||
-    cmd === "security"
+    cmd === "security" ||
+    cmd === "agent-chat-env"
       ? positional[1]
       : undefined;
   const rest =
@@ -508,6 +517,7 @@ Usage:
   clawql sources add --kind webmcp <https-url> [--name NAME] [--webmcp-cdp-url http://127.0.0.1:9222]
   clawql toolkit list | show <id>
   clawql resume <executionId> | clawql resume --decline <executionId>
+  clawql agent-chat-env list|start-child|prompt-child|wait-child --token TOKEN --console-url URL
   clawql release init | collect | manifest | publish | verify <path>
   clawql ontology lint [--dir PATH] [files...] | generate --out DIR [--dir PATH]
   clawql ontology init | create-entity <Name> | import --pack legal
@@ -819,6 +829,34 @@ async function main(): Promise<void> {
     }
     console.error("Usage: clawql operator status");
     process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "agent-chat-env") {
+    const operationRaw = (subcmd ?? rest[0] ?? "").trim();
+    const operation =
+      operationRaw === "start-child"
+        ? "start_child"
+        : operationRaw === "prompt-child"
+          ? "prompt_child"
+          : operationRaw === "wait-child"
+            ? "wait_child"
+            : operationRaw;
+    const timeoutRaw = typeof flags.timeoutMs === "string" ? Number(flags.timeoutMs) : undefined;
+    process.exitCode = await runAgentChatEnvCli({
+      operation,
+      token:
+        typeof flags.turnToken === "string"
+          ? flags.turnToken
+          : typeof flags.inviteToken === "string"
+            ? flags.inviteToken
+            : undefined,
+      consoleUrl: typeof flags.consoleUrl === "string" ? flags.consoleUrl : undefined,
+      childSessionId: typeof flags.childSessionId === "string" ? flags.childSessionId : undefined,
+      prompt: typeof flags.prompt === "string" ? flags.prompt : undefined,
+      timeoutMs: Number.isFinite(timeoutRaw) ? timeoutRaw : undefined,
+      repository: typeof flags.repository === "string" ? flags.repository : undefined,
+    });
     return;
   }
 

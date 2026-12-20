@@ -54,6 +54,18 @@ export const NATIVE_TOOL_POLICY: Readonly<Record<string, NativeToolPolicy>> = {
     specLabel: "clawql-sources",
     notes: "has its own proposal park; SSRF checked in handler (no native mandate park)",
   },
+  agent_chat_list_threads: { kind: "read", specLabel: "clawql-agent-chat" },
+  agent_chat_start_child: {
+    kind: "write",
+    specLabel: "clawql-agent-chat",
+    notes: "starts a child thread; child approval stays required",
+  },
+  agent_chat_prompt_child: {
+    kind: "write",
+    specLabel: "clawql-agent-chat",
+    notes: "prompts a child; child approval stays required",
+  },
+  agent_chat_wait_child: { kind: "read", specLabel: "clawql-agent-chat" },
   execute_program: {
     kind: "passthrough",
     specLabel: "clawql-program",

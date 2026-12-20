@@ -101,6 +101,7 @@ import {
   archiveManagedAgentChatSession,
   decideManagedAgentPermission,
   deleteManagedAgentChatSession,
+  delegateManagedAgentChatSession,
   fetchManagedAgentChat,
   fetchManagedAgentChatDiff,
   fetchManagedAgentChatRepositories,
@@ -355,6 +356,24 @@ export function AgentChatPage() {
     }
   }
 
+  async function onDelegateSession(session: ManagedAgentChatSession) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await delegateManagedAgentChatSession({ sessionId: session.id });
+      const listed = await fetchManagedAgentChat(undefined, { includeArchived });
+      setSessions(sortAgentChatSessionsByAttention(listed.sessions ?? [res.session]));
+      setSelectedId(res.session.id);
+      setComposingNew(false);
+      setChangeAgent(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start a child thread");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onForkSession(session: ManagedAgentChatSession, handoff = false) {
     if (busy) return;
     setBusy(true);
@@ -511,8 +530,11 @@ export function AgentChatPage() {
     }
   }
 
-  async function onDecide(decision: "allow-once" | "reject-once") {
-    const pending = selected?.pendingPermission;
+  async function onDecide(
+    decision: "allow-once" | "reject-once",
+    session: ManagedAgentChatSession | null = selected
+  ) {
+    const pending = session?.pendingPermission;
     const permissionId = pending?.id;
     if (!permissionId || busy) return;
     setBusy(true);
@@ -525,11 +547,11 @@ export function AgentChatPage() {
         argumentDigest: pending.argumentDigest,
         argumentsJson: pending.argumentsJson,
       });
-      setSessions((prev) => [
-        res.session,
-        ...prev.filter((session) => session.id !== res.session.id),
-      ]);
-      setSelectedId(res.session.id);
+      const listed = await fetchManagedAgentChat(undefined, { includeArchived });
+      setSessions(sortAgentChatSessionsByAttention(listed.sessions ?? [res.session]));
+      if (selected?.id === res.session.id) {
+        setSelectedId(res.session.id);
+      }
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record the decision");
@@ -857,6 +879,7 @@ export function AgentChatPage() {
                             </p>
                             <p className="mt-0.5 text-xs text-muted-foreground">
                               {statusLabel(session.status)}
+                              {session.parentSessionId ? " · child thread" : ""}
                               {session.repository
                                 ? ` · ${session.repository.fullName}`
                                 : session.workspaceLabel
@@ -877,7 +900,7 @@ export function AgentChatPage() {
                             >
                               <MoreHorizontalIcon className="size-4" />
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuContent align="end" className="w-52">
                               <DropdownMenuItem
                                 data-testid={`agent-chat-rename-${session.id}`}
                                 onClick={() => {
@@ -887,6 +910,16 @@ export function AgentChatPage() {
                               >
                                 Rename
                               </DropdownMenuItem>
+                              {session.repository && !session.parentSessionId ? (
+                                <DropdownMenuItem
+                                  data-testid={`agent-chat-delegate-${session.id}`}
+                                  onClick={() => {
+                                    void onDelegateSession(session);
+                                  }}
+                                >
+                                  Start child thread
+                                </DropdownMenuItem>
+                              ) : null}
                               <DropdownMenuItem
                                 data-testid={`agent-chat-fork-${session.id}`}
                                 onClick={() => {
@@ -1027,6 +1060,27 @@ export function AgentChatPage() {
                     {selectedHostBadge}
                   </p>
                 ) : null}
+                {selected.parentSessionId ? (
+                  <p
+                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+                    data-testid="agent-chat-parent-link"
+                  >
+                    Child of {selected.parentSessionId}. Repository stays{" "}
+                    {selected.repository?.fullName ?? "unbound"}. Approval remains required.
+                  </p>
+                ) : null}
+                {sessions.filter((row) => row.parentSessionId === selected.id).length > 0 ? (
+                  <div
+                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+                    data-testid="agent-chat-child-list"
+                  >
+                    Child threads:{" "}
+                    {sessions
+                      .filter((row) => row.parentSessionId === selected.id)
+                      .map((row) => row.id)
+                      .join(", ")}
+                  </div>
+                ) : null}
                 <GovernanceSummary session={selected} />
                 <MessageScrollerProvider autoScroll defaultScrollPosition="end">
                   <MessageScroller className="min-h-0 flex-1">
@@ -1059,6 +1113,48 @@ export function AgentChatPage() {
               </>
             )}
           </div>
+
+          {selected
+            ? sessions
+                .filter((row) => row.parentSessionId === selected.id && row.pendingPermission)
+                .map((child) => (
+                  <Item
+                    key={child.id}
+                    variant="outline"
+                    className="mx-3 mb-2"
+                    data-testid={`agent-chat-child-permission-${child.id}`}
+                  >
+                    <ItemMedia>
+                      <ShieldIcon />
+                    </ItemMedia>
+                    <ItemContent>
+                      <ItemTitle>Child permission requested</ItemTitle>
+                      <ItemDescription>
+                        {child.pendingPermission?.prompt} · parent {selected.id} · child {child.id}
+                      </ItemDescription>
+                    </ItemContent>
+                    <ItemActions>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void onDecide("allow-once", child)}
+                      >
+                        Allow once
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void onDecide("reject-once", child)}
+                      >
+                        Reject
+                      </Button>
+                    </ItemActions>
+                  </Item>
+                ))
+            : null}
 
           {selected?.pendingPermission ? (
             <Item variant="outline" className="mx-3 mb-2" data-testid="agent-chat-permission">

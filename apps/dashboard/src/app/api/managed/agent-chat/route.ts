@@ -72,6 +72,7 @@ import {
 import {
   AgentChatSessionForbiddenError,
   archiveAgentChatSessionEffect,
+  delegateAgentChatSessionEffect,
   deleteAgentChatSessionEffect,
   forkAgentChatSessionEffect,
   renameAgentChatSessionEffect,
@@ -736,6 +737,28 @@ export async function POST(req: Request) {
     if (exit._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(exit, "Could not fork the session") },
+        { status: isSessionForbiddenExit(exit) ? 403 : 400 }
+      );
+    }
+    return NextResponse.json({ session: exit.value, source: "live" });
+  }
+
+  if (body.action === "delegate_session") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      delegateAgentChatSessionEffect({
+        sessionId: body.sessionId.trim(),
+        orgId: auth.session.orgId,
+        actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not start a child thread") },
         { status: isSessionForbiddenExit(exit) ? 403 : 400 }
       );
     }

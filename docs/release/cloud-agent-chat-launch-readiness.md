@@ -66,7 +66,8 @@ Residual claim buckets that sit beside L1–L5 (same Dec 2026 readiness pass). L
 - Command-pane shell commands passing through the gateway. They are admin-only, journaled, and sealed on the audit chain, and they stay Outside gateway. The pane is a one-shot command runner, not an interactive terminal.
 - An interactive terminal on a runner that has no `python3`. The PTY helper needs `python3`. Allow once covers one admin and one thread for 15 minutes. A second admin does not inherit that grant. The decision and the PTY start are sealed on the audit chain before the grant is stored or the shell starts. The terminal stays Outside gateway.
 - A URL pane that starts or discovers a dev server. It only shows an address a person typed.
-- Agent-to-agent delegation. Copy for another agent forks the thread and a person chooses the next agent.
+- Autonomous agent-to-agent delegation through MCP. Start child thread is a console action: the child inherits org and repository, keeps its own journal and composer, and still requires approval. Copy for another agent forks the thread and a person chooses the next agent. It is not delegation.
+- A coding agent starting a child thread through the injected ClawQL MCP server.
 - Parked turns or coding-agent processes that **survive a console process restart** on `local_fallback`. Decision durability is not process survival. Say turns survive restart only for a deployment whose runner URL is actually running.
 - **Full** workspace restore (binaries, uncapped trees) from revert. Git revert can remove untracked files the turn introduced when the pre-turn untracked set was recorded; a capped fallback can still leave additions behind.
 - Remote runner **always** hosting every thread. If the loopback runner does not answer `GET /health`, the thread stays on `local_fallback`.

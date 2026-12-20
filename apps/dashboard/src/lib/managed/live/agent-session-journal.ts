@@ -187,6 +187,8 @@ export type AgentChatSession = {
   } | null;
   readonly previewUrl?: string | null;
   readonly handoffFromSessionId?: string | null;
+  /** Parent thread when this session was started as a delegated child. */
+  readonly parentSessionId?: string | null;
   /** ADR 0021: connected repository checkout for this thread. */
   readonly repository: AgentChatRepositoryBinding | null;
   /** Soft-archive timestamp; hidden from the default session list. */
@@ -427,6 +429,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     lastCommandResult: normalizeCommandResult(row.lastCommandResult),
     previewUrl: normalizeOptionalString(row.previewUrl),
     handoffFromSessionId: normalizeOptionalString(row.handoffFromSessionId),
+    parentSessionId: normalizeOptionalString(row.parentSessionId),
     repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
     archivedAt: normalizeOptionalString(row.archivedAt),
     deletedAt: normalizeOptionalString(row.deletedAt),
@@ -541,6 +544,7 @@ export function createAgentChatSession(input: {
   readonly modelId: string | null;
   readonly repository?: AgentChatRepositoryBinding | null;
   readonly createdByUserId?: string | null;
+  readonly parentSessionId?: string | null;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -570,6 +574,7 @@ export function createAgentChatSession(input: {
     lastCommandResult: null,
     previewUrl: null,
     handoffFromSessionId: null,
+    parentSessionId: input.parentSessionId?.trim() || null,
     repository: input.repository ?? null,
     archivedAt: null,
     deletedAt: null,
