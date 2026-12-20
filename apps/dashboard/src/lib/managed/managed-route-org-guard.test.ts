@@ -11,9 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import { DEPLOY_SCOPED_MANAGED_ROUTES } from "./deploy-scoped";
 
-const managedApiRoot = join(
-  fileURLToPath(new URL("../../app/api/managed", import.meta.url)),
-);
+const managedApiRoot = join(fileURLToPath(new URL("../../app/api/managed", import.meta.url)));
 
 function listRouteFiles(dir: string): string[] {
   const out: string[] = [];
@@ -50,7 +48,7 @@ describe("P10 managed route org guard (ac6ad7178)", () => {
         foundDeploy.add(key);
         expect(
           src.includes("refuseSharedMultiTenantDeployScoped"),
-          `${key}: deploy-scoped route must call refuseSharedMultiTenantDeployScoped`,
+          `${key}: deploy-scoped route must call refuseSharedMultiTenantDeployScoped`
         ).toBe(true);
         continue;
       }
@@ -61,18 +59,24 @@ describe("P10 managed route org guard (ac6ad7178)", () => {
         // Support impersonation forwards the whole ManagedSession (includes orgId).
         /actor:\s*session\b/.test(src) ||
         // Team invite accept: org comes from the invite token; session is forwarded whole.
-        /session:\s*auth\.session\b/.test(src);
+        /session:\s*auth\.session\b/.test(src) ||
+        // Agent Chat env API: org comes from the validated per-turn token, not a cookie.
+        (src.includes("validateAgentChatTurnTokenEffect") &&
+          src.includes("claims.orgId") &&
+          src.includes("Turn token is missing org or session binding")) ||
+        // Guest link: org comes from the link URL and the token is checked against that org.
+        (src.includes("readAgentChatGuestViewEffect") && src.includes("guestTokenFromRequest"));
 
       expect(
         passesSessionOrg,
-        `${key}: must pass auth.session.orgId (or resolveTrustedOrgIdEffect / actor: session), or join DEPLOY_SCOPED_MANAGED_ROUTES`,
+        `${key}: must pass auth.session.orgId (or resolveTrustedOrgIdEffect / actor: session / a bound turn or guest token), or join DEPLOY_SCOPED_MANAGED_ROUTES`
       ).toBe(true);
     }
 
     for (const key of deploySet) {
       expect(
         foundDeploy.has(key),
-        `DEPLOY_SCOPED_MANAGED_ROUTES entry "${key}" has no route.ts`,
+        `DEPLOY_SCOPED_MANAGED_ROUTES entry "${key}" has no route.ts`
       ).toBe(true);
     }
   });

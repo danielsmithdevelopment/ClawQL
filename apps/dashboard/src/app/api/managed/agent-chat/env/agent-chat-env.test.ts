@@ -139,4 +139,45 @@ describe("agent chat env API", () => {
     const refusedBody = (await refused.json()) as { error?: string };
     expect(refusedBody.error).toMatch(/cannot start another child/);
   });
+
+  it("refuses a body org that differs from the turn token org", async () => {
+    const token = await mint(parentId);
+    const refused = await POST(
+      new Request("http://console.local/api/managed/agent-chat/env", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ operation: "list", orgId: "org_other" }),
+      })
+    );
+    expect(refused.status).toBe(400);
+    const body = (await refused.json()) as { error?: string };
+    expect(body.error).toMatch(/parent turn org/);
+  });
+
+  it("does not open another org's journal with a turn token for that org", async () => {
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_other",
+        sessionId: parentId,
+        actorSub: "user_other",
+        env: process.env,
+      })
+    );
+    const refused = await POST(
+      new Request("http://console.local/api/managed/agent-chat/env", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${minted.accessToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ operation: "list" }),
+      })
+    );
+    expect(refused.status).toBe(404);
+    const body = (await refused.json()) as { error?: string };
+    expect(body.error).toMatch(/not found/i);
+  });
 });
