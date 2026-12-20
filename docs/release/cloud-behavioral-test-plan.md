@@ -356,6 +356,7 @@ ACG-11 is written against the remaining residual: a console restart still kills 
 | ACX-03 | Send a follow-up while the picker still reads `Agent default`      | Not treated as a model switch; only the latest user message is sent                                                                                                                                                                        | Journal             | Launch |
 | ACX-04 | Send a follow-up without `changeAgent` on a thread with a provider | Refused: the thread stays with its provider                                                                                                                                                                                                | 4xx                 | Launch |
 | ACX-05 | Choose a different picker model for a coding agent, then send      | After the session starts, the console applies the model with `session/set_config_option` or `session/set_model`. If the agent rejects the model or offers no selector, the thread says the picker did not change the model this agent ran. | Screenshot; journal | Launch |
+| ACX-06 | Open a Claude Code thread while a local Ollama model is running, then try to send Claude Code with that local model id | The Claude model menu does not offer the local model. The composer does not say Claude Code paired with the local model name. A send that names the local model for Claude Code is refused and says Claude Code cannot run it. | Screenshot; response | Launch |
 
 ## Agent Chat — mobile and installable shell
 
