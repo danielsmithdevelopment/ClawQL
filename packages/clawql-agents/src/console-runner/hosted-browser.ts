@@ -14,16 +14,33 @@ import { Context, Effect, Layer } from "effect";
 
 export const BROWSER_UNAVAILABLE_MESSAGE = "The browser is unavailable.";
 
-/** Chromium gets a normal process environment without proxy or credential variables. */
+/**
+ * Chromium receives only the process environment it needs to start.
+ * Names outside this allowlist stay out, including proxy variables and
+ * credentials whose names do not look like secrets.
+ */
+const HOSTED_BROWSER_ENV_ALLOWLIST = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "DISPLAY",
+  "XAUTHORITY",
+  "WAYLAND_DISPLAY",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "TZ",
+  "LANG",
+]);
+
 export function hostedBrowserChildEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const child: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (value == null) continue;
-    if (/^(https?|all|no)_proxy$/i.test(key)) continue;
-    if (/^(AWS_|AZURE_|GCP_|GOOGLE_APPLICATION_|GITHUB_TOKEN)/i.test(key)) continue;
-    // ACCESS_KEY_ID and similar names do not end in _KEY, and they are still credentials.
-    if (/(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(key)) continue;
-    child[key] = value;
+    if (HOSTED_BROWSER_ENV_ALLOWLIST.has(key) || key.startsWith("LC_") || key.startsWith("XDG_")) {
+      child[key] = value;
+    }
   }
   return child;
 }

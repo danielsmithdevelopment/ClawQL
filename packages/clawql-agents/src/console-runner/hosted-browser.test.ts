@@ -322,23 +322,40 @@ async function dedicatedWorkerRequestFailures(
 }
 
 describe("hosted browser child environment", () => {
-  it("drops proxy and credential variables, including access key ids", () => {
+  it("copies only the Chromium allowlist and drops everything else", () => {
     const child = hostedBrowserChildEnv({
       PATH: "/usr/bin",
       HOME: "/tmp",
+      DISPLAY: ":1",
+      XAUTHORITY: "/tmp/xauth",
+      TMPDIR: "/tmp",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      XDG_RUNTIME_DIR: "/tmp/runtime",
       HTTPS_PROXY: "http://proxy.example",
+      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+      PGPASSFILE: "/tmp/pgpass",
+      CLAWQL_OBSIDIAN_VAULT_PATH: "/tmp/vault",
+      CLAWQL_MEMORY_DB: "/tmp/memory.db",
+      CLAWQL_AGENT_CHAT_CONSOLE_URL: "http://127.0.0.1:13040",
+      CLAWQL_ADAPTER_ALLOW_UNAUTHENTICATED: "1",
+      CLAWQL_AGENT_CHAT_CHROMIUM: "/usr/bin/google-chrome",
       CLAWQL_SYNC_ACCESS_KEY_ID: "sync-id",
-      CLOUDFLARE_ACCESS_KEY_ID: "cf-id",
       GITHUB_TOKEN: "gh",
-      ANTHROPIC_API_KEY: "model",
+      PLATFORM_INJECTED_VALUE: "unexpected",
     });
-    expect(child.PATH).toBe("/usr/bin");
-    expect(child.HOME).toBe("/tmp");
-    expect(child.HTTPS_PROXY).toBeUndefined();
-    expect(child.CLAWQL_SYNC_ACCESS_KEY_ID).toBeUndefined();
-    expect(child.CLOUDFLARE_ACCESS_KEY_ID).toBeUndefined();
-    expect(child.GITHUB_TOKEN).toBeUndefined();
-    expect(child.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(child).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/tmp",
+      DISPLAY: ":1",
+      XAUTHORITY: "/tmp/xauth",
+      TMPDIR: "/tmp",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      XDG_RUNTIME_DIR: "/tmp/runtime",
+    });
   });
 });
 
