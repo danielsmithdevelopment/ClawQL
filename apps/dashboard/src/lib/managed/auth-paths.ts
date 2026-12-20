@@ -8,6 +8,9 @@ const AUTH_PUBLIC_EXACT = new Set([
   "/auth/reset",
   "/auth/callback",
   "/auth/confirm",
+  // PWA install assets must stay reachable without a session cookie.
+  "/sw.js",
+  "/manifest.webmanifest",
 ]);
 
 const AUTH_PUBLIC_PREFIXES = ["/api/auth/", "/v1/", "/events/", "/mcp/"] as const;

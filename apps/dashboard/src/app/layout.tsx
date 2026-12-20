@@ -4,8 +4,10 @@ import { cookies, headers } from "next/headers";
 import { Geist } from "next/font/google";
 
 import { ManagedShell } from "@/components/managed/ManagedShell";
+import { RegisterPwa } from "@/components/managed/RegisterPwa";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { MANAGED_PWA_MANIFEST_HREF } from "@/lib/managed/pwa";
 import { resolveManagedLayoutSession } from "@/lib/managed/session";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +31,12 @@ export const metadata: Metadata = managed
       description:
         "Managed ClawQL console — gateway, keys, billing, review, and audit for your organization.",
       icons: brandIcons,
+      manifest: MANAGED_PWA_MANIFEST_HREF,
+      appleWebApp: {
+        capable: true,
+        title: "ClawQL Cloud",
+        statusBarStyle: "default",
+      },
     }
   : {
       title: "ClawQL — Dashboard",
@@ -88,6 +96,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             : "overflow-hidden bg-zinc-950 text-zinc-100"
         )}
       >
+        {managedSurface ? <RegisterPwa /> : null}
         {body}
       </body>
     </html>
