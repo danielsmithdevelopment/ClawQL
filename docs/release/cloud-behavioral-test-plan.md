@@ -309,16 +309,16 @@ ACG-11 is written against the remaining residual: a console restart still kills 
 
 ## Agent Chat — delegation and child threads
 
-| ID     | Action                                                          | Expected result                                                           | Evidence            | When   |
-| ------ | --------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------- | ------ |
-| ACD-01 | Start a child thread from a parent bound to a repository        | The child inherits the parent org and repository and has its own composer | Screenshot; journal | Launch |
-| ACD-02 | Start a child from a parent with **no** repository binding      | Refused                                                                   | 4xx                 | Launch |
-| ACD-03 | Send on a child naming a different `repositoryId`               | Refused: a child stays on the parent repository                           | 4xx                 | Launch |
-| ACD-04 | Send on a child naming a different `fullName`                   | Refused on the same rule                                                  | 4xx                 | Launch |
-| ACD-05 | A child parks a permission                                      | It appears on the parent thread and is sealed on the audit chain          | Screenshot; chain   | Launch |
-| ACD-06 | Approve a child permission from the parent                      | The child's turn continues; the decision names the child session          | Journal             | Launch |
-| ACD-07 | Read the surface copy for Hand off and child threads            | It does not claim agent-to-agent delegation; a person starts the child    | Screenshot          | Launch |
-| ACD-08 | Agent attempts to start a child through the injected MCP server | Not available — no delegation tool is exposed to the agent                | Tool list           | Launch |
+| ID     | Action                                                                                                                | Expected result                                                                                                                                                                                                                  | Evidence            | When   |
+| ------ | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ------ |
+| ACD-01 | Start a child thread from a parent bound to a repository                                                              | The child inherits the parent org and repository and has its own composer                                                                                                                                                        | Screenshot; journal | Launch |
+| ACD-02 | Start a child from a parent with **no** repository binding                                                            | Refused                                                                                                                                                                                                                          | 4xx                 | Launch |
+| ACD-03 | Send on a child naming a different `repositoryId`                                                                     | Refused: a child stays on the parent repository                                                                                                                                                                                  | 4xx                 | Launch |
+| ACD-04 | Send on a child naming a different `fullName`                                                                         | Refused on the same rule                                                                                                                                                                                                         | 4xx                 | Launch |
+| ACD-05 | A child parks a permission                                                                                            | It appears on the parent thread and is sealed on the audit chain                                                                                                                                                                 | Screenshot; chain   | Launch |
+| ACD-06 | Approve a child permission from the parent                                                                            | The child's turn continues; the decision names the child session                                                                                                                                                                 | Journal             | Launch |
+| ACD-07 | Read the surface copy for Copy for another agent and child threads                                                    | The copy says a person or the parent agent can start a child. Copy for another agent is not described as sending the work to another agent. A child cannot start another child, and one parent can have at most 8 live children. | Screenshot          | Launch |
+| ACD-08 | On an injected turn, the agent calls `agent_chat_start_child`, `agent_chat_prompt_child`, and `agent_chat_wait_child` | The tools are listed. A child cannot start another child. A parent with 8 live children is refused. An agent-started child does not inherit admin.                                                                               | Tool list; journal  | Launch |
 
 ## Agent Chat — pull-request checks
 
@@ -346,13 +346,13 @@ ACG-11 is written against the remaining residual: a console restart still kills 
 
 ## Agent Chat — provider and model switching
 
-| ID     | Action                                                             | Expected result                                                                        | Evidence   | When   |
-| ------ | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ---------- | ------ |
-| ACX-01 | Switch a Local model thread to another local model                 | Prior messages are sent with the switch                                                | Journal    | Launch |
-| ACX-02 | Change agent from Local model to a coding agent, then back         | The earlier prompt and reply are included both ways                                    | Journal    | Launch |
-| ACX-03 | Send a follow-up while the picker still reads `Agent default`      | Not treated as a model switch; only the latest user message is sent                    | Journal    | Launch |
-| ACX-04 | Send a follow-up without `changeAgent` on a thread with a provider | Refused: the thread stays with its provider                                            | 4xx        | Launch |
-| ACX-05 | Choose a different picker model for a coding agent, then send      | Known limit — ACP does not receive the picker model; the surface must not imply it did | Screenshot | Launch |
+| ID     | Action                                                             | Expected result                                                                                                                                                                                                                            | Evidence            | When   |
+| ------ | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- | ------ |
+| ACX-01 | Switch a Local model thread to another local model                 | Prior messages are sent with the switch                                                                                                                                                                                                    | Journal             | Launch |
+| ACX-02 | Change agent from Local model to a coding agent, then back         | The earlier prompt and reply are included both ways                                                                                                                                                                                        | Journal             | Launch |
+| ACX-03 | Send a follow-up while the picker still reads `Agent default`      | Not treated as a model switch; only the latest user message is sent                                                                                                                                                                        | Journal             | Launch |
+| ACX-04 | Send a follow-up without `changeAgent` on a thread with a provider | Refused: the thread stays with its provider                                                                                                                                                                                                | 4xx                 | Launch |
+| ACX-05 | Choose a different picker model for a coding agent, then send      | After the session starts, the console applies the model with `session/set_config_option` or `session/set_model`. If the agent rejects the model or offers no selector, the thread says the picker did not change the model this agent ran. | Screenshot; journal | Launch |
 
 ## Agent Chat — mobile and installable shell
 
@@ -381,18 +381,18 @@ ACG-11 is written against the remaining residual: a console restart still kills 
 
 ## Agent Chat — workspace tools and agents
 
-| ID     | Action                                                       | Expected result                                                                          | Evidence       | When   |
-| ------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | -------------- | ------ |
-| ACO-01 | Non-admin posts a `shell` command                            | Refused on role alone, before the command is resolved; no command result is written      | 403; journal   | Launch |
-| ACO-02 | Admin runs a `shell` command                                 | Journaled and sealed before the process starts; a failed seal means it never runs        | Journal; chain | Launch |
-| ACO-03 | Run setup and Run checks                                     | The command comes only from the org registry record, never from the checkout             | Journal        | Launch |
-| ACO-04 | A check command exits non-zero                               | Recorded as failed with the command's **own** exit status — never inferred from the turn | Journal        | Launch |
-| ACO-05 | Browse and edit a workspace file over the text cap           | Refused with the cap named                                                               | Response       | Launch |
-| ACO-06 | Read a workspace path that escapes the leaf                  | Refused                                                                                  | Response       | Launch |
-| ACO-07 | Open the Board view with threads across several repositories | Threads group by repository and status; counts match the thread list                     | Screenshot     | Launch |
-| ACO-08 | Start each newly listed agent with its CLI on `PATH`         | An ACP session starts with the documented launch arguments                               | Journal        | Launch |
-| ACO-09 | Start a listed agent whose CLI is absent                     | Blocked with a reason naming the missing binary — never a synthesized success            | Screenshot     | Launch |
-| ACO-10 | Look for an "any ACP agent" option                           | Known gap — not offered; the surface lists only agents with a published launch command   | Screenshot     | Launch |
+| ID     | Action                                                         | Expected result                                                                                                                                                | Evidence             | When   |
+| ------ | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ------ |
+| ACO-01 | Non-admin posts a `shell` command                              | Refused on role alone, before the command is resolved; no command result is written                                                                            | 403; journal         | Launch |
+| ACO-02 | Admin runs a `shell` command                                   | Journaled and sealed before the process starts; a failed seal means it never runs                                                                              | Journal; chain       | Launch |
+| ACO-03 | Run setup and Run checks                                       | The command comes only from the org registry record, never from the checkout                                                                                   | Journal              | Launch |
+| ACO-04 | A check command exits non-zero                                 | Recorded as failed with the command's **own** exit status — never inferred from the turn                                                                       | Journal              | Launch |
+| ACO-05 | Browse and edit a workspace file over the text cap             | Refused with the cap named                                                                                                                                     | Response             | Launch |
+| ACO-06 | Read a workspace path that escapes the leaf                    | Refused                                                                                                                                                        | Response             | Launch |
+| ACO-07 | Open the Board view with threads across several repositories   | Threads group by repository and status; counts match the thread list                                                                                           | Screenshot           | Launch |
+| ACO-08 | Start each newly listed agent with its CLI on `PATH`           | An ACP session starts with the documented launch arguments                                                                                                     | Journal              | Launch |
+| ACO-09 | Start a listed agent whose CLI is absent                       | Blocked with a reason naming the missing binary — never a synthesized success                                                                                  | Screenshot           | Launch |
+| ACO-10 | An org admin registers an ACP agent by name and launch command | The agent appears in the picker only when the command is on `PATH`. A missing command stays unavailable. Shell pipelines and shell metacharacters are refused. | Screenshot; response | Launch |
 
 ## Audit trail
 
