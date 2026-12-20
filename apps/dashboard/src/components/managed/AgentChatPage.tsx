@@ -1739,7 +1739,8 @@ export function AgentChatPage() {
                   ? "Credentials: org vault"
                   : selectedProvider.credentialSource === "host_env"
                     ? "Credentials: using host credentials"
-                    : "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication."}
+                    : (selectedProvider.reason ??
+                      "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication.")}
               </p>
             ) : null}
           </form>

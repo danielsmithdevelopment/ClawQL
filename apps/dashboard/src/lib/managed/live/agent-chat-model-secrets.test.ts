@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   credentialSourceReason,
+  isSelfAuthenticatingAgent,
   modelEnvKeysForProvider,
+  orgVaultGateBlocks,
   requireOrgVaultFromEnv,
   resolveModelSecretPrecedence,
 } from "./agent-chat-model-secrets";
@@ -135,6 +137,68 @@ describe("agent-chat-model-secrets precedence (ADR 0022)", () => {
     expect(resolved.localFallbackEnv.PATH).toBeUndefined();
     expect(resolved.localFallbackEnv.LD_PRELOAD).toBeUndefined();
     expect(resolved.localFallbackEnv.NODE_OPTIONS).toBeUndefined();
+  });
+
+  it("default-denies a key-based provider with no vault binding when requireOrgVault is set", () => {
+    const pi = resolveModelSecretPrecedence({
+      orgId: "org_i",
+      providerId: "pi",
+      orgVaultEnv: {},
+      hostEnv: {},
+      requireOrgVault: true,
+    });
+    expect(pi.credentialSource).toBe("none");
+    expect(
+      orgVaultGateBlocks({
+        requireOrgVault: true,
+        providerId: "pi",
+        credentialSource: pi.credentialSource,
+      })
+    ).toBe(true);
+
+    const hatch = resolveModelSecretPrecedence({
+      orgId: "org_i",
+      providerId: "acp-custom",
+      orgVaultEnv: { OPENAI_API_KEY: "sk-org" },
+      hostEnv: {},
+      requireOrgVault: true,
+    });
+    expect(modelEnvKeysForProvider("acp-custom")).toEqual([]);
+    expect(hatch.credentialSource).toBe("none");
+    expect(
+      orgVaultGateBlocks({
+        requireOrgVault: true,
+        providerId: "acp-custom",
+        credentialSource: hatch.credentialSource,
+      })
+    ).toBe(true);
+  });
+
+  it("leaves Claude Code outside the vault gate and says so", () => {
+    expect(isSelfAuthenticatingAgent("claude")).toBe(true);
+    expect(isSelfAuthenticatingAgent("pi")).toBe(false);
+    const resolved = resolveModelSecretPrecedence({
+      orgId: "org_j",
+      providerId: "claude",
+      orgVaultEnv: {},
+      hostEnv: {},
+      requireOrgVault: true,
+    });
+    expect(
+      orgVaultGateBlocks({
+        requireOrgVault: true,
+        providerId: "claude",
+        credentialSource: resolved.credentialSource,
+      })
+    ).toBe(false);
+    expect(
+      credentialSourceReason(resolved.credentialSource, {
+        requireOrgVault: true,
+        selfAuthenticating: true,
+      })
+    ).toBe(
+      "This agent signs in with its own login. The org vault setting does not cover that login."
+    );
   });
 
   it("still injects org vault when requireOrgVault is set", () => {

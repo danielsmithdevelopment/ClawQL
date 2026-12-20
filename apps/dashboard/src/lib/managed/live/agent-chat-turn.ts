@@ -65,6 +65,8 @@ import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-cha
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   credentialSourceReason,
+  isSelfAuthenticatingAgent,
+  orgVaultGateBlocks,
   requireOrgVaultFromEnv,
   resolveAgentChatModelSecretsEffect,
 } from "@/lib/managed/live/agent-chat-model-secrets";
@@ -481,10 +483,20 @@ const runRemoteRunnerTurnEffect = (input: {
           requireOrgVault,
         })
       : null;
-    if (secrets?.requireOrgVault && secrets.refusedHostEnv) {
+    if (
+      secrets &&
+      orgVaultGateBlocks({
+        requireOrgVault: secrets.requireOrgVault,
+        providerId: input.provider.id,
+        credentialSource: secrets.credentialSource,
+      })
+    ) {
       return yield* Effect.fail(
         new Error(
-          "This organization requires model API keys from the org vault. Host credentials are disabled."
+          credentialSourceReason(secrets.credentialSource, {
+            requireOrgVault: true,
+            refusedHostEnv: secrets.refusedHostEnv,
+          }) ?? "Credentials: org vault required — add keys in Provider secrets / Connections"
         )
       );
     }
@@ -767,12 +779,20 @@ export const listAgentChatProvidersEffect = (
         ? credentialSourceReason(credentialSource, {
             requireOrgVault: secrets?.requireOrgVault,
             refusedHostEnv: secrets?.refusedHostEnv,
+            selfAuthenticating: isSelfAuthenticatingAgent(agent.id),
           })
         : null;
       const installReason = ready ? null : `${agent.label} is not installed on this server.`;
-      // Fail-closed listing: when host_env was the only path and org forbids it, mark
-      // the provider unavailable so the UI cannot pretend a turn will work.
-      const vaultBlocked = Boolean(secrets?.requireOrgVault && secrets.refusedHostEnv);
+      // Default-deny: with the org setting on, a key-based provider needs a vault
+      // binding. Missing keys and uncatalogued agents stay unavailable.
+      const vaultBlocked = Boolean(
+        secrets &&
+        orgVaultGateBlocks({
+          requireOrgVault: secrets.requireOrgVault,
+          providerId: agent.id,
+          credentialSource,
+        })
+      );
       coding.push({
         id: agent.id,
         label: agent.label,
@@ -1424,11 +1444,20 @@ export const sendAgentChatTurnEffect = (input: {
       providerId: provider.id,
       requireOrgVault,
     });
-    // Fail closed when host_env was the only resolution path and the org forbids it.
-    if (modelSecrets.requireOrgVault && modelSecrets.refusedHostEnv) {
+    // Default-deny: a key-based provider runs only with an org vault binding.
+    if (
+      orgVaultGateBlocks({
+        requireOrgVault: modelSecrets.requireOrgVault,
+        providerId: provider.id,
+        credentialSource: modelSecrets.credentialSource,
+      })
+    ) {
       return yield* Effect.fail(
         new Error(
-          "This organization requires model API keys from the org vault. Host credentials are disabled."
+          credentialSourceReason(modelSecrets.credentialSource, {
+            requireOrgVault: true,
+            refusedHostEnv: modelSecrets.refusedHostEnv,
+          }) ?? "Credentials: org vault required — add keys in Provider secrets / Connections"
         )
       );
     }

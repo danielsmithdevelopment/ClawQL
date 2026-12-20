@@ -65,7 +65,7 @@ export type AgentChatModelSecretsResolution = {
   readonly refusedHostEnv: boolean;
 };
 
-/** Env keys that matter for a given Agent Chat provider id. */
+/** Env keys that matter for a given Agent Chat provider id. Unknown and hatch ids have none. */
 export function modelEnvKeysForProvider(providerId: string): readonly AgentChatModelEnvKey[] {
   switch (providerId) {
     case "claude":
@@ -84,16 +84,46 @@ export function modelEnvKeysForProvider(providerId: string): readonly AgentChatM
     case "antigravity":
       return ["GOOGLE_API_KEY", "GEMINI_API_KEY"];
     default:
-      return AGENT_CHAT_MODEL_ENV_KEYS;
+      return [];
   }
+}
+
+/**
+ * Claude Code signs in with its own account. The org-vault setting cannot
+ * replace that login, so the surface must say the gate does not cover it.
+ */
+export function isSelfAuthenticatingAgent(providerId: string): boolean {
+  return providerId === "claude";
+}
+
+/**
+ * When the org requires vault credentials, a key-based provider is available
+ * only if a vault binding resolved for it. Missing keys fail closed. Self-
+ * authenticating agents stay outside this gate.
+ */
+export function orgVaultGateBlocks(input: {
+  readonly requireOrgVault: boolean;
+  readonly providerId: string;
+  readonly credentialSource: AgentChatCredentialSource;
+}): boolean {
+  if (!input.requireOrgVault) return false;
+  if (isSelfAuthenticatingAgent(input.providerId)) return false;
+  return input.credentialSource !== "org_vault";
 }
 
 export function credentialSourceReason(
   source: AgentChatCredentialSource,
-  options: { readonly requireOrgVault?: boolean; readonly refusedHostEnv?: boolean } = {}
+  options: {
+    readonly requireOrgVault?: boolean;
+    readonly refusedHostEnv?: boolean;
+    readonly selfAuthenticating?: boolean;
+  } = {}
 ): string | null {
   if (source === "org_vault") return "Credentials: org vault";
   if (source === "host_env") return "Credentials: using host credentials";
+  if (options.requireOrgVault && options.selfAuthenticating) {
+    return "This agent signs in with its own login. The org vault setting does not cover that login.";
+  }
   if (options.requireOrgVault && options.refusedHostEnv) {
     return "Credentials: org vault required (host credentials disabled)";
   }
@@ -229,7 +259,9 @@ function resolveBindings(input: {
  * Resolve model credentials for Agent Chat.
  * Org vault wins over host env. Secret values stay off refs / reasons / logs.
  * When `requireOrgVault` (org setting or CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1),
- * host_env is refused — never injected, never sent as a runner ref.
+ * host_env is refused — never injected, never sent as a runner ref. A key-based
+ * provider with no vault binding is unavailable. Self-authenticating agents
+ * stay outside that gate.
  */
 export const resolveAgentChatModelSecretsEffect = (input: {
   readonly orgId: string;
