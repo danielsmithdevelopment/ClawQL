@@ -7,8 +7,17 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
-import { reconcileOrphanAgentChatSessionsEffect, sendAgentChatTurnEffect } from "./agent-chat-turn";
-import { createAgentChatSession, listAgentChatSessionsEffect } from "./agent-session-journal";
+import {
+  reattachAgentChatSessionEffect,
+  reconcileOrphanAgentChatSessionsEffect,
+  sendAgentChatTurnEffect,
+} from "./agent-chat-turn";
+import { beginLiveTurn, endLiveTurn } from "./agent-chat-runtime";
+import {
+  createAgentChatSession,
+  listAgentChatSessionsEffect,
+  replaceAgentChatSession,
+} from "./agent-session-journal";
 import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
 import { listManagedReviewEffect } from "./review";
 import { listManagedSessionsEffect } from "./sessions";
@@ -1153,7 +1162,99 @@ describe("cloud agent chat journal", () => {
           (message) => message.role === "agent" && message.text === "should-not-run"
         )
       ).toBe(false);
+      expect(session.checkpointRef).toBeTruthy();
     } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("does not block a live remote turn when attach races session.start", async () => {
+    const home = await tempHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, hostLabel: "runner-host-ci" }));
+        return;
+      }
+      if (req.url === "/v1/session" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            sessionId: string;
+            event: { type: string };
+          };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify([
+              {
+                protocolVersion: 1,
+                direction: "runner_to_console",
+                sessionId: body.sessionId,
+                seq: 1,
+                at: new Date().toISOString(),
+                event: {
+                  type: "session.error",
+                  code: "unknown_session",
+                  message: "Runner has no live session for that id.",
+                  retryable: false,
+                },
+              },
+            ])
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+    };
+    const created = createAgentChatSession({
+      title: "reattach race",
+      codingAgent: "OpenCode",
+      providerId: "opencode",
+      providerLabel: "OpenCode",
+      modelId: "Agent default",
+    });
+    const working = {
+      ...created,
+      status: "working" as const,
+      runnerKind: "remote" as const,
+      hostLabel: "runner-host-ci",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, working),
+          result: working,
+        }),
+      })
+    );
+    beginLiveTurn(working.id);
+    try {
+      const next = await Effect.runPromise(
+        reattachAgentChatSessionEffect({
+          session: working,
+          orgId: "org_live",
+          env,
+        })
+      );
+      expect(next.status).toBe("working");
+      expect(next.messages.some((message) => message.text.includes("no live session"))).toBe(false);
+    } finally {
+      endLiveTurn(working.id);
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
