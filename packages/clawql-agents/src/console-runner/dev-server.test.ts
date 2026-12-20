@@ -1,4 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
@@ -18,11 +18,16 @@ const SIGNING_ENV = {
   CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
 } as NodeJS.ProcessEnv;
 
-async function listenRunner() {
+async function listenRunner(home: string) {
   const { server } = createConsoleRunnerServer({
     hostLabel: "runner-dev-server",
     authToken: RUNNER_SECRET,
-    env: { ...process.env, ...SIGNING_ENV },
+    env: {
+      ...process.env,
+      ...SIGNING_ENV,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    },
     resolveLaunch: () => null,
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -84,7 +89,16 @@ function alive(pid: number): boolean {
 
 describe("managed runner dev servers", () => {
   it("starts the recorded command so the port is discoverable, then settle stops it and its child", async () => {
-    const workspace = await mkdtemp(join(tmpdir(), "clawql-dev-server-"));
+    const home = await mkdtemp(join(tmpdir(), "clawql-dev-server-"));
+    const workspace = join(
+      home,
+      "orgs",
+      "org_live",
+      "Dashboard",
+      "agent-workspaces",
+      "acs_dev_server"
+    );
+    await mkdir(workspace, { recursive: true });
     const childPidPath = join(workspace, "child.pid");
     const script = join(workspace, "listen.mjs");
     await writeFile(
@@ -98,7 +112,7 @@ createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
 `,
       "utf8"
     );
-    const { server, baseUrl } = await listenRunner();
+    const { server, baseUrl } = await listenRunner(home);
     const sessionId = "acs_dev_server";
     try {
       await postSession(baseUrl, {
@@ -110,7 +124,7 @@ createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
         event: {
           type: "session.start",
           orgId: "org_live",
-          workspaceRoot: workspace,
+          workspaceRoot: "/tmp/caller-supplied-dev-server-cwd",
           codingAgent: null,
           modelId: null,
         },
@@ -118,7 +132,7 @@ createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
 
       const refused = await postDevServer(baseUrl, sessionId, {
         action: "start",
-        workspaceRoot: workspace,
+        workspaceRoot: "/tmp/caller-supplied-dev-server-cwd",
         url: "http://127.0.0.1:4173/",
         command: `node ${script}`,
       });
@@ -127,7 +141,7 @@ createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
 
       const started = await postDevServer(baseUrl, sessionId, {
         action: "start",
-        workspaceRoot: workspace,
+        workspaceRoot: "/tmp/caller-supplied-dev-server-cwd",
         command: `node ${script}`,
       });
       expect(started.status).toBe(200);

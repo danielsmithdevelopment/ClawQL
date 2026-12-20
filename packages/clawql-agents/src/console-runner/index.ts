@@ -96,3 +96,9 @@ export {
 } from "./dev-server.js";
 export type { ManagedDevServerRecord } from "./dev-server.js";
 export { handleManagedDevServerHttp } from "./dev-server-http.js";
+export {
+  ensureRunnerSessionWorkspace,
+  resolveRunnerSessionWorkspace,
+  RunnerWorkspaceError,
+} from "./workspace.js";
+export { resolveRunnerModelSecretEnv } from "./model-secrets.js";

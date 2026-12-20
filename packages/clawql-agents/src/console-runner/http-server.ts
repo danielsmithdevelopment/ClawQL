@@ -15,6 +15,8 @@ import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { ConsoleRunnerPtyRegistry } from "./pty.js";
+import { ensureRunnerSessionWorkspace, RunnerWorkspaceError } from "./workspace.js";
+import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import {
   closeHostedBrowser,
   hostedBrowserRegistry,
@@ -28,6 +30,7 @@ import {
   decodeSessionEnvelopeSync,
   type ConsoleToRunnerEvent,
   type RunnerToConsoleEvent,
+  type ModelSecretRef,
   type SessionEnvelope,
   type SessionMcpServer,
 } from "./session-protocol.js";
@@ -64,6 +67,7 @@ type LiveSession = {
   orgId: string;
   mcpServers: readonly SessionMcpServer[];
   additionalDirectories: readonly string[];
+  modelSecretRefs: readonly ModelSecretRef[];
   acpSessionId: string | null;
   closeAcp: (() => Promise<void>) | null;
   cancelAcp: (() => Promise<void>) | null;
@@ -132,6 +136,22 @@ export function assertConsoleRunnerBindAllowed(host: string, authToken: string |
   }
 }
 
+function runnerFailureText(error: unknown): string {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const reason = (current as { reason?: unknown }).reason;
+    if (typeof reason === "string" && reason.trim()) return reason.trim();
+    const message = (current as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message.trim();
+    current =
+      (current as { cause?: unknown }).cause ?? (current as { error?: unknown }).error ?? null;
+  }
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return "The coding agent stopped without an error message.";
+}
+
 type PtyActionBody = {
   readonly action?: string;
   readonly sessionId?: string;
@@ -174,16 +194,28 @@ function requestPath(req: IncomingMessage): string {
 function handlePtyAction(
   ptys: ConsoleRunnerPtyRegistry,
   body: PtyActionBody,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  orgId: string
 ): { status: number; body: unknown } {
   const sessionId = body.sessionId?.trim() ?? "";
   if (!sessionId) return { status: 400, body: { error: "sessionId is required" } };
   const action = body.action?.trim() ?? "";
   try {
     if (action === "create") {
+      let workspaceRoot: string;
+      try {
+        workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+      } catch (error) {
+        return {
+          status: 400,
+          body: {
+            error: error instanceof RunnerWorkspaceError ? error.code : "workspace_unresolved",
+          },
+        };
+      }
       const snap = ptys.create({
         sessionId,
-        workspaceRoot: body.workspaceRoot ?? "",
+        workspaceRoot,
         cols: body.cols,
         rows: body.rows,
         env,
@@ -254,7 +286,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
             writeJson(res, 401, { error: "unauthorized" });
             return;
           }
-          const result = handlePtyAction(ptys, body, env);
+          const result = handlePtyAction(ptys, body, env, claims.orgId);
           writeJson(res, result.status, result.body);
           return;
         }
@@ -297,6 +329,19 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
             writeJson(res, 401, { error: "unauthorized" });
             return;
           }
+          let workspaceRoot: string;
+          try {
+            workspaceRoot = ensureRunnerSessionWorkspace({
+              orgId: claims.orgId,
+              sessionId,
+              env,
+            });
+          } catch (error) {
+            writeJson(res, 400, {
+              error: error instanceof RunnerWorkspaceError ? error.code : "workspace_unresolved",
+            });
+            return;
+          }
           await handleManagedDevServerHttp({
             req,
             res,
@@ -304,10 +349,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
             ctx: {
               owner: sessions,
               sessionId,
-              workspaceRoot:
-                live?.workspaceRoot ??
-                (typeof body?.workspaceRoot === "string" ? body.workspaceRoot : null) ??
-                url.searchParams.get("workspaceRoot"),
+              workspaceRoot,
             },
           });
           return;
@@ -338,6 +380,19 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
             writeJson(res, 401, { error: "unauthorized" });
             return;
           }
+          let workspaceRoot: string;
+          try {
+            workspaceRoot = ensureRunnerSessionWorkspace({
+              orgId: claims.orgId,
+              sessionId,
+              env,
+            });
+          } catch (error) {
+            writeJson(res, 400, {
+              error: error instanceof RunnerWorkspaceError ? error.code : "workspace_unresolved",
+            });
+            return;
+          }
           await handleHostedBrowserHttp({
             req,
             res,
@@ -347,10 +402,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
               owner: sessions,
               env,
               sessionId,
-              workspaceRoot:
-                live?.workspaceRoot ??
-                (typeof body?.workspaceRoot === "string" ? body.workspaceRoot : null) ??
-                url.searchParams.get("workspaceRoot"),
+              workspaceRoot,
             },
           });
           return;
@@ -417,16 +469,44 @@ async function handleConsoleEvent(
     }
     const existing = sessions.get(envelope.sessionId);
     if (existing?.closeAcp) await existing.closeAcp();
+    let workspaceRoot: string;
+    try {
+      workspaceRoot = ensureRunnerSessionWorkspace({
+        orgId,
+        sessionId: envelope.sessionId,
+        env: options.env ?? process.env,
+      });
+    } catch (error) {
+      return [
+        {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "runner_to_console",
+          sessionId: envelope.sessionId,
+          seq: 1,
+          at: nowIso(),
+          event: {
+            type: "session.error",
+            code: "workspace_unresolved",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Runner could not resolve the session workspace.",
+            retryable: false,
+          },
+        },
+      ];
+    }
     const session: LiveSession = {
       sessionId: envelope.sessionId,
       orgId: event.orgId.trim(),
       seq: 0,
       envelopes: [],
-      workspaceRoot: event.workspaceRoot,
+      workspaceRoot,
       codingAgent: event.codingAgent,
       modelId: event.modelId,
       mcpServers: event.mcpServers ?? [],
       additionalDirectories: event.additionalDirectories ?? [],
+      modelSecretRefs: event.modelSecretRefs ?? [],
       acpSessionId: null,
       closeAcp: null,
       cancelAcp: null,
@@ -438,7 +518,7 @@ async function handleConsoleEvent(
       runnerEnvelope(session, {
         type: "session.started",
         hostLabel,
-        workspaceRoot: event.workspaceRoot,
+        workspaceRoot,
         codingAgent: event.codingAgent,
         runnerKind: "remote",
       }),
@@ -589,12 +669,18 @@ async function runPrompt(
     return;
   }
 
+  const secretEnv = await resolveRunnerModelSecretEnv({
+    orgId: session.orgId,
+    sessionId: session.sessionId,
+    refs: session.modelSecretRefs,
+    env: options.env ?? process.env,
+  });
   const chunks: string[] = [];
   const layer = makeAgentClientProtocolLayer({
     command: launch.command,
     args: launch.args,
     cwd: session.workspaceRoot,
-    env: launch.env,
+    env: { ...launch.env, ...secretEnv },
     handlers: {
       onUpdate: (update) => {
         const kindName = update.sessionUpdate ?? "";
@@ -709,7 +795,7 @@ async function runPrompt(
       runnerEnvelope(session, {
         type: "session.error",
         code: "acp_failed",
-        message: error instanceof Error ? error.message : String(error),
+        message: runnerFailureText(error),
         retryable: false,
       })
     );

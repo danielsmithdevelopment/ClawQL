@@ -62,7 +62,7 @@ export async function handleHostedBrowserHttp(input: {
           : "");
 
   if (action === "ports") {
-    const workspaceRoot = ctx.workspaceRoot ?? input.body?.workspaceRoot ?? null;
+    const workspaceRoot = ctx.workspaceRoot;
     const ports = await discoverSessionListenPorts({
       workspaceRoot,
       excludePorts: ctx.excludePorts,

@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
@@ -31,7 +31,7 @@ process.stdin.on("data", (chunk) => {
       const value = msg.params && msg.params.value;
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [{ id: "model", category: "model", currentValue: value || "fake" }] } }) + "\\n");
     } else if (msg.method === "session/prompt") {
-      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: ${JSON.stringify(reply)} } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: ${JSON.stringify(reply)} + " " + process.cwd() } } } }) + "\\n");
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
     }
   }
@@ -72,6 +72,8 @@ async function post(
 describe("console runner HTTP host", () => {
   it("owns the ACP child across attach after the console drops", async () => {
     const root = await mkdtemp(join(tmpdir(), "clawql-runner-"));
+    const workspace = join(root, "orgs", "org_live", "Dashboard", "agent-workspaces", "acs_runner");
+    await mkdir(workspace, { recursive: true });
     const agentPath = join(root, "fake-acp");
     await writeFile(agentPath, fakeAcpAgent("runner-ok"), "utf8");
     await chmod(agentPath, 0o755);
@@ -79,7 +81,7 @@ describe("console runner HTTP host", () => {
     const { server } = createConsoleRunnerServer({
       hostLabel: "runner-test",
       authToken: RUNNER_SECRET,
-      env: SIGNING_ENV,
+      env: { ...SIGNING_ENV, CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" },
       resolveLaunch: () => ({ command: agentPath, args: [] }),
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -100,14 +102,18 @@ describe("console runner HTTP host", () => {
         event: {
           type: "session.start",
           orgId: "org_live",
-          workspaceRoot: root,
+          workspaceRoot: "agent-workspaces/acs_runner",
           codingAgent: "opencode",
           modelId: "fake",
           hostPreference: "runner",
           mcpServers: [{ name: "clawql", url: "http://127.0.0.1:9/mcp" }],
         },
       });
-      expect(started.some((row) => row.event.type === "session.started")).toBe(true);
+      const startedEvent = started.find((row) => row.event.type === "session.started");
+      expect(startedEvent?.event.type).toBe("session.started");
+      if (startedEvent?.event.type === "session.started") {
+        expect(startedEvent.event.workspaceRoot).toBe(workspace);
+      }
 
       const prompted = await post(baseUrl, {
         protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
@@ -119,7 +125,8 @@ describe("console runner HTTP host", () => {
       });
       expect(
         prompted.some(
-          (row) => row.event.type === "message.append" && row.event.text === "runner-ok"
+          (row) =>
+            row.event.type === "message.append" && row.event.text === `runner-ok ${workspace}`
         )
       ).toBe(true);
 
@@ -134,7 +141,8 @@ describe("console runner HTTP host", () => {
       expect(attached.length).toBeGreaterThan(started.length);
       expect(
         attached.some(
-          (row) => row.event.type === "message.append" && row.event.text === "runner-ok"
+          (row) =>
+            row.event.type === "message.append" && row.event.text === `runner-ok ${workspace}`
         )
       ).toBe(true);
 
