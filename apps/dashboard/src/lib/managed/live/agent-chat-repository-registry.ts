@@ -56,6 +56,8 @@ export type AgentChatRegisteredRepository = {
    * Never read from a file inside the checkout. Copy only; never executed.
    */
   readonly includePaths: readonly string[];
+  /** Org-stored start command for a managed dev server. Never read from the checkout. */
+  readonly startCommand: string | null;
 };
 
 type RegistryFile = {
@@ -143,6 +145,7 @@ function normalizeRegistered(
     setupCommand: normalizeStoredCommand(row.setupCommand),
     checkCommand: normalizeStoredCommand(row.checkCommand),
     includePaths: normalizeIncludePaths(row.includePaths),
+    startCommand: normalizeStoredCommand(row.startCommand),
   };
 }
 
@@ -291,6 +294,7 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
       setupCommand: null,
       checkCommand: null,
       includePaths: [],
+      startCommand: null,
     };
     yield* Effect.tryPromise({
       try: () =>
@@ -417,6 +421,7 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
   readonly repositoryId: string;
   readonly setupCommand?: string | null;
   readonly checkCommand?: string | null;
+  readonly startCommand?: string | null;
   readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatRegisteredRepository, Error> =>
@@ -447,6 +452,10 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
         input.checkCommand === undefined
           ? existing.checkCommand
           : normalizeStoredCommand(input.checkCommand),
+      startCommand:
+        input.startCommand === undefined
+          ? existing.startCommand
+          : normalizeStoredCommand(input.startCommand),
     };
     yield* Effect.tryPromise({
       try: () =>

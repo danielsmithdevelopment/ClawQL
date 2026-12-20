@@ -68,6 +68,12 @@ Residual claim buckets that sit beside L1–L5 (same Dec 2026 readiness pass). L
 - A URL pane that starts or discovers a dev server. It only shows an address a person typed.
 - Autonomous agent-to-agent delegation through MCP. Start child thread is a console action: the child inherits org and repository, keeps its own journal and composer, and still requires approval. Copy for another agent forks the thread and a person chooses the next agent. It is not delegation.
 - A coding agent starting a child thread through the injected ClawQL MCP server.
+- A hosted browser when Chromium cannot start on the runner, or when no runner is reachable. The console then says the browser is unavailable. It does not present an iframe as a browser.
+- Discovery of servers that did not start with a working directory inside the session workspace.
+- Hosted-browser navigation to any address other than a discovered loopback port for that session workspace. A typed or posted URL is not a way around that list.
+- A hosted browser that starts the person's app. It only reaches a server already listening, and only when that process working directory is the session workspace. It does not start that server.
+- Hosted-browser page requests to a host other than `127.0.0.1`, including cloud metadata addresses.
+- A hosted-browser window, frame, or worker whose requests skip the loopback interception. New targets are paused until that interception is attached.
 - Parked turns or coding-agent processes that **survive a console process restart** on `local_fallback`. Decision durability is not process survival. Say turns survive restart only for a deployment whose runner URL is actually running.
 - **Full** workspace restore (binaries, uncapped trees) from revert. Git revert can remove untracked files the turn introduced when the pre-turn untracked set was recorded; a capped fallback can still leave additions behind.
 - Remote runner **always** hosting every thread. If the loopback runner does not answer `GET /health`, the thread stays on `local_fallback`.

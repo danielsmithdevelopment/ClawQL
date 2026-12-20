@@ -201,6 +201,14 @@ export const archiveAgentChatSessionEffect = (input: {
     } catch (error) {
       return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
+    yield* Effect.promise(async () => {
+      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
+      await stopAgentChatDevServers({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env: input.env,
+      });
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -273,6 +281,22 @@ export const deleteAgentChatSessionEffect = (input: {
         env: input.env,
       });
     }
+    yield* Effect.promise(async () => {
+      const { postHostedBrowserAction } =
+        await import("@/lib/managed/live/agent-chat-hosted-browser");
+      await postHostedBrowserAction({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        body: { action: "close" },
+        env: input.env,
+      }).catch(() => undefined);
+      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
+      await stopAgentChatDevServers({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env: input.env,
+      });
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,

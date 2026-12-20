@@ -51,7 +51,6 @@ import {
   listAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
   runAgentChatWorkspaceCommand,
-  setAgentChatPreviewUrl,
   writeAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
 import {
@@ -63,6 +62,13 @@ import {
   resizeAgentChatTerminal,
   writeAgentChatTerminalInput,
 } from "@/lib/managed/live/agent-chat-pty";
+import {
+  fetchHostedBrowserFrame,
+  formatVisualReplyDraft,
+  journalHostedBrowserCapture,
+  postHostedBrowserAction,
+  readHostedBrowserStatus,
+} from "@/lib/managed/live/agent-chat-hosted-browser";
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
@@ -124,6 +130,8 @@ export async function GET(req: Request) {
   const listRunners = url.searchParams.get("listRunners") === "1";
   const workspaceFiles = url.searchParams.get("workspaceFiles") === "1";
   const workspaceFile = url.searchParams.get("workspaceFile")?.trim();
+  const browser = url.searchParams.get("browser") === "1";
+  const browserFrame = url.searchParams.get("browserFrame") === "1";
   const includeArchived = url.searchParams.get("includeArchived") === "1";
   await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
@@ -138,6 +146,45 @@ export async function GET(req: Request) {
       hosts: await probeAgentChatRunnerHosts(hosts),
       source: "live",
     });
+  }
+
+  if (browser || browserFrame) {
+    if (!sessionId) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    try {
+      if (browserFrame) {
+        const frame = await fetchHostedBrowserFrame({
+          orgId: auth.session.orgId,
+          sessionId,
+        });
+        return new NextResponse(new Uint8Array(frame.bytes), {
+          status: 200,
+          headers: {
+            "content-type": frame.mimeType,
+            "cache-control": "no-store",
+            "x-clawql-browser-url": frame.url ?? "",
+          },
+        });
+      }
+      const status = await readHostedBrowserStatus({
+        orgId: auth.session.orgId,
+        sessionId,
+      });
+      return NextResponse.json({ ...status, source: "live" });
+    } catch (error) {
+      return NextResponse.json(
+        {
+          available: false,
+          running: false,
+          url: null,
+          reason: "The browser is unavailable.",
+          ports: [],
+          error: error instanceof Error ? error.message : "The browser is unavailable.",
+        },
+        { status: browserFrame ? 503 : 200 }
+      );
+    }
   }
 
   if (workspaceFiles || workspaceFile) {
@@ -182,6 +229,7 @@ export async function GET(req: Request) {
       setupCommand: row.setupCommand,
       checkCommand: row.checkCommand,
       includePaths: row.includePaths,
+      startCommand: row.startCommand,
       source: "registry" as const,
     }));
     const discovered = await Effect.runPromise(
@@ -341,11 +389,20 @@ export async function POST(req: Request) {
     setupCommand?: string | null;
     checkCommand?: string | null;
     includePaths?: unknown;
+    startCommand?: string | null;
     command?: string;
     kind?: "setup" | "check" | "shell";
     path?: string;
     content?: string;
     previewUrl?: string;
+    browserAction?: string;
+    url?: string;
+    port?: number;
+    input?: Record<string, unknown>;
+    x?: number;
+    y?: number;
+    frameWidth?: number;
+    frameHeight?: number;
     runnerLabel?: string;
     runnerUrl?: string;
     handoff?: boolean;
@@ -413,6 +470,7 @@ export async function POST(req: Request) {
         repositoryId: body.repositoryId.trim(),
         setupCommand: body.setupCommand,
         checkCommand: body.checkCommand,
+        startCommand: body.startCommand,
         actor: admin.session.email || admin.session.userId,
       })
     );
@@ -528,11 +586,113 @@ export async function POST(req: Request) {
     }
   }
 
-  if (
-    body.action === "run_workspace_command" ||
-    body.action === "write_workspace_file" ||
-    body.action === "set_preview_url"
-  ) {
+  if (body.action === "start_dev_server") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    try {
+      const { startAgentChatDevServer } = await import("@/lib/managed/live/agent-chat-dev-server");
+      const started = await startAgentChatDevServer({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
+        url: body.url ?? null,
+        command: body.command ?? null,
+      });
+      return NextResponse.json({
+        session: started.session,
+        ports: started.ports,
+        pid: started.pid,
+        source: "live",
+      });
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error && typeof error.code === "string"
+          ? error.code
+          : null;
+      const forbidden =
+        error instanceof Error &&
+        (error.name === "AgentChatSessionForbiddenError" ||
+          error.message.includes("Org admin role required"));
+      return NextResponse.json(
+        {
+          error: error instanceof Error ? error.message : "Could not start the managed dev server",
+          ...(code ? { code } : {}),
+        },
+        { status: forbidden ? 403 : 400 }
+      );
+    }
+  }
+
+  if (body.action === "hosted_browser") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const browserAction = body.browserAction?.trim() || "status";
+    try {
+      if (browserAction === "capture") {
+        const result = await postHostedBrowserAction({
+          orgId: auth.session.orgId,
+          sessionId: body.sessionId.trim(),
+          body: {
+            action: "capture",
+            x: body.x,
+            y: body.y,
+            frameWidth: body.frameWidth,
+            frameHeight: body.frameHeight,
+          },
+        });
+        if (result.status !== 200) {
+          return NextResponse.json(result.body, { status: result.status === 503 ? 503 : 400 });
+        }
+        const payload = result.body as {
+          capture?: {
+            url: string;
+            selector: string;
+            html: string;
+            css: string;
+            pngBase64: string;
+          };
+        };
+        if (!payload.capture?.html) {
+          return NextResponse.json({ error: "Capture did not record HTML." }, { status: 400 });
+        }
+        const journaled = await journalHostedBrowserCapture({
+          orgId: auth.session.orgId,
+          sessionId: body.sessionId.trim(),
+          capture: payload.capture,
+        });
+        return NextResponse.json({
+          session: journaled.session,
+          capture: journaled.capture,
+          draft: formatVisualReplyDraft(journaled.capture),
+          source: "live",
+        });
+      }
+      const result = await postHostedBrowserAction({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        body: {
+          action: browserAction,
+          url: body.url,
+          port: body.port,
+          input: body.input,
+        },
+      });
+      return NextResponse.json(result.body, {
+        status: result.status === 200 ? 200 : result.status,
+      });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : "The browser is unavailable." },
+        { status: 503 }
+      );
+    }
+  }
+
+  if (body.action === "run_workspace_command" || body.action === "write_workspace_file") {
     if (!body.sessionId?.trim()) {
       return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
     }
@@ -548,14 +708,6 @@ export async function POST(req: Request) {
           content: body.content,
         });
         return NextResponse.json({ file, source: "live" });
-      }
-      if (body.action === "set_preview_url") {
-        const session = await setAgentChatPreviewUrl({
-          orgId: auth.session.orgId,
-          sessionId: body.sessionId.trim(),
-          previewUrl: body.previewUrl ?? "",
-        });
-        return NextResponse.json({ session, source: "live" });
       }
       const kind = body.kind === "setup" || body.kind === "check" ? body.kind : "shell";
       const session = await runAgentChatWorkspaceCommand({

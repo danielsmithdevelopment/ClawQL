@@ -16,6 +16,14 @@ import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { ConsoleRunnerPtyRegistry } from "./pty.js";
 import {
+  closeHostedBrowser,
+  hostedBrowserRegistry,
+  type HostedBrowserInput,
+} from "./hosted-browser.js";
+import { handleManagedDevServerHttp } from "./dev-server-http.js";
+import { managedDevServerRegistry, stopManagedDevServers } from "./dev-server.js";
+import { handleHostedBrowserHttp, stopWorkspaceListenServers } from "./hosted-browser-http.js";
+import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
   type ConsoleToRunnerEvent,
@@ -229,12 +237,12 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
   const server = createServer((req, res) => {
     void (async () => {
       try {
-        const path = requestPath(req);
-        if (req.method === "GET" && path === "/health") {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        if (req.method === "GET" && url.pathname === "/health") {
           writeJson(res, 200, { ok: true, hostLabel });
           return;
         }
-        if (req.method === "POST" && path === "/v1/pty") {
+        if (req.method === "POST" && url.pathname === "/v1/pty") {
           const claims = await authenticateRunnerRequest(req, authToken, env);
           if (!claims) {
             writeJson(res, 401, { error: "unauthorized" });
@@ -249,7 +257,14 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
           writeJson(res, result.status, result.body);
           return;
         }
-        if (req.method !== "POST" || path !== "/v1/session") {
+        const browserRoute =
+          url.pathname === "/v1/browser" || url.pathname.startsWith("/v1/browser/");
+        const devServerRoute = url.pathname === "/v1/dev-server";
+        if (
+          !browserRoute &&
+          !devServerRoute &&
+          (req.method !== "POST" || url.pathname !== "/v1/session")
+        ) {
           writeJson(res, 404, { error: "not_found" });
           return;
         }
@@ -258,6 +273,85 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
         const claims = await authenticateRunnerRequest(req, authToken, env);
         if (!claims) {
           writeJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        if (devServerRoute) {
+          const body =
+            req.method === "POST"
+              ? ((await readJson(req).catch(() => ({}))) as {
+                  action?: string;
+                  sessionId?: string;
+                  workspaceRoot?: string;
+                  command?: string;
+                  url?: string;
+                })
+              : null;
+          const sessionId = (body?.sessionId ?? url.searchParams.get("sessionId") ?? "").trim();
+          if (!sessionId || claims.sessionId !== sessionId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const live = sessions.get(sessionId);
+          if (live && claims.orgId && live.orgId !== claims.orgId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          await handleManagedDevServerHttp({
+            req,
+            res,
+            body,
+            ctx: {
+              owner: sessions,
+              sessionId,
+              workspaceRoot:
+                live?.workspaceRoot ??
+                (typeof body?.workspaceRoot === "string" ? body.workspaceRoot : null) ??
+                url.searchParams.get("workspaceRoot"),
+            },
+          });
+          return;
+        }
+        if (browserRoute) {
+          const body =
+            req.method === "POST"
+              ? ((await readJson(req).catch(() => ({}))) as {
+                  action?: string;
+                  sessionId?: string;
+                  workspaceRoot?: string;
+                  url?: string;
+                  port?: number;
+                  input?: HostedBrowserInput;
+                  x?: number;
+                  y?: number;
+                  frameWidth?: number;
+                  frameHeight?: number;
+                })
+              : null;
+          const sessionId = (body?.sessionId ?? url.searchParams.get("sessionId") ?? "").trim();
+          if (!sessionId || claims.sessionId !== sessionId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const live = sessions.get(sessionId);
+          if (live && claims.orgId && live.orgId !== claims.orgId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          await handleHostedBrowserHttp({
+            req,
+            res,
+            url,
+            body,
+            ctx: {
+              owner: sessions,
+              env,
+              sessionId,
+              workspaceRoot:
+                live?.workspaceRoot ??
+                (typeof body?.workspaceRoot === "string" ? body.workspaceRoot : null) ??
+                url.searchParams.get("workspaceRoot"),
+            },
+          });
           return;
         }
         const envelope = decodeSessionEnvelopeSync(await readJson(req));
@@ -409,6 +503,12 @@ async function handleConsoleEvent(
   if (event.type === "session.close") {
     if (session.closeAcp) await session.closeAcp();
     ptys.close(session.sessionId);
+    await closeHostedBrowser(hostedBrowserRegistry(sessions), session.sessionId);
+    await stopManagedDevServers({
+      registry: managedDevServerRegistry(sessions),
+      sessionId: session.sessionId,
+    });
+    await stopWorkspaceListenServers({ workspaceRoot: session.workspaceRoot });
     sessions.delete(session.sessionId);
     return [
       runnerEnvelope(session, {

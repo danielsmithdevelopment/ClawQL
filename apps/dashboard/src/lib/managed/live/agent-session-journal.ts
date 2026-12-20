@@ -194,6 +194,16 @@ export type AgentChatPendingPermission = {
   readonly decidedAt: string | null;
 };
 
+export type AgentChatBrowserCapture = {
+  readonly id: string;
+  readonly at: string;
+  readonly url: string;
+  readonly selector: string;
+  readonly html: string;
+  readonly css: string;
+  readonly pngBase64: string;
+};
+
 export type AgentChatSession = {
   readonly id: string;
   readonly title: string;
@@ -240,6 +250,8 @@ export type AgentChatSession = {
     readonly at: string;
   } | null;
   readonly previewUrl?: string | null;
+  readonly lastBrowserCapture?: AgentChatBrowserCapture | null;
+  readonly browserCaptures?: readonly AgentChatBrowserCapture[];
   readonly handoffFromSessionId?: string | null;
   /** Parent thread when this session was started as a delegated child. */
   readonly parentSessionId?: string | null;
@@ -314,6 +326,22 @@ function normalizeStringList(raw: unknown): readonly string[] | null {
 
 function normalizeOptionalString(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function normalizeBrowserCapture(raw: unknown): AgentChatBrowserCapture | null {
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.id !== "string" || !row.id) return null;
+  if (typeof row.html !== "string") return null;
+  return {
+    id: row.id,
+    at: typeof row.at === "string" && row.at ? row.at : nowIso(),
+    url: typeof row.url === "string" ? row.url : "",
+    selector: typeof row.selector === "string" ? row.selector : "",
+    html: row.html,
+    css: typeof row.css === "string" ? row.css : "",
+    pngBase64: typeof row.pngBase64 === "string" ? row.pngBase64 : "",
+  };
 }
 
 function normalizeCommandResult(raw: unknown): AgentChatSession["lastCommandResult"] {
@@ -482,6 +510,12 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     pullRequest: normalizeAgentChatPullRequest(row.pullRequest),
     lastCommandResult: normalizeCommandResult(row.lastCommandResult),
     previewUrl: normalizeOptionalString(row.previewUrl),
+    lastBrowserCapture: normalizeBrowserCapture(row.lastBrowserCapture),
+    browserCaptures: Array.isArray(row.browserCaptures)
+      ? row.browserCaptures
+          .map((item) => normalizeBrowserCapture(item))
+          .filter((item): item is AgentChatBrowserCapture => item !== null)
+      : [],
     handoffFromSessionId: normalizeOptionalString(row.handoffFromSessionId),
     parentSessionId: normalizeOptionalString(row.parentSessionId),
     repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
@@ -627,6 +661,8 @@ export function createAgentChatSession(input: {
     pullRequest: null,
     lastCommandResult: null,
     previewUrl: null,
+    lastBrowserCapture: null,
+    browserCaptures: [],
     handoffFromSessionId: null,
     parentSessionId: input.parentSessionId?.trim() || null,
     repository: input.repository ?? null,

@@ -167,6 +167,7 @@ export function AgentChatPage() {
   const [diffComments, setDiffComments] = useState<Record<string, string>>({});
   const [rerunPrompt, setRerunPrompt] = useState<string | null>(null);
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
+  const [visualReplyPng, setVisualReplyPng] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
   const [runners, setRunners] = useState<
     readonly { id: string; label: string; url: string; reachable: boolean }[]
@@ -174,6 +175,7 @@ export function AgentChatPage() {
   const [setupCommand, setSetupCommand] = useState("");
   const [checkCommand, setCheckCommand] = useState("");
   const [includePathsText, setIncludePathsText] = useState("");
+  const [startCommand, setStartCommand] = useState("");
   const [runnerLabel, setRunnerLabel] = useState("");
   const [runnerUrl, setRunnerUrl] = useState("");
   const [acpAgentName, setAcpAgentName] = useState("");
@@ -470,6 +472,7 @@ export function AgentChatPage() {
         repositoryId: composingNew && repositoryReady ? repoId : null,
       });
       setDraft("");
+      setVisualReplyPng(null);
       setComposingNew(false);
       setChangeAgent(false);
       setSessions((prev) => [
@@ -1343,6 +1346,14 @@ export function AgentChatPage() {
                   </Button>
                 </div>
               ) : null}
+              {visualReplyPng ? (
+                <img
+                  alt="Captured element"
+                  data-testid="agent-chat-visual-reply"
+                  className="mb-2 max-h-24 rounded-md border"
+                  src={`data:image/png;base64,${visualReplyPng}`}
+                />
+              ) : null}
               {canRunShell ? (
                 <div
                   className="mb-2 flex flex-wrap items-center gap-2 px-0.5"
@@ -1610,6 +1621,10 @@ export function AgentChatPage() {
                 ])
               );
             }}
+            onVisualReply={(draft, pngBase64) => {
+              setDraft((prev) => `${prev}${prev ? "\n\n" : ""}${draft}`);
+              setVisualReplyPng(pngBase64);
+            }}
             changes={
               <>
                 <div className="border-b px-3 py-2.5">
@@ -1828,6 +1843,7 @@ export function AgentChatPage() {
                   repositoryId,
                   setupCommand,
                   checkCommand,
+                  startCommand,
                 })
                   .then(() =>
                     setManagedAgentChatRepositoryIncludePaths({
@@ -1851,6 +1867,13 @@ export function AgentChatPage() {
                 placeholder="Check command stored by the org"
                 value={checkCommand}
                 onChange={(event) => setCheckCommand(event.target.value)}
+              />
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="Start command stored by the org"
+                value={startCommand}
+                onChange={(event) => setStartCommand(event.target.value)}
+                data-testid="agent-chat-start-command"
               />
               <textarea
                 className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
