@@ -15,7 +15,8 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Permission requests appear as a confirmation row with Allow once and Reject.
 - The changes panel lists the workspace files and opens each diff in a code block.
 - A send during a running turn queues the next message. Stop cancels the running turn.
-- The thread, the session list, and each agent reply stay labeled with the provider and model.
+- The thread, the session list, and each agent reply stay labeled with the provider and model. A coding-agent model menu lists only models that agent offers. A local Ollama model stays on the Local model provider.
+- The thread list title is the first user sentence after a leading do-not instruction is dropped. When two listed threads would show the same title, the list adds the last four characters of the thread id. A renamed title stays. The full prompt is on hover.
 - Approval required on every coding-agent session. Tool permission requests wait for a person.
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
 - When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply. Coding-agent providers already receive that loopback `baseUrl` (`OPENAI_BASE_URL` / Pi `models.json`) so a local server can back ACP when an official agent is installed. Local model stays the no-agent fallback.

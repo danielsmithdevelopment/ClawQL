@@ -147,6 +147,45 @@ describe("cloud agent chat journal", () => {
     ).rejects.toThrow(/Choose a repository/i);
   });
 
+  it("refuses a local model id on a coding agent", async () => {
+    const home = await tempHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      await expect(
+        Effect.runPromise(
+          sendAgentChatTurnEffect({
+            prompt: "ping",
+            providerId: "claude",
+            modelId: "qwen2.5:0.5b",
+            orgId: "org_live",
+            actor: "dana@example.test",
+            repository: stubRepository,
+            env,
+          })
+        )
+      ).rejects.toThrow(/local model/);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
   it("answers from a local model and labels the session", async () => {
     const home = await tempHome();
     const server = createServer((req, res) => {

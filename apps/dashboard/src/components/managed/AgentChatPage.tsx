@@ -30,6 +30,11 @@ import {
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
+import {
+  threadDisplayTitle,
+  threadListTitle,
+  threadPromptText,
+} from "@/lib/managed/agent-chat-thread-title";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -432,13 +437,18 @@ export function AgentChatPage() {
 
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
-  const boundModelId = modelId || selected?.modelId || "";
   const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
-  const modelChoices = selectedProvider?.models.includes(boundModelId)
-    ? selectedProvider.models
-    : boundModelId
-      ? [...(selectedProvider?.models ?? []), boundModelId]
-      : (selectedProvider?.models ?? []);
+  const threadModelId =
+    selected?.providerId === boundProviderId && !composingNew && !changeAgent
+      ? (selected.modelId ?? "")
+      : "";
+  const boundModelId =
+    threadModelId && selectedProvider?.models.includes(threadModelId)
+      ? threadModelId
+      : modelId && selectedProvider?.models.includes(modelId)
+        ? modelId
+        : (selectedProvider?.models[0] ?? "");
+  const modelChoices = selectedProvider?.models ?? [];
   const codingAgentSelected = selectedProvider?.kind === "coding-agent";
   const needsRepository = composingNew && codingAgentSelected;
   const repositoryReady = Boolean(repoFullName.trim().includes("/"));
@@ -731,11 +741,14 @@ export function AgentChatPage() {
       <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
         <aside className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-            <h2 className="text-sm font-medium">{boardOpen ? "Board" : "Threads"}</h2>
+            <h2 className="min-w-0 truncate text-sm font-medium">
+              {boardOpen ? "Board" : "Threads"}
+            </h2>
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
+              className="shrink-0"
               data-testid="agent-chat-board-toggle"
               onClick={() => setBoardOpen((value) => !value)}
             >
@@ -783,7 +796,7 @@ export function AgentChatPage() {
             data-testid="agent-chat-thread-scroll"
           >
             {boardOpen ? (
-              <div className="flex flex-col gap-2" data-testid="agent-chat-board">
+              <div className="flex flex-col gap-2 pt-1" data-testid="agent-chat-board">
                 {Object.entries(
                   sessions.reduce<Record<string, ManagedAgentChatSession[]>>((groups, session) => {
                     const key = session.repository?.fullName ?? "No repository";
@@ -805,7 +818,9 @@ export function AgentChatPage() {
                               setBoardOpen(false);
                             }}
                           >
-                            <span className="block truncate">{session.title}</span>
+                            <span className="block truncate" title={threadPromptText(session)}>
+                              {threadListTitle(session, sessions)}
+                            </span>
                             <span className="block truncate text-xs text-muted-foreground">
                               {session.status}
                               {session.hostLabel ? ` · ${session.hostLabel}` : ""}
@@ -843,6 +858,7 @@ export function AgentChatPage() {
                     if (!q) return true;
                     return (
                       session.title.toLowerCase().includes(q) ||
+                      threadListTitle(session, sessions).toLowerCase().includes(q) ||
                       session.id.toLowerCase().includes(q) ||
                       (session.messages ?? []).some((message) =>
                         message.text.toLowerCase().includes(q)
@@ -909,9 +925,10 @@ export function AgentChatPage() {
                               if (session.modelId) setModelId(session.modelId);
                             }}
                             className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                            title={threadPromptText(session)}
                           >
                             <p className="truncate text-sm font-medium">
-                              {session.title}
+                              {threadListTitle(session, sessions)}
                               {session.archivedAt ? (
                                 <span className="ml-1 text-xs font-normal text-muted-foreground">
                                   (archived)
@@ -1050,8 +1067,9 @@ export function AgentChatPage() {
                     <p
                       className="truncate text-sm font-medium"
                       data-testid="agent-chat-thread-title"
+                      title={threadPromptText(selected)}
                     >
-                      {selected.title}
+                      {threadDisplayTitle(selected)}
                     </p>
                     <p
                       className="mt-0.5 truncate text-xs text-muted-foreground"
@@ -1216,7 +1234,7 @@ export function AgentChatPage() {
                 </details>
                 <MessageScrollerProvider autoScroll defaultScrollPosition="end">
                   <MessageScroller className="h-auto min-h-0 flex-1">
-                    <MessageScrollerViewport className="px-4 py-4">
+                    <MessageScrollerViewport className="px-4 py-5">
                       <MessageScrollerContent className="gap-5">
                         {selected.messages.map((message) => (
                           <MessageScrollerItem
@@ -1239,7 +1257,7 @@ export function AgentChatPage() {
                         ) : null}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
-                    <MessageScrollerButton />
+                    <MessageScrollerButton className="bottom-3" />
                   </MessageScroller>
                 </MessageScrollerProvider>
               </>
@@ -1468,6 +1486,7 @@ export function AgentChatPage() {
               <InputGroupTextarea
                 id="agent-chat-composer"
                 data-testid="agent-chat-composer"
+                className="mx-3 mb-1 min-h-20 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -1999,24 +2018,25 @@ function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
   return (
     <div className="border-b px-4 py-2" data-testid="agent-chat-governance-summary">
       <div className="flex flex-wrap gap-2">
-        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
-          Allowed {summary.allowed}
+        <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-800">
+          <span className="font-semibold tabular-nums">{summary.allowed}</span> Allowed
         </span>
-        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
-          Parked {summary.parked}
+        <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-900">
+          <span className="font-semibold tabular-nums">{summary.parked}</span> Parked
         </span>
-        <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-800">
-          Blocked {summary.blocked}
+        <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-xs text-rose-800">
+          <span className="font-semibold tabular-nums">{summary.blocked}</span> Blocked
         </span>
-        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
-          Flagged {summary.flagged}
+        <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-900">
+          <span className="font-semibold tabular-nums">{summary.flagged}</span> Flagged
         </span>
         {summary.outsideGateway > 0 ? (
           <span
-            className="rounded-full border border-dashed border-slate-400 px-2 py-0.5 text-xs font-medium text-slate-600"
+            className="shrink-0 rounded-full border border-dashed border-slate-400 px-2 py-0.5 text-xs text-slate-600"
             data-testid="agent-chat-outside-gateway-count"
           >
-            Outside gateway {summary.outsideGateway}
+            <span className="font-semibold tabular-nums">{summary.outsideGateway}</span> Outside
+            gateway
           </span>
         ) : null}
       </div>
@@ -2080,12 +2100,13 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
   const taintCopy = taintAlertCopy(row.taintLabels);
   return (
     <div
-      className="mt-1 flex flex-wrap items-center gap-2 text-xs"
+      className="ml-auto flex shrink-0 items-center gap-2 text-xs"
       data-testid="agent-chat-row-gov"
     >
       {badge && row.policyDecision ? (
         <Link
           href={ruleHref(row.policyDecision.ruleId)}
+          title={row.policyDecision.ruleId ?? undefined}
           className={cn(
             "rounded border px-1.5 py-0.5 font-medium",
             row.policyDecision.outcome === "allowed" && "border-emerald-300 text-emerald-800",
@@ -2095,7 +2116,6 @@ function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
           data-testid={`agent-chat-policy-${row.policyDecision.outcome}`}
         >
           {badge}
-          {row.policyDecision.ruleId ? ` · ${row.policyDecision.ruleId}` : ""}
         </Link>
       ) : row.kind === "tool" ? (
         <span
@@ -2145,10 +2165,10 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
 
   if (!detail) {
     return (
-      <div>
-        <TraceLine status={status}>
+      <div className="flex w-full min-w-0 items-center gap-2">
+        <TraceLine status={status} className="min-w-0 flex-1">
           {icon ? <TraceIcon>{icon}</TraceIcon> : null}
-          <TraceTitle>{row.title}</TraceTitle>
+          <TraceTitle className="truncate">{row.title}</TraceTitle>
         </TraceLine>
         <ActivityGovernance row={row} />
       </div>
@@ -2157,18 +2177,20 @@ function ActivityTrace({ row, running }: { row: ManagedAgentChatActivity; runnin
 
   return (
     <div>
-      <TraceCollapsible open={open} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger>
-          <TraceLine status={status}>
-            {icon ? <TraceIcon>{icon}</TraceIcon> : null}
-            <TraceTitle>{row.title}</TraceTitle>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
-          <p className="whitespace-pre-wrap text-sm">{detail}</p>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-      <ActivityGovernance row={row} />
+      <div className="flex w-full min-w-0 items-center gap-2">
+        <TraceCollapsible open={open} onOpenChange={setOpen} className="min-w-0 flex-1">
+          <TraceCollapsibleTrigger>
+            <TraceLine status={status}>
+              {icon ? <TraceIcon>{icon}</TraceIcon> : null}
+              <TraceTitle className="truncate">{row.title}</TraceTitle>
+            </TraceLine>
+          </TraceCollapsibleTrigger>
+          <TraceCollapsibleContent>
+            <p className="whitespace-pre-wrap text-sm">{detail}</p>
+          </TraceCollapsibleContent>
+        </TraceCollapsible>
+        <ActivityGovernance row={row} />
+      </div>
     </div>
   );
 }

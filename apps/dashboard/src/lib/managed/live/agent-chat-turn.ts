@@ -17,6 +17,7 @@ import {
 import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
+import { threadTitleFromPrompt } from "@/lib/managed/agent-chat-thread-title";
 import { listAgentChatRegisteredAcpAgentsEffect } from "@/lib/managed/live/agent-chat-acp-hatch";
 import {
   listOfficialCodingAgentsEffect,
@@ -212,8 +213,7 @@ export function visibleAgentReply(text: string, providerId: string): string {
 }
 
 function titleFromPrompt(prompt: string): string {
-  const line = prompt.trim().split(/\s+/).slice(0, 8).join(" ");
-  return line.length > 0 ? line : "Agent Chat session";
+  return threadTitleFromPrompt(prompt);
 }
 
 function journalProjectTurnAttachments(
@@ -980,9 +980,26 @@ export const sendAgentChatTurnEffect = (input: {
       (input.changeAgent === true ||
         (priorProviderId != null && priorProviderId !== providerId) ||
         localModelChanged);
-    const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
+    const localModels =
+      provider.kind === "coding-agent"
+        ? (providers.find((row) => row.id === "local")?.models ?? [])
+        : [];
+    const foreignLocalModel =
+      provider.kind === "coding-agent" &&
+      localModels.includes(modelId) &&
+      !provider.models.includes(modelId);
+    const modelAllowed =
+      !foreignLocalModel &&
+      (provider.models.includes(modelId) ||
+        (existing?.providerId === provider.id && existing.modelId === modelId));
     if (!modelAllowed) {
-      return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
+      return yield* Effect.fail(
+        new Error(
+          foreignLocalModel
+            ? `${modelId} is a local model. ${provider.label} cannot run it.`
+            : (provider.reason ?? "That model is not available.")
+        )
+      );
     }
     if (existing && input.resume !== true) {
       const orphan = orphanWorkingAfterRestart({
