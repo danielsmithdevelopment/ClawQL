@@ -57,6 +57,10 @@ VLT-05 before the Google Workspace MCP requirement.
 
 Do not set `CLAWQL_E2E_HARNESS` while the matrix is running.
 
+TEAM-14 removes Max from Org A and leaves that membership in `left`. A later
+row that needs Max as a member fails with 401 until Max is invited and accepts
+again. Restore Max after TEAM-14, or run member rows before that removal.
+
 VLT-17 seals the throwaway Vault and then unseals it. Set `VAULT_UNSEAL_KEY`
 from that Vault's unseal key before `run-matrix.sh`. The key is not stored in
 the repo. Vault `-dev` starts unsealed; capture the key only if this stack
