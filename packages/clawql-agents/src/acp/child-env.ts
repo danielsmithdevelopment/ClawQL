@@ -90,9 +90,26 @@ export function filterBuildChildEnv(source: NodeJS.ProcessEnv = process.env): No
   return childEnv;
 }
 
+function singlePathSegment(raw: string, label: string): string {
+  const id = raw.trim();
+  if (
+    !id ||
+    id === "." ||
+    id.startsWith(".") ||
+    id.includes("..") ||
+    id.includes("/") ||
+    id.includes("\\") ||
+    id.includes("\0")
+  ) {
+    throw new Error(`Build ${label} must be a single path segment.`);
+  }
+  return id;
+}
+
 /**
  * Point a build child at a scratch home beside the session workspace.
- * npm cache stays on a shared directory that holds no credentials.
+ * The npm cache is per org. It holds package names and registry hosts,
+ * so one org's builds must not share another org's cache directory.
  */
 export async function prepareBuildChildEnv(input: {
   readonly source?: NodeJS.ProcessEnv;
@@ -106,6 +123,7 @@ export async function prepareBuildChildEnv(input: {
   await mkdir(config, { recursive: true, mode: 0o700 });
   await mkdir(data, { recursive: true, mode: 0o700 });
   await mkdir(cache, { recursive: true, mode: 0o700 });
+  await mkdir(dirname(input.cacheDir), { recursive: true, mode: 0o700 });
   await mkdir(input.cacheDir, { recursive: true, mode: 0o700 });
   const userconfig = join(home, ".npmrc");
   await writeFile(userconfig, "", { mode: 0o600 });
@@ -121,14 +139,12 @@ export async function prepareBuildChildEnv(input: {
 }
 
 export function buildScratchHome(workspaceRoot: string, sessionId: string): string {
-  const safe = sessionId.trim();
-  if (!safe || safe.includes("..") || safe.includes("/") || safe.includes("\\")) {
-    throw new Error("Build home needs a session id.");
-  }
+  const safe = singlePathSegment(sessionId, "home");
   return join(dirname(workspaceRoot), ".clawql-build-home", safe);
 }
 
-export function buildNpmCacheDir(source: NodeJS.ProcessEnv = process.env): string {
+export function buildNpmCacheDir(orgId: string, source: NodeJS.ProcessEnv = process.env): string {
+  const safe = singlePathSegment(orgId, "cache");
   const tmp = source.TMPDIR?.trim() || source.TMP?.trim() || source.TEMP?.trim() || "/tmp";
-  return `${tmp.replace(/\/+$/, "")}/clawql-build-npm-cache`;
+  return join(tmp.replace(/\/+$/, "") || "/tmp", "clawql-build-npm-cache", safe);
 }

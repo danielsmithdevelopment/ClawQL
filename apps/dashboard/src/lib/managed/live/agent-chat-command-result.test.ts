@@ -8,12 +8,22 @@ import { commandPassed, runRecordedCommand } from "./agent-chat-command-result";
 describe("recorded command result", () => {
   it("passes only when the command itself exits 0", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "clawql-check-"));
-    const ok = await runRecordedCommand({ cwd, command: "printf pass", sessionId: "acs_test" });
+    const ok = await runRecordedCommand({
+      cwd,
+      command: "printf pass",
+      sessionId: "acs_test",
+      orgId: "org_test",
+    });
     expect(ok.exitCode).toBe(0);
     expect(ok.passed).toBe(true);
     expect(ok.output).toBe("pass");
 
-    const failed = await runRecordedCommand({ cwd, command: "exit 7", sessionId: "acs_test" });
+    const failed = await runRecordedCommand({
+      cwd,
+      command: "exit 7",
+      sessionId: "acs_test",
+      orgId: "org_test",
+    });
     expect(failed.exitCode).toBe(7);
     expect(failed.passed).toBe(false);
     expect(commandPassed(null, null)).toBe(false);
@@ -29,6 +39,7 @@ describe("recorded command result", () => {
         cwd,
         command: "printf '%s' \"${CLAWQL_SYNC_ACCESS_KEY_ID-absent}\"",
         sessionId: "acs_test",
+        orgId: "org_test",
       });
       expect(result.passed).toBe(true);
       expect(result.output).toBe("absent");
@@ -49,6 +60,7 @@ describe("recorded command result", () => {
       const result = await runRecordedCommand({
         cwd,
         sessionId: "acs_home",
+        orgId: "org_home",
         command:
           'if grep -q planted-npm-token "$HOME/.npmrc" 2>/dev/null; then printf leaked; else printf clean; fi',
       });
@@ -58,5 +70,18 @@ describe("recorded command result", () => {
       if (previous === undefined) delete process.env.HOME;
       else process.env.HOME = previous;
     }
+  });
+
+  it("points the command npm cache at this org only", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "clawql-check-cache-"));
+    const result = await runRecordedCommand({
+      cwd,
+      sessionId: "acs_cache",
+      orgId: "org_cache_alpha",
+      command: 'printf %s "$npm_config_cache"',
+    });
+    expect(result.passed).toBe(true);
+    expect(result.output.endsWith("/clawql-build-npm-cache/org_cache_alpha")).toBe(true);
+    expect(result.output).not.toContain("org_cache_beta");
   });
 });

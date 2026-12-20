@@ -143,6 +143,7 @@ async function waitForDiscoveredPort(input: {
 
 export async function startManagedDevServer(input: {
   readonly registry: Map<string, OwnedProcess>;
+  readonly orgId: string;
   readonly sessionId: string;
   readonly workspaceRoot: string;
   readonly command: string;
@@ -183,7 +184,7 @@ export async function startManagedDevServer(input: {
   const cwd = resolve(workspaceRoot);
   const env = await prepareBuildChildEnv({
     scratchHome: buildScratchHome(cwd, input.sessionId),
-    cacheDir: buildNpmCacheDir(process.env),
+    cacheDir: buildNpmCacheDir(input.orgId, process.env),
   });
   const child = spawn("bash", ["-c", command], {
     cwd,
@@ -251,6 +252,7 @@ export async function readManagedDevServerStatus(input: {
 
 export type ManagedDevServerApi = {
   readonly start: (input: {
+    readonly orgId: string;
     readonly sessionId: string;
     readonly workspaceRoot: string;
     readonly command: string;

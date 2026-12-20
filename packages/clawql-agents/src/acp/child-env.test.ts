@@ -2,7 +2,12 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { filterAcpChildEnv, filterBuildChildEnv, prepareBuildChildEnv } from "./child-env.js";
+import {
+  buildNpmCacheDir,
+  filterAcpChildEnv,
+  filterBuildChildEnv,
+  prepareBuildChildEnv,
+} from "./child-env.js";
 
 describe("filterAcpChildEnv (audit 5.05)", () => {
   it("strips gateway secrets, cloud credentials, and host model keys", () => {
@@ -115,5 +120,17 @@ describe("filterBuildChildEnv", () => {
     expect(scratchNpmrc).not.toContain("planted-token");
     const runnerNpmrc = await readFile(join(runnerHome, ".npmrc"), "utf8");
     expect(runnerNpmrc).toContain("planted-token");
+  });
+
+  it("gives each org its own npm cache and rejects an org id that is not a path segment", () => {
+    const source = { TMPDIR: "/tmp" };
+    const first = buildNpmCacheDir("org_alpha", source);
+    const second = buildNpmCacheDir("org_beta", source);
+    expect(first).toBe("/tmp/clawql-build-npm-cache/org_alpha");
+    expect(second).toBe("/tmp/clawql-build-npm-cache/org_beta");
+    expect(first).not.toBe(second);
+    expect(() => buildNpmCacheDir("../org_beta", source)).toThrow(/single path segment/);
+    expect(() => buildNpmCacheDir("org/beta", source)).toThrow(/single path segment/);
+    expect(() => buildNpmCacheDir("", source)).toThrow(/single path segment/);
   });
 });

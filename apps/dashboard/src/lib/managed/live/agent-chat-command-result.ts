@@ -25,6 +25,7 @@ export async function runRecordedCommand(input: {
   readonly cwd: string;
   readonly command: string;
   readonly sessionId: string;
+  readonly orgId: string;
   readonly timeoutMs?: number;
 }): Promise<AgentChatCommandResult> {
   const command = input.command.trim();
@@ -34,7 +35,7 @@ export async function runRecordedCommand(input: {
   const timeoutMs = input.timeoutMs ?? 120_000;
   const env = await prepareBuildChildEnv({
     scratchHome: buildScratchHome(input.cwd, input.sessionId),
-    cacheDir: buildNpmCacheDir(process.env),
+    cacheDir: buildNpmCacheDir(input.orgId, process.env),
   });
   return await new Promise((resolve, reject) => {
     const child = spawn("bash", ["-c", command], {
