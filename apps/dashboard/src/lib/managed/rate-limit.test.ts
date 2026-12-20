@@ -16,6 +16,27 @@ import {
 } from "./rate-limit";
 
 describe("managed rate-limit token bucket", () => {
+  it("keeps the terminal budget separate from Agent Chat turns", () => {
+    expect(managedRateLimitBudgets("agent-chat").userPerMin).toBe(30);
+    expect(managedRateLimitBudgets("agent-chat-terminal").userPerMin).toBe(2400);
+    const req = new Request("http://127.0.0.1/api/managed/agent-chat", { method: "POST" });
+    for (let i = 0; i < 30; i += 1) {
+      expect(
+        enforceManagedRateLimit({ req, route: "agent-chat", userId: "user_terminal" })
+      ).toBeNull();
+    }
+    expect(
+      enforceManagedRateLimit({ req, route: "agent-chat", userId: "user_terminal" })?.status
+    ).toBe(429);
+    expect(
+      enforceManagedRateLimit({
+        req,
+        route: "agent-chat-terminal",
+        userId: "user_terminal",
+      })
+    ).toBeNull();
+  });
+
   afterEach(() => {
     resetManagedRateLimitBucketsForTests();
   });
@@ -185,18 +206,10 @@ describe("managed rate-limit token bucket", () => {
       headers: { "cf-connecting-ip": "198.51.100.1" },
     });
     // Each user can use their full per-user budget; shared unknown IP must not bind them.
-    expect(
-      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-1", env })
-    ).toBeNull();
-    expect(
-      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-1", env })
-    ).toBeNull();
-    expect(
-      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-2", env })
-    ).toBeNull();
-    expect(
-      enforceManagedRateLimit({ req, route: "org-delete", userId: "user-2", env })
-    ).toBeNull();
+    expect(enforceManagedRateLimit({ req, route: "org-delete", userId: "user-1", env })).toBeNull();
+    expect(enforceManagedRateLimit({ req, route: "org-delete", userId: "user-1", env })).toBeNull();
+    expect(enforceManagedRateLimit({ req, route: "org-delete", userId: "user-2", env })).toBeNull();
+    expect(enforceManagedRateLimit({ req, route: "org-delete", userId: "user-2", env })).toBeNull();
     // user-1 exhausted; user-2 still ok until their own limit
     const limitedU1 = enforceManagedRateLimit({
       req,
@@ -253,8 +266,12 @@ describe("managed rate-limit token bucket", () => {
         headers: { "cf-connecting-ip": "198.51.100.4" },
       });
 
-    expect(enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u1", env })).toBeNull();
-    expect(enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u1", env })).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u1", env })
+    ).toBeNull();
+    expect(
+      enforceManagedRateLimit({ req: mk(), route: "org-delete", userId: "u1", env })
+    ).toBeNull();
     const limited = enforceManagedRateLimit({
       req: mk(),
       route: "org-delete",

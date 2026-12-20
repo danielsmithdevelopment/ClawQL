@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   copyAgentChatIncludePaths,
   copyAgentChatIncludePathsEffect,
+  includeSkipNote,
   normalizeIncludePath,
   parseIncludePathsInput,
 } from "./agent-chat-worktree-include";
@@ -48,7 +49,9 @@ describe("agent-chat-worktree-include", () => {
       workspace,
       includePaths: [".env.local", "missing.env"],
     });
-    expect(copied).toEqual([".env.local"]);
+    expect(copied.copied).toEqual([".env.local"]);
+    expect(copied.skipped).toEqual([{ path: "missing.env", reason: "missing" }]);
+    expect(includeSkipNote(copied.skipped)).toBe("missing.env is not on the org base");
     expect(await readFile(join(workspace, ".env.local"), "utf8")).toBe("TOKEN=from-base\n");
     await expect(readFile(join(workspace, "README.md"), "utf8")).rejects.toThrow();
   });

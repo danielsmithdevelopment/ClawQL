@@ -474,8 +474,64 @@ describe("agent-chat-repo-materialize", () => {
     );
     expect(result.strategy).toBe("worktree");
     expect(result.includedPaths).toEqual([".env.local"]);
+    expect(result.skippedIncludePaths).toEqual([]);
     expect(await readFile(join(workspace, ".env.local"), "utf8")).toBe("FROM_BASE=1\n");
     await expect(readFile(join(workspace, "not-listed.env"), "utf8")).rejects.toThrow();
+  });
+
+  it("reports an include path that is not on the base", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-include-missing-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_include_missing";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    await Effect.runPromise(
+      updateAgentChatRepositoryIncludePathsEffect({
+        orgId,
+        repositoryId: registered.id,
+        includePaths: [".env.local"],
+        actor: "admin",
+        env,
+      })
+    );
+    await Effect.runPromise(
+      ensureAgentChatRepositoryBaseEffect({
+        orgId,
+        registered,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    const workspace = join(home, "leaf-include-missing");
+    await mkdir(workspace, { recursive: true });
+    const result = await Effect.runPromise(
+      ensureAndMaterializeAgentChatRepositoryEffect({
+        orgId,
+        registered,
+        workspace,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    expect(result.includedPaths).toEqual([]);
+    expect(result.skippedIncludePaths).toEqual([{ path: ".env.local", reason: "missing" }]);
+    await expect(readFile(join(workspace, ".env.local"), "utf8")).rejects.toThrow();
   });
 
   it("rejects include path escape when materializing a session leaf", async () => {

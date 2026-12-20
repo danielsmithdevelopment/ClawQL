@@ -97,19 +97,43 @@ async function pathMissing(path: string): Promise<boolean> {
   }
 }
 
+export type AgentChatIncludeSkipReason = "missing" | "not_a_file" | "already_present";
+
+export type AgentChatIncludeCopyResult = {
+  readonly copied: readonly string[];
+  readonly skipped: readonly {
+    readonly path: string;
+    readonly reason: AgentChatIncludeSkipReason;
+  }[];
+};
+
+export function includeSkipNote(skipped: AgentChatIncludeCopyResult["skipped"]): string | null {
+  const reportable = skipped.filter((row) => row.reason !== "already_present");
+  if (reportable.length === 0) return null;
+  return reportable
+    .map((row) =>
+      row.reason === "missing"
+        ? `${row.path} is not on the org base`
+        : `${row.path} is not a file on the org base`
+    )
+    .join("; ");
+}
+
 /**
  * Copy each allowlisted relative path from `baseDir` into `workspace`.
- * Missing sources are skipped. Path escape fails closed. Files are not executed.
+ * Missing sources and non-files are skipped and returned. Path escape fails
+ * closed. Files are not executed. An existing destination is left alone.
  */
 export async function copyAgentChatIncludePaths(input: {
   readonly baseDir: string;
   readonly workspace: string;
   readonly includePaths: readonly string[];
-}): Promise<readonly string[]> {
-  if (input.includePaths.length === 0) return [];
+}): Promise<AgentChatIncludeCopyResult> {
+  if (input.includePaths.length === 0) return { copied: [], skipped: [] };
   const baseReal = await realpath(input.baseDir);
   const workspaceReal = await realpath(input.workspace);
   const copied: string[] = [];
+  const skipped: { path: string; reason: AgentChatIncludeSkipReason }[] = [];
 
   for (const raw of input.includePaths) {
     const rel = normalizeIncludePath(raw);
@@ -122,14 +146,20 @@ export async function copyAgentChatIncludePaths(input: {
       throw new Error(PATH_ESCAPE);
     }
 
-    if (await pathMissing(srcJoined)) continue;
+    if (await pathMissing(srcJoined)) {
+      skipped.push({ path: rel, reason: "missing" });
+      continue;
+    }
 
     const srcReal = await realpath(srcJoined);
     if (!isPathContained(baseReal, srcReal)) {
       throw new Error(PATH_ESCAPE);
     }
     const srcStat = await stat(srcReal);
-    if (!srcStat.isFile()) continue;
+    if (!srcStat.isFile()) {
+      skipped.push({ path: rel, reason: "not_a_file" });
+      continue;
+    }
 
     await mkdir(dirname(dstJoined), { recursive: true });
     const dstParentReal = await realpath(dirname(dstJoined));
@@ -137,19 +167,22 @@ export async function copyAgentChatIncludePaths(input: {
       throw new Error(PATH_ESCAPE);
     }
 
-    if (!(await pathMissing(dstJoined))) continue;
+    if (!(await pathMissing(dstJoined))) {
+      skipped.push({ path: rel, reason: "already_present" });
+      continue;
+    }
 
     await copyFile(srcReal, dstJoined);
     copied.push(rel);
   }
-  return copied;
+  return { copied, skipped };
 }
 
 export const copyAgentChatIncludePathsEffect = (input: {
   readonly baseDir: string;
   readonly workspace: string;
   readonly includePaths: readonly string[];
-}): Effect.Effect<readonly string[], Error> =>
+}): Effect.Effect<AgentChatIncludeCopyResult, Error> =>
   Effect.tryPromise({
     try: () => copyAgentChatIncludePaths(input),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
