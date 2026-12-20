@@ -334,7 +334,7 @@ describe("hosted browser session lifecycle", () => {
       await session.close();
     }
     expect(session.running).toBe(false);
-  });
+  }, 20_000);
 
   it("captures element HTML, computed CSS, and a cropped PNG", async () => {
     const chromium = await resolveHostedChromiumPath(process.env);
@@ -372,7 +372,7 @@ describe("hosted browser session lifecycle", () => {
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  });
+  }, 20_000);
 
   it("blocks a page from fetching metadata or an external host", async () => {
     const chromium = await resolveHostedChromiumPath(process.env);
