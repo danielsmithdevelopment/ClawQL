@@ -63,6 +63,7 @@ type LiveSession = {
   modelId: string | null;
   orgId: string;
   mcpServers: readonly SessionMcpServer[];
+  additionalDirectories: readonly string[];
   acpSessionId: string | null;
   closeAcp: (() => Promise<void>) | null;
   cancelAcp: (() => Promise<void>) | null;
@@ -425,6 +426,7 @@ async function handleConsoleEvent(
       codingAgent: event.codingAgent,
       modelId: event.modelId,
       mcpServers: event.mcpServers ?? [],
+      additionalDirectories: event.additionalDirectories ?? [],
       acpSessionId: null,
       closeAcp: null,
       cancelAcp: null,
@@ -657,6 +659,7 @@ async function runPrompt(
         const created = yield* acp.newSession({
           cwd: session.workspaceRoot,
           mcpServers: session.mcpServers as readonly AcpMcpServerRef[],
+          additionalDirectories: session.additionalDirectories,
         });
         const applied = yield* applyAcpSessionModelEffect({
           sessionId: created.sessionId,

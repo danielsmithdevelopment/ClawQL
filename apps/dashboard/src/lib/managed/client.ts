@@ -474,6 +474,13 @@ export type ManagedAgentChatRepository = {
   readonly checkCommand?: string | null;
   readonly includePaths?: readonly string[];
   readonly startCommand?: string | null;
+  readonly mcpServers?: readonly {
+    readonly name: string;
+    readonly url: string | null;
+    readonly command: string | null;
+  }[];
+  readonly skillPaths?: readonly string[];
+  readonly skillAllowlist?: readonly string[];
   readonly source?: "registry" | "github";
 };
 
@@ -621,6 +628,21 @@ export async function setManagedAgentChatRepositoryIncludePaths(input: {
     action: "set_repository_include_paths",
     repositoryId: input.repositoryId,
     includePaths: input.includePaths,
+  });
+}
+
+export async function setManagedAgentChatRepositoryMcp(input: {
+  repositoryId: string;
+  mcpServers: readonly { name: string; url?: string; command?: string }[];
+  skillPaths: readonly string[];
+  skillAllowlist: readonly string[];
+}): Promise<void> {
+  await postAgentChatJson({
+    action: "set_repository_mcp",
+    repositoryId: input.repositoryId,
+    mcpServers: input.mcpServers,
+    skillPaths: input.skillPaths,
+    skillAllowlist: input.skillAllowlist,
   });
 }
 

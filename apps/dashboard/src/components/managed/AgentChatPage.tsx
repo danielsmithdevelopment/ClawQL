@@ -110,6 +110,7 @@ import {
   forkManagedAgentChatSession,
   setManagedAgentChatRepositoryCommands,
   setManagedAgentChatRepositoryIncludePaths,
+  setManagedAgentChatRepositoryMcp,
   renameManagedAgentChatSession,
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
@@ -176,6 +177,10 @@ export function AgentChatPage() {
   const [checkCommand, setCheckCommand] = useState("");
   const [includePathsText, setIncludePathsText] = useState("");
   const [startCommand, setStartCommand] = useState("");
+  const [mcpName, setMcpName] = useState("");
+  const [mcpUrlOrCommand, setMcpUrlOrCommand] = useState("");
+  const [skillPathsText, setSkillPathsText] = useState("");
+  const [skillAllowlistText, setSkillAllowlistText] = useState("");
   const [runnerLabel, setRunnerLabel] = useState("");
   const [runnerUrl, setRunnerUrl] = useState("");
   const [acpAgentName, setAcpAgentName] = useState("");
@@ -1832,60 +1837,128 @@ export function AgentChatPage() {
             }
           />
           {selected?.repository?.repositoryId ? (
-            <form
-              className="flex flex-col gap-1 border-t p-2"
-              data-testid="agent-chat-repo-commands"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const repositoryId = selected.repository?.repositoryId;
-                if (!repositoryId) return;
-                void setManagedAgentChatRepositoryCommands({
-                  repositoryId,
-                  setupCommand,
-                  checkCommand,
-                  startCommand,
-                })
-                  .then(() =>
-                    setManagedAgentChatRepositoryIncludePaths({
-                      repositoryId,
-                      includePaths: includePathsText,
-                    })
-                  )
-                  .catch((err: unknown) => {
-                    setError(err instanceof Error ? err.message : "Could not store commands");
+            <>
+              <form
+                className="flex flex-col gap-1 border-t p-2"
+                data-testid="agent-chat-repo-commands"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const repositoryId = selected.repository?.repositoryId;
+                  if (!repositoryId) return;
+                  void setManagedAgentChatRepositoryCommands({
+                    repositoryId,
+                    setupCommand,
+                    checkCommand,
+                    startCommand,
+                  })
+                    .then(() =>
+                      setManagedAgentChatRepositoryIncludePaths({
+                        repositoryId,
+                        includePaths: includePathsText,
+                      })
+                    )
+                    .catch((err: unknown) => {
+                      setError(err instanceof Error ? err.message : "Could not store commands");
+                    });
+                }}
+              >
+                <input
+                  className="h-7 rounded-md border bg-background px-2 text-xs"
+                  placeholder="Setup command stored by the org"
+                  value={setupCommand}
+                  onChange={(event) => setSetupCommand(event.target.value)}
+                />
+                <input
+                  className="h-7 rounded-md border bg-background px-2 text-xs"
+                  placeholder="Check command stored by the org"
+                  value={checkCommand}
+                  onChange={(event) => setCheckCommand(event.target.value)}
+                />
+                <input
+                  className="h-7 rounded-md border bg-background px-2 text-xs"
+                  placeholder="Start command stored by the org"
+                  value={startCommand}
+                  onChange={(event) => setStartCommand(event.target.value)}
+                  data-testid="agent-chat-start-command"
+                />
+                <textarea
+                  className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
+                  placeholder="Files to copy from the org base, one relative path per line (for example .env.local). Copied only; never run."
+                  value={includePathsText}
+                  onChange={(event) => setIncludePathsText(event.target.value)}
+                  data-testid="agent-chat-include-paths"
+                />
+                <Button type="submit" size="sm" variant="outline">
+                  Save commands
+                </Button>
+              </form>
+              <form
+                className="flex flex-col gap-1 border-t p-2"
+                data-testid="agent-chat-repo-mcp"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const repositoryId = selected.repository?.repositoryId;
+                  if (!repositoryId) return;
+                  const target = mcpUrlOrCommand.trim();
+                  const mcpServers =
+                    mcpName.trim() && target
+                      ? [
+                          target.startsWith("http://") || target.startsWith("https://")
+                            ? { name: mcpName.trim(), url: target }
+                            : { name: mcpName.trim(), command: target },
+                        ]
+                      : [];
+                  void setManagedAgentChatRepositoryMcp({
+                    repositoryId,
+                    mcpServers,
+                    skillPaths: skillPathsText
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean),
+                    skillAllowlist: skillAllowlistText
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean),
+                  }).catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Could not store MCP servers");
                   });
-              }}
-            >
-              <input
-                className="h-7 rounded-md border bg-background px-2 text-xs"
-                placeholder="Setup command stored by the org"
-                value={setupCommand}
-                onChange={(event) => setSetupCommand(event.target.value)}
-              />
-              <input
-                className="h-7 rounded-md border bg-background px-2 text-xs"
-                placeholder="Check command stored by the org"
-                value={checkCommand}
-                onChange={(event) => setCheckCommand(event.target.value)}
-              />
-              <input
-                className="h-7 rounded-md border bg-background px-2 text-xs"
-                placeholder="Start command stored by the org"
-                value={startCommand}
-                onChange={(event) => setStartCommand(event.target.value)}
-                data-testid="agent-chat-start-command"
-              />
-              <textarea
-                className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
-                placeholder="Files to copy from the org base, one relative path per line (for example .env.local). Copied only; never run."
-                value={includePathsText}
-                onChange={(event) => setIncludePathsText(event.target.value)}
-                data-testid="agent-chat-include-paths"
-              />
-              <Button type="submit" size="sm" variant="outline">
-                Save commands
-              </Button>
-            </form>
+                }}
+              >
+                <p className="text-xs text-muted-foreground">
+                  Customer MCP servers stay Outside gateway. ClawQL does not enforce NativeToolGate
+                  on a server the gateway never saw. A command must name a program on PATH, with no
+                  shell metacharacters. Commands and skill paths are stored by the org and never
+                  read from the checkout. Skills stay hidden from launch nav.
+                </p>
+                <input
+                  className="h-7 rounded-md border bg-background px-2 text-xs"
+                  placeholder="MCP server name"
+                  value={mcpName}
+                  onChange={(event) => setMcpName(event.target.value)}
+                />
+                <input
+                  className="h-7 rounded-md border bg-background px-2 text-xs"
+                  placeholder="MCP URL or command"
+                  value={mcpUrlOrCommand}
+                  onChange={(event) => setMcpUrlOrCommand(event.target.value)}
+                />
+                <textarea
+                  className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
+                  placeholder="Skill paths, one per line"
+                  value={skillPathsText}
+                  onChange={(event) => setSkillPathsText(event.target.value)}
+                />
+                <textarea
+                  className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
+                  placeholder="Absolute skill allowlist prefixes, one per line"
+                  value={skillAllowlistText}
+                  onChange={(event) => setSkillAllowlistText(event.target.value)}
+                />
+                <Button type="submit" size="sm" variant="outline">
+                  Save MCP and skills
+                </Button>
+              </form>
+            </>
           ) : null}
         </aside>
       </div>

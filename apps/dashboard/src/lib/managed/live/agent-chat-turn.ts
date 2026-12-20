@@ -92,6 +92,11 @@ import {
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
+import {
+  mergeProjectMcpInjection,
+  resolveProjectTurnAttachmentsEffect,
+  type AgentChatResolvedProjectTurn,
+} from "@/lib/managed/live/agent-chat-project-mcp";
 import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 
 async function recordAgentChatUsageOrNote(input: {
@@ -217,6 +222,20 @@ export function visibleAgentReply(text: string, providerId: string): string {
 function titleFromPrompt(prompt: string): string {
   const line = prompt.trim().split(/\s+/).slice(0, 8).join(" ");
   return line.length > 0 ? line : "Agent Chat session";
+}
+
+function journalProjectTurnAttachments(
+  session: AgentChatSession,
+  project: AgentChatResolvedProjectTurn
+): AgentChatSession {
+  let next = session;
+  for (const note of project.customerNotes) {
+    next = appendAgentChatActivity(next, "status", "Customer MCP attached", note);
+  }
+  for (const note of project.skillNotes) {
+    next = appendAgentChatActivity(next, "status", "Project skills attached", note);
+  }
+  return next;
 }
 
 function withRunnerHost(
@@ -362,12 +381,27 @@ const runRemoteRunnerTurnEffect = (input: {
         )
       );
     }
-    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+    const gatewayInjection = yield* resolveAgentChatMcpInjectionEffect({
       orgId: orgId || input.orgId || "",
       sessionId: session.id,
       actorSub: undefined,
       env: input.env,
     });
+    const remoteWorkspace = yield* assertSessionWorkspaceEffect({
+      orgId: orgId || input.orgId || "",
+      sessionId: session.id,
+      env: input.env,
+      workspaceLabel: session.workspaceLabel,
+      createIfMissing: true,
+    });
+    const projectTurn = yield* resolveProjectTurnAttachmentsEffect({
+      orgId: orgId || input.orgId || "",
+      repositoryId: session.repository?.repositoryId,
+      fullName: session.repository?.fullName,
+      workspaceAbs: remoteWorkspace.workspaceAbs,
+      env: input.env,
+    });
+    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -393,6 +427,9 @@ const runRemoteRunnerTurnEffect = (input: {
           ? { modelSecretRefs: [...secrets.modelSecretRefs] }
           : {}),
         ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
+        ...(projectTurn.additionalDirectories.length > 0
+          ? { additionalDirectories: [...projectTurn.additionalDirectories] }
+          : {}),
       },
     };
     const started = yield* postConsoleRunnerEnvelopeEffect({
@@ -415,6 +452,7 @@ const runRemoteRunnerTurnEffect = (input: {
       mcpInjection.attached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
       publicMcpInjectionNote(mcpInjection)
     );
+    session = journalProjectTurnAttachments(session, projectTurn);
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -756,7 +794,13 @@ export const sendAgentChatTurnEffect = (input: {
           name: registered.name,
           fullName: registered.fullName,
           ref: requestedRepository?.ref ?? registered.defaultRef,
-          cloneUrl: deriveHttpsCloneUrl(registered.owner, registered.name, env),
+          cloneUrl:
+            requestedRepository?.cloneUrl &&
+            /^file:\/\//i.test(requestedRepository.cloneUrl) &&
+            env.NODE_ENV !== "production" &&
+            env.CLAWQL_E2E_HARNESS === "1"
+              ? requestedRepository.cloneUrl
+              : deriveHttpsCloneUrl(registered.owner, registered.name, env),
           headSha: registered.baseState.headSha,
           provisionedAt: null,
           repositoryId: registered.id,
@@ -1257,12 +1301,20 @@ export const sendAgentChatTurnEffect = (input: {
     const chunks: string[] = [];
     const sessionIdForPermission = session.id;
     let activityWrite = Promise.resolve();
-    const mcpInjection = yield* resolveAgentChatMcpInjectionEffect({
+    const gatewayInjection = yield* resolveAgentChatMcpInjectionEffect({
       orgId: input.orgId,
       sessionId: session.id,
       actorSub: input.actor,
       env,
     });
+    const projectTurn = yield* resolveProjectTurnAttachmentsEffect({
+      orgId: input.orgId,
+      repositoryId: session.repository?.repositoryId,
+      fullName: session.repository?.fullName,
+      workspaceAbs: workspace,
+      env,
+    });
+    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
     const mcpAttached = mcpInjection.attached;
     session = {
       ...appendAgentChatActivity(
@@ -1272,6 +1324,7 @@ export const sendAgentChatTurnEffect = (input: {
         publicMcpInjectionNote(mcpInjection)
       ),
     };
+    session = journalProjectTurnAttachments(session, projectTurn);
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -1529,6 +1582,7 @@ export const sendAgentChatTurnEffect = (input: {
                 const created = yield* acp.newSession({
                   cwd: recheck.workspaceAbs,
                   mcpServers: mcpInjection.servers,
+                  additionalDirectories: projectTurn.additionalDirectories,
                 });
                 attachLiveCancel(session.id, async () => {
                   await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
