@@ -107,6 +107,7 @@ import {
   fetchManagedAgentChatRunners,
   forkManagedAgentChatSession,
   setManagedAgentChatRepositoryCommands,
+  setManagedAgentChatRepositoryIncludePaths,
   renameManagedAgentChatSession,
   requestManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
@@ -169,6 +170,7 @@ export function AgentChatPage() {
   >([]);
   const [setupCommand, setSetupCommand] = useState("");
   const [checkCommand, setCheckCommand] = useState("");
+  const [includePathsText, setIncludePathsText] = useState("");
   const [runnerLabel, setRunnerLabel] = useState("");
   const [runnerUrl, setRunnerUrl] = useState("");
 
@@ -1623,9 +1625,16 @@ export function AgentChatPage() {
                   repositoryId,
                   setupCommand,
                   checkCommand,
-                }).catch((err: unknown) => {
-                  setError(err instanceof Error ? err.message : "Could not store commands");
-                });
+                })
+                  .then(() =>
+                    setManagedAgentChatRepositoryIncludePaths({
+                      repositoryId,
+                      includePaths: includePathsText,
+                    })
+                  )
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Could not store commands");
+                  });
               }}
             >
               <input
@@ -1639,6 +1648,13 @@ export function AgentChatPage() {
                 placeholder="Check command stored by the org"
                 value={checkCommand}
                 onChange={(event) => setCheckCommand(event.target.value)}
+              />
+              <textarea
+                className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
+                placeholder="Files to copy from the org base, one relative path per line (for example .env.local). Copied only; never run."
+                value={includePathsText}
+                onChange={(event) => setIncludePathsText(event.target.value)}
+                data-testid="agent-chat-include-paths"
               />
               <Button type="submit" size="sm" variant="outline">
                 Save commands

@@ -21,13 +21,14 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Dictate uses the browser speech API and appends the transcript to the composer. It does nothing when the browser has no speech recognition.
 - Kiro appears in the picker and is selectable only when `kiro-cli` is on `PATH`.
 - Setup and check commands are stored on the org repository. They are never read from the checkout. A check passes only when that command exits 0.
+- An org admin can store relative include paths on the repository (for example `.env.local`). After a session leaf is materialized, those named files are copied from the org base into the leaf when they exist. This copies named files. It does not run repository scripts, and the list is never read from a file inside the checkout. Paths that escape the base or the session workspace are rejected.
 - A Command pane runs one shell command for an org admin. It uses `bash -c` on the host, outside the gateway, waits up to 120 seconds, and keeps the first 8,000 characters of output. It is not an interactive terminal. The command text is journaled before it runs, and the invocation is sealed on the audit chain.
 - The URL pane shows an http or https address a person typed. It does not start a server or list servers the thread started.
 - When no runner URL is set, the console starts a loopback runner process and uses it only after `GET /health` succeeds. `CLAWQL_AGENT_CHAT_RUNNER_DISABLED=1` keeps the local CLI fallback. If the runner does not come up, the thread stays on `local_fallback`.
 
 ## Repositories (ADR 0021 / 0023)
 
-Coding-agent threads need a real checkout. Org repositories live in `Dashboard/repositories.json`; an admin **Add to org** registers `owner/name` once. The console keeps one base under `Dashboard/repo-bases/<repoId>` and materializes each session leaf from that base (CoW when the volume supports reflink, otherwise `git worktree`, otherwise a plain copy). Unregistered `owner/name` still uses the ADR 0021 per-thread shallow clone. The thread shows which strategy ran — it never claims CoW on a volume that cannot do it.
+Coding-agent threads need a real checkout. Org repositories live in `Dashboard/repositories.json`; an admin **Add to org** registers `owner/name` once. The console keeps one base under `Dashboard/repo-bases/<repoId>` and materializes each session leaf from that base (CoW when the volume supports reflink, otherwise `git worktree`, otherwise a plain copy). After that, named include paths stored on the org repository are copied from the base into the leaf when those files exist. This copies named files. It does not run repository scripts. When files are copied, the thread records the paths and says they can contain secrets the agent can read. Unregistered `owner/name` still uses the ADR 0021 per-thread shallow clone. The thread shows which strategy ran — it never claims CoW on a volume that cannot do it.
 
 ## What the server does
 

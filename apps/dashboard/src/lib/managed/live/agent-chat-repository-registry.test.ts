@@ -11,6 +11,7 @@ import {
   listAgentChatRegisteredRepositoriesEffect,
   removeAgentChatRegisteredRepositoryEffect,
   resolveAgentChatRepoBaseDirEffect,
+  updateAgentChatRepositoryIncludePathsEffect,
   REPOSITORY_ID_RE,
 } from "./agent-chat-repository-registry";
 import {
@@ -50,6 +51,7 @@ describe("agent-chat-repository-registry", () => {
     expect(created.fullName).toBe("acme/widgets");
     expect(created.host).toBe("github.com");
     expect(created.baseState.status).toBe("missing");
+    expect(created.includePaths).toEqual([]);
 
     const listed = await Effect.runPromise(
       listAgentChatRegisteredRepositoriesEffect({ orgId, env })
@@ -216,5 +218,49 @@ describe("agent-chat-repository-registry", () => {
         })
       )
     ).rejects.toThrow(/Invalid repository/);
+  });
+
+  it("stores include paths and rejects path escape", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-repo-include-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+    };
+    const created = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId: "org_include",
+        fullName: "acme/widgets",
+        actor: "admin",
+        env,
+      })
+    );
+    const stored = await Effect.runPromise(
+      updateAgentChatRepositoryIncludePathsEffect({
+        orgId: "org_include",
+        repositoryId: created.id,
+        includePaths: [".env.local", "config/local.json"],
+        actor: "admin",
+        env,
+      })
+    );
+    expect(stored.includePaths).toEqual([".env.local", "config/local.json"]);
+    const listed = await Effect.runPromise(
+      listAgentChatRegisteredRepositoriesEffect({ orgId: "org_include", env })
+    );
+    expect(listed[0]?.includePaths).toEqual([".env.local", "config/local.json"]);
+
+    await expect(
+      Effect.runPromise(
+        updateAgentChatRepositoryIncludePathsEffect({
+          orgId: "org_include",
+          repositoryId: created.id,
+          includePaths: ["../secret"],
+          actor: "admin",
+          env,
+        })
+      )
+    ).rejects.toThrow(/stay inside/);
   });
 });

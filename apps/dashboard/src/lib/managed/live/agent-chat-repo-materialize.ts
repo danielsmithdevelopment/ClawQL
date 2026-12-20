@@ -30,10 +30,12 @@ import {
 import { markAgentChatCheckpointsUnrevertibleEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import {
+  getAgentChatRegisteredRepositoryEffect,
   resolveAgentChatRepoBaseDirEffect,
   updateAgentChatRepositoryBaseStateEffect,
   type AgentChatRegisteredRepository,
 } from "@/lib/managed/live/agent-chat-repository-registry";
+import { copyAgentChatIncludePathsEffect } from "@/lib/managed/live/agent-chat-worktree-include";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 
 const baseEnsureLocks = new Map<string, Promise<void>>();
@@ -60,6 +62,7 @@ export type AgentChatMaterializationResult = {
   readonly strategy: AgentChatMaterializationStrategy;
   readonly baseHeadSha: string | null;
   readonly cowSupported: boolean;
+  readonly includedPaths: readonly string[];
 };
 
 function gitBin(env: NodeJS.ProcessEnv): string {
@@ -457,6 +460,20 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
       }
     }
 
+    const latestRegistered =
+      (yield* getAgentChatRegisteredRepositoryEffect({
+        orgId: input.orgId,
+        repositoryId: registered.id,
+        env,
+      })) ?? registered;
+    // Worktree leaves do not inherit untracked / gitignored files from the base.
+    // Copy only org-stored relative paths. Never read a list from the checkout.
+    const includedPaths = yield* copyAgentChatIncludePathsEffect({
+      baseDir: base.baseDir,
+      workspace: input.workspace,
+      includePaths: latestRegistered.includePaths,
+    });
+
     const head = yield* Effect.tryPromise({
       try: () => runGit(["rev-parse", "HEAD"], input.workspace, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -481,6 +498,7 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
       strategy,
       baseHeadSha: base.headSha,
       cowSupported,
+      includedPaths,
     };
   });
 

@@ -453,6 +453,7 @@ export type ManagedAgentChatRepository = {
   readonly baseStatus?: "missing" | "ready" | "refreshing" | "error";
   readonly setupCommand?: string | null;
   readonly checkCommand?: string | null;
+  readonly includePaths?: readonly string[];
   readonly source?: "registry" | "github";
 };
 
@@ -578,6 +579,17 @@ export async function setManagedAgentChatRepositoryCommands(input: {
     repositoryId: input.repositoryId,
     setupCommand: input.setupCommand,
     checkCommand: input.checkCommand,
+  });
+}
+
+export async function setManagedAgentChatRepositoryIncludePaths(input: {
+  repositoryId: string;
+  includePaths: readonly string[] | string;
+}): Promise<void> {
+  await postAgentChatJson({
+    action: "set_repository_include_paths",
+    repositoryId: input.repositoryId,
+    includePaths: input.includePaths,
   });
 }
 
