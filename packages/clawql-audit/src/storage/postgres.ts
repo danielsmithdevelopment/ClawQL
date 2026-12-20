@@ -342,8 +342,10 @@ export class PostgresBackend implements LocalStorageBackend {
           const client = await pool.connect();
           try {
             await client.query("BEGIN");
-            // Exclusive lock so tip read + insert cannot interleave across connections.
-            await client.query("LOCK TABLE worm_entries IN EXCLUSIVE MODE");
+            // Serialize tip read + insert across connections. A least-privilege
+            // SELECT/INSERT role cannot take LOCK TABLE EXCLUSIVE; a transaction
+            // advisory lock does not need UPDATE or DELETE on worm_entries.
+            await client.query("SELECT pg_advisory_xact_lock(hashtext('clawql.worm_entries'))");
             if (rejectIfExistsOfType) {
               const rejectRes = await client.query(
                 `SELECT 1 AS ok FROM worm_entries

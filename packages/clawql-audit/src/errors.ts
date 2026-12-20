@@ -9,7 +9,12 @@ export class AuditError extends Data.TaggedError("AuditError")<{
    * Omit / `true` means a normal failure that may be retried.
    */
   readonly retryable?: boolean;
-}> {}
+}> {
+  /** TaggedError leaves `message` empty; boot logs and `String(err)` read `message`. */
+  override get message(): string {
+    return this.reason;
+  }
+}
 
 /** In-memory tip does not match the next durable chain index. */
 export class ChainGap extends Data.TaggedError("ChainGap")<{

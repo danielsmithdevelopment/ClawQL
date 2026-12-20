@@ -1,6 +1,8 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { AuditError } from "./errors.js";
 import {
+  auditFailureText,
   bootProcessWormFromEnv,
   bootProcessWormFromEnvEffect,
   appendProcessWormEffect,
@@ -168,5 +170,18 @@ describe("process WORM boot + append", () => {
     );
     expect(reason).toMatch(/required/i);
     delete process.env.CLAWQL_WORM_REQUIRED;
+  });
+});
+
+describe("AuditError message", () => {
+  it("exposes the reason on message so boot logs are not blank", () => {
+    const err = new AuditError({
+      reason: "Postgres schema init failed",
+      cause: new Error("permission denied for schema public"),
+    });
+    expect(err.message).toBe("Postgres schema init failed");
+    expect(auditFailureText(err)).toBe(
+      "Postgres schema init failed: permission denied for schema public"
+    );
   });
 });
