@@ -628,7 +628,7 @@ const listLaunchableCodingAgentsEffect = (
 export const listAgentChatProvidersEffect = (
   env: NodeJS.ProcessEnv = process.env,
   orgId?: string | null
-): Effect.Effect<readonly AgentChatProvider[]> =>
+): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
