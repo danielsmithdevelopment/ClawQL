@@ -66,8 +66,14 @@ describe("anti-demo fixture string gate", () => {
       "invoice #42421",
       "Team plan",
       "Agent Chat, Sessions, Review, Memory, Audit, Connections, Team, Settings, Usage",
+      "A self-authenticating agent such as Claude Code signs in with its own login.",
     ].join("\n");
     expect(findBannedFixtureLeaks(clean)).toEqual([]);
+  });
+
+  it("still flags a fixture session that names Claude Code beside a demo persona", () => {
+    const hits = findBannedFixtureLeaks("Claude Code, Priya Shah, started 09:22");
+    expect(hits.map((hit) => hit.match).join("\n")).toMatch(/Priya Shah/);
   });
 
   it("flags dishonest plan Included claims for nav-hidden shells", () => {

@@ -128,6 +128,10 @@ function deriveBannedFixtureStrings(): readonly {
     }
   }
 
+  // Live coding-agent labels are product names, not demo personas.
+  // Fixture rows that mention them still leak through the persona beside them.
+  markers.delete("Claude Code");
+
   // Stable order for snapshots / expect.arrayContaining
   const sorted = [...markers].sort((a, b) => a.localeCompare(b));
   return sorted.map(markerToBan);
