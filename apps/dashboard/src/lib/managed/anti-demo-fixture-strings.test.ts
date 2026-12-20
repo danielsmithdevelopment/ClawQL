@@ -14,7 +14,7 @@ describe("anti-demo fixture string gate", () => {
   it("derives banned markers from fixtures.ts / fixtures-ops.ts (ids, brands, emails)", () => {
     expect(BANNED_FIXTURE_STRINGS.length).toBeGreaterThan(20);
     const blob = BANNED_FIXTURE_STRINGS.map((b) => `${b.id}\n${b.note}\n${b.pattern.source}`).join(
-      "\n",
+      "\n"
     );
     // Distinctive fixture ids must be present — not only a short hand brand list.
     expect(blob).toMatch(/sess_7f2a91c4/i);
@@ -78,15 +78,17 @@ describe("anti-demo fixture string gate", () => {
 
   it("flags dishonest plan Included claims for nav-hidden shells", () => {
     const hits = findBannedFixtureLeaks(
-      "Included: Gateway, Review, Audit, Memory, Skills, Automations",
+      "Included: Gateway, Review, Audit, Memory, Skills, Automations"
     );
     expect(hits.map((h) => h.id)).toContain("plan-included-nav-hidden-shells");
   });
 
   it("assertNoBannedFixtureLeaks throws a useful message", () => {
-    expect(() => assertNoBannedFixtureLeaks("Acme Robotics", "/")).toThrow(/Demo\/fixture data leaked/);
+    expect(() => assertNoBannedFixtureLeaks("Acme Robotics", "/")).toThrow(
+      /Demo\/fixture data leaked/
+    );
     expect(formatBannedFixtureLeaks(findBannedFixtureLeaks("Northwind"), "/memory")).toMatch(
-      /Northwind/,
+      /Northwind/
     );
   });
 });
@@ -122,7 +124,7 @@ describe("production empty-org live payloads (no fixture fallback)", () => {
         empty,
         isLiveUseful: (rows) => rows.length > 0,
         env,
-      }),
+      })
     );
 
     expect(resolved.source).toBe("live");

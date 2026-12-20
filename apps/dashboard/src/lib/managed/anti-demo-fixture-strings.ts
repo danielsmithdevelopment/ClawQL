@@ -179,7 +179,7 @@ export function findBannedFixtureLeaks(text: string): readonly BannedFixtureHit[
   for (const ban of BANNED_FIXTURE_STRINGS) {
     const re = new RegExp(
       ban.pattern.source,
-      ban.pattern.flags.includes("g") ? ban.pattern.flags : `${ban.pattern.flags}g`,
+      ban.pattern.flags.includes("g") ? ban.pattern.flags : `${ban.pattern.flags}g`
     );
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
@@ -199,12 +199,10 @@ export function findBannedFixtureLeaks(text: string): readonly BannedFixtureHit[
 /** Human-readable failure message for Playwright / vitest asserts. */
 export function formatBannedFixtureLeaks(
   hits: readonly BannedFixtureHit[],
-  context?: string,
+  context?: string
 ): string {
   if (hits.length === 0) return "";
-  const lines = hits.slice(0, 12).map(
-    (h) => `  - [${h.id}] "${h.match}" @${h.index} (${h.note})`,
-  );
+  const lines = hits.slice(0, 12).map((h) => `  - [${h.id}] "${h.match}" @${h.index} (${h.note})`);
   const more = hits.length > 12 ? `\n  …and ${hits.length - 12} more` : "";
   const where = context ? ` on ${context}` : "";
   return `Demo/fixture data leaked${where} (empty production org must not render Acme/Northwind/4242/acme.example):\n${lines.join("\n")}${more}`;
