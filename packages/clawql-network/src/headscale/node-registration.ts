@@ -1,6 +1,9 @@
 /**
  * Register this node with the Headscale mesh (spec §4) and optionally
  * enroll into the org-scoped gateway registry (Gap A).
+ *
+ * Auth keys are one-time join secrets. They are never written to network
+ * state, Headscale templates, or logs.
  */
 
 import { Effect } from "effect";
@@ -62,10 +65,19 @@ const resolveKind = (options: JoinMeshOptions): GatewayKind => {
   return envKind === "edge" ? "edge" : "regional";
 };
 
-/** Register this node with the Headscale mesh (spec §4). */
-export const joinMesh = (
+const enrollWithAuthKey = (loginServerUrl: string, authKey: string): Effect.Effect<void, never> =>
+  spawnCollect("tailscale", ["up", "--login-server", loginServerUrl, "--authkey", authKey], {
+    timeoutMs: 120_000,
+    redact: [authKey],
+  }).pipe(
+    Effect.catch(() => Effect.succeed(undefined)),
+    Effect.asVoid
+  );
+
+const joinMeshWithResolvedAuthKey = (
   nodeId: string,
-  options: JoinMeshOptions = {}
+  options: JoinMeshOptions,
+  authKey: string | undefined
 ): Effect.Effect<MeshIdentity, NetworkCommandError> =>
   Effect.gen(function* () {
     const namespace = options.namespace ?? "clawql";
@@ -73,13 +85,8 @@ export const joinMesh = (
 
     const tailscaleCli = yield* commandAvailable("tailscale");
     if (tailscaleCli) {
-      const authKey = process.env.CLAWQL_HEADSCALE_AUTHKEY?.trim();
       if (options.loginServerUrl && authKey) {
-        yield* spawnCollect(
-          "tailscale",
-          ["up", "--login-server", options.loginServerUrl, "--authkey", authKey],
-          { timeoutMs: 120_000 }
-        ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+        yield* enrollWithAuthKey(options.loginServerUrl, authKey);
       }
       const status = yield* spawnCollect("tailscale", ["status", "--json"], {
         timeoutMs: 15_000,
@@ -142,3 +149,21 @@ export const joinMesh = (
 
     return identity;
   });
+
+/** Register this node with the Headscale mesh (spec §4). */
+export const joinMesh = (
+  nodeId: string,
+  options: JoinMeshOptions = {}
+): Effect.Effect<MeshIdentity, NetworkCommandError> =>
+  joinMeshWithResolvedAuthKey(nodeId, options, process.env.CLAWQL_HEADSCALE_AUTHKEY?.trim());
+
+/**
+ * Join using a one-time auth key argument. The key is used for `tailscale up`
+ * and is never written to disk or included in logs/errors.
+ */
+export const joinMeshWithOneTimeAuthKey = (
+  nodeId: string,
+  authKey: string,
+  options: JoinMeshOptions = {}
+): Effect.Effect<MeshIdentity, NetworkCommandError> =>
+  joinMeshWithResolvedAuthKey(nodeId, options, authKey.trim() || undefined);
