@@ -15,6 +15,7 @@ function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
 }
 
 import { createRequire } from "node:module";
+import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -80,17 +81,7 @@ export function ensureProcessWormHostBootedEffect(
     const audit = yield* Effect.promise(() => loadAudit());
     const svc = yield* audit.bootProcessWormFromEnvEffect(env).pipe(
       Effect.mapError((err) => {
-        // Prefer AuditError.reason — TaggedError.message is often empty.
-        const taggedReason =
-          typeof err === "object" &&
-          err &&
-          "reason" in err &&
-          (err as { reason?: unknown }).reason != null
-            ? String((err as { reason: unknown }).reason)
-            : "";
-        const reason =
-          taggedReason || (err instanceof Error && err.message ? err.message : "") || String(err);
-        return new Error(reason);
+        return new Error(readableErrorText(err));
       })
     );
     if (!svc) {

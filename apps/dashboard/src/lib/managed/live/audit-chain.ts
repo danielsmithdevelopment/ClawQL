@@ -8,7 +8,12 @@
  * Honesty: a hash chain in a local file catches edits to individual entries; it
  * does not make the trail tamper-proof against wholesale file rewrite.
  */
-import { HASH_CHAIN_GENESIS, sealHashChainRecord, verifyHashChain } from "clawql-core";
+import {
+  HASH_CHAIN_GENESIS,
+  readableErrorText,
+  sealHashChainRecord,
+  verifyHashChain,
+} from "clawql-core";
 import { Effect, Semaphore } from "effect";
 import { appendFile, mkdir, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -279,7 +284,7 @@ export const verifyManagedAuditChainEffect = (input: {
       Effect.catch((err) =>
         Effect.succeed({
           ok: false as const,
-          detail: err.message || "Could not read audit chain",
+          detail: readableErrorText(err, "Could not read audit chain"),
         })
       )
     );

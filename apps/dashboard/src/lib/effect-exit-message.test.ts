@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 
 import {
   effectCauseFailNodes,
@@ -16,6 +16,16 @@ describe("effectExitFailureMessage", () => {
     expect(exit._tag).toBe("Failure");
     if (exit._tag !== "Failure") return;
     expect(effectExitFailureMessage(exit)).toMatch(/recent_sign_in_required/);
+  });
+
+  it("reads a tagged reason when the Effect failure message is empty", async () => {
+    class BlankAuditError extends Data.TaggedError("AuditError")<{ readonly reason: string }> {}
+    const exit = await Effect.runPromiseExit(
+      Effect.fail(new BlankAuditError({ reason: "WORM boot failed: permission denied" }))
+    );
+    expect(exit._tag).toBe("Failure");
+    if (exit._tag !== "Failure") return;
+    expect(effectExitFailureMessage(exit)).toMatch(/permission denied/);
   });
 
   it("reads Error.message from Effect Cause.reasons (ACS-01 403 mapping)", async () => {
