@@ -2026,7 +2026,7 @@ export const reconcileBlockedAgentChatSessionsEffect = (input: {
     });
     for (const session of latest) {
       let changed = false;
-      const activity = [];
+      const activity: AgentChatSession["activity"][number][] = [];
       for (const row of session.activity) {
         if (
           (row.title === "Managed dev server start" ||
