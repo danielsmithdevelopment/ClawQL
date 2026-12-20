@@ -260,7 +260,10 @@ export class ConsoleRunnerPtyRegistry {
     return this.attach(sessionId);
   }
 
-  read(sessionId: string, afterSeq = 0): ConsoleRunnerPtySnapshot & { readonly unchanged: boolean } {
+  read(
+    sessionId: string,
+    afterSeq = 0
+  ): ConsoleRunnerPtySnapshot & { readonly unchanged: boolean } {
     const snap = this.attach(sessionId);
     return { ...snap, unchanged: snap.seq <= afterSeq };
   }

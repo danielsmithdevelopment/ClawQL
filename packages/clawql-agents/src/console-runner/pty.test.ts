@@ -62,7 +62,9 @@ describe("console runner PTY", () => {
       expect(created.alive).toBe(true);
       expect(created.cwd).toBe(cwd);
       registry.input("acs_pty_direct", "printf 'pty-direct-ok\\n'\n");
-      await waitFor(() => registry.snapshot("acs_pty_direct")?.scrollback.includes("pty-direct-ok") === true);
+      await waitFor(
+        () => registry.snapshot("acs_pty_direct")?.scrollback.includes("pty-direct-ok") === true
+      );
       const resized = registry.resize("acs_pty_direct", 100, 30);
       expect(resized.cols).toBe(100);
       expect(resized.rows).toBe(30);
