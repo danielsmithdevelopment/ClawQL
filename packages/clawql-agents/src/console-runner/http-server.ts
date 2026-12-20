@@ -173,14 +173,6 @@ async function authenticateRunnerRequest(
   }
 }
 
-function requestPath(req: IncomingMessage): string {
-  try {
-    return new URL(req.url ?? "/", "http://127.0.0.1").pathname;
-  } catch {
-    return req.url ?? "";
-  }
-}
-
 function handlePtyAction(
   ptys: ConsoleRunnerPtyRegistry,
   body: PtyActionBody,
