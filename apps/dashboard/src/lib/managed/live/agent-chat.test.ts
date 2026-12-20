@@ -201,8 +201,11 @@ describe("cloud agent chat journal", () => {
         })
       );
       expect(runnerHits).toBe(0);
-      expect(session.runnerKind).toBe("remote");
+      expect(session.runnerKind).toBe("local_fallback");
       expect(session.status).toBe("idle");
+      expect(
+        session.messages.some((message) => message.text.includes("Runner has no live session"))
+      ).toBe(false);
       expect(
         session.messages.some(
           (message) => message.role === "agent" && message.text === "pong from local model"

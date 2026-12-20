@@ -1081,7 +1081,12 @@ export const sendAgentChatTurnEffect = (input: {
       queued: session.queued ?? [],
     };
 
-    const host = yield* resolveAgentChatRunnerHostEffect({ env });
+    const host = yield* resolveAgentChatRunnerHostEffect({
+      env,
+      // A local-model turn is completed by the console. Labeling it remote
+      // makes a later reattach ask the runner for a session it never started.
+      prefer: provider.kind === "local" ? "local_fallback" : "runner",
+    });
     session = withRunnerHost(session, host);
 
     if (!provider.available) {
