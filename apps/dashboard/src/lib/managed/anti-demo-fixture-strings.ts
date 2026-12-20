@@ -128,10 +128,6 @@ function deriveBannedFixtureStrings(): readonly {
     }
   }
 
-  // Live coding-agent labels are product names, not demo personas.
-  // Fixture rows that mention them still leak through the persona beside them.
-  markers.delete("Claude Code");
-
   // Stable order for snapshots / expect.arrayContaining
   const sorted = [...markers].sort((a, b) => a.localeCompare(b));
   return sorted.map(markerToBan);
@@ -173,16 +169,48 @@ export type BannedFixtureHit = {
   readonly index: number;
 };
 
+/**
+ * Live product copy may name Claude Code. Those phrases are not fixture rows.
+ * Any other Claude Code occurrence stays banned, including the fixtures-ops
+ * client row that has no persona beside it.
+ */
+const LIVE_CLAUDE_CODE_PHRASES = [
+  "A self-authenticating agent such as Claude Code signs in with its own login.",
+  "as Claude Code signs in with its own login; this setting does not cover that login.",
+  "Claude Code keeps its own login.",
+] as const;
+
+function maskLiveClaudeCodeLabels(text: string): string {
+  let masked = text;
+  for (const phrase of LIVE_CLAUDE_CODE_PHRASES) {
+    masked = masked.split(phrase).join(" ".repeat(phrase.length));
+  }
+  masked = masked.replace(
+    /data-testid="agent-chat-provider(?:-option-claude)?"[\s\S]{0,500}?Claude Code(?: — unavailable)?/g,
+    (chunk) => chunk.replace(/Claude Code(?: — unavailable)?/g, (label) => " ".repeat(label.length))
+  );
+  // The picker trigger and its options also appear in visible text. A line that
+  // is only the live label is masked only when that picker is on the page.
+  // Fixture HTML for the same words stays in the probe and still matches.
+  if (text.includes('data-testid="agent-chat-provider"')) {
+    masked = masked.replace(/^Claude Code(?: — unavailable)?$/gm, (label) =>
+      " ".repeat(label.length)
+    );
+  }
+  return masked;
+}
+
 /** Scan visible / HTML text for banned fixture markers. */
 export function findBannedFixtureLeaks(text: string): readonly BannedFixtureHit[] {
   const hits: BannedFixtureHit[] = [];
+  const probe = maskLiveClaudeCodeLabels(text);
   for (const ban of BANNED_FIXTURE_STRINGS) {
     const re = new RegExp(
       ban.pattern.source,
       ban.pattern.flags.includes("g") ? ban.pattern.flags : `${ban.pattern.flags}g`
     );
     let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
+    while ((m = re.exec(probe)) !== null) {
       hits.push({
         id: ban.id,
         note: ban.note,

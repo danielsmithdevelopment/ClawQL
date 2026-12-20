@@ -3,7 +3,8 @@
  * Direct `.message` reads surface a blank failure. Use readableErrorText.
  *
  * Ordinary `Error.message` reads stay allowed: `instanceof Error` guards,
- * JSON-RPC `error.message`, optional SDK `?.message`, and `typeof x.message`.
+ * JSON-RPC `error.message`, and `typeof x.message`. Optional `?.message` is
+ * not exempt: `auditError?.message` is the blank tagged-error read.
  */
 const TAGGED = /\b(AuditError|AcpError|ClawQLError)\b/;
 
@@ -12,7 +13,6 @@ function isOrdinaryMessageRead(node, source) {
   const previous = source.lines[node.loc.start.line - 2] ?? "";
   const context = `${previous}\n${line}`;
   if (/\binstanceof Error\b/.test(context)) return true;
-  if (node.optional) return true;
   if (/\btypeof\b/.test(context) && /\.message\b/.test(context)) return true;
   if (/\bexpect\s*\(/.test(line)) return true;
   const object = node.object;
