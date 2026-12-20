@@ -10,10 +10,13 @@
  */
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
-import { chmod, mkdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
-
 import { randomBytes } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
+import { chmod, mkdir, unlink } from "node:fs/promises";
+import { BlockList, isIP, type LookupFunction } from "node:net";
+import { join } from "node:path";
+import { checkServerIdentity } from "node:tls";
+import { Agent, fetch as undiciFetch } from "undici";
 
 import { AGENT_CHAT_MODEL_VAULT_BY_ENV } from "@/lib/managed/live/agent-chat-model-secrets";
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
@@ -117,19 +120,137 @@ export function parseSecretsManagerEndpoint(raw: string): string {
     );
   }
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (
-    host === "metadata.google.internal" ||
-    host === "metadata" ||
-    /^169\.254\./.test(host) ||
-    host.startsWith("fe80:")
-  ) {
+  if (isBlockedSecretsManagerHostname(host) || isBlockedSecretsManagerAddress(host)) {
+    throw blockedEndpointError();
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+const LINK_LOCAL_V4 = new BlockList();
+LINK_LOCAL_V4.addSubnet("169.254.0.0", 16, "ipv4");
+const LINK_LOCAL_V6 = new BlockList();
+LINK_LOCAL_V6.addSubnet("fe80::", 10, "ipv6");
+const METADATA_V6 = new BlockList();
+METADATA_V6.addAddress("fd00:ec2::254", "ipv6");
+
+function blockedEndpointError(): SecretsManagerError {
+  return new SecretsManagerError(
+    "Secrets manager endpoint must not be a link-local or metadata address",
+    400,
+    "invalid_endpoint"
+  );
+}
+
+function isBlockedSecretsManagerHostname(host: string): boolean {
+  return host === "metadata.google.internal" || host === "metadata" || host === "metadata.google";
+}
+
+/** Link-local and cloud metadata addresses. Private and loopback Connect hosts stay allowed. */
+export function isBlockedSecretsManagerAddress(raw: string): boolean {
+  const address =
+    raw
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0]
+      ?.toLowerCase() ?? "";
+  if (!address) return true;
+  const mapped = ipv4FromMapped(address);
+  const candidate = mapped ?? address;
+  const family = isIP(candidate);
+  if (family === 4) {
+    if (LINK_LOCAL_V4.check(candidate, "ipv4")) return true;
+    // Alibaba metadata is outside link-local.
+    return candidate === "100.100.100.200";
+  }
+  if (family === 6) {
+    return LINK_LOCAL_V6.check(candidate, "ipv6") || METADATA_V6.check(candidate, "ipv6");
+  }
+  return false;
+}
+
+function ipv4FromMapped(address: string): string | null {
+  if (!address.startsWith("::ffff:")) return null;
+  const tail = address.slice("::ffff:".length);
+  if (isIP(tail) === 4) return tail;
+  const parts = tail.split(":");
+  if (parts.length !== 2) return null;
+  const hi = Number.parseInt(parts[0] ?? "", 16);
+  const lo = Number.parseInt(parts[1] ?? "", 16);
+  if (!Number.isFinite(hi) || !Number.isFinite(lo)) return null;
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+export type SecretsManagerLookup = (
+  hostname: string
+) => Promise<readonly { readonly address: string; readonly family: number }[]>;
+
+async function defaultSecretsManagerLookup(
+  hostname: string
+): Promise<readonly { readonly address: string; readonly family: number }[]> {
+  return dnsLookup(hostname, { all: true, verbatim: true });
+}
+
+export type SecretsManagerResolvedTarget = {
+  readonly hostname: string;
+  readonly addresses: readonly { readonly address: string; readonly family: 4 | 6 }[];
+};
+
+/** Resolve the endpoint host and refuse when any address is link-local or metadata. */
+export async function resolveSecretsManagerTarget(
+  endpoint: string,
+  lookupImpl: SecretsManagerLookup = defaultSecretsManagerLookup
+): Promise<SecretsManagerResolvedTarget> {
+  const parsed = parseSecretsManagerEndpoint(endpoint);
+  const url = new URL(parsed);
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const literal = isIP(hostname);
+  let rows: readonly { readonly address: string; readonly family: number }[];
+  if (literal === 4 || literal === 6) {
+    rows = [{ address: hostname, family: literal }];
+  } else {
+    try {
+      rows = await lookupImpl(hostname);
+    } catch {
+      throw new SecretsManagerError(
+        "Secrets manager endpoint did not resolve",
+        400,
+        "invalid_endpoint"
+      );
+    }
+  }
+  if (rows.length === 0) {
     throw new SecretsManagerError(
-      "Secrets manager endpoint must not be a link-local or metadata address",
+      "Secrets manager endpoint did not resolve",
       400,
       "invalid_endpoint"
     );
   }
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  const addresses: { address: string; family: 4 | 6 }[] = [];
+  for (const row of rows) {
+    if (isBlockedSecretsManagerAddress(row.address)) throw blockedEndpointError();
+    const family = isIP(row.address.replace(/^\[|\]$/g, ""));
+    if (family !== 4 && family !== 6) throw blockedEndpointError();
+    addresses.push({ address: row.address, family });
+  }
+  return { hostname, addresses };
+}
+
+function pinnedLookup(addresses: SecretsManagerResolvedTarget["addresses"]): LookupFunction {
+  return (_hostname, options, callback) => {
+    const all = typeof options === "object" && options !== null && options.all === true;
+    if (all) {
+      callback(
+        null,
+        addresses.map((row) => ({ address: row.address, family: row.family }))
+      );
+      return;
+    }
+    const first = addresses[0]!;
+    callback(null, first.address, first.family);
+  };
+}
+
+function hostHeader(url: URL): string {
+  return url.host;
 }
 
 async function sealSecretsManagerAudit(input: {
@@ -217,48 +338,99 @@ function modelPropertyFlags(vault: Record<string, string>): Record<string, boole
   return out;
 }
 
-type FetchImpl = typeof fetch;
+type FetchImpl = (input: string, init: RequestInit & { dispatcher?: Agent }) => Promise<Response>;
+
+async function assertRedirectTargetAllowed(
+  location: string | null,
+  requestUrl: URL,
+  lookupImpl: SecretsManagerLookup
+): Promise<void> {
+  if (!location?.trim()) return;
+  let next: URL;
+  try {
+    next = new URL(location, requestUrl);
+  } catch {
+    throw new SecretsManagerError(
+      "Secrets manager redirect target is not allowed",
+      502,
+      "manager_redirect_blocked"
+    );
+  }
+  try {
+    parseSecretsManagerEndpoint(next.href);
+    await resolveSecretsManagerTarget(next.origin, lookupImpl);
+  } catch {
+    throw new SecretsManagerError(
+      "Secrets manager redirect target is not allowed",
+      502,
+      "manager_redirect_blocked"
+    );
+  }
+}
 
 async function managerFetch(input: {
   readonly endpoint: string;
   readonly token: string;
   readonly path: string;
   readonly fetchImpl?: FetchImpl;
+  readonly lookup?: SecretsManagerLookup;
 }): Promise<unknown> {
-  const fetchImpl = input.fetchImpl ?? fetch;
-  const url = `${input.endpoint}${input.path}`;
-  let res: Response;
+  const lookupImpl = input.lookup ?? defaultSecretsManagerLookup;
+  const endpoint = parseSecretsManagerEndpoint(input.endpoint);
+  const requestUrl = new URL(`${endpoint}${input.path}`);
+  const resolved = await resolveSecretsManagerTarget(endpoint, lookupImpl);
+  // Connect through a lookup that can only return the addresses checked above.
+  // The request URL keeps the original hostname so Host and TLS SNI stay intact.
+  const dispatcher = new Agent({
+    connect: {
+      lookup: pinnedLookup(resolved.addresses),
+      servername: isIP(resolved.hostname) ? undefined : resolved.hostname,
+      checkServerIdentity: (_host, cert) => checkServerIdentity(resolved.hostname, cert),
+    },
+  });
+  const fetchImpl: FetchImpl =
+    input.fetchImpl ??
+    ((url, init) => undiciFetch(url, init as never) as unknown as Promise<Response>);
   try {
-    res = await fetchImpl(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${input.token}`,
-        Accept: "application/json",
-      },
-      redirect: "manual",
-      signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
-    });
-  } catch {
-    throw new SecretsManagerError("Secrets manager is unreachable", 502, "manager_unreachable");
-  }
-  if (res.status >= 300 && res.status < 400) {
-    throw new SecretsManagerError(
-      "Secrets manager redirected the request",
-      502,
-      "manager_redirect"
-    );
-  }
-  if (!res.ok) {
-    throw sanitizeManagerFailure(res.status, `manager_http_${res.status}`);
-  }
-  try {
-    return (await res.json()) as unknown;
-  } catch {
-    throw new SecretsManagerError(
-      "Secrets manager returned an unreadable response",
-      502,
-      "manager_parse_failed"
-    );
+    let res: Response;
+    try {
+      res = await fetchImpl(requestUrl.toString(), {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${input.token}`,
+          Accept: "application/json",
+          Host: hostHeader(requestUrl),
+        },
+        redirect: "manual",
+        signal: AbortSignal.timeout(CONNECT_TIMEOUT_MS),
+        dispatcher,
+      });
+    } catch (cause) {
+      if (cause instanceof SecretsManagerError) throw cause;
+      throw new SecretsManagerError("Secrets manager is unreachable", 502, "manager_unreachable");
+    }
+    if (res.status >= 300 && res.status < 400) {
+      await assertRedirectTargetAllowed(res.headers.get("location"), requestUrl, lookupImpl);
+      throw new SecretsManagerError(
+        "Secrets manager redirected the request",
+        502,
+        "manager_redirect"
+      );
+    }
+    if (!res.ok) {
+      throw sanitizeManagerFailure(res.status, `manager_http_${res.status}`);
+    }
+    try {
+      return (await res.json()) as unknown;
+    } catch {
+      throw new SecretsManagerError(
+        "Secrets manager returned an unreadable response",
+        502,
+        "manager_parse_failed"
+      );
+    }
+  } finally {
+    await dispatcher.close().catch(() => undefined);
   }
 }
 
@@ -385,6 +557,7 @@ export const configureSecretsManagerEffect = (input: {
   readonly token: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: FetchImpl;
+  readonly lookup?: SecretsManagerLookup;
 }): Effect.Effect<SecretsManagerStatus, SecretsManagerError> =>
   Effect.tryPromise({
     try: async () => {
@@ -407,6 +580,7 @@ export const configureSecretsManagerEffect = (input: {
         token,
         path: "/v1/vaults",
         fetchImpl: input.fetchImpl,
+        lookup: input.lookup,
       });
       const home = await orgHome(input.session.orgId, env);
       await mkdir(join(home, "vault"), { recursive: true });
@@ -467,6 +641,7 @@ export const listSecretsManagerVaultsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: FetchImpl;
+  readonly lookup?: SecretsManagerLookup;
 }): Effect.Effect<readonly SecretsManagerTitleRow[], SecretsManagerError> =>
   Effect.tryPromise({
     try: async () => {
@@ -477,6 +652,7 @@ export const listSecretsManagerVaultsEffect = (input: {
         token: stored.token,
         path: "/v1/vaults",
         fetchImpl: input.fetchImpl,
+        lookup: input.lookup,
       });
       return titleRowsFromVaults(payload);
     },
@@ -491,6 +667,7 @@ export const listSecretsManagerItemsEffect = (input: {
   readonly vaultId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: FetchImpl;
+  readonly lookup?: SecretsManagerLookup;
 }): Effect.Effect<readonly SecretsManagerTitleRow[], SecretsManagerError> =>
   Effect.tryPromise({
     try: async () => {
@@ -505,6 +682,7 @@ export const listSecretsManagerItemsEffect = (input: {
         token: stored.token,
         path: `/v1/vaults/${encodeURIComponent(vaultId)}/items`,
         fetchImpl: input.fetchImpl,
+        lookup: input.lookup,
       });
       return titleRowsFromItems(payload);
     },
@@ -520,6 +698,7 @@ export const listSecretsManagerFieldsEffect = (input: {
   readonly itemId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: FetchImpl;
+  readonly lookup?: SecretsManagerLookup;
 }): Effect.Effect<readonly SecretsManagerFieldRow[], SecretsManagerError> =>
   Effect.tryPromise({
     try: async () => {
@@ -535,6 +714,7 @@ export const listSecretsManagerFieldsEffect = (input: {
         token: stored.token,
         path: `/v1/vaults/${encodeURIComponent(vaultId)}/items/${encodeURIComponent(itemId)}`,
         fetchImpl: input.fetchImpl,
+        lookup: input.lookup,
       });
       return fieldRowsFromItem(payload).fields;
     },
@@ -553,6 +733,7 @@ export const importSecretsManagerFieldEffect = (input: {
   readonly vaultProperty: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: FetchImpl;
+  readonly lookup?: SecretsManagerLookup;
 }): Effect.Effect<
   { readonly imported: true; readonly vaultProperty: string; readonly configured: true },
   SecretsManagerError
@@ -579,6 +760,7 @@ export const importSecretsManagerFieldEffect = (input: {
         token: stored.token,
         path: `/v1/vaults/${encodeURIComponent(vaultId)}/items/${encodeURIComponent(itemId)}`,
         fetchImpl: input.fetchImpl,
+        lookup: input.lookup,
       });
       const { values } = fieldRowsFromItem(payload);
       const fieldId = input.fieldId?.trim() ?? "";

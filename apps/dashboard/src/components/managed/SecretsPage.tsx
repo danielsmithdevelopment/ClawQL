@@ -112,8 +112,9 @@ export function SecretsPage() {
             <h2 className="text-sm font-semibold text-slate-900">Manager connection</h2>
             <p className="mt-1 text-sm text-slate-500">
               Connect uses a Connect host URL. Service-account style uses a service-account token
-              against the same Connect-compatible HTTP API. The token is never shown again after
-              save.
+              against the same Connect-compatible HTTP API. The hostname is resolved and the request
+              connects to that address. Link-local and metadata addresses are refused. The token is
+              never shown again after save.
             </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <label className="text-sm text-slate-800">
