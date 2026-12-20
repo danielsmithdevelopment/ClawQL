@@ -52,6 +52,9 @@ VLT-05 before the Google Workspace MCP requirement.
 - Live Stripe credentials, a production cluster, and a human support inbox.
 - Scripts for VLT-21, VLT-22, and VLT-23. Those rows are in the plan and still
   need witnesses.
+- Scripts for the Agent Chat rows (ACR, ACK, ACC, ACG, ACS, ACB, ACT, ACD,
+  ACW, ACI, ACX, ACM, ACH, ACO). Those Launch rows are walked on the
+  production build and are not scored by this runner.
 - Walkthrough videos and screenshots from the previous VM. The scripts can
   record new evidence on the next run.
 

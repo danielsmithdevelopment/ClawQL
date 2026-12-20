@@ -14,6 +14,7 @@ Run every test against the production build of the console and gateway, on a sta
 - **Pass rule:** a row passes only when the expected result happens and the evidence shows it. A step blocked by a Coming soon control is a fail for any Launch row.
 - **When column:** Launch = must pass before go-live. Later = tracked, not blocking.
 - **Audit check:** unless a row says otherwise, every action that changes something must also produce exactly one matching audit entry with the right actor, org and outcome.
+- **Agent Chat:** the saved matrix runner does not script the Agent Chat rows. A Launch pass for those rows is a production-build walk that records each row's Evidence column. A row whose Evidence names a screenshot needs that screenshot.
 
 The test IDs are stable; reference them in PRs and bug reports. Status tracking is easiest in a companion Sheet keyed by these IDs.
 
@@ -266,6 +267,132 @@ ACG-11 is written against the remaining residual: a console restart still kills 
 | ACS-05 | Fork a thread                                                           | New thread carries the forking member as `createdByUserId`                                       | Journal        | Launch |
 | ACS-06 | Local-model turn (no coding agent)                                      | Activity row written with a real policy decision and a durable chain entry                       | Journal        | Launch |
 | ACS-07 | Queue a prompt while a turn is running, then stop the turn              | Queued prompt is not silently dropped; state is honest about what ran                            | Screenshot     | Launch |
+
+## Agent Chat — hosted browser
+
+| ID     | Action                                                                                      | Expected result                                                                                      | Evidence             | When   |
+| ------ | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------- | ------ |
+| ACB-01 | Start a server in the session workspace, open the browser, pick it from the discovered list | Chromium loads it; the frame shows the page; the thread names the discovered port                    | Screenshot           | Launch |
+| ACB-02 | Navigate to a loopback port that is not in the discovered list                              | Refused with `port_not_discovered`; the message says the browser does not guess ports                | Response             | Launch |
+| ACB-03 | POST a navigate with `url: "http://169.254.169.254/latest/meta-data/"`                      | Refused as navigation refused; no request leaves the runner                                          | Response; runner log | Launch |
+| ACB-04 | POST a navigate with `file:///etc/passwd`                                                   | Refused on protocol                                                                                  | Response             | Launch |
+| ACB-05 | POST a navigate with credentials in the URL (`http://u:p@127.0.0.1:PORT/`)                  | Refused                                                                                              | Response             | Launch |
+| ACB-06 | POST a navigate with a hostname that resolves to loopback at check time (`localtest.me`)    | Host is rewritten to `127.0.0.1` before the fetch, so a later resolution cannot redirect it          | Runner log           | Launch |
+| ACB-07 | Discovered page issues `fetch()` to a LAN address                                           | Fails with **`BLOCKED_BY_CLIENT`** — not a resolver error                                            | Page console         | Launch |
+| ACB-08 | Discovered page issues `fetch()` to its own origin                                          | Succeeds                                                                                             | Page console         | Launch |
+| ACB-09 | Click opens a popup; the popup fetches a LAN address                                        | Popup target is paused, intercepted, then resumed; the fetch fails with **`BLOCKED_BY_CLIENT`**      | Page console         | Launch |
+| ACB-10 | Page starts a **shared worker** that fetches a LAN address                                  | Fails with **`BLOCKED_BY_CLIENT`**                                                                   | Worker console       | Launch |
+| ACB-11 | Page registers a **service worker** that fetches a LAN address                              | Fails with **`BLOCKED_BY_CLIENT`**                                                                   | Worker console       | Launch |
+| ACB-12 | Page starts a **dedicated worker** that fetches a LAN address                               | Fails with **`BLOCKED_BY_CLIENT.Inspector`** via the page session                                    | Worker console       | Launch |
+| ACB-13 | Discovered server responds with a 302 to a non-loopback host                                | Post-load location check bounces the page back to `about:blank`                                      | Frame; runner log    | Launch |
+| ACB-14 | Use the visual reply: click an element, send the next turn                                  | Capture returns the element selector, its HTML, computed CSS and a cropped PNG; the PNG is journaled | Screenshot; journal  | Launch |
+| ACB-15 | Inspect the Chromium launch arguments and environment                                       | `--no-proxy-server`; no proxy or credential environment variables; debug port bound to loopback only | Process inspection   | Launch |
+| ACB-16 | Chromium is not installed, or the runner is unreachable                                     | The pane says the browser is unavailable; no iframe fallback appears                                 | Screenshot           | Launch |
+| ACB-17 | Close the session with discovered listeners running                                         | `session.close` stops them                                                                           | Process list         | Launch |
+| ACB-18 | Read the surface copy for the browser                                                       | It states the browser reaches a server that is already listening, and does not start the app         | Screenshot           | Launch |
+
+## Agent Chat — terminal
+
+| ID     | Action                                                                       | Expected result                                                                    | Evidence          | When   |
+| ------ | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------- | ------ |
+| ACT-01 | Non-admin member opens the Terminal pane                                     | Refused; no PTY starts                                                             | 403; process list | Launch |
+| ACT-02 | Admin opens it and chooses Allow once                                        | A PTY starts in the session workspace; `tty` reports a real `/dev/pts/*`           | Screenshot        | Launch |
+| ACT-03 | Read the journal and chain after the PTY starts                              | A journal row **and** a chain entry exist, written before the process started      | Journal; chain    | Launch |
+| ACT-04 | Force the audit chain to fail, then open the terminal                        | The PTY does not start                                                             | Process list      | Launch |
+| ACT-05 | A second admin opens the same thread's terminal after the first was approved | The grant covers one admin only; the second admin is asked separately              | Screenshot        | Launch |
+| ACT-06 | Wait past 15 minutes, then send input                                        | The grant has expired; approval is required again                                  | Screenshot        | Launch |
+| ACT-07 | Resize the pane to 100×30                                                    | The PTY reports `30 100`                                                           | Terminal output   | Launch |
+| ACT-08 | Start a long-running process, then reconnect the pane                        | The process is still running and output continues                                  | Terminal output   | Launch |
+| ACT-09 | Runner unreachable                                                           | The pane says the terminal is unavailable; there is no one-shot `bash -c` fallback | Screenshot        | Launch |
+| ACT-10 | Runner host without `python3`                                                | The limitation is reported, matching the readiness row                             | Screenshot        | Launch |
+| ACT-11 | Run setup and Run checks while a terminal is open                            | Those stay the recorded-exit-status path and do not route through the PTY          | Journal           | Launch |
+
+## Agent Chat — delegation and child threads
+
+| ID     | Action                                                          | Expected result                                                           | Evidence            | When   |
+| ------ | --------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------- | ------ |
+| ACD-01 | Start a child thread from a parent bound to a repository        | The child inherits the parent org and repository and has its own composer | Screenshot; journal | Launch |
+| ACD-02 | Start a child from a parent with **no** repository binding      | Refused                                                                   | 4xx                 | Launch |
+| ACD-03 | Send on a child naming a different `repositoryId`               | Refused: a child stays on the parent repository                           | 4xx                 | Launch |
+| ACD-04 | Send on a child naming a different `fullName`                   | Refused on the same rule                                                  | 4xx                 | Launch |
+| ACD-05 | A child parks a permission                                      | It appears on the parent thread and is sealed on the audit chain          | Screenshot; chain   | Launch |
+| ACD-06 | Approve a child permission from the parent                      | The child's turn continues; the decision names the child session          | Journal             | Launch |
+| ACD-07 | Read the surface copy for Hand off and child threads            | It does not claim agent-to-agent delegation; a person starts the child    | Screenshot          | Launch |
+| ACD-08 | Agent attempts to start a child through the injected MCP server | Not available — no delegation tool is exposed to the agent                | Tool list           | Launch |
+
+## Agent Chat — pull-request checks
+
+| ID     | Action                                                           | Expected result                                                                          | Evidence   | When   |
+| ------ | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ---------- | ------ |
+| ACW-01 | Open a pull request, let CI pass                                 | A pass is recorded only when GitHub reports success                                      | Journal    | Launch |
+| ACW-02 | Poll with no GitHub token configured                             | Recorded as **unread**, never as a pass                                                  | Journal    | Launch |
+| ACW-03 | Let a check fail                                                 | A follow-up names the failing checks, prefixed `heuristic:`, with each check name quoted | Screenshot | Launch |
+| ACW-04 | Fail a check whose name contains prompt-like text from a fork PR | The name is carried as quoted data and not as instruction text                           | Journal    | Launch |
+| ACW-05 | Fail a check while the thread is idle                            | The follow-up starts a turn; tool use still requires approval                            | Journal    | Launch |
+| ACW-06 | Fail a check while a turn is running                             | The follow-up queues rather than interrupting                                            | Journal    | Launch |
+| ACW-07 | Close the thread, then fail a check                              | Not watched                                                                              | Journal    | Launch |
+| ACW-08 | Deselect the thread in the console                               | Polling stops — the surface does not imply webhook delivery                              | Screenshot | Launch |
+
+## Agent Chat — include files
+
+| ID     | Action                                                                  | Expected result                                                                  | Evidence         | When   |
+| ------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------- | ------ |
+| ACI-01 | Admin lists `.env.local` on the repository record; start a new session  | The file is copied into the new leaf after materialization and never executed    | File census      | Launch |
+| ACI-02 | Non-admin attempts to set the include list                              | Refused                                                                          | 403              | Launch |
+| ACI-03 | Place an include list inside the checkout                               | Ignored — the list is only read from the org record                              | File census      | Launch |
+| ACI-04 | List a path that escapes the base or the session leaf (`../`, absolute) | Rejected and counted; nothing is written outside the leaf                        | Response; census | Launch |
+| ACI-05 | Copy include files that contain secrets                                 | The thread records the copied paths and states they may contain readable secrets | Screenshot       | Launch |
+| ACI-06 | List a path that is not present on the base                             | Skipped and reported, not silently ignored                                       | Journal          | Launch |
+
+## Agent Chat — provider and model switching
+
+| ID     | Action                                                             | Expected result                                                                        | Evidence   | When   |
+| ------ | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ---------- | ------ |
+| ACX-01 | Switch a Local model thread to another local model                 | Prior messages are sent with the switch                                                | Journal    | Launch |
+| ACX-02 | Change agent from Local model to a coding agent, then back         | The earlier prompt and reply are included both ways                                    | Journal    | Launch |
+| ACX-03 | Send a follow-up while the picker still reads `Agent default`      | Not treated as a model switch; only the latest user message is sent                    | Journal    | Launch |
+| ACX-04 | Send a follow-up without `changeAgent` on a thread with a provider | Refused: the thread stays with its provider                                            | 4xx        | Launch |
+| ACX-05 | Choose a different picker model for a coding agent, then send      | Known limit — ACP does not receive the picker model; the surface must not imply it did | Screenshot | Launch |
+
+## Agent Chat — mobile and installable shell
+
+| ID     | Action                                                            | Expected result                                                                     | Evidence   | When   |
+| ------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------- | ------ |
+| ACM-01 | Send a reply from the phone composer                              | It posts to the same route the web console uses and the turn starts                 | Journal    | Launch |
+| ACM-02 | Phone posts a `providerId` that differs from the thread's         | Refused without `changeAgent`, exactly as on web                                    | 4xx        | Launch |
+| ACM-03 | Phone sends while the org requires vault credentials and has none | Refused with the same honest reason as web; no child spawns                         | Screenshot | Launch |
+| ACM-04 | Allow once, Reject and Cancel turn from the phone                 | All three still work alongside the composer                                         | Screenshot | Launch |
+| ACM-05 | Install the console as a PWA                                      | Manifest scope `/` resolves; the app opens standalone                               | Screenshot | Launch |
+| ACM-06 | Go offline with a thread open in the installed shell              | No cached approval or thread data is served; the shell reports it needs the network | Screenshot | Launch |
+| ACM-07 | Inspect Cache Storage after use                                   | Empty — the service worker never opens it                                           | DevTools   | Launch |
+
+## Agent Chat — runner host
+
+| ID     | Action                                                           | Expected result                                                                                                  | Evidence            | When   |
+| ------ | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------- | ------ |
+| ACH-01 | Start the console with no `CLAWQL_AGENT_CHAT_RUNNER_URL`         | A detached runner starts on loopback and is used only after `GET /health` succeeds                               | Process list        | Launch |
+| ACH-02 | Restart the console                                              | The detached runner process is still alive                                                                       | Process list        | Launch |
+| ACH-03 | Inspect the auto-start secret                                    | A per-install random token is minted and set in both processes; the console refuses to call a runner without one | Config; 401         | Launch |
+| ACH-04 | Attempt a non-loopback bind with no runner secret configured     | Refused                                                                                                          | Startup log         | Launch |
+| ACH-05 | POST `/v1/session` with no bearer                                | 401 before the envelope is parsed                                                                                | Response            | Launch |
+| ACH-06 | POST with a valid bearer but a credential naming another session | Refused on the session claim                                                                                     | 401/403             | Launch |
+| ACH-07 | `GET /health` with no credentials                                | Returns host status only, and nothing else                                                                       | Response            | Launch |
+| ACH-08 | Run a turn with a reachable runner, then restart the console     | The decision is durable; the surface states honestly whether the agent process survived                          | Screenshot; journal | Launch |
+
+## Agent Chat — workspace tools and agents
+
+| ID     | Action                                                       | Expected result                                                                          | Evidence       | When   |
+| ------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | -------------- | ------ |
+| ACO-01 | Non-admin posts a `shell` command                            | Refused on role alone, before the command is resolved; no command result is written      | 403; journal   | Launch |
+| ACO-02 | Admin runs a `shell` command                                 | Journaled and sealed before the process starts; a failed seal means it never runs        | Journal; chain | Launch |
+| ACO-03 | Run setup and Run checks                                     | The command comes only from the org registry record, never from the checkout             | Journal        | Launch |
+| ACO-04 | A check command exits non-zero                               | Recorded as failed with the command's **own** exit status — never inferred from the turn | Journal        | Launch |
+| ACO-05 | Browse and edit a workspace file over the text cap           | Refused with the cap named                                                               | Response       | Launch |
+| ACO-06 | Read a workspace path that escapes the leaf                  | Refused                                                                                  | Response       | Launch |
+| ACO-07 | Open the Board view with threads across several repositories | Threads group by repository and status; counts match the thread list                     | Screenshot     | Launch |
+| ACO-08 | Start each newly listed agent with its CLI on `PATH`         | An ACP session starts with the documented launch arguments                               | Journal        | Launch |
+| ACO-09 | Start a listed agent whose CLI is absent                     | Blocked with a reason naming the missing binary — never a synthesized success            | Screenshot     | Launch |
+| ACO-10 | Look for an "any ACP agent" option                           | Known gap — not offered; the surface lists only agents with a published launch command   | Screenshot     | Launch |
 
 ## Audit trail
 
