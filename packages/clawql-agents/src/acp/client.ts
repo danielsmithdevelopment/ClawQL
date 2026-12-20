@@ -27,6 +27,8 @@ import {
   type AcpNewSessionResult,
   type AcpPermissionOutcome,
   type AcpPromptResult,
+  type AcpSetConfigOptionResult,
+  type AcpSetModelResult,
   type AcpSpawnConfig,
   type AcpContentBlock,
   type AcpMcpServerRef,
@@ -40,7 +42,18 @@ export type AgentClientProtocolApi = {
     readonly cwd: string;
     readonly mcpServers?: readonly AcpMcpServerRef[];
     readonly additionalDirectories?: readonly string[];
+    /** Initial config values when the agent advertised session config options. */
+    readonly configOptions?: readonly { readonly id: string; readonly value: string }[];
   }) => Effect.Effect<AcpNewSessionResult, AcpError>;
+  readonly setConfigOption: (input: {
+    readonly sessionId: string;
+    readonly configId: string;
+    readonly value: string;
+  }) => Effect.Effect<AcpSetConfigOptionResult, AcpError>;
+  readonly setModel: (input: {
+    readonly sessionId: string;
+    readonly modelId: string;
+  }) => Effect.Effect<AcpSetModelResult, AcpError>;
   readonly prompt: (input: {
     readonly sessionId: string;
     readonly prompt: readonly AcpContentBlock[];
@@ -130,7 +143,23 @@ const makeApi = (
       ...(input.additionalDirectories
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
+      ...(input.configOptions && input.configOptions.length > 0
+        ? { configOptions: input.configOptions }
+        : {}),
     }).pipe(Effect.map((r) => r as AcpNewSessionResult)),
+
+  setConfigOption: (input) =>
+    requestOverTransport(transport, stateRef, "session/set_config_option", {
+      sessionId: input.sessionId,
+      configId: input.configId,
+      value: input.value,
+    }).pipe(Effect.map((r) => (r ?? {}) as AcpSetConfigOptionResult)),
+
+  setModel: (input) =>
+    requestOverTransport(transport, stateRef, "session/set_model", {
+      sessionId: input.sessionId,
+      modelId: input.modelId,
+    }).pipe(Effect.map((r) => (r ?? {}) as AcpSetModelResult)),
 
   prompt: (input) =>
     requestOverTransport(transport, stateRef, "session/prompt", {
@@ -360,6 +389,32 @@ export const makeAcpTestPair = (
               jsonrpc: "2.0",
               id,
               result: { sessionId: "sess_test_1" },
+            })}\n`
+          );
+        } else if (msg.method === "session/set_config_option") {
+          const params = (msg.params ?? {}) as { configId?: string; value?: string };
+          toClient.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                configOptions: [
+                  {
+                    id: params.configId ?? "model",
+                    category: "model",
+                    currentValue: params.value ?? "",
+                  },
+                ],
+              },
+            })}\n`
+          );
+        } else if (msg.method === "session/set_model") {
+          const params = (msg.params ?? {}) as { modelId?: string };
+          toClient.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              result: { models: { currentModelId: params.modelId ?? "" } },
             })}\n`
           );
         } else if (msg.method === "session/prompt") {

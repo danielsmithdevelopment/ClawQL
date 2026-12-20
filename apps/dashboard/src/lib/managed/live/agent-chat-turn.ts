@@ -9,6 +9,7 @@ import { join } from "node:path";
 import {
   AgentClientProtocol,
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  applyAcpSessionModelEffect,
   makeAgentClientProtocolLayer,
   type AcpPermissionOutcome,
   type SessionEnvelope,
@@ -622,6 +623,44 @@ function historyForLocal(
     }));
 }
 
+/** Prior operator/agent lines, excluding the current operator prompt when it is already stored. */
+function priorConversationLines(session: AgentChatSession, currentPrompt: string): string[] {
+  const rows = session.messages
+    .filter((message) => message.role === "operator" || message.role === "agent")
+    .map((message) => ({
+      role: message.role,
+      text: message.text,
+    }));
+  const last = rows[rows.length - 1];
+  if (last?.role === "operator" && last.text === currentPrompt) {
+    rows.pop();
+  }
+  return rows.map((row) =>
+    row.role === "operator" ? `User: ${row.text}` : `Assistant: ${row.text}`
+  );
+}
+
+/**
+ * After a provider or model change, the next coding-agent prompt must include
+ * the thread so far. Same-provider follow-ups keep the latest user message.
+ */
+function codingAgentPromptText(
+  session: AgentChatSession,
+  currentPrompt: string,
+  carryContext: boolean
+): string {
+  if (!carryContext) return currentPrompt;
+  const prior = priorConversationLines(session, currentPrompt);
+  if (prior.length === 0) return currentPrompt;
+  return [
+    "Prior conversation in this thread:",
+    ...prior,
+    "",
+    "Current message:",
+    currentPrompt,
+  ].join("\n");
+}
+
 export const sendAgentChatTurnEffect = (input: {
   readonly prompt: string;
   readonly sessionId?: string | null;
@@ -721,6 +760,20 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
+    const priorProviderId = existing?.providerId ?? null;
+    const priorModelId = existing?.modelId ?? null;
+    const hadConversation = Boolean(
+      existing?.messages?.some((message) => message.role === "operator" || message.role === "agent")
+    );
+    // A coding-agent picker value is not the model the agent runs. Comparing it
+    // with the model the agent reported would treat an ordinary follow-up as a switch.
+    const localModelChanged =
+      provider.kind === "local" && priorModelId != null && priorModelId !== modelId;
+    const carryContext =
+      hadConversation &&
+      (input.changeAgent === true ||
+        (priorProviderId != null && priorProviderId !== providerId) ||
+        localModelChanged);
     const modelAllowed = provider.models.includes(modelId) || existing?.modelId === modelId;
     if (!modelAllowed) {
       return yield* Effect.fail(new Error(provider.reason ?? "That model is not available."));
@@ -789,12 +842,21 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       providerId: provider.id,
       providerLabel: provider.label,
-      modelId,
+      // A coding-agent follow-up with Agent default keeps the model the agent
+      // already reported. A specific picker model is applied on the next ACP start.
+      modelId:
+        provider.kind === "coding-agent" &&
+        existing?.providerId === provider.id &&
+        existing.modelId &&
+        modelId === "Agent default"
+          ? existing.modelId
+          : modelId,
       codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
     };
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", prompt);
     }
+    const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
     session = {
       ...session,
       workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
@@ -890,7 +952,7 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* runRemoteRunnerTurnEffect({
         session,
         host,
-        prompt,
+        prompt: turnPrompt,
         provider,
         modelId,
         orgId: input.orgId,
@@ -1441,15 +1503,30 @@ export const sendAgentChatTurnEffect = (input: {
                   yield* acp.cancel(created.sessionId);
                   return { stopReason: "cancelled" };
                 }
-                const reportedModels = modelsFromConfig(created.configOptions);
-                const reportedModel = modelFromConfig(created.configOptions);
+                const applied = yield* applyAcpSessionModelEffect({
+                  sessionId: created.sessionId,
+                  session: created,
+                  requestedModelId: modelId,
+                });
+                const reportedModels = modelsFromConfig(
+                  applied.configOptions ?? created.configOptions
+                );
+                const reportedModel =
+                  applied.reportedModel ?? modelFromConfig(created.configOptions);
                 if (reportedModels.length > 0) {
                   yield* Effect.promise(() =>
                     rememberProviderModels(input.orgId, provider.id, reportedModels, env)
                   );
                 }
-                if (reportedModel) {
-                  session = { ...session, modelId: reportedModel };
+                const threadModelId = applied.applied
+                  ? (reportedModel ?? session.modelId)
+                  : (reportedModel ??
+                    (session.modelId === modelId ? "Agent default" : session.modelId));
+                session = {
+                  ...session,
+                  ...(threadModelId ? { modelId: threadModelId } : {}),
+                };
+                if (threadModelId || applied.note) {
                   yield* Effect.promise(async () => {
                     const current =
                       (await Effect.runPromise(
@@ -1459,16 +1536,24 @@ export const sendAgentChatTurnEffect = (input: {
                           env,
                         })
                       )) ?? session;
+                    const withNote = applied.note
+                      ? appendAgentChatMessage(current, "system", applied.note)
+                      : current;
                     await saveSession(input.orgId, env, {
-                      ...current,
-                      modelId: reportedModel,
+                      ...withNote,
+                      ...(threadModelId ? { modelId: threadModelId } : {}),
                       updatedAt: new Date().toISOString(),
                     });
+                    session = {
+                      ...session,
+                      messages: withNote.messages,
+                      ...(threadModelId ? { modelId: threadModelId } : {}),
+                    };
                   });
                 }
                 return yield* acp.prompt({
                   sessionId: created.sessionId,
-                  prompt: [{ type: "text", text: prompt }],
+                  prompt: [{ type: "text", text: turnPrompt }],
                 });
               }),
               acp.close()

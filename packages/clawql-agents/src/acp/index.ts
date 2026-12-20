@@ -8,6 +8,18 @@ export {
 } from "./client.js";
 export type { AgentClientProtocolApi, AcpDuplexConfig } from "./client.js";
 export { ACP_PROTOCOL_VERSION } from "./types.js";
+export {
+  ACP_AGENT_DEFAULT_MODEL,
+  acpModelHonestyNote,
+  applyAcpSessionModelEffect,
+  modelConfigOptionId,
+  modelFromAcpConfig,
+  modelFromLegacyModels,
+  reportedAcpModel,
+  requestedAcpModelId,
+  sessionOffersLegacyModels,
+} from "./session-model.js";
+export type { AcpModelApplyMethod, AcpModelApplyResult } from "./session-model.js";
 export type {
   AcpClientCapabilities,
   AcpClientHandlers,
@@ -23,6 +35,8 @@ export type {
   AcpPermissionOutcome,
   AcpPromptResult,
   AcpSessionUpdate,
+  AcpSetConfigOptionResult,
+  AcpSetModelResult,
   AcpSpawnConfig,
   AcpTextBlock,
   AcpUpdateHandler,
