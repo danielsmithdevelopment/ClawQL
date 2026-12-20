@@ -98,6 +98,7 @@ import {
 import {
   addManagedAgentChatRepository,
   addManagedAgentChatRunner,
+  registerManagedAgentChatAcpAgent,
   archiveManagedAgentChatSession,
   decideManagedAgentPermission,
   deleteManagedAgentChatSession,
@@ -171,6 +172,9 @@ export function AgentChatPage() {
   const [checkCommand, setCheckCommand] = useState("");
   const [runnerLabel, setRunnerLabel] = useState("");
   const [runnerUrl, setRunnerUrl] = useState("");
+  const [acpAgentName, setAcpAgentName] = useState("");
+  const [acpLaunchCommand, setAcpLaunchCommand] = useState("");
+  const [registeringAcp, setRegisteringAcp] = useState(false);
 
   const selected = composingNew
     ? null
@@ -1213,6 +1217,65 @@ export function AgentChatPage() {
                   </Button>
                 </div>
               ) : null}
+              {canRunShell ? (
+                <div
+                  className="mb-2 flex flex-wrap items-center gap-2 px-0.5"
+                  data-testid="agent-chat-acp-hatch"
+                >
+                  <label className="sr-only" htmlFor="agent-chat-acp-name">
+                    ACP agent name
+                  </label>
+                  <input
+                    id="agent-chat-acp-name"
+                    data-testid="agent-chat-acp-name"
+                    className="h-8 min-w-[8rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
+                    placeholder="ACP agent name"
+                    value={acpAgentName}
+                    onChange={(event) => setAcpAgentName(event.target.value)}
+                  />
+                  <label className="sr-only" htmlFor="agent-chat-acp-command">
+                    ACP launch command
+                  </label>
+                  <input
+                    id="agent-chat-acp-command"
+                    data-testid="agent-chat-acp-command"
+                    className="h-8 min-w-[12rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
+                    placeholder="program --acp"
+                    value={acpLaunchCommand}
+                    onChange={(event) => setAcpLaunchCommand(event.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="agent-chat-register-acp"
+                    disabled={registeringAcp || !acpAgentName.trim() || !acpLaunchCommand.trim()}
+                    onClick={() => {
+                      void (async () => {
+                        setRegisteringAcp(true);
+                        setError(null);
+                        try {
+                          await registerManagedAgentChatAcpAgent({
+                            name: acpAgentName.trim(),
+                            command: acpLaunchCommand.trim(),
+                          });
+                          setAcpAgentName("");
+                          setAcpLaunchCommand("");
+                          await reload();
+                        } catch (err) {
+                          setError(
+                            err instanceof Error ? err.message : "Could not register ACP agent"
+                          );
+                        } finally {
+                          setRegisteringAcp(false);
+                        }
+                      })();
+                    }}
+                  >
+                    {registeringAcp ? "Registering…" : "Register ACP agent"}
+                  </Button>
+                </div>
+              ) : null}
               <label className="sr-only" htmlFor="agent-chat-composer">
                 Message
               </label>
@@ -1312,19 +1375,23 @@ export function AgentChatPage() {
                       <ChevronDownIcon />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent side="top" className="w-64">
-                      {providers.map((provider) => (
-                        <DropdownMenuItem
-                          key={provider.id}
-                          disabled={provider.models.length === 0}
-                          data-testid={`agent-chat-provider-option-${provider.id}`}
-                          onClick={() => {
-                            setProviderId(provider.id);
-                            setModelId(provider.models[0] ?? "");
-                          }}
-                        >
-                          {provider.available ? provider.label : `${provider.label} — unavailable`}
-                        </DropdownMenuItem>
-                      ))}
+                      {providers
+                        .filter((provider) => !provider.id.startsWith("acp_") || provider.available)
+                        .map((provider) => (
+                          <DropdownMenuItem
+                            key={provider.id}
+                            disabled={provider.models.length === 0}
+                            data-testid={`agent-chat-provider-option-${provider.id}`}
+                            onClick={() => {
+                              setProviderId(provider.id);
+                              setModelId(provider.models[0] ?? "");
+                            }}
+                          >
+                            {provider.available
+                              ? provider.label
+                              : `${provider.label} — unavailable`}
+                          </DropdownMenuItem>
+                        ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <DropdownMenu>

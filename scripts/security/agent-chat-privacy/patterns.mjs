@@ -6,6 +6,7 @@
 /** Relative to apps/dashboard/src — same surface as the unit guard, plus host views. */
 export const DASHBOARD_AGENT_CHAT_FILES = [
   "lib/managed/live/agent-chat-inventory.ts",
+  "lib/managed/live/agent-chat-acp-hatch.ts",
   "lib/managed/live/agent-chat-local.ts",
   "lib/managed/live/agent-chat-pi.ts",
   "lib/managed/live/agent-chat-models.ts",
