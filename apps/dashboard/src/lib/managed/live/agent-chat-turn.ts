@@ -14,6 +14,7 @@ import {
   type AcpPermissionOutcome,
   type SessionEnvelope,
 } from "clawql-agents";
+import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 import { listAgentChatRegisteredAcpAgentsEffect } from "@/lib/managed/live/agent-chat-acp-hatch";
@@ -145,6 +146,7 @@ import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat
 import {
   findAgentChatRegisteredRepositoryByFullNameEffect,
   getAgentChatRegisteredRepositoryEffect,
+  type AgentChatRegisteredRepository,
 } from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   appendAgentChatActivity,
@@ -165,19 +167,7 @@ import {
 const PROMPT_LIMIT = 8_000;
 
 export function agentErrorMessage(error: unknown): string {
-  const seen = new Set<unknown>();
-  let current: unknown = error;
-  while (current && typeof current === "object" && !seen.has(current)) {
-    seen.add(current);
-    const reason = (current as { reason?: unknown }).reason;
-    if (typeof reason === "string" && reason.trim()) return reason.trim();
-    const message = (current as { message?: unknown }).message;
-    if (typeof message === "string" && message.trim()) return message.trim();
-    current =
-      (current as { cause?: unknown }).cause ?? (current as { error?: unknown }).error ?? null;
-  }
-  if (typeof error === "string" && error.trim()) return error.trim();
-  return "The coding agent stopped without an error message.";
+  return readableErrorText(error, "The coding agent stopped without an error message.");
 }
 
 function envKeyPresent(env: NodeJS.ProcessEnv, names: readonly string[]): boolean {
@@ -333,6 +323,122 @@ function applyRunnerEnvelopeToSession(
   }
 }
 
+const prepareAgentChatTurnWorkspaceEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId?: string | null;
+  readonly env: NodeJS.ProcessEnv;
+  readonly registered: AgentChatRegisteredRepository | null;
+}): Effect.Effect<{ readonly session: AgentChatSession; readonly workspace: string }, Error> =>
+  Effect.gen(function* () {
+    let session = input.session;
+    const confirmed = yield* assertSessionWorkspaceEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+      workspaceLabel: session.workspaceLabel,
+      createIfMissing: true,
+    });
+    const workspace = confirmed.workspaceAbs;
+    session = {
+      ...session,
+      workspaceLabel: confirmed.label,
+    };
+    if (session.repository) {
+      let provisioned: AgentChatRepositoryBinding;
+      const registryId = session.repository.repositoryId?.trim() || input.registered?.id || null;
+      const registeredForProvision =
+        registryId != null
+          ? (input.registered ??
+            (yield* getAgentChatRegisteredRepositoryEffect({
+              orgId: input.orgId,
+              repositoryId: registryId,
+              env: input.env,
+            })))
+          : null;
+      if (registeredForProvision) {
+        const materialized = yield* ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId: input.orgId ?? "",
+          registered: registeredForProvision,
+          workspace,
+          ref: session.repository.ref,
+          env: input.env,
+          cloneUrlOverride: session.repository.cloneUrl,
+        });
+        provisioned = materialized.repository;
+        if (materialized.includedPaths.length > 0) {
+          session = appendAgentChatActivity(
+            session,
+            "status",
+            "Copied local files into the workspace",
+            `Copied ${materialized.includedPaths.join(", ")} from the org base. These files can contain secrets, and the agent can read them.`
+          );
+        }
+      } else {
+        const legacy = yield* provisionAgentChatWorkspaceEffect({
+          workspace,
+          repository: session.repository,
+          env: input.env,
+        });
+        provisioned = {
+          ...legacy,
+          materialization: "clone",
+          repositoryId: null,
+          baseHeadSha: null,
+        };
+      }
+      const strategyNote = provisioned.materialization ? ` · ${provisioned.materialization}` : "";
+      session = {
+        ...appendAgentChatActivity(
+          session,
+          "status",
+          "Repository ready",
+          `${provisioned.fullName}@${provisioned.ref}${
+            provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
+          }${strategyNote}${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
+        ),
+        repository: {
+          ...provisioned,
+          cloneUrl: deriveHttpsCloneUrl(provisioned.owner, provisioned.name, input.env),
+        },
+      };
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, input.env, session),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const setupCommand = registeredForProvision?.setupCommand?.trim() ?? "";
+      const alreadySetup =
+        session.lastCommandResult?.kind === "setup" && session.lastCommandResult.passed;
+      if (setupCommand && !alreadySetup && registeredForProvision) {
+        const setupCwd =
+          provisioned.materialization === "cow"
+            ? yield* resolveAgentChatRepoBaseDirEffect({
+                orgId: input.orgId ?? "",
+                repositoryId: registeredForProvision.id,
+                env: input.env,
+              })
+            : workspace;
+        const setupResult = yield* Effect.tryPromise({
+          try: () => runRecordedCommand({ cwd: setupCwd, command: setupCommand }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        session = {
+          ...appendAgentChatActivity(
+            session,
+            "status",
+            setupResult.passed ? "Setup passed" : "Setup failed",
+            `${setupCommand} exited ${setupResult.exitCode ?? "without a status"}`
+          ),
+          lastCommandResult: { ...setupResult, kind: "setup" },
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, input.env, session),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      }
+    }
+    return { session, workspace };
+  });
+
 const runRemoteRunnerTurnEffect = (input: {
   readonly session: AgentChatSession;
   readonly host: AgentChatRunnerHostBinding;
@@ -341,6 +447,7 @@ const runRemoteRunnerTurnEffect = (input: {
   readonly modelId: string;
   readonly orgId?: string | null;
   readonly env: NodeJS.ProcessEnv;
+  readonly workspaceAbs: string;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const baseUrl = input.host.runnerBaseUrl;
@@ -411,7 +518,7 @@ const runRemoteRunnerTurnEffect = (input: {
       event: {
         type: "session.start",
         orgId: orgId || input.orgId || "",
-        workspaceRoot: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
+        workspaceRoot: input.workspaceAbs,
         codingAgent: input.provider.kind === "coding-agent" ? input.provider.id : null,
         modelId: input.modelId,
         hostPreference: "runner",
@@ -628,7 +735,7 @@ const listLaunchableCodingAgentsEffect = (
 export const listAgentChatProvidersEffect = (
   env: NodeJS.ProcessEnv = process.env,
   orgId?: string | null
-): Effect.Effect<readonly AgentChatProvider[]> =>
+): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
@@ -1028,14 +1135,21 @@ export const sendAgentChatTurnEffect = (input: {
     // Track D2: when a runner is reachable, the console is a view over it.
     // Do not spawn a local CLI or local-model loop on that path.
     if (host.runnerKind === "remote") {
-      return yield* runRemoteRunnerTurnEffect({
+      const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
         session,
+        orgId: input.orgId,
+        env,
+        registered,
+      });
+      return yield* runRemoteRunnerTurnEffect({
+        session: prepared.session,
         host,
         prompt: turnPrompt,
         provider,
         modelId,
         orgId: input.orgId,
         env,
+        workspaceAbs: prepared.workspace,
       });
     }
 
@@ -1089,112 +1203,14 @@ export const sendAgentChatTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    const confirmed = yield* assertSessionWorkspaceEffect({
+    const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
+      session,
       orgId: input.orgId,
-      sessionId: session.id,
       env,
-      workspaceLabel: session.workspaceLabel,
-      createIfMissing: true,
+      registered,
     });
-    const workspace = confirmed.workspaceAbs;
-    session = {
-      ...session,
-      workspaceLabel: confirmed.label,
-    };
-    if (session.repository) {
-      let provisioned: AgentChatRepositoryBinding;
-      const registryId = session.repository.repositoryId?.trim() || registered?.id || null;
-      const registeredForProvision =
-        registryId != null
-          ? (registered ??
-            (yield* getAgentChatRegisteredRepositoryEffect({
-              orgId: input.orgId,
-              repositoryId: registryId,
-              env,
-            })))
-          : null;
-      if (registeredForProvision) {
-        const materialized = yield* ensureAndMaterializeAgentChatRepositoryEffect({
-          orgId: input.orgId,
-          registered: registeredForProvision,
-          workspace,
-          ref: session.repository.ref,
-          env,
-          cloneUrlOverride: session.repository.cloneUrl,
-        });
-        provisioned = materialized.repository;
-        if (materialized.includedPaths.length > 0) {
-          session = appendAgentChatActivity(
-            session,
-            "status",
-            "Copied local files into the workspace",
-            `Copied ${materialized.includedPaths.join(", ")} from the org base. These files can contain secrets, and the agent can read them.`
-          );
-        }
-      } else {
-        const legacy = yield* provisionAgentChatWorkspaceEffect({
-          workspace,
-          repository: session.repository,
-          env,
-        });
-        provisioned = {
-          ...legacy,
-          materialization: "clone",
-          repositoryId: null,
-          baseHeadSha: null,
-        };
-      }
-      const strategyNote = provisioned.materialization ? ` · ${provisioned.materialization}` : "";
-      session = {
-        ...appendAgentChatActivity(
-          session,
-          "status",
-          "Repository ready",
-          `${provisioned.fullName}@${provisioned.ref}${
-            provisioned.headSha ? ` (${provisioned.headSha.slice(0, 7)})` : ""
-          }${strategyNote}${provisioned.refreshNote ? ` — ${provisioned.refreshNote}` : ""}`
-        ),
-        // Persist allowlisted HTTPS cloneUrl in the journal — never file:// paths.
-        repository: {
-          ...provisioned,
-          cloneUrl: deriveHttpsCloneUrl(provisioned.owner, provisioned.name, env),
-        },
-      };
-      yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, session),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      const setupCommand = registeredForProvision?.setupCommand?.trim() ?? "";
-      const alreadySetup =
-        session.lastCommandResult?.kind === "setup" && session.lastCommandResult.passed;
-      if (setupCommand && !alreadySetup && registeredForProvision) {
-        const setupCwd =
-          provisioned.materialization === "cow"
-            ? yield* resolveAgentChatRepoBaseDirEffect({
-                orgId: input.orgId,
-                repositoryId: registeredForProvision.id,
-                env,
-              })
-            : workspace;
-        const setupResult = yield* Effect.tryPromise({
-          try: () => runRecordedCommand({ cwd: setupCwd, command: setupCommand }),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
-        session = {
-          ...appendAgentChatActivity(
-            session,
-            "status",
-            setupResult.passed ? "Setup passed" : "Setup failed",
-            `${setupCommand} exited ${setupResult.exitCode ?? "without a status"}`
-          ),
-          lastCommandResult: { ...setupResult, kind: "setup" },
-        };
-        yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, env, session),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
-      }
-    }
+    session = prepared.session;
+    const workspace = prepared.workspace;
     const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
     const before = beforeCapture.files;
     // L2: when `.git` exists, capture stash/HEAD + pre-turn untracked so revert/diff

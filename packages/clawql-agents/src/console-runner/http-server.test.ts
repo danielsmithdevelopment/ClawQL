@@ -102,7 +102,7 @@ describe("console runner HTTP host", () => {
         event: {
           type: "session.start",
           orgId: "org_live",
-          workspaceRoot: "agent-workspaces/acs_runner",
+          workspaceRoot: workspace,
           codingAgent: "opencode",
           modelId: "fake",
           hostPreference: "runner",

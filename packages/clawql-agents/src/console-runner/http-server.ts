@@ -7,7 +7,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
+import { resolve } from "node:path";
 
+import { readableErrorText } from "clawql-core";
 import { validateAgentChatRunnerTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
 
@@ -137,19 +139,7 @@ export function assertConsoleRunnerBindAllowed(host: string, authToken: string |
 }
 
 function runnerFailureText(error: unknown): string {
-  const seen = new Set<unknown>();
-  let current: unknown = error;
-  while (current && typeof current === "object" && !seen.has(current)) {
-    seen.add(current);
-    const reason = (current as { reason?: unknown }).reason;
-    if (typeof reason === "string" && reason.trim()) return reason.trim();
-    const message = (current as { message?: unknown }).message;
-    if (typeof message === "string" && message.trim()) return message.trim();
-    current =
-      (current as { cause?: unknown }).cause ?? (current as { error?: unknown }).error ?? null;
-  }
-  if (typeof error === "string" && error.trim()) return error.trim();
-  return "The coding agent stopped without an error message.";
+  return readableErrorText(error, "The coding agent stopped without an error message.");
 }
 
 type PtyActionBody = {
@@ -491,6 +481,24 @@ async function handleConsoleEvent(
               error instanceof Error
                 ? error.message
                 : "Runner could not resolve the session workspace.",
+            retryable: false,
+          },
+        },
+      ];
+    }
+    const claimed = event.workspaceRoot.trim();
+    if (!claimed || resolve(claimed) !== workspaceRoot) {
+      return [
+        {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "runner_to_console",
+          sessionId: envelope.sessionId,
+          seq: 1,
+          at: nowIso(),
+          event: {
+            type: "session.error",
+            code: "workspace_mismatch",
+            message: "session.start workspace does not match the runner session workspace.",
             retryable: false,
           },
         },

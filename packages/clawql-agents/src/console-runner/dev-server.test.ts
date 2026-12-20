@@ -124,7 +124,7 @@ createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
         event: {
           type: "session.start",
           orgId: "org_live",
-          workspaceRoot: "/tmp/caller-supplied-dev-server-cwd",
+          workspaceRoot: workspace,
           codingAgent: null,
           modelId: null,
         },

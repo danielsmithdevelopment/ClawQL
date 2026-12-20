@@ -909,6 +909,8 @@ describe("cloud agent chat journal", () => {
     await writeFile(opencodePath, fakeAcpAgent({ reply: "should-not-run" }), "utf8");
     await chmod(opencodePath, 0o755);
 
+    const repository = await fixtureRepository();
+    let startedWorkspace = "";
     const server = createServer((req, res) => {
       if (req.url === "/health") {
         res.writeHead(200, { "content-type": "application/json" });
@@ -922,8 +924,11 @@ describe("cloud agent chat journal", () => {
           const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
             sessionId: string;
             seq: number;
-            event: { type: string };
+            event: { type: string; workspaceRoot?: string };
           };
+          if (body.event.type === "session.start" && body.event.workspaceRoot) {
+            startedWorkspace = body.event.workspaceRoot;
+          }
           if (body.event.type === "session.start") {
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
@@ -1004,12 +1009,18 @@ describe("cloud agent chat journal", () => {
           modelId: "Agent default",
           orgId: "org_live",
           actor: "dana@example.test",
-          repository: stubRepository,
+          repository,
           env,
         })
       );
       expect(session.runnerKind).toBe("remote");
       expect(session.repository?.fullName).toBe("acme/widgets");
+      expect(session.repository?.provisionedAt).toBeTruthy();
+      expect(startedWorkspace.startsWith("/")).toBe(true);
+      expect(startedWorkspace.endsWith(`/agent-workspaces/${session.id}`)).toBe(true);
+      expect(await readFile(join(startedWorkspace, "README.md"), "utf8")).toContain(
+        "agent-chat fixture"
+      );
       expect(session.hostLabel).toBe("runner-host-ci");
       expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
       expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
