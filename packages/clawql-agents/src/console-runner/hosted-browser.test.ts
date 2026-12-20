@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   BROWSER_UNAVAILABLE_MESSAGE,
   HostedBrowserSession,
+  hostedBrowserChildEnv,
   hostedBrowserRequestAllowed,
   hostedBrowserTargetNeedsFetch,
   resolveHostedChromiumPath,
@@ -319,6 +320,27 @@ async function dedicatedWorkerRequestFailures(
   socket.close();
   return failures;
 }
+
+describe("hosted browser child environment", () => {
+  it("drops proxy and credential variables, including access key ids", () => {
+    const child = hostedBrowserChildEnv({
+      PATH: "/usr/bin",
+      HOME: "/tmp",
+      HTTPS_PROXY: "http://proxy.example",
+      CLAWQL_SYNC_ACCESS_KEY_ID: "sync-id",
+      CLOUDFLARE_ACCESS_KEY_ID: "cf-id",
+      GITHUB_TOKEN: "gh",
+      ANTHROPIC_API_KEY: "model",
+    });
+    expect(child.PATH).toBe("/usr/bin");
+    expect(child.HOME).toBe("/tmp");
+    expect(child.HTTPS_PROXY).toBeUndefined();
+    expect(child.CLAWQL_SYNC_ACCESS_KEY_ID).toBeUndefined();
+    expect(child.CLOUDFLARE_ACCESS_KEY_ID).toBeUndefined();
+    expect(child.GITHUB_TOKEN).toBeUndefined();
+    expect(child.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+});
 
 describe("hosted browser session lifecycle", () => {
   it("allows loopback page requests and refuses metadata and external hosts", () => {

@@ -21,7 +21,8 @@ export function hostedBrowserChildEnv(source: NodeJS.ProcessEnv = process.env): 
     if (value == null) continue;
     if (/^(https?|all|no)_proxy$/i.test(key)) continue;
     if (/^(AWS_|AZURE_|GCP_|GOOGLE_APPLICATION_|GITHUB_TOKEN)/i.test(key)) continue;
-    if (/(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASS)$/i.test(key)) continue;
+    // ACCESS_KEY_ID and similar names do not end in _KEY, and they are still credentials.
+    if (/(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(key)) continue;
     child[key] = value;
   }
   return child;
