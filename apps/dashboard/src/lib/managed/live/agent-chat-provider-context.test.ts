@@ -113,13 +113,20 @@ function fakeAcpAgent(input: {
   readonly reply?: string;
   readonly captureNewSessionPath?: string;
   readonly capturePromptPath?: string;
+  readonly captureSetModelPath?: string;
   readonly reportModel?: string | null;
+  readonly reportModels?: readonly string[];
+  readonly rejectModel?: string | null;
 }): string {
   return `#!/usr/bin/env node
 const reply = ${JSON.stringify(input.reply ?? "ok")};
 const captureNewSessionPath = ${JSON.stringify(input.captureNewSessionPath ?? "")};
 const capturePromptPath = ${JSON.stringify(input.capturePromptPath ?? "")};
+const captureSetModelPath = ${JSON.stringify(input.captureSetModelPath ?? "")};
 const reportModel = ${JSON.stringify(input.reportModel === undefined ? "fake/model" : input.reportModel)};
+const reportModels = ${JSON.stringify(input.reportModels ?? ["fake/model", "fake/other"])};
+const rejectModel = ${JSON.stringify(input.rejectModel ?? "")};
+let currentModel = reportModel;
 let buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -137,10 +144,37 @@ process.stdin.on("data", (chunk) => {
         require("node:fs").writeFileSync(captureNewSessionPath, JSON.stringify(msg.params ?? {}));
       }
       const result = { sessionId: "sess_fake" };
-      if (reportModel) {
-        result.configOptions = [{ id: "model", category: "model", currentValue: reportModel }];
+      if (currentModel) {
+        result.configOptions = [{
+          id: "model",
+          category: "model",
+          currentValue: currentModel,
+          options: reportModels.map((value) => ({ value, name: value })),
+        }];
       }
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }) + "\\n");
+    } else if (msg.method === "session/set_config_option") {
+      if (captureSetModelPath) {
+        require("node:fs").writeFileSync(captureSetModelPath, JSON.stringify({ method: msg.method, params: msg.params ?? {} }));
+      }
+      const value = msg.params && msg.params.value;
+      if (rejectModel && value === rejectModel) {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "model not available" } }) + "\\n");
+      } else {
+        currentModel = value || currentModel;
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [{ id: "model", category: "model", currentValue: currentModel, options: reportModels.map((item) => ({ value: item, name: item })) }] } }) + "\\n");
+      }
+    } else if (msg.method === "session/set_model") {
+      if (captureSetModelPath) {
+        require("node:fs").writeFileSync(captureSetModelPath, JSON.stringify({ method: msg.method, params: msg.params ?? {} }));
+      }
+      const value = msg.params && msg.params.modelId;
+      if (rejectModel && value === rejectModel) {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "model not available" } }) + "\\n");
+      } else {
+        currentModel = value || currentModel;
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { models: { currentModelId: currentModel } } }) + "\\n");
+      }
     } else if (msg.method === "session/cancel") {
       return;
     } else if (msg.method === "session/prompt") {
@@ -201,17 +235,19 @@ describe("agent chat provider and model context", { timeout: 30_000 }, () => {
     }
   });
 
-  it("does not pass the picker model into ACP session/new and stores the reported model", async () => {
+  it("does not send Agent default into the ACP session and stores the reported model", async () => {
     const home = await tempHome();
     const bin = join(home, "bin");
     await mkdir(bin, { recursive: true });
     const captureNew = join(home, "session-new.json");
+    const captureSet = join(home, "session-set-model.json");
     const opencodePath = join(bin, "opencode");
     await writeFile(
       opencodePath,
       fakeAcpAgent({
         reply: "acp-ok",
         captureNewSessionPath: captureNew,
+        captureSetModelPath: captureSet,
         reportModel: "fake/model",
       }),
       "utf8"
@@ -234,7 +270,150 @@ describe("agent chat provider and model context", { timeout: 30_000 }, () => {
     expect(created).not.toHaveProperty("model");
     expect(created).not.toHaveProperty("modelId");
     expect(JSON.stringify(created)).not.toContain("Agent default");
+    await expect(readFile(captureSet, "utf8")).rejects.toThrow();
     expect(session.modelId).toBe("fake/model");
+  });
+
+  it("passes a selected coding-agent model into the ACP session", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const captureSet = join(home, "session-set-model.json");
+    const capturePrompt = join(home, "session-prompt-model.json");
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({
+        reply: "first-ok",
+        reportModel: "fake/model",
+        reportModels: ["fake/model", "fake/other"],
+      }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const repository = await fixtureRepository();
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "remember the token zebra",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository,
+        env,
+      })
+    );
+    expect(first.modelId).toBe("fake/model");
+
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({
+        reply: "model-ok",
+        captureSetModelPath: captureSet,
+        capturePromptPath: capturePrompt,
+        reportModel: "fake/model",
+        reportModels: ["fake/model", "fake/other"],
+      }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+
+    const second = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "what token did I name?",
+        sessionId: first.id,
+        providerId: "opencode",
+        modelId: "fake/other",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    const sent = JSON.parse(await readFile(captureSet, "utf8")) as {
+      method?: string;
+      params?: { value?: string; modelId?: string };
+    };
+    expect(sent.method).toBe("session/set_config_option");
+    expect(sent.params?.value).toBe("fake/other");
+    const promptParams = JSON.parse(await readFile(capturePrompt, "utf8")) as {
+      prompt?: { type?: string; text?: string }[];
+    };
+    const promptText = (promptParams.prompt ?? []).map((block) => block.text ?? "").join("\n");
+    expect(promptText).toBe("what token did I name?");
+    expect(promptText).not.toContain("remember the token zebra");
+    expect(second.modelId).toBe("fake/other");
+    expect(second.messages.some((message) => message.text.includes("did not accept"))).toBe(false);
+  });
+
+  it("records an honest thread note when the coding agent rejects the selected model", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const captureSet = join(home, "session-set-reject.json");
+    const opencodePath = join(bin, "opencode");
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({
+        reply: "first-ok",
+        reportModel: "fake/model",
+        reportModels: ["fake/model", "fake/other"],
+      }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+    const repository = await fixtureRepository();
+    const env = liveEnv(home, bin);
+    const first = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "opencode",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository,
+        env,
+      })
+    );
+
+    await writeFile(
+      opencodePath,
+      fakeAcpAgent({
+        reply: "still-default",
+        captureSetModelPath: captureSet,
+        reportModel: "fake/model",
+        reportModels: ["fake/model", "fake/other"],
+        rejectModel: "fake/other",
+      }),
+      "utf8"
+    );
+    await chmod(opencodePath, 0o755);
+
+    const second = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "use the other model",
+        sessionId: first.id,
+        providerId: "opencode",
+        modelId: "fake/other",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    const sent = JSON.parse(await readFile(captureSet, "utf8")) as {
+      params?: { value?: string };
+    };
+    expect(sent.params?.value).toBe("fake/other");
+    expect(second.modelId).toBe("fake/model");
+    expect(second.modelId).not.toBe("fake/other");
+    const note = second.messages.find((message) => message.role === "system")?.text ?? "";
+    expect(note).toContain("did not accept the selected model fake/other");
+    expect(note).toContain("The picker did not change the model this agent ran.");
+    expect(
+      second.messages.some(
+        (message) => message.role === "agent" && message.text === "still-default"
+      )
+    ).toBe(true);
   });
 
   it("carries prior local messages when the person switches the local model", async () => {

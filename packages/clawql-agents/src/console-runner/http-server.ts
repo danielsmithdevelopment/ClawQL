@@ -12,6 +12,7 @@ import { validateAgentChatRunnerTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
+import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
@@ -49,6 +50,7 @@ type LiveSession = {
   envelopes: SessionEnvelope[];
   workspaceRoot: string;
   codingAgent: string | null;
+  modelId: string | null;
   orgId: string;
   mcpServers: readonly SessionMcpServer[];
   acpSessionId: string | null;
@@ -219,6 +221,7 @@ async function handleConsoleEvent(
       envelopes: [],
       workspaceRoot: event.workspaceRoot,
       codingAgent: event.codingAgent,
+      modelId: event.modelId,
       mcpServers: event.mcpServers ?? [],
       acpSessionId: null,
       closeAcp: null,
@@ -446,6 +449,21 @@ async function runPrompt(
           cwd: session.workspaceRoot,
           mcpServers: session.mcpServers as readonly AcpMcpServerRef[],
         });
+        const applied = yield* applyAcpSessionModelEffect({
+          sessionId: created.sessionId,
+          session: created,
+          requestedModelId: session.modelId,
+        });
+        if (applied.note) {
+          replies.push(
+            runnerEnvelope(session, {
+              type: "message.append",
+              id: `msg_${session.seq + 1}`,
+              role: "system",
+              text: applied.note,
+            })
+          );
+        }
         session.acpSessionId = created.sessionId;
         session.cancelAcp = async () => {
           await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
