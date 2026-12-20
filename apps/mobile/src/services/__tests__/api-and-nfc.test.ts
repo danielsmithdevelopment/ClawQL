@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FIXTURE_SESSION, REVIEWER_DEMO_SESSION } from "../../domain/fixtures";
 import {
@@ -31,6 +31,7 @@ import {
   removeAttachmentEffect,
   resetFixtureStateEffect,
   revokeConnectedAppEffect,
+  sendAgentChatTurnEffect,
   setNotificationPrefsEffect,
   stopAgentChatTurnEffect,
 } from "../api";
@@ -507,6 +508,88 @@ describe("mobile API fixture mode", () => {
     );
     expect(allowed.pendingPermission).toBeNull();
     expect(allowed.status).toBe("working");
+  });
+
+  it("sends a fixture Agent Chat reply from the phone composer", async () => {
+    const thread = await Effect.runPromise(
+      getAgentChatSessionEffect(FIXTURE_SESSION, "acs_fixture_park")
+    );
+    expect(thread?.providerId).toBe("cursor");
+    expect(thread?.modelId).toBe("composer");
+
+    const next = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        session: FIXTURE_SESSION,
+        sessionId: "acs_fixture_park",
+        prompt: "  Keep the README heading  ",
+        providerId: thread!.providerId!,
+        modelId: thread!.modelId!,
+      })
+    );
+    expect(next.messages.at(-1)?.role).toBe("operator");
+    expect(next.messages.at(-1)?.text).toBe("Keep the README heading");
+    expect(next.pendingPermission?.id).toBe("perm_fixture_park");
+  });
+
+  it("posts a live Agent Chat reply to the managed send route", async () => {
+    process.env.EXPO_PUBLIC_CLAWQL_FIXTURE = "0";
+    const liveSession = {
+      ...FIXTURE_SESSION,
+      accessToken: "live-access-token",
+    };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(String(url)).toBe("https://cloud.clawql.com/api/managed/agent-chat");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        prompt: "Ship the heading",
+        sessionId: "acs_live_reply",
+        providerId: "cursor",
+        modelId: "composer",
+      });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          session: {
+            id: "acs_live_reply",
+            title: "Live reply",
+            status: "working",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "composer",
+            reason: null,
+            pendingPermission: null,
+            messages: [
+              {
+                id: "msg_live_op",
+                role: "operator",
+                text: "Ship the heading",
+                at: "2026-12-19T00:00:00.000Z",
+              },
+            ],
+            activity: [],
+            changes: [],
+          },
+        }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const next = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          session: liveSession,
+          sessionId: "acs_live_reply",
+          prompt: "Ship the heading",
+          providerId: "cursor",
+          modelId: "composer",
+        })
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(next.status).toBe("working");
+      expect(next.messages[0]?.text).toBe("Ship the heading");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("parses surface deep links for inbox digest agents policies", async () => {
