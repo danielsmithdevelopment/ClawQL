@@ -1091,8 +1091,6 @@ export async function createManagedAgentChatAutomation(input: {
   return { automation: body.automation, source: "live" };
 }
 
-}
-
 export async function addManagedAgentChatRepository(input: {
   fullName: string;
   defaultRef?: string;
