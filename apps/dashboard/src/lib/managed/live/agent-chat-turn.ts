@@ -2019,6 +2019,50 @@ export const reconcileBlockedAgentChatSessionsEffect = (input: {
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
     }
+    const latest = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
+    for (const session of latest) {
+      let changed = false;
+      const activity = [];
+      for (const row of session.activity) {
+        if (
+          (row.title === "Managed dev server start" ||
+            row.title === "Managed dev server started") &&
+          !row.policyDecision
+        ) {
+          activity.push({
+            ...row,
+            policyDecision: { outcome: "allowed" as const, ruleId: AGENT_CHAT_RULE.devServerStart },
+          });
+          changed = true;
+          continue;
+        }
+        if (row.title === "Turn checkpoint" && row.checkpointRef && !row.wormEntryId) {
+          const wormEntryId = yield* Effect.promise(() =>
+            audit(
+              input.orgId,
+              "agent-chat",
+              "agent_chat.checkpoint",
+              `${row.checkpointRef} session=${session.id}`,
+              "ok",
+              env
+            )
+          );
+          activity.push({ ...row, wormEntryId });
+          changed = true;
+          continue;
+        }
+        activity.push(row);
+      }
+      if (!changed) continue;
+      yield* Effect.tryPromise({
+        try: () => saveSession(input.orgId, env, { ...session, activity }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
   });
 
 /**
