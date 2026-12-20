@@ -18,6 +18,8 @@ import {
   hostedBrowserRegistry,
   type HostedBrowserInput,
 } from "./hosted-browser.js";
+import { handleManagedDevServerHttp } from "./dev-server-http.js";
+import { managedDevServerRegistry, stopManagedDevServers } from "./dev-server.js";
 import { handleHostedBrowserHttp, stopWorkspaceListenServers } from "./hosted-browser-http.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
@@ -144,7 +146,12 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
         }
         const browserRoute =
           url.pathname === "/v1/browser" || url.pathname.startsWith("/v1/browser/");
-        if (!browserRoute && (req.method !== "POST" || url.pathname !== "/v1/session")) {
+        const devServerRoute = url.pathname === "/v1/dev-server";
+        if (
+          !browserRoute &&
+          !devServerRoute &&
+          (req.method !== "POST" || url.pathname !== "/v1/session")
+        ) {
           writeJson(res, 404, { error: "not_found" });
           return;
         }
@@ -163,6 +170,42 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
           );
         } catch {
           writeJson(res, 401, { error: "unauthorized" });
+          return;
+        }
+        if (devServerRoute) {
+          const body =
+            req.method === "POST"
+              ? ((await readJson(req).catch(() => ({}))) as {
+                  action?: string;
+                  sessionId?: string;
+                  workspaceRoot?: string;
+                  command?: string;
+                  url?: string;
+                })
+              : null;
+          const sessionId = (body?.sessionId ?? url.searchParams.get("sessionId") ?? "").trim();
+          if (!sessionId || claims.sessionId !== sessionId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          const live = sessions.get(sessionId);
+          if (live && claims.orgId && live.orgId !== claims.orgId) {
+            writeJson(res, 401, { error: "unauthorized" });
+            return;
+          }
+          await handleManagedDevServerHttp({
+            req,
+            res,
+            body,
+            ctx: {
+              owner: sessions,
+              sessionId,
+              workspaceRoot:
+                live?.workspaceRoot ??
+                (typeof body?.workspaceRoot === "string" ? body.workspaceRoot : null) ??
+                url.searchParams.get("workspaceRoot"),
+            },
+          });
           return;
         }
         if (browserRoute) {
@@ -350,6 +393,10 @@ async function handleConsoleEvent(
   if (event.type === "session.close") {
     if (session.closeAcp) await session.closeAcp();
     await closeHostedBrowser(hostedBrowserRegistry(sessions), session.sessionId);
+    await stopManagedDevServers({
+      registry: managedDevServerRegistry(sessions),
+      sessionId: session.sessionId,
+    });
     await stopWorkspaceListenServers({ workspaceRoot: session.workspaceRoot });
     sessions.delete(session.sessionId);
     return [

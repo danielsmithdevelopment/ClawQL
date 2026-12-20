@@ -170,6 +170,7 @@ export function AgentChatPage() {
   >([]);
   const [setupCommand, setSetupCommand] = useState("");
   const [checkCommand, setCheckCommand] = useState("");
+  const [startCommand, setStartCommand] = useState("");
   const [runnerLabel, setRunnerLabel] = useState("");
   const [runnerUrl, setRunnerUrl] = useState("");
 
@@ -1637,6 +1638,7 @@ export function AgentChatPage() {
                   repositoryId,
                   setupCommand,
                   checkCommand,
+                  startCommand,
                 }).catch((err: unknown) => {
                   setError(err instanceof Error ? err.message : "Could not store commands");
                 });
@@ -1653,6 +1655,13 @@ export function AgentChatPage() {
                 placeholder="Check command stored by the org"
                 value={checkCommand}
                 onChange={(event) => setCheckCommand(event.target.value)}
+              />
+              <input
+                className="h-7 rounded-md border bg-background px-2 text-xs"
+                placeholder="Start command stored by the org"
+                value={startCommand}
+                onChange={(event) => setStartCommand(event.target.value)}
+                data-testid="agent-chat-start-command"
               />
               <Button type="submit" size="sm" variant="outline">
                 Save commands

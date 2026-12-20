@@ -9,6 +9,7 @@ import {
   fetchManagedAgentChatWorkspaceFiles,
   postManagedAgentChatBrowser,
   runManagedAgentChatWorkspaceCommand,
+  startManagedAgentChatDevServer,
   writeManagedAgentChatWorkspaceFile,
   type ManagedAgentChatBrowserPort,
   type ManagedAgentChatSession,
@@ -275,8 +276,32 @@ export function AgentChatWorkspacePane({
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
             Headless Chromium runs on the console runner. This pane streams that page and forwards
-            clicks and typing. Discovered local servers for this session are listed below.
+            clicks and typing. Discovered local servers for this session are listed below. Starting
+            the org-stored command is an explicit action; a typed URL does not start a server.
           </p>
+          {session ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="agent-chat-start-dev-server"
+              onClick={() => {
+                void startManagedAgentChatDevServer({ sessionId: session.id })
+                  .then((started) => {
+                    onSession(started.session);
+                    setPorts(started.ports);
+                    setNote(null);
+                  })
+                  .catch((error: unknown) => {
+                    setNote(
+                      error instanceof Error ? error.message : "Could not start the managed server"
+                    );
+                  });
+              }}
+            >
+              Start stored server
+            </Button>
+          ) : null}
           {!session ? (
             <p className="text-sm text-muted-foreground">
               Open a thread to use the hosted browser.
