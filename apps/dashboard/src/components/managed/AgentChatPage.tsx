@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
-import { AgentChatAutomationsPanel } from "@/components/managed/AgentChatAutomationsPanel";
 import { AgentChatWorkspacePane } from "@/components/managed/AgentChatWorkspacePane";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
@@ -98,8 +97,6 @@ import {
 } from "@/lib/managed/agent-chat-diff-view";
 import {
   addManagedAgentChatRepository,
-  addManagedAgentChatRunner,
-  registerManagedAgentChatAcpAgent,
   archiveManagedAgentChatSession,
   createManagedAgentChatGuestLink,
   decideManagedAgentPermission,
@@ -109,11 +106,7 @@ import {
   fetchManagedAgentChatGuestLinks,
   fetchManagedAgentChatDiff,
   fetchManagedAgentChatRepositories,
-  fetchManagedAgentChatRunners,
   forkManagedAgentChatSession,
-  setManagedAgentChatRepositoryCommands,
-  setManagedAgentChatRepositoryIncludePaths,
-  setManagedAgentChatRepositoryMcp,
   renameManagedAgentChatSession,
   revokeManagedAgentChatGuestLink,
   requestManagedAgentChatPullRequest,
@@ -178,22 +171,6 @@ export function AgentChatPage() {
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
   const [visualReplyPng, setVisualReplyPng] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
-  const [runners, setRunners] = useState<
-    readonly { id: string; label: string; url: string; reachable: boolean }[]
-  >([]);
-  const [setupCommand, setSetupCommand] = useState("");
-  const [checkCommand, setCheckCommand] = useState("");
-  const [includePathsText, setIncludePathsText] = useState("");
-  const [startCommand, setStartCommand] = useState("");
-  const [mcpName, setMcpName] = useState("");
-  const [mcpUrlOrCommand, setMcpUrlOrCommand] = useState("");
-  const [skillPathsText, setSkillPathsText] = useState("");
-  const [skillAllowlistText, setSkillAllowlistText] = useState("");
-  const [runnerLabel, setRunnerLabel] = useState("");
-  const [runnerUrl, setRunnerUrl] = useState("");
-  const [acpAgentName, setAcpAgentName] = useState("");
-  const [acpLaunchCommand, setAcpLaunchCommand] = useState("");
-  const [registeringAcp, setRegisteringAcp] = useState(false);
 
   const selected = composingNew
     ? null
@@ -247,11 +224,6 @@ export function AgentChatPage() {
         setLoading(false);
         setError("Could not load Agent Chat.");
       });
-    void fetchManagedAgentChatRunners()
-      .then((hosts) => {
-        if (!cancelled) setRunners(hosts);
-      })
-      .catch(() => undefined);
     void fetchManagedAgentChatRepositories()
       .then((res) => {
         if (cancelled) return;
@@ -696,16 +668,26 @@ export function AgentChatPage() {
 
   return (
     <PageChrome
+      fill
       crumbs={["Agent Chat"]}
       title="Agent Chat"
-      description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs. The work log and file changes stay with the thread."
+      description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs."
+      actions={
+        <Link
+          href="/agent-chat/setup"
+          className="text-sm text-sky-700 hover:underline"
+          data-testid="agent-chat-setup-link"
+        >
+          Setup
+        </Link>
+      }
     >
-      <p className="mb-3 text-xs text-muted-foreground" data-testid="agent-chat-source">
+      <p className="mb-2 shrink-0 text-xs text-muted-foreground" data-testid="agent-chat-source">
         Agent Chat source: Org session journal
       </p>
       {pendingConfirm ? (
         <div
-          className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+          className="mb-2 flex shrink-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
           data-testid="agent-chat-confirm"
         >
           <span>{pendingConfirm.message}</span>
@@ -729,7 +711,7 @@ export function AgentChatPage() {
       ) : null}
       {rerunPrompt ? (
         <div
-          className="mb-3 flex flex-wrap items-center gap-2 text-sm"
+          className="mb-2 flex shrink-0 flex-wrap items-center gap-2 text-sm"
           data-testid="agent-chat-rerun"
         >
           <span>Turn reverted. Re-run the last prompt?</span>
@@ -746,8 +728,8 @@ export function AgentChatPage() {
         </div>
       ) : null}
 
-      <div className="grid h-[min(74vh,52rem)] min-h-[36rem] gap-3 xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
-        <aside className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
+        <aside className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
             <h2 className="text-sm font-medium">{boardOpen ? "Board" : "Threads"}</h2>
             <Button
@@ -774,12 +756,11 @@ export function AgentChatPage() {
               New
             </Button>
           </div>
-          <label className="block px-3 pb-2">
-            <span className="sr-only">Search threads</span>
+          <label className="block px-3 pb-2 text-xs text-muted-foreground">
+            Search threads
             <input
               data-testid="agent-chat-session-search"
-              className="w-full rounded-md border bg-background px-2 py-1 text-sm"
-              placeholder="Search threads"
+              className="mt-1 w-full rounded-md border bg-background px-2 py-1 text-sm text-foreground"
               value={sessionQuery}
               onChange={(event) => setSessionQuery(event.target.value)}
             />
@@ -942,15 +923,23 @@ export function AgentChatPage() {
                               data-testid={`agent-chat-session-label-${session.id}`}
                             >
                               {sessionLabel(session)}
-                            </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {statusLabel(session.status)}
                               {session.parentSessionId ? " · child thread" : ""}
-                              {session.repository
-                                ? ` · ${session.repository.fullName}`
-                                : session.workspaceLabel
-                                  ? ` · ${session.workspaceLabel}`
-                                  : ""}
+                            </p>
+                            <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                              <span
+                                className={cn(
+                                  "rounded-full px-1.5 py-0.5 font-medium",
+                                  session.status === "waiting_approval" &&
+                                    "bg-amber-100 text-amber-900",
+                                  session.status === "blocked" && "bg-rose-100 text-rose-800",
+                                  session.status === "working" && "bg-sky-100 text-sky-800",
+                                  session.status === "done" && "bg-emerald-100 text-emerald-800",
+                                  session.status === "idle" && "bg-slate-100 text-slate-700"
+                                )}
+                              >
+                                {statusLabel(session.status)}
+                              </span>
+                              <span>{relativeThreadTime(session.updatedAt)}</span>
                             </p>
                           </button>
                           <DropdownMenu>
@@ -1030,55 +1019,16 @@ export function AgentChatPage() {
               </ul>
             )}
           </div>
-          <div
-            className="max-h-40 min-h-0 overflow-y-auto border-t px-3 py-2"
-            data-testid="agent-chat-runners"
-          >
-            <p className="text-xs font-medium">Runners</p>
-            <ul className="mt-1 flex flex-col gap-1">
-              {runners.map((runner) => (
-                <li key={runner.id} className="truncate text-xs text-muted-foreground">
-                  {runner.label} · {runner.reachable ? "reachable" : "unreachable"}
-                </li>
-              ))}
-            </ul>
-            <form
-              className="mt-2 flex flex-col gap-1"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void addManagedAgentChatRunner({ label: runnerLabel, url: runnerUrl })
-                  .then(() => fetchManagedAgentChatRunners())
-                  .then(setRunners)
-                  .catch((err: unknown) => {
-                    setError(err instanceof Error ? err.message : "Could not add runner");
-                  });
-              }}
-            >
-              <input
-                className="h-7 rounded-md border bg-background px-2 text-xs"
-                placeholder="Runner label"
-                value={runnerLabel}
-                onChange={(event) => setRunnerLabel(event.target.value)}
-              />
-              <input
-                className="h-7 rounded-md border bg-background px-2 text-xs"
-                placeholder="https://runner"
-                value={runnerUrl}
-                onChange={(event) => setRunnerUrl(event.target.value)}
-              />
-              <Button type="submit" size="sm" variant="outline">
-                Add runner
-              </Button>
-            </form>
-          </div>
-          <AgentChatAutomationsPanel
-            canManage={canRunShell}
-            repositories={repoChoices}
-            providers={providers}
-          />
+          <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+            Runners, schedules, and repository commands are on{" "}
+            <Link href="/agent-chat/setup" className="text-sky-700 hover:underline">
+              Agent Chat setup
+            </Link>
+            .
+          </p>
         </aside>
 
-        <section className="flex min-h-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
+        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0">
           <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
             {!selected ? (
               <Empty className="flex-1 border-0" data-testid="agent-chat-start">
@@ -1095,169 +1045,175 @@ export function AgentChatPage() {
               </Empty>
             ) : (
               <>
-                <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
-                  <p className="truncate text-sm font-medium" data-testid="agent-chat-thread-label">
-                    {sessionLabel(selected)}
-                  </p>
+                <div className="flex items-start justify-between gap-3 border-b px-4 py-2.5">
+                  <div className="min-w-0">
+                    <p
+                      className="truncate text-sm font-medium"
+                      data-testid="agent-chat-thread-title"
+                    >
+                      {selected.title}
+                    </p>
+                    <p
+                      className="mt-0.5 truncate text-xs text-muted-foreground"
+                      data-testid="agent-chat-thread-label"
+                    >
+                      {sessionLabel(selected)}
+                      {selected.updatedAt ? ` · ${relativeThreadTime(selected.updatedAt)}` : ""}
+                    </p>
+                  </div>
                   <Badge variant="outline">{statusLabel(selected.status)}</Badge>
                 </div>
-                <div
-                  className="flex flex-wrap items-center gap-2 border-b px-4 py-2"
-                  data-testid="agent-chat-guest-links"
-                >
-                  <p className="text-xs text-muted-foreground">Guest link</p>
-                  <select
-                    className="h-7 rounded-md border bg-background px-2 text-xs"
-                    value={guestTtlHours}
-                    onChange={(event) => setGuestTtlHours(event.target.value)}
-                    aria-label="Guest link expiry"
-                    data-testid="agent-chat-guest-ttl"
-                  >
-                    <option value="1">1 hour</option>
-                    <option value="24">24 hours</option>
-                    <option value="168">7 days</option>
-                  </select>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    data-testid="agent-chat-guest-create"
-                    onClick={() => {
-                      void (async () => {
-                        setBusy(true);
-                        setError(null);
-                        try {
-                          const created = await createManagedAgentChatGuestLink({
-                            sessionId: selected.id,
-                            ttlHours: Number(guestTtlHours) || 24,
-                          });
-                          const url = `${window.location.origin}${created.path}`;
-                          setGuestShareUrl(url);
-                          const listed = await fetchManagedAgentChatGuestLinks(selected.id);
-                          setGuestLinks(listed.links ?? []);
-                          try {
-                            await navigator.clipboard.writeText(url);
-                          } catch {
-                            // Clipboard can be unavailable; the URL stays visible.
-                          }
-                        } catch (err) {
-                          setError(
-                            err instanceof Error ? err.message : "Could not create a guest link"
-                          );
-                        } finally {
-                          setBusy(false);
-                        }
-                      })();
-                    }}
-                  >
-                    Create read-only link
-                  </Button>
-                  {guestLinks
-                    .filter((link) => link.status === "active")
-                    .map((link) => (
-                      <Button
-                        key={link.linkId}
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        data-testid={`agent-chat-guest-revoke-${link.linkId}`}
-                        onClick={() => {
-                          void (async () => {
-                            setBusy(true);
-                            setError(null);
-                            try {
-                              await revokeManagedAgentChatGuestLink({
-                                sessionId: selected.id,
-                                linkId: link.linkId,
-                              });
-                              const listed = await fetchManagedAgentChatGuestLinks(selected.id);
-                              setGuestLinks(listed.links ?? []);
-                              setGuestShareUrl(null);
-                            } catch (err) {
-                              setError(
-                                err instanceof Error
-                                  ? err.message
-                                  : "Could not revoke the guest link"
-                              );
-                            } finally {
-                              setBusy(false);
-                            }
-                          })();
-                        }}
-                      >
-                        Revoke {link.linkId.slice(-6)}
-                      </Button>
-                    ))}
-                  {guestShareUrl ? (
-                    <p
-                      className="w-full truncate text-xs text-muted-foreground"
-                      data-testid="agent-chat-guest-url"
-                    >
-                      {guestShareUrl}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-muted-foreground">
-                      Scoped, expiring, read-only. Cannot send or decide.
-                    </p>
-                  )}
-                </div>
-                {selected.repository ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-repository"
-                  >
-                    {selected.repository.fullName}@{selected.repository.ref}
-                    {selected.repository.headSha
-                      ? ` · ${selected.repository.headSha.slice(0, 7)}`
-                      : ""}
-                    {selected.repository.materialization
-                      ? ` · ${selected.repository.materialization}`
-                      : ""}
-                    {selected.repository.refreshNote ? ` · ${selected.repository.refreshNote}` : ""}
-                    {selected.repository.teardownNote
-                      ? ` · ${selected.repository.teardownNote}`
-                      : ""}
-                  </p>
-                ) : selected.workspaceLabel ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-workspace"
-                  >
-                    Workspace {selected.workspaceLabel}
-                  </p>
-                ) : null}
-                {selectedHostBadge ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-host"
-                  >
-                    {selectedHostBadge}
-                  </p>
-                ) : null}
-                {selected.parentSessionId ? (
-                  <p
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-parent-link"
-                  >
-                    Child of {selected.parentSessionId}. Repository stays{" "}
-                    {selected.repository?.fullName ?? "unbound"}. Approval remains required.
-                  </p>
-                ) : null}
-                {sessions.filter((row) => row.parentSessionId === selected.id).length > 0 ? (
-                  <div
-                    className="border-b px-4 py-1.5 text-xs text-muted-foreground"
-                    data-testid="agent-chat-child-list"
-                  >
-                    Child threads:{" "}
-                    {sessions
-                      .filter((row) => row.parentSessionId === selected.id)
-                      .map((row) => row.id)
-                      .join(", ")}
+                {selected.repository ||
+                selected.workspaceLabel ||
+                selectedHostBadge ||
+                selected.parentSessionId ||
+                sessions.some((row) => row.parentSessionId === selected.id) ? (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground">
+                    {selected.repository ? (
+                      <p data-testid="agent-chat-repository">
+                        {selected.repository.fullName}@{selected.repository.ref}
+                        {selected.repository.headSha
+                          ? ` · ${selected.repository.headSha.slice(0, 7)}`
+                          : ""}
+                        {selected.repository.materialization
+                          ? ` · ${selected.repository.materialization}`
+                          : ""}
+                        {selected.repository.refreshNote
+                          ? ` · ${selected.repository.refreshNote}`
+                          : ""}
+                        {selected.repository.teardownNote
+                          ? ` · ${selected.repository.teardownNote}`
+                          : ""}
+                      </p>
+                    ) : selected.workspaceLabel ? (
+                      <p data-testid="agent-chat-workspace">Workspace {selected.workspaceLabel}</p>
+                    ) : null}
+                    {selectedHostBadge ? (
+                      <p data-testid="agent-chat-host">{selectedHostBadge}</p>
+                    ) : null}
+                    {selected.parentSessionId ? (
+                      <p data-testid="agent-chat-parent-link">
+                        Child of {selected.parentSessionId}. Repository stays{" "}
+                        {selected.repository?.fullName ?? "unbound"}. Approval remains required.
+                      </p>
+                    ) : null}
+                    {sessions.filter((row) => row.parentSessionId === selected.id).length > 0 ? (
+                      <p data-testid="agent-chat-child-list">
+                        Child threads:{" "}
+                        {sessions
+                          .filter((row) => row.parentSessionId === selected.id)
+                          .map((row) => row.id)
+                          .join(", ")}
+                      </p>
+                    ) : null}
                   </div>
                 ) : null}
                 <GovernanceSummary session={selected} />
+                <details className="border-b px-4 py-1.5" data-testid="agent-chat-guest-links">
+                  <summary className="cursor-pointer text-xs text-muted-foreground">
+                    Guest link
+                  </summary>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      Expiry
+                      <select
+                        className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
+                        value={guestTtlHours}
+                        onChange={(event) => setGuestTtlHours(event.target.value)}
+                        data-testid="agent-chat-guest-ttl"
+                      >
+                        <option value="1">1 hour</option>
+                        <option value="24">24 hours</option>
+                        <option value="168">7 days</option>
+                      </select>
+                    </label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      data-testid="agent-chat-guest-create"
+                      onClick={() => {
+                        void (async () => {
+                          setBusy(true);
+                          setError(null);
+                          try {
+                            const created = await createManagedAgentChatGuestLink({
+                              sessionId: selected.id,
+                              ttlHours: Number(guestTtlHours) || 24,
+                            });
+                            const url = `${window.location.origin}${created.path}`;
+                            setGuestShareUrl(url);
+                            const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                            setGuestLinks(listed.links ?? []);
+                            try {
+                              await navigator.clipboard.writeText(url);
+                            } catch {
+                              // Clipboard can be unavailable; the URL stays visible.
+                            }
+                          } catch (err) {
+                            setError(
+                              err instanceof Error ? err.message : "Could not create a guest link"
+                            );
+                          } finally {
+                            setBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      Create read-only link
+                    </Button>
+                    {guestLinks
+                      .filter((link) => link.status === "active")
+                      .map((link) => (
+                        <Button
+                          key={link.linkId}
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          data-testid={`agent-chat-guest-revoke-${link.linkId}`}
+                          onClick={() => {
+                            void (async () => {
+                              setBusy(true);
+                              setError(null);
+                              try {
+                                await revokeManagedAgentChatGuestLink({
+                                  sessionId: selected.id,
+                                  linkId: link.linkId,
+                                });
+                                const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                                setGuestLinks(listed.links ?? []);
+                                setGuestShareUrl(null);
+                              } catch (err) {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Could not revoke the guest link"
+                                );
+                              } finally {
+                                setBusy(false);
+                              }
+                            })();
+                          }}
+                        >
+                          Revoke {link.linkId.slice(-6)}
+                        </Button>
+                      ))}
+                    {guestShareUrl ? (
+                      <p
+                        className="w-full truncate text-xs text-muted-foreground"
+                        data-testid="agent-chat-guest-url"
+                      >
+                        {guestShareUrl}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Scoped, expiring, read-only. Cannot send or decide.
+                      </p>
+                    )}
+                  </div>
+                </details>
                 <MessageScrollerProvider autoScroll defaultScrollPosition="end">
                   <MessageScroller className="h-auto min-h-0 flex-1">
                     <MessageScrollerViewport className="px-4 py-4">
@@ -1333,7 +1289,11 @@ export function AgentChatPage() {
             : null}
 
           {selected?.pendingPermission ? (
-            <Item variant="outline" className="mx-3 mb-2" data-testid="agent-chat-permission">
+            <Item
+              variant="outline"
+              className="mx-3 mb-2 border-amber-300 bg-amber-50"
+              data-testid="agent-chat-permission"
+            >
               <ItemMedia>
                 <ShieldIcon />
               </ItemMedia>
@@ -1386,7 +1346,7 @@ export function AgentChatPage() {
               void onSend();
             }}
           >
-            <InputGroup className="h-auto" data-testid="agent-chat-target">
+            <InputGroup className="h-auto items-stretch" data-testid="agent-chat-target">
               <InputGroupAddon align="block-start" className="justify-between">
                 <p
                   className="text-sm font-medium text-foreground"
@@ -1412,27 +1372,29 @@ export function AgentChatPage() {
               </InputGroupAddon>
               {composingNew && codingAgentSelected ? (
                 <div
-                  className="mb-2 flex flex-wrap items-center gap-2 px-0.5"
+                  className="mb-2 flex flex-wrap items-end gap-2 px-0.5"
                   data-testid="agent-chat-repository-picker"
                 >
-                  <label className="sr-only" htmlFor="agent-chat-repo">
+                  <label
+                    className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground"
+                    htmlFor="agent-chat-repo"
+                  >
                     Repository
+                    <input
+                      id="agent-chat-repo"
+                      data-testid="agent-chat-repo"
+                      list="agent-chat-repo-choices"
+                      className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                      value={repoFullName}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setRepoFullName(value);
+                        const match = repoChoices.find((row) => row.fullName === value.trim());
+                        if (match?.defaultBranch) setRepoRef(match.defaultBranch);
+                        setRepoId(match?.id ?? null);
+                      }}
+                    />
                   </label>
-                  <input
-                    id="agent-chat-repo"
-                    data-testid="agent-chat-repo"
-                    list="agent-chat-repo-choices"
-                    className="h-8 min-w-[12rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
-                    placeholder="owner/repo"
-                    value={repoFullName}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setRepoFullName(value);
-                      const match = repoChoices.find((row) => row.fullName === value.trim());
-                      if (match?.defaultBranch) setRepoRef(match.defaultBranch);
-                      setRepoId(match?.id ?? null);
-                    }}
-                  />
                   <datalist id="agent-chat-repo-choices">
                     {repoChoices.map((row) => (
                       <option
@@ -1446,17 +1408,19 @@ export function AgentChatPage() {
                       />
                     ))}
                   </datalist>
-                  <label className="sr-only" htmlFor="agent-chat-repo-ref">
+                  <label
+                    className="flex flex-col gap-1 text-xs text-muted-foreground"
+                    htmlFor="agent-chat-repo-ref"
+                  >
                     Branch
+                    <input
+                      id="agent-chat-repo-ref"
+                      data-testid="agent-chat-repo-ref"
+                      className="h-8 w-36 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                      value={repoRef}
+                      onChange={(event) => setRepoRef(event.target.value)}
+                    />
                   </label>
-                  <input
-                    id="agent-chat-repo-ref"
-                    data-testid="agent-chat-repo-ref"
-                    className="h-8 w-36 rounded-md border border-input bg-background px-2 text-sm"
-                    placeholder="branch"
-                    value={repoRef}
-                    onChange={(event) => setRepoRef(event.target.value)}
-                  />
                   <Button
                     type="button"
                     variant="outline"
@@ -1495,66 +1459,10 @@ export function AgentChatPage() {
                   src={`data:image/png;base64,${visualReplyPng}`}
                 />
               ) : null}
-              {canRunShell ? (
-                <div
-                  className="mb-2 flex flex-wrap items-center gap-2 px-0.5"
-                  data-testid="agent-chat-acp-hatch"
-                >
-                  <label className="sr-only" htmlFor="agent-chat-acp-name">
-                    ACP agent name
-                  </label>
-                  <input
-                    id="agent-chat-acp-name"
-                    data-testid="agent-chat-acp-name"
-                    className="h-8 min-w-[8rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
-                    placeholder="ACP agent name"
-                    value={acpAgentName}
-                    onChange={(event) => setAcpAgentName(event.target.value)}
-                  />
-                  <label className="sr-only" htmlFor="agent-chat-acp-command">
-                    ACP launch command
-                  </label>
-                  <input
-                    id="agent-chat-acp-command"
-                    data-testid="agent-chat-acp-command"
-                    className="h-8 min-w-[12rem] flex-1 rounded-md border border-input bg-background px-2 text-sm"
-                    placeholder="program --acp"
-                    value={acpLaunchCommand}
-                    onChange={(event) => setAcpLaunchCommand(event.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    data-testid="agent-chat-register-acp"
-                    disabled={registeringAcp || !acpAgentName.trim() || !acpLaunchCommand.trim()}
-                    onClick={() => {
-                      void (async () => {
-                        setRegisteringAcp(true);
-                        setError(null);
-                        try {
-                          await registerManagedAgentChatAcpAgent({
-                            name: acpAgentName.trim(),
-                            command: acpLaunchCommand.trim(),
-                          });
-                          setAcpAgentName("");
-                          setAcpLaunchCommand("");
-                          await reload();
-                        } catch (err) {
-                          setError(
-                            err instanceof Error ? err.message : "Could not register ACP agent"
-                          );
-                        } finally {
-                          setRegisteringAcp(false);
-                        }
-                      })();
-                    }}
-                  >
-                    {registeringAcp ? "Registering…" : "Register ACP agent"}
-                  </Button>
-                </div>
-              ) : null}
-              <label className="sr-only" htmlFor="agent-chat-composer">
+              <label
+                className="w-full px-3 pt-1 text-left text-xs text-muted-foreground"
+                htmlFor="agent-chat-composer"
+              >
                 Message
               </label>
               <InputGroupTextarea
@@ -1577,26 +1485,26 @@ export function AgentChatPage() {
                 rows={3}
                 placeholder="Describe the change you want"
               />
-              <label className="px-3 text-xs text-muted-foreground">
-                Attach a text file
-                <input
-                  data-testid="agent-chat-attach"
-                  type="file"
-                  accept=".txt,.md,.json,.ts,.tsx,.js,.py"
-                  className="ml-2"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (!file) return;
-                    void file.text().then((text) => {
-                      setDraft(
-                        (prev) => `${prev}${prev ? "\n\n" : ""}[attachment ${file.name}]\n${text}`
-                      );
-                    });
-                    event.target.value = "";
-                  }}
-                />
-              </label>
-              <div className="flex items-center gap-2 px-3">
+              <div className="flex w-full flex-wrap items-center justify-start gap-3 px-3">
+                <label className="text-xs text-muted-foreground">
+                  Attach a text file
+                  <input
+                    data-testid="agent-chat-attach"
+                    type="file"
+                    accept=".txt,.md,.json,.ts,.tsx,.js,.py"
+                    className="ml-2"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((text) => {
+                        setDraft(
+                          (prev) => `${prev}${prev ? "\n\n" : ""}[attachment ${file.name}]\n${text}`
+                        );
+                      });
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
                 <Button
                   type="button"
                   size="sm"
@@ -1711,7 +1619,7 @@ export function AgentChatPage() {
                     variant="default"
                     size="sm"
                     disabled={draft.trim().length === 0 || !canSend}
-                    className="max-w-full"
+                    className="h-8 max-w-full px-3 font-medium"
                     data-testid="agent-chat-send"
                   >
                     <span className="truncate">
@@ -1747,7 +1655,7 @@ export function AgentChatPage() {
         </section>
 
         <aside
-          className="flex min-h-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10"
+          className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0"
           data-testid="agent-chat-changes"
         >
           <AgentChatWorkspacePane
@@ -1774,6 +1682,19 @@ export function AgentChatPage() {
                   <p className="mt-0.5 text-xs text-muted-foreground">
                     Files this thread changed in its workspace.
                   </p>
+                  {selected?.lastCommandResult ? (
+                    <p
+                      className="mt-1 text-xs text-muted-foreground"
+                      data-testid="agent-chat-last-command"
+                    >
+                      Last {selected.lastCommandResult.kind} command{" "}
+                      {selected.lastCommandResult.passed ? "passed" : "failed"}
+                      {selected.lastCommandResult.exitCode !== null
+                        ? ` · exit ${selected.lastCommandResult.exitCode}`
+                        : ""}
+                      . A finished turn is not a check pass.
+                    </p>
+                  ) : null}
                   {changesTruncated ? (
                     <p
                       className="mt-1 text-xs text-muted-foreground"
@@ -1973,130 +1894,16 @@ export function AgentChatPage() {
               </>
             }
           />
-          {selected?.repository?.repositoryId ? (
-            <div className="max-h-56 min-h-0 shrink overflow-y-auto">
-              <form
-                className="flex flex-col gap-1 border-t p-2"
-                data-testid="agent-chat-repo-commands"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const repositoryId = selected.repository?.repositoryId;
-                  if (!repositoryId) return;
-                  void setManagedAgentChatRepositoryCommands({
-                    repositoryId,
-                    setupCommand,
-                    checkCommand,
-                    startCommand,
-                  })
-                    .then(() =>
-                      setManagedAgentChatRepositoryIncludePaths({
-                        repositoryId,
-                        includePaths: includePathsText,
-                      })
-                    )
-                    .catch((err: unknown) => {
-                      setError(err instanceof Error ? err.message : "Could not store commands");
-                    });
-                }}
-              >
-                <input
-                  className="h-7 rounded-md border bg-background px-2 text-xs"
-                  placeholder="Setup command stored by the org"
-                  value={setupCommand}
-                  onChange={(event) => setSetupCommand(event.target.value)}
-                />
-                <input
-                  className="h-7 rounded-md border bg-background px-2 text-xs"
-                  placeholder="Check command stored by the org"
-                  value={checkCommand}
-                  onChange={(event) => setCheckCommand(event.target.value)}
-                />
-                <input
-                  className="h-7 rounded-md border bg-background px-2 text-xs"
-                  placeholder="Start command stored by the org"
-                  value={startCommand}
-                  onChange={(event) => setStartCommand(event.target.value)}
-                  data-testid="agent-chat-start-command"
-                />
-                <textarea
-                  className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
-                  placeholder="Files to copy from the org base, one relative path per line (for example .env.local). Copied only; never run."
-                  value={includePathsText}
-                  onChange={(event) => setIncludePathsText(event.target.value)}
-                  data-testid="agent-chat-include-paths"
-                />
-                <Button type="submit" size="sm" variant="outline">
-                  Save commands
-                </Button>
-              </form>
-              <form
-                className="flex flex-col gap-1 border-t p-2"
-                data-testid="agent-chat-repo-mcp"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const repositoryId = selected.repository?.repositoryId;
-                  if (!repositoryId) return;
-                  const target = mcpUrlOrCommand.trim();
-                  const mcpServers =
-                    mcpName.trim() && target
-                      ? [
-                          target.startsWith("http://") || target.startsWith("https://")
-                            ? { name: mcpName.trim(), url: target }
-                            : { name: mcpName.trim(), command: target },
-                        ]
-                      : [];
-                  void setManagedAgentChatRepositoryMcp({
-                    repositoryId,
-                    mcpServers,
-                    skillPaths: skillPathsText
-                      .split("\n")
-                      .map((line) => line.trim())
-                      .filter(Boolean),
-                    skillAllowlist: skillAllowlistText
-                      .split("\n")
-                      .map((line) => line.trim())
-                      .filter(Boolean),
-                  }).catch((err: unknown) => {
-                    setError(err instanceof Error ? err.message : "Could not store MCP servers");
-                  });
-                }}
-              >
-                <p className="text-xs text-muted-foreground">
-                  Customer MCP servers stay Outside gateway. ClawQL does not enforce NativeToolGate
-                  on a server the gateway never saw. A command must name a program on PATH, with no
-                  shell metacharacters. Commands and skill paths are stored by the org and never
-                  read from the checkout. Skills stay hidden from launch nav.
-                </p>
-                <input
-                  className="h-7 rounded-md border bg-background px-2 text-xs"
-                  placeholder="MCP server name"
-                  value={mcpName}
-                  onChange={(event) => setMcpName(event.target.value)}
-                />
-                <input
-                  className="h-7 rounded-md border bg-background px-2 text-xs"
-                  placeholder="MCP URL or command"
-                  value={mcpUrlOrCommand}
-                  onChange={(event) => setMcpUrlOrCommand(event.target.value)}
-                />
-                <textarea
-                  className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
-                  placeholder="Skill paths, one per line"
-                  value={skillPathsText}
-                  onChange={(event) => setSkillPathsText(event.target.value)}
-                />
-                <textarea
-                  className="min-h-12 rounded-md border bg-background px-2 py-1 text-xs"
-                  placeholder="Absolute skill allowlist prefixes, one per line"
-                  value={skillAllowlistText}
-                  onChange={(event) => setSkillAllowlistText(event.target.value)}
-                />
-                <Button type="submit" size="sm" variant="outline">
-                  Save MCP and skills
-                </Button>
-              </form>
-            </div>
-          ) : null}
+          <p
+            className="border-t px-3 py-2 text-xs text-muted-foreground"
+            data-testid="agent-chat-setup-note"
+          >
+            Setup, check, and start commands, include paths, MCP servers, and skills are stored on{" "}
+            <Link href="/agent-chat/setup" className="text-sky-700 hover:underline">
+              Agent Chat setup
+            </Link>
+            . They are never read from the checkout.
+          </p>
         </aside>
       </div>
     </PageChrome>
@@ -2190,18 +1997,34 @@ function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
     summary.parked + summary.blocked + summary.flagged + summary.allowed + summary.outsideGateway;
   if (total === 0 && !session.pendingPermission) return null;
   return (
-    <div
-      className="flex flex-wrap gap-3 border-b px-4 py-2 text-xs text-muted-foreground"
-      data-testid="agent-chat-governance-summary"
-    >
-      <span>Parked {summary.parked}</span>
-      <span>Blocked {summary.blocked}</span>
-      <span>Flagged {summary.flagged}</span>
-      <span>Allowed {summary.allowed}</span>
-      {summary.outsideGateway > 0 ? (
-        <span data-testid="agent-chat-outside-gateway-count">
-          Outside gateway {summary.outsideGateway}
+    <div className="border-b px-4 py-2" data-testid="agent-chat-governance-summary">
+      <div className="flex flex-wrap gap-2">
+        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">
+          Allowed {summary.allowed}
         </span>
+        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+          Parked {summary.parked}
+        </span>
+        <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-800">
+          Blocked {summary.blocked}
+        </span>
+        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+          Flagged {summary.flagged}
+        </span>
+        {summary.outsideGateway > 0 ? (
+          <span
+            className="rounded-full border border-dashed border-slate-400 px-2 py-0.5 text-xs font-medium text-slate-600"
+            data-testid="agent-chat-outside-gateway-count"
+          >
+            Outside gateway {summary.outsideGateway}
+          </span>
+        ) : null}
+      </div>
+      {summary.outsideGateway > 0 ? (
+        <p className="mt-1.5 text-xs text-muted-foreground">
+          Outside gateway means the call did not pass through ClawQL&apos;s gateway, so nothing
+          decided it.
+        </p>
       ) : null}
     </div>
   );
@@ -2537,6 +2360,17 @@ function sessionLabel(session: ManagedAgentChatSession): string {
   if (provider && model) return `${provider} · ${model}`;
   if (provider) return provider;
   return "Provider not recorded";
+}
+
+function relativeThreadTime(iso: string): string {
+  const then = Date.parse(iso);
+  if (!Number.isFinite(then)) return "";
+  const minutes = Math.max(0, Math.round((Date.now() - then) / 60_000));
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
 }
 
 function turnCheckpointOptions(
