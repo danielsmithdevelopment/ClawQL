@@ -33,6 +33,7 @@ import {
   ensureAgentChatRepositoryBaseEffect,
   evictAgentChatRepositoryBaseEffect,
 } from "@/lib/managed/live/agent-chat-repo-materialize";
+import { registerAgentChatAcpAgentEffect } from "@/lib/managed/live/agent-chat-acp-hatch";
 import {
   addAgentChatRegisteredRepositoryEffect,
   listAgentChatRegisteredRepositoriesEffect,
@@ -352,7 +353,30 @@ export async function POST(req: Request) {
     cols?: number;
     rows?: number;
     afterSeq?: number;
+    acpAgentName?: string;
+    acpLaunchCommand?: string;
   };
+
+  if (body.action === "register_acp_agent") {
+    const admin = await requireManagedAdminSession(req);
+    if (!admin.ok) return admin.response;
+    const exit = await Effect.runPromiseExit(
+      registerAgentChatAcpAgentEffect({
+        orgId: admin.session.orgId,
+        name: body.acpAgentName ?? "",
+        command: body.acpLaunchCommand ?? "",
+        actor: admin.session.email || admin.session.userId,
+        isAdmin: true,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not register ACP agent") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ agent: exit.value, source: "live" });
+  }
 
   if (body.action === "add_repository") {
     const admin = await requireManagedAdminSession(req);

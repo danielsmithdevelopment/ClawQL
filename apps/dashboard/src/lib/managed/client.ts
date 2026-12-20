@@ -842,6 +842,32 @@ export async function fetchManagedAgentChatRepositories(): Promise<{
   return getJson("/api/managed/agent-chat?listRepos=1");
 }
 
+export async function registerManagedAgentChatAcpAgent(input: {
+  name: string;
+  command: string;
+}): Promise<{
+  agent: { id: string; name: string; command: string };
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "register_acp_agent",
+      acpAgentName: input.name,
+      acpLaunchCommand: input.command,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    agent?: { id: string; name: string; command: string };
+    error?: string;
+  };
+  if (!res.ok || !body.agent) {
+    throw new Error(body.error || `Register ACP agent failed (${res.status})`);
+  }
+  return { agent: body.agent, source: "live" };
+}
+
 export async function addManagedAgentChatRepository(input: {
   fullName: string;
   defaultRef?: string;

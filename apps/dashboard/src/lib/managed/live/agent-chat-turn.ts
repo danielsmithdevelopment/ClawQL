@@ -16,7 +16,11 @@ import {
 } from "clawql-agents";
 import { Effect } from "effect";
 
-import { listOfficialCodingAgentsEffect } from "@/lib/managed/live/agent-chat-inventory";
+import { listAgentChatRegisteredAcpAgentsEffect } from "@/lib/managed/live/agent-chat-acp-hatch";
+import {
+  listOfficialCodingAgentsEffect,
+  type AgentLaunch,
+} from "@/lib/managed/live/agent-chat-inventory";
 import {
   modelsFromConfig,
   readProviderModels,
@@ -553,13 +557,43 @@ const loadRequireOrgVaultEffect = (input: {
     return stored?.agentChatRequireOrgVaultCredentials === true;
   });
 
+type LaunchableCodingAgent = {
+  readonly id: string;
+  readonly label: string;
+  readonly launch: AgentLaunch | null;
+  readonly registered: boolean;
+};
+
+const listLaunchableCodingAgentsEffect = (
+  env: NodeJS.ProcessEnv,
+  orgId?: string | null
+): Effect.Effect<readonly LaunchableCodingAgent[], Error> =>
+  Effect.gen(function* () {
+    const official = yield* listOfficialCodingAgentsEffect(env);
+    const registered = orgId ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env }) : [];
+    return [
+      ...official.map((agent) => ({
+        id: agent.id,
+        label: agent.label,
+        launch: agent.launch,
+        registered: false,
+      })),
+      ...registered.map((agent) => ({
+        id: agent.id,
+        label: agent.name,
+        launch: agent.launch,
+        registered: true,
+      })),
+    ];
+  });
+
 export const listAgentChatProvidersEffect = (
   env: NodeJS.ProcessEnv = process.env,
   orgId?: string | null
 ): Effect.Effect<readonly AgentChatProvider[]> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env);
-    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
       ? yield* loadRequireOrgVaultEffect({ orgId, env })
       : requireOrgVaultFromEnv(env);
@@ -599,9 +633,10 @@ export const listAgentChatProvidersEffect = (
         label: agent.label,
         kind: "coding-agent",
         available: ready && !vaultBlocked,
-        // Keep Agent default selectable when the CLI is missing so a send can
-        // journal a blocked thread with the install reason (ADR 0020).
-        models: ready ? models : ["Agent default"],
+        // Official missing CLIs keep Agent default so a send can journal the
+        // install reason (ADR 0020). A registered agent is selectable only
+        // when its command is on PATH.
+        models: ready ? models : agent.registered ? [] : ["Agent default"],
         reason: installReason ?? credentialReason,
         credentialSource: ready && !vaultBlocked ? credentialSource : "none",
         // Loopback local endpoint may back this ACP agent (OPENAI_BASE_URL extras).
@@ -962,7 +997,7 @@ export const sendAgentChatTurnEffect = (input: {
 
     // Local (no-agent) is a fallback after the shared workspace pipeline — not an
     // early return that skips journal fields, checkpoints, or ownership.
-    const agents = yield* listOfficialCodingAgentsEffect(env);
+    const agents = yield* listLaunchableCodingAgentsEffect(env, input.orgId);
     const launch =
       provider.kind === "coding-agent"
         ? (agents.find((agent) => agent.id === provider.id)?.launch ?? null)

@@ -17,7 +17,8 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - Approval required on every coding-agent session. Tool permission requests wait for a person.
 - Review lists a parked permission. Allow once or Reject from Agent Chat or Review.
 - When a local model server is running on this machine, **Local model** is a provider. The console sends the thread to that server and stores the reply. Coding-agent providers already receive that loopback `baseUrl` (`OPENAI_BASE_URL` / Pi `models.json`) so a local server can back ACP when an official agent is installed. Local model stays the no-agent fallback.
-- Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, Gemini CLI, and Kiro appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
+- Claude Code, Codex, Cursor, OpenCode, Pi, Grok Build, Antigravity, Gemini CLI, Kiro, Copilot CLI, Goose, Cline, Qwen Code, Muse Code, fx, and Droid appear in the picker. An agent is selectable when its official CLI or ACP adapter is installed on the server.
+- An org admin can register another ACP agent by name and launch command. That agent appears in the picker only when the command is on `PATH`. A missing command stays unavailable. Registration is journaled. Shell pipelines and shell metacharacters are refused; the console launches the program with argv directly.
 - The Board groups the threads already in the journal by repository, with status, host, and the last recorded command result.
 - Dictate uses the browser speech API and appends the transcript to the composer. It does nothing when the browser has no speech recognition.
 - Kiro appears in the picker and is selectable only when `kiro-cli` is on `PATH`.
@@ -37,7 +38,7 @@ Coding-agent threads need a real checkout. Org repositories live in `Dashboard/r
 ## What the server does
 
 1. Stores the session in the org journal (`Dashboard/agent-sessions.json`, under `orgs/<orgId>/` in multi-tenant mode).
-2. Looks for official coding-agent CLIs on `PATH`. It does not read credential files.
+2. Looks for official coding-agent CLIs on `PATH`, then for admin-registered ACP launch commands. It does not read credential files.
 3. Starts the chosen coding agent over its official Agent Client Protocol command:
    - Claude Code: `claude-agent-acp`, or `npx -y @agentclientprotocol/claude-agent-acp` when that adapter is not installed
    - Codex: `codex-acp`, or `npx -y @agentclientprotocol/codex-acp`
@@ -48,6 +49,14 @@ Coding-agent threads need a real checkout. Org repositories live in `Dashboard/r
    - Antigravity: `agy acp`
    - Gemini CLI: `gemini --acp`
    - Kiro: `kiro-cli acp`
+   - Copilot CLI: `copilot --acp` ([GitHub Copilot CLI ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server); stdio is the default)
+   - Goose: `goose acp` ([goose CLI commands](https://goose-docs.ai/docs/guides/goose-cli-commands/))
+   - Cline: `cline --acp` ([Cline ACP](https://docs.cline.bot/usage/acp))
+   - Qwen Code: `qwen --acp` ([Qwen Code Zed integration](https://qwenlm.github.io/qwen-code-docs/en/users/integration-zed/))
+   - Muse Code: `muse acp` ([Muse Code editors over ACP](https://meta-models.github.io/muse-code-sdk/next/guides/editors-acp/))
+   - fx: `fx acp` ([fx ACP server](https://fx.sh/docs/using-fx/acp))
+   - Droid: `droid exec --output-format acp` ([Factory IDE integrations](https://docs.factory.com/ide-integrations))
+   - A registered ACP agent: the argv the admin stored, resolved on `PATH`
 4. If the chosen agent is not installed, or cannot start a session, the thread is recorded as blocked with that agent's reason (missing CLI, authentication, or missing API key). It does not make up an answer.
 5. If Local model is chosen and a loopback model server is up, the console sends the selected model and the thread messages there and stores the model's reply.
 6. After a coding-agent session starts, a selected model is passed with `session/set_config_option` or the legacy `session/set_model` call when the agent offered that path. The thread label uses the model the agent reports. The console does not invent a model switch the agent did not accept. When the agent cannot take the picker model, the thread keeps a system note that the picker did not change the run.
@@ -77,7 +86,9 @@ When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those label
 ## Not claimed
 
 - Cursor and Antigravity stay unavailable until `agent` / `cursor-agent` or `agy` is installed.
-- Claude Code, Codex, Grok Build, and Gemini CLI can start here and still need that agent's own login or API key before a model answers.
+- Amp is not in the catalog. Amp's own docs did not publish an ACP command.
+- A registered ACP agent is not probed beyond `PATH`. The console does not invent a reply when that command is missing.
+- Claude Code, Codex, Grok Build, Gemini CLI, Copilot CLI, Goose, Cline, Qwen Code, Muse Code, fx, and Droid can start here and still need that agent's own login or API key before a model answers.
 - Self-hosted dashboard chat is documented in [`agent-chat.md`](./agent-chat.md).
 - An "Allowed" badge on an ACP tool call, including a ClawQL success whose receipt names the tool. Allow stays uncorrelated until a gateway decision id is attached.
 - Gateway WORM ids correlated onto ACP tool rows.
