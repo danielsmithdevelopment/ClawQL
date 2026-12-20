@@ -26,6 +26,7 @@ import {
   runInferenceServe,
   runInferenceSpend,
   runInferenceTrace,
+  runLocalSetup,
   type ExportFormat,
   type FinetuneProvider,
 } from "clawql-inference";
@@ -76,6 +77,7 @@ export type InferenceCliOptions = {
   vaultPath?: string;
   bundle?: string;
   targetModel?: string;
+  dryRun?: boolean;
 };
 
 export async function runInferenceServeCmd(opts: InferenceCliOptions): Promise<number> {
@@ -265,4 +267,8 @@ export async function runInferencePolicyShowCmd(opts: InferenceCliOptions): Prom
 
 export async function runInferencePipelineWorkerCmd(opts: InferenceCliOptions): Promise<number> {
   return runInferencePipelineWorker({ json: opts.json });
+}
+
+export async function runInferenceLocalSetupCmd(opts: InferenceCliOptions): Promise<number> {
+  return runLocalSetup({ dryRun: Boolean(opts.dryRun), json: opts.json });
 }

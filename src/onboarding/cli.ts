@@ -63,6 +63,7 @@ import {
   runInferenceFinetuneRegisterCmd,
   runInferenceFinetuneRefitCmd,
   runInferenceFinetuneStatusCmd,
+  runInferenceLocalSetupCmd,
   runInferenceLogsCmd,
   runInferencePipelineDisableCmd,
   runInferencePipelineEnableCmd,
@@ -530,6 +531,7 @@ Usage:
   clawql sync init | ensure | push | pull | status [--dry-run] [--force]
   clawql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
   clawql network init | verify | status [--home DIR] [--offer-derp]
+  clawql inference local-setup [--dry-run]
   clawql inference serve [--port 8080] | complete --model <provider/model> --message <text>
   clawql inference logs [--model M] [--since 24h] [--limit 50] | trace --correlation-id <id> | spend [--group-by model]
   clawql inference export --output <path.jsonl|dir> [--verdict passed] [--format openai-jsonl|portal-bundle]
@@ -668,6 +670,7 @@ mcp-config:
   Print or write MCP JSON for Cursor / Claude (stdio — secrets loaded from vault at server startup)
 
 inference (gateway MVP):
+  local-setup     Detect hardware, select a local checkpoint, print install/start commands [--dry-run]
   serve           OpenAI-compatible HTTP gateway (/healthz, /v1/models, /v1/chat/completions, stream)
   complete        One-shot completion for scripting/debug
   logs            Recent inference records from the call store
@@ -1204,7 +1207,12 @@ async function main(): Promise<void> {
       vaultPath: typeof flags.vault === "string" ? flags.vault : undefined,
       bundle: typeof flags.bundle === "string" ? flags.bundle : undefined,
       targetModel: typeof flags.targetModel === "string" ? flags.targetModel : undefined,
+      dryRun: Boolean(flags.dryRun),
     };
+    if (subcmd === "local-setup") {
+      process.exitCode = await runInferenceLocalSetupCmd(inferenceOpts);
+      return;
+    }
     if (subcmd === "serve") {
       process.exitCode = await runInferenceServeCmd(inferenceOpts);
       return;
@@ -1309,7 +1317,7 @@ async function main(): Promise<void> {
       return;
     }
     console.error(
-      "Usage: clawql inference serve | complete | logs | trace | spend | export | finetune | escalation | pipeline | cache | fallback | keys | policy"
+      "Usage: clawql inference local-setup [--dry-run] | serve | complete | logs | trace | spend | export | finetune | escalation | pipeline | cache | fallback | keys | policy"
     );
     process.exitCode = 1;
     return;

@@ -449,6 +449,21 @@ export {
   type CacheIntent,
 } from "./efficiency/index.js";
 
+export {
+  probeHardware,
+  probeHardwareEffect,
+  recommendLocalModel,
+  recommendLocalModelEffect,
+  runLocalSetup,
+  runLocalSetupEffect,
+  LocalHardwareService,
+  localHardwareLiveLayer,
+  localHardwareFixtureLayer,
+  type LocalHardware,
+  type LocalModelRecommendation,
+  type LocalSetupOptions,
+} from "./local/index.js";
+
 /** Optional context passed to host engines (Wonder / Reflect / Execute). */
 export interface EngineCallContext {
   seedId: string;
