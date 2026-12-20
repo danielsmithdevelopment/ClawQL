@@ -51,4 +51,48 @@ export {
   resolveConsoleRunnerBindHost,
 } from "./http-server.js";
 export type { ConsoleRunnerLaunch, ConsoleRunnerServerOptions } from "./http-server.js";
+export {
+  ConsoleRunnerPtyRegistry,
+  assertPtyWorkspace,
+  createConsoleRunnerPtyEffect,
+} from "./pty.js";
+export type { ConsoleRunnerPtySnapshot } from "./pty.js";
 export type { ConformanceFixture } from "./conformance.js";
+export {
+  BROWSER_UNAVAILABLE_MESSAGE,
+  ConsoleRunnerBrowser,
+  ConsoleRunnerBrowserLive,
+  HOSTED_BROWSER_VIEWPORT,
+  HostedBrowserSession,
+  closeHostedBrowser,
+  getOrStartHostedBrowser,
+  hostedBrowserRegistry,
+  resolveHostedChromiumPath,
+} from "./hosted-browser.js";
+export type {
+  HostedBrowserCapture,
+  HostedBrowserFrame,
+  HostedBrowserInput,
+  HostedBrowserStatus,
+} from "./hosted-browser.js";
+export {
+  discoverSessionListenPorts,
+  discoverSessionListenPortsEffect,
+  parseProcNetListenTable,
+} from "./port-discovery.js";
+export type { DiscoveredListenPort, ProcListenRow } from "./port-discovery.js";
+export {
+  ConsoleRunnerDevServer,
+  ConsoleRunnerDevServerLive,
+  DEV_SERVER_COMMAND_REQUIRED,
+  DEV_SERVER_UNAVAILABLE,
+  DEV_SERVER_URL_REFUSED,
+  DEV_SERVER_WORKSPACE_REQUIRED,
+  managedDevServerRegistry,
+  readManagedDevServerStatus,
+  startManagedDevServer,
+  stopManagedDevServers,
+  stopOwnedProcessTree,
+} from "./dev-server.js";
+export type { ManagedDevServerRecord } from "./dev-server.js";
+export { handleManagedDevServerHttp } from "./dev-server-http.js";

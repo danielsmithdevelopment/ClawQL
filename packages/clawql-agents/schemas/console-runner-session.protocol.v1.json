@@ -127,10 +127,25 @@
                           "additionalProperties": {
                             "type": "string"
                           }
+                        },
+                        "command": {
+                          "type": "string"
+                        },
+                        "args": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": ["name"],
                       "additionalProperties": true
+                    }
+                  },
+                  "additionalDirectories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
                     }
                   }
                 },

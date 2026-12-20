@@ -1,15 +1,22 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { AgentChatTerminal } from "@/components/managed/AgentChatTerminal";
 import { Button } from "@/components/ui/button";
 import {
+  decideManagedAgentChatTerminal,
+  fetchManagedAgentChatBrowserStatus,
+  fetchManagedAgentChatTerminal,
   fetchManagedAgentChatWorkspaceFile,
   fetchManagedAgentChatWorkspaceFiles,
+  postManagedAgentChatBrowser,
   runManagedAgentChatWorkspaceCommand,
-  setManagedAgentChatPreviewUrl,
+  startManagedAgentChatDevServer,
   writeManagedAgentChatWorkspaceFile,
+  type ManagedAgentChatBrowserPort,
   type ManagedAgentChatSession,
+  type ManagedAgentChatTerminalStatus,
 } from "@/lib/managed/client";
 
 type Pane = "changes" | "files" | "terminal" | "preview";
@@ -19,6 +26,7 @@ export function AgentChatWorkspacePane({
   pane,
   onPane,
   onSession,
+  onVisualReply,
   changes,
   canRunShell,
 }: {
@@ -26,16 +34,23 @@ export function AgentChatWorkspacePane({
   readonly pane: Pane;
   readonly onPane: (pane: Pane) => void;
   readonly onSession: (session: ManagedAgentChatSession) => void;
+  readonly onVisualReply?: (draft: string, pngBase64: string) => void;
   readonly changes: ReactNode;
   readonly canRunShell: boolean;
 }) {
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [editor, setEditor] = useState("");
-  const [shell, setShell] = useState("");
-  const [previewDraft, setPreviewDraft] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const preview = previewDraft ?? session?.previewUrl ?? "";
+  const [terminal, setTerminal] = useState<ManagedAgentChatTerminalStatus | null>(null);
+  const [browserAvailable, setBrowserAvailable] = useState(false);
+  const [browserReason, setBrowserReason] = useState<string | null>(null);
+  const [browserUrl, setBrowserUrl] = useState<string | null>(null);
+  const [ports, setPorts] = useState<readonly ManagedAgentChatBrowserPort[]>([]);
+  const [frameTick, setFrameTick] = useState(0);
+  const [captureMode, setCaptureMode] = useState(false);
+  const [typeDraft, setTypeDraft] = useState("");
+  const frameRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     if (!session || pane !== "files") return;
@@ -51,6 +66,59 @@ export function AgentChatWorkspacePane({
       });
     return () => {
       cancelled = true;
+    };
+  }, [pane, session]);
+
+  useEffect(() => {
+    if (!session || pane !== "terminal" || !canRunShell) return;
+    let cancelled = false;
+    void fetchManagedAgentChatTerminal(session.id)
+      .then((status) => {
+        if (!cancelled) setTerminal(status);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setTerminal({
+            available: false,
+            reason:
+              error instanceof Error
+                ? error.message
+                : "The terminal is unavailable because the console runner is not reachable.",
+            approval: "required",
+            pty: null,
+            hostLabel: null,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canRunShell, pane, session]);
+
+  useEffect(() => {
+    if (!session || pane !== "preview") return;
+    let cancelled = false;
+    const refresh = () => {
+      void fetchManagedAgentChatBrowserStatus(session.id)
+        .then((status) => {
+          if (cancelled) return;
+          setBrowserAvailable(status.available);
+          setBrowserReason(status.reason);
+          setBrowserUrl(status.url);
+          setPorts(status.ports);
+          if (status.available) setFrameTick((tick) => tick + 1);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setBrowserAvailable(false);
+          setBrowserReason("The browser is unavailable.");
+        });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
     };
   }, [pane, session]);
 
@@ -73,8 +141,8 @@ export function AgentChatWorkspacePane({
               : item === "files"
                 ? "Files"
                 : item === "terminal"
-                  ? "Command"
-                  : "URL"}
+                  ? "Terminal"
+                  : "Browser"}
           </Button>
         ))}
       </div>
@@ -138,46 +206,76 @@ export function AgentChatWorkspacePane({
       {pane === "terminal" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-limits">
-            One command at a time. It runs with bash -c, waits up to 120 seconds, and keeps the
-            first 8,000 characters of output. There is no interactive terminal and no stdin.
+            Interactive terminal on the console runner. The working directory is this session
+            workspace. Run setup and Run checks still record that command&apos;s exit status.
           </p>
           {canRunShell ? null : (
             <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
-              Shell commands are limited to org admins. They run on the host, outside the gateway,
-              and each invocation is journaled and sealed on the audit chain.
+              The terminal is limited to org admins. It runs on the runner, outside the gateway,
+              and opening it still requires approval.
             </p>
           )}
-          {canRunShell ? (
-            <form
-              className="flex gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!session || !shell.trim()) return;
-                void runManagedAgentChatWorkspaceCommand({
-                  sessionId: session.id,
-                  command: shell.trim(),
-                  kind: "shell",
-                })
-                  .then((next) => {
-                    onSession(next);
-                    setNote(null);
-                  })
-                  .catch((error: unknown) => {
-                    setNote(error instanceof Error ? error.message : "Command failed");
-                  });
-              }}
-            >
-              <input
-                data-testid="agent-chat-terminal-input"
-                className="h-8 flex-1 rounded-md border bg-background px-2 font-mono text-sm"
-                value={shell}
-                onChange={(event) => setShell(event.target.value)}
-                placeholder="Command"
-              />
-              <Button type="submit" size="sm" disabled={!session}>
-                Run
-              </Button>
-            </form>
+          {canRunShell && terminal && !terminal.available ? (
+            <p className="text-sm text-muted-foreground" data-testid="agent-chat-terminal-unavailable">
+              {terminal.reason ??
+                "The terminal is unavailable because the console runner is not reachable."}
+            </p>
+          ) : null}
+          {canRunShell && terminal?.available && terminal.approval !== "allowed" ? (
+            <div className="flex flex-col gap-2" data-testid="agent-chat-terminal-approval">
+              <p className="text-sm text-muted-foreground">
+                Approval is required before the terminal starts. Allow once or reject.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="agent-chat-terminal-allow"
+                  disabled={!session || terminal.approval === "rejected"}
+                  onClick={() => {
+                    if (!session) return;
+                    void decideManagedAgentChatTerminal({
+                      sessionId: session.id,
+                      decision: "allow-once",
+                    })
+                      .then(setTerminal)
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not allow terminal");
+                      });
+                  }}
+                >
+                  Allow once
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-terminal-reject"
+                  disabled={!session}
+                  onClick={() => {
+                    if (!session) return;
+                    void decideManagedAgentChatTerminal({
+                      sessionId: session.id,
+                      decision: "reject-once",
+                    })
+                      .then(setTerminal)
+                      .catch((error: unknown) => {
+                        setNote(
+                          error instanceof Error ? error.message : "Could not reject terminal"
+                        );
+                      });
+                  }}
+                >
+                  Reject
+                </Button>
+              </div>
+              {terminal.approval === "rejected" ? (
+                <p className="text-sm text-muted-foreground">The terminal was rejected.</p>
+              ) : null}
+            </div>
+          ) : null}
+          {canRunShell && terminal?.available && terminal.approval === "allowed" && session ? (
+            <AgentChatTerminal sessionId={session.id} />
           ) : null}
           <div className="flex gap-2">
             <Button
@@ -228,7 +326,7 @@ export function AgentChatWorkspacePane({
             </p>
           )}
           {result?.output ? (
-            <pre className="min-h-0 flex-1 overflow-auto rounded-md bg-muted p-2 text-xs">
+            <pre className="max-h-32 overflow-auto rounded-md bg-muted p-2 text-xs">
               {result.output}
             </pre>
           ) : null}
@@ -236,51 +334,173 @@ export function AgentChatWorkspacePane({
       ) : null}
       {pane === "preview" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
-          <p className="text-xs text-muted-foreground" data-testid="agent-chat-url-limits">
-            Shows an http or https URL you type. It does not start a dev server or list servers this
-            thread started.
+          <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
+            Headless Chromium runs on the console runner. This pane streams that page and forwards
+            clicks and typing. Discovered local servers for this session are listed below. Starting
+            the org-stored command is an explicit action; a typed URL does not start a server.
           </p>
-          <form
-            className="flex gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!session || !preview.trim()) return;
-              void setManagedAgentChatPreviewUrl({
-                sessionId: session.id,
-                previewUrl: preview.trim(),
-              })
-                .then((next) => {
-                  onSession(next);
-                  setNote(null);
-                })
-                .catch((error: unknown) => {
-                  setNote(error instanceof Error ? error.message : "Could not open preview");
-                });
-            }}
-          >
-            <input
-              data-testid="agent-chat-preview-url"
-              className="h-8 flex-1 rounded-md border bg-background px-2 text-sm"
-              value={preview}
-              onChange={(event) => setPreviewDraft(event.target.value)}
-              placeholder="https://"
-            />
-            <Button type="submit" size="sm" disabled={!session}>
-              Show
+          {session ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="agent-chat-start-dev-server"
+              onClick={() => {
+                void startManagedAgentChatDevServer({ sessionId: session.id })
+                  .then((started) => {
+                    onSession(started.session);
+                    setPorts(started.ports);
+                    setNote(null);
+                  })
+                  .catch((error: unknown) => {
+                    setNote(
+                      error instanceof Error ? error.message : "Could not start the managed server"
+                    );
+                  });
+              }}
+            >
+              Start stored server
             </Button>
-          </form>
-          {session?.previewUrl ? (
-            <iframe
-              title="Session preview"
-              className="min-h-64 flex-1 rounded-md border bg-background"
-              sandbox="allow-scripts allow-same-origin allow-forms"
-              src={session.previewUrl}
-            />
-          ) : (
+          ) : null}
+          {!session ? (
             <p className="text-sm text-muted-foreground">
-              Enter an http or https URL to show it beside the thread.
+              Open a thread to use the hosted browser.
             </p>
-          )}
+          ) : null}
+          {session && !browserAvailable ? (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="agent-chat-browser-unavailable"
+            >
+              {browserReason || "The browser is unavailable."}
+            </p>
+          ) : null}
+          {session && browserAvailable ? (
+            <>
+              <div className="flex flex-wrap gap-2" data-testid="agent-chat-browser-ports">
+                {ports.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No listening local servers were found for this session yet.
+                  </p>
+                ) : (
+                  ports.map((row) => (
+                    <Button
+                      key={row.port}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid={`agent-chat-browser-port-${row.port}`}
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "navigate",
+                          port: row.port,
+                        })
+                          .then(() => {
+                            setBrowserUrl(row.url);
+                            setFrameTick((tick) => tick + 1);
+                            setNote(null);
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error ? error.message : "Could not open that server"
+                            );
+                          });
+                      }}
+                    >
+                      Open :{row.port}
+                    </Button>
+                  ))
+                )}
+              </div>
+              <p
+                className="truncate text-xs text-muted-foreground"
+                data-testid="agent-chat-browser-url"
+              >
+                {browserUrl || "about:blank"}
+              </p>
+              <img
+                ref={frameRef}
+                alt="Hosted browser"
+                data-testid="agent-chat-browser-frame"
+                className="min-h-64 flex-1 cursor-crosshair rounded-md border bg-background object-contain"
+                src={`/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1&t=${frameTick}`}
+                onClick={(event) => {
+                  const image = frameRef.current;
+                  if (!image) return;
+                  const rect = image.getBoundingClientRect();
+                  const x = event.clientX - rect.left;
+                  const y = event.clientY - rect.top;
+                  const frameWidth = rect.width;
+                  const frameHeight = rect.height;
+                  if (captureMode) {
+                    void postManagedAgentChatBrowser({
+                      sessionId: session.id,
+                      action: "capture",
+                      x,
+                      y,
+                      frameWidth,
+                      frameHeight,
+                    })
+                      .then((body) => {
+                        if (body.session) onSession(body.session);
+                        if (body.draft && body.capture?.pngBase64) {
+                          onVisualReply?.(body.draft, body.capture.pngBase64);
+                        }
+                        setCaptureMode(false);
+                        setNote("Captured the element for the next turn.");
+                      })
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not capture");
+                      });
+                    return;
+                  }
+                  void postManagedAgentChatBrowser({
+                    sessionId: session.id,
+                    action: "input",
+                    input: { kind: "click", x, y, frameWidth, frameHeight },
+                  }).then(() => setFrameTick((tick) => tick + 1));
+                }}
+              />
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={captureMode ? "default" : "outline"}
+                  data-testid="agent-chat-browser-capture"
+                  onClick={() => setCaptureMode((value) => !value)}
+                >
+                  {captureMode ? "Click an element to capture" : "Visual reply"}
+                </Button>
+                <form
+                  className="flex min-w-40 flex-1 gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!typeDraft) return;
+                    void postManagedAgentChatBrowser({
+                      sessionId: session.id,
+                      action: "input",
+                      input: { kind: "type", text: typeDraft },
+                    }).then(() => {
+                      setTypeDraft("");
+                      setFrameTick((tick) => tick + 1);
+                    });
+                  }}
+                >
+                  <input
+                    data-testid="agent-chat-browser-type"
+                    className="h-8 flex-1 rounded-md border bg-background px-2 text-sm"
+                    value={typeDraft}
+                    onChange={(event) => setTypeDraft(event.target.value)}
+                    placeholder="Type into the page"
+                  />
+                  <Button type="submit" size="sm">
+                    Type
+                  </Button>
+                </form>
+              </div>
+            </>
+          ) : null}
         </div>
       ) : null}
       {note ? <p className="px-3 pb-2 text-xs text-muted-foreground">{note}</p> : null}

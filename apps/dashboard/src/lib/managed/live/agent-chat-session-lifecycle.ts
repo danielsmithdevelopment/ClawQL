@@ -13,15 +13,43 @@ import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { teardownSessionWorktreeEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
 import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
+import type { AgentChatRepositoryBinding } from "@/lib/managed/live/agent-chat-provision";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
+  listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
 const TITLE_MAX = 120;
+
+/** A parent fans out to workers. A child cannot start another child. */
+export const AGENT_CHAT_CHILD_DEPTH_LIMIT = 1;
+/** Bound on live children one parent may start. */
+export const AGENT_CHAT_MAX_CHILDREN_PER_PARENT = 8;
+
+export const AGENT_CHAT_CHILD_CANNOT_START_CHILD = "A child thread cannot start another child.";
+export const AGENT_CHAT_CHILD_COUNT_LIMIT = "A parent thread can start at most 8 child threads.";
+
+function liveChildCount(sessions: readonly AgentChatSession[], parentId: string): number {
+  return sessions.filter((session) => session.parentSessionId === parentId && !session.deletedAt)
+    .length;
+}
+
+function refuseDelegationTree(input: {
+  readonly parent: AgentChatSession;
+  readonly sessions: readonly AgentChatSession[];
+}): string | null {
+  if (input.parent.parentSessionId?.trim()) {
+    return AGENT_CHAT_CHILD_CANNOT_START_CHILD;
+  }
+  if (liveChildCount(input.sessions, input.parent.id) >= AGENT_CHAT_MAX_CHILDREN_PER_PARENT) {
+    return AGENT_CHAT_CHILD_COUNT_LIMIT;
+  }
+  return null;
+}
 
 export class AgentChatSessionForbiddenError extends Error {
   readonly _tag = "AgentChatSessionForbiddenError" as const;
@@ -173,6 +201,14 @@ export const archiveAgentChatSessionEffect = (input: {
     } catch (error) {
       return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
+    yield* Effect.promise(async () => {
+      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
+      await stopAgentChatDevServers({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env: input.env,
+      });
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -245,6 +281,22 @@ export const deleteAgentChatSessionEffect = (input: {
         env: input.env,
       });
     }
+    yield* Effect.promise(async () => {
+      const { postHostedBrowserAction } =
+        await import("@/lib/managed/live/agent-chat-hosted-browser");
+      await postHostedBrowserAction({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        body: { action: "close" },
+        env: input.env,
+      }).catch(() => undefined);
+      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
+      await stopAgentChatDevServers({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env: input.env,
+      });
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -440,13 +492,17 @@ export const forkAgentChatSessionEffect = (input: {
           deletedAt: null,
           checkpointRef: null,
           pullRequest: null,
+          parentSessionId: null,
+          workspaceLabel: null,
+          lastCommandResult: null,
+          previewUrl: null,
         };
         forked = appendAgentChatActivity(
           forked,
           "status",
-          input.handoff ? "Handed off" : "Forked thread",
+          input.handoff ? "Copied for another agent" : "Forked thread",
           input.handoff
-            ? `Delegated from ${current.id}. Choose Change agent to continue with another agent.`
+            ? `Copied from ${current.id}. Choose Change agent to continue with another agent.`
             : `Copied from ${current.id}`,
           { wormEntryId }
         );
@@ -461,6 +517,215 @@ export const forkAgentChatSessionEffect = (input: {
           sessions: [forked, ...replaceAgentChatSession(sessions, source)],
           result: forked,
         };
+      },
+    });
+  });
+
+/** Snapshot the parent's repository identity. The child materializes its own leaf later. */
+export function inheritAgentChatRepositoryBinding(
+  repository: AgentChatRepositoryBinding | null | undefined
+): AgentChatRepositoryBinding | null {
+  if (!repository) return null;
+  return {
+    owner: repository.owner,
+    name: repository.name,
+    fullName: repository.fullName,
+    ref: repository.ref,
+    cloneUrl: repository.cloneUrl,
+    headSha: null,
+    provisionedAt: null,
+    refreshNote: null,
+    teardownNote: null,
+    repositoryId: repository.repositoryId ?? null,
+    materialization: null,
+    baseHeadSha: repository.baseHeadSha ?? repository.headSha ?? null,
+  };
+}
+
+export function childRepositoryConflict(input: {
+  readonly session: AgentChatSession;
+  readonly repositoryId?: string | null;
+  readonly requestedFullName?: string | null;
+}): string | null {
+  if (!input.session.parentSessionId?.trim()) return null;
+  const bound = input.session.repository;
+  const requestedId = input.repositoryId?.trim() || "";
+  const requestedName = input.requestedFullName?.trim() || "";
+  // An unbound child must not pick a repository on its first send.
+  if (!bound) {
+    if (requestedId || requestedName) {
+      return "A child thread stays on the parent repository. It cannot choose a repository.";
+    }
+    return null;
+  }
+  const boundId = bound.repositoryId?.trim() || "";
+  if (requestedId && boundId && requestedId !== boundId) {
+    return "A child thread stays on the parent repository. It cannot choose a different repository.";
+  }
+  if (requestedName && requestedName !== bound.fullName) {
+    return "A child thread stays on the parent repository. It cannot choose a different repository.";
+  }
+  return null;
+}
+
+/**
+ * Start a child thread from a parent. The child is a new journal session with
+ * its own composer. It inherits org (same journal) and the parent repository.
+ */
+export const delegateAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
+  /** Agent Chat turn token already bound this caller to the parent session. */
+  readonly fromBoundTurn?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!existing || existing.deletedAt) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (input.fromBoundTurn !== true) {
+      try {
+        assertCanMutateAgentChatSession({
+          session: existing,
+          actorUserId: input.actorUserId,
+          isAdmin: input.isAdmin,
+        });
+      } catch (error) {
+        return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    if (!existing.repository?.fullName?.trim()) {
+      return yield* Effect.fail(
+        new Error("Start a child thread only from a parent that has a repository.")
+      );
+    }
+    const sessionsNow = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env: input.env,
+    });
+    const treeRefusal = refuseDelegationTree({ parent: existing, sessions: sessionsNow });
+    if (treeRefusal) {
+      return yield* Effect.fail(new Error(treeRefusal));
+    }
+    const wormEntryId = yield* sealLifecycleAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.delegate_session",
+      outcome: `parent=${input.sessionId}`,
+      env: input.env,
+    });
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current || current.deletedAt) {
+          throw new Error("Session not found");
+        }
+        if (!current.repository?.fullName?.trim()) {
+          throw new Error("Start a child thread only from a parent that has a repository.");
+        }
+        const raced = refuseDelegationTree({ parent: current, sessions });
+        if (raced) {
+          throw new Error(raced);
+        }
+        const at = new Date().toISOString();
+        const childId = `acs_${randomBytes(6).toString("hex")}`;
+        let child: AgentChatSession = {
+          id: childId,
+          title:
+            normalizeAgentChatSessionTitle(`${current.title} (child)`) ?? "Agent Chat child thread",
+          status: "idle",
+          permissionPolicy: "approval-required",
+          codingAgent: current.codingAgent,
+          providerId: current.providerId,
+          providerLabel: current.providerLabel,
+          modelId: current.modelId,
+          reason: null,
+          createdByUserId: input.actorUserId.trim() || current.createdByUserId,
+          createdAt: at,
+          updatedAt: at,
+          messages: [],
+          pendingPermission: null,
+          workspaceLabel: null,
+          activity: [],
+          changes: [],
+          queued: [],
+          checkpointRef: null,
+          lastPermissionDecision: null,
+          runnerKind: null,
+          hostLabel: null,
+          pullRequest: null,
+          lastCommandResult: null,
+          previewUrl: null,
+          handoffFromSessionId: null,
+          parentSessionId: current.id,
+          repository: inheritAgentChatRepositoryBinding(current.repository),
+          archivedAt: null,
+          deletedAt: null,
+        };
+        child = appendAgentChatActivity(
+          child,
+          "status",
+          "Child thread",
+          `Started from parent ${current.id}. Repository ${
+            child.repository?.fullName ?? "none"
+          } is inherited. Approval remains required.`,
+          { wormEntryId }
+        );
+        const parent = appendAgentChatActivity(
+          current,
+          "status",
+          "Started child thread",
+          `Child ${childId} inherits this org and repository. Approval remains required on the child.`,
+          { wormEntryId }
+        );
+        return {
+          sessions: [child, ...replaceAgentChatSession(sessions, parent)],
+          result: child,
+        };
+      },
+    });
+  });
+
+/** Record a child park or decision on the parent journal, with the parent session id. */
+export const surfaceChildApprovalOnParentEffect = (input: {
+  readonly orgId: string;
+  readonly child: AgentChatSession;
+  readonly kind: "parked" | "decided";
+  readonly permissionId: string;
+  readonly decision?: "allow-once" | "reject-once" | null;
+  readonly wormEntryId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession | null, Error> =>
+  Effect.gen(function* () {
+    const parentId = input.child.parentSessionId?.trim() || "";
+    if (!parentId) return null;
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const parent = sessions.find((session) => session.id === parentId);
+        if (!parent || parent.deletedAt) {
+          return { sessions, result: null };
+        }
+        const title =
+          input.kind === "parked" ? "Child waiting for approval" : "Child approval decided";
+        const decisionText =
+          input.kind === "decided" && input.decision ? ` decision=${input.decision}` : "";
+        const detail = `parent=${parentId}; child=${input.child.id}; permission=${input.permissionId}${decisionText}`;
+        const next = appendAgentChatActivity(parent, "status", title, detail, {
+          wormEntryId: input.wormEntryId ?? null,
+        });
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },
     });
   });

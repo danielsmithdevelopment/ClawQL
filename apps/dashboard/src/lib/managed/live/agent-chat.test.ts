@@ -378,7 +378,39 @@ describe("cloud agent chat journal", () => {
       "antigravity",
       "gemini",
       "kiro",
+      "copilot",
+      "goose",
+      "cline",
+      "qwen",
+      "muse",
+      "fx",
+      "droid",
     ]);
+  });
+
+  it("launches added agents with their published ACP arguments", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const expected: Record<string, readonly string[]> = {
+      copilot: ["--acp"],
+      goose: ["acp"],
+      cline: ["--acp"],
+      qwen: ["--acp"],
+      muse: ["acp"],
+      fx: ["acp"],
+      droid: ["exec", "--output-format", "acp"],
+    };
+    for (const id of Object.keys(expected)) {
+      const path = join(bin, id);
+      await writeFile(path, "#!/bin/sh\nexit 0\n", "utf8");
+      await chmod(path, 0o755);
+    }
+    const agents = await Effect.runPromise(listOfficialCodingAgentsEffect(liveEnv(home, bin)));
+    for (const [id, args] of Object.entries(expected)) {
+      const row = agents.find((agent) => agent.id === id);
+      expect(row?.launch).toEqual({ command: join(bin, id), args });
+    }
   });
 
   it("stores only the assistant reply and keeps the agent's model label", async () => {
@@ -849,7 +881,7 @@ describe("cloud agent chat journal", () => {
       );
       expect(session.status).toBe("idle");
       expect(session.providerLabel).toBe("Pi");
-      expect(session.modelId).toBe("fake/model");
+      expect(session.modelId).toBe("qwen2.5:0.5b");
       expect(
         session.messages.some(
           (message) => message.role === "agent" && message.text === "pi-local-ok"
@@ -1037,6 +1069,12 @@ process.stdin.on("data", (chunk) => {
       } else {
         process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake", configOptions: [{ id: "model", category: "model", currentValue: "fake/model" }] } }) + "\\n");
       }
+    } else if (msg.method === "session/set_config_option") {
+      const value = msg.params && msg.params.value ? msg.params.value : "fake/model";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [{ id: "model", category: "model", currentValue: value }] } }) + "\\n");
+    } else if (msg.method === "session/set_model") {
+      const value = msg.params && msg.params.modelId ? msg.params.modelId : "fake/model";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { models: { currentModelId: value } } }) + "\\n");
     } else if (msg.method === "session/cancel") {
       return;
     } else if (msg.method === "session/prompt") {

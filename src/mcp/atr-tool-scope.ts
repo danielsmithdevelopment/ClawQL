@@ -50,6 +50,9 @@ export function atrScopeFamilyForTool(toolName: string): string {
   if (CORE_TOOL_NAMES.has(toolName) || toolName.startsWith("skills_")) {
     return "core";
   }
+  if (toolName.startsWith("agent_chat_")) {
+    return "agent_chat";
+  }
   return toolName;
 }
 
@@ -74,6 +77,15 @@ export function decideAtrToolScope(
   const family = atrScopeFamilyForTool(toolName);
   if (tokens.includes(family) || tokens.includes(toolName)) return { allow: true };
   if (family === "core") return { allow: true };
+  // Agent Chat turn tokens carry execute/search/memory. Handlers still require tokenUse.
+  if (
+    family === "agent_chat" &&
+    tokens.includes("execute") &&
+    tokens.includes("search") &&
+    tokens.includes("memory")
+  ) {
+    return { allow: true };
+  }
   return {
     allow: false,
     reason: `Tool "${toolName}" is outside session ATR scope [${tokens.join(", ")}]`,

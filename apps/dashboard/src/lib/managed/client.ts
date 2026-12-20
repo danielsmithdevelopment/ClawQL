@@ -412,6 +412,15 @@ export type ManagedAgentChatSession = {
     readonly body: string;
     readonly comments: readonly { readonly author: string; readonly body: string }[];
     readonly reviewers: readonly string[];
+    readonly checks?: {
+      readonly conclusion: "success" | "failure" | "pending" | "unread";
+      readonly failed: readonly string[];
+      readonly detail: string;
+      readonly sha: string | null;
+      readonly at: string;
+      readonly source: "github" | null;
+      readonly followUpFingerprint: string | null;
+    } | null;
   } | null;
   /** ADR 0021 / 0023: repository checkout bound to this thread. */
   readonly repository?: {
@@ -442,7 +451,17 @@ export type ManagedAgentChatSession = {
     readonly at: string;
   } | null;
   readonly previewUrl?: string | null;
+  readonly lastBrowserCapture?: {
+    readonly id: string;
+    readonly at: string;
+    readonly url: string;
+    readonly selector: string;
+    readonly html: string;
+    readonly css: string;
+    readonly pngBase64: string;
+  } | null;
   readonly handoffFromSessionId?: string | null;
+  readonly parentSessionId?: string | null;
 };
 
 export type ManagedAgentChatRepository = {
@@ -453,6 +472,15 @@ export type ManagedAgentChatRepository = {
   readonly baseStatus?: "missing" | "ready" | "refreshing" | "error";
   readonly setupCommand?: string | null;
   readonly checkCommand?: string | null;
+  readonly includePaths?: readonly string[];
+  readonly startCommand?: string | null;
+  readonly mcpServers?: readonly {
+    readonly name: string;
+    readonly url: string | null;
+    readonly command: string | null;
+  }[];
+  readonly skillPaths?: readonly string[];
+  readonly skillAllowlist?: readonly string[];
   readonly source?: "registry" | "github";
 };
 
@@ -483,6 +511,78 @@ export async function fetchManagedAgentChat(
   if (opts?.includeArchived) qs.set("includeArchived", "1");
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return getJson(`/api/managed/agent-chat${suffix}`);
+}
+
+export type ManagedAgentChatGuestLink = {
+  readonly linkId: string;
+  readonly sessionId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly scope: "read";
+  readonly status: "active" | "expired" | "revoked";
+  readonly revokedAt: string | null;
+};
+
+export async function fetchManagedAgentChatGuestLinks(sessionId: string): Promise<{
+  links: readonly ManagedAgentChatGuestLink[];
+  source: "live";
+}> {
+  return getJson(`/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&guestLinks=1`);
+}
+
+export async function createManagedAgentChatGuestLink(input: {
+  sessionId: string;
+  ttlHours?: number;
+  expiresAt?: string;
+}): Promise<{
+  link: ManagedAgentChatGuestLink;
+  token: string;
+  path: string;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "create_guest_link",
+      sessionId: input.sessionId,
+      ttlHours: input.ttlHours,
+      expiresAt: input.expiresAt,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    link?: ManagedAgentChatGuestLink;
+    token?: string;
+    path?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.link || !body.token || !body.path) {
+    throw new Error(body.error || `Create guest link failed (${res.status})`);
+  }
+  return { link: body.link, token: body.token, path: body.path, source: "live" };
+}
+
+export async function revokeManagedAgentChatGuestLink(input: {
+  sessionId: string;
+  linkId: string;
+}): Promise<{ link: ManagedAgentChatGuestLink; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "revoke_guest_link",
+      sessionId: input.sessionId,
+      linkId: input.linkId,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    link?: ManagedAgentChatGuestLink;
+    error?: string;
+  };
+  if (!res.ok || !body.link) {
+    throw new Error(body.error || `Revoke guest link failed (${res.status})`);
+  }
+  return { link: body.link, source: "live" };
 }
 
 async function postManagedAgentChatAction(input: {
@@ -534,6 +634,15 @@ export async function deleteManagedAgentChatSession(input: {
   });
 }
 
+export async function delegateManagedAgentChatSession(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  return postManagedAgentChatAction({
+    action: "delegate_session",
+    sessionId: input.sessionId,
+  });
+}
+
 export async function forkManagedAgentChatSession(input: {
   sessionId: string;
   handoff?: boolean;
@@ -572,13 +681,58 @@ export async function setManagedAgentChatRepositoryCommands(input: {
   repositoryId: string;
   setupCommand: string;
   checkCommand: string;
+  startCommand?: string;
 }): Promise<void> {
   await postAgentChatJson({
     action: "set_repository_commands",
     repositoryId: input.repositoryId,
     setupCommand: input.setupCommand,
     checkCommand: input.checkCommand,
+    startCommand: input.startCommand ?? "",
   });
+}
+
+export async function setManagedAgentChatRepositoryIncludePaths(input: {
+  repositoryId: string;
+  includePaths: readonly string[] | string;
+}): Promise<void> {
+  await postAgentChatJson({
+    action: "set_repository_include_paths",
+    repositoryId: input.repositoryId,
+    includePaths: input.includePaths,
+  });
+}
+
+export async function setManagedAgentChatRepositoryMcp(input: {
+  repositoryId: string;
+  mcpServers: readonly { name: string; url?: string; command?: string }[];
+  skillPaths: readonly string[];
+  skillAllowlist: readonly string[];
+}): Promise<void> {
+  await postAgentChatJson({
+    action: "set_repository_mcp",
+    repositoryId: input.repositoryId,
+    mcpServers: input.mcpServers,
+    skillPaths: input.skillPaths,
+    skillAllowlist: input.skillAllowlist,
+  });
+}
+
+export async function startManagedAgentChatDevServer(input: { sessionId: string }): Promise<{
+  session: ManagedAgentChatSession;
+  ports: ManagedAgentChatBrowserPort[];
+  pid: number | null;
+}> {
+  const body = await postAgentChatJson<{
+    session?: ManagedAgentChatSession;
+    ports?: ManagedAgentChatBrowserPort[];
+    pid?: number | null;
+  }>({
+    action: "start_dev_server",
+    sessionId: input.sessionId,
+  });
+  if (!body.session) throw new Error("Starting the managed dev server did not return a session.");
+  return { session: body.session, ports: body.ports ?? [], pid: body.pid ?? null };
 }
 
 export async function fetchManagedAgentChatWorkspaceFiles(
@@ -613,6 +767,105 @@ export async function writeManagedAgentChatWorkspaceFile(input: {
   });
 }
 
+export type ManagedAgentChatTerminalStatus = {
+  available: boolean;
+  reason: string | null;
+  approval: "required" | "allowed" | "rejected";
+  pty: {
+    ptyId: string;
+    sessionId: string;
+    cwd: string;
+    cols: number;
+    rows: number;
+    alive: boolean;
+    scrollback: string;
+    seq: number;
+  } | null;
+  hostLabel: string | null;
+};
+
+export type ManagedAgentChatPtySnapshot = NonNullable<ManagedAgentChatTerminalStatus["pty"]>;
+
+export async function fetchManagedAgentChatTerminal(
+  sessionId: string
+): Promise<ManagedAgentChatTerminalStatus> {
+  const body = await postAgentChatJson<{ terminal?: ManagedAgentChatTerminalStatus }>({
+    action: "pty_status",
+    sessionId,
+  });
+  if (!body.terminal) throw new Error("Terminal status was not returned.");
+  return body.terminal;
+}
+
+export async function decideManagedAgentChatTerminal(input: {
+  sessionId: string;
+  decision: "allow-once" | "reject-once";
+}): Promise<ManagedAgentChatTerminalStatus> {
+  const body = await postAgentChatJson<{ terminal?: ManagedAgentChatTerminalStatus }>({
+    action: "pty_decide",
+    sessionId: input.sessionId,
+    decision: input.decision,
+  });
+  if (!body.terminal) throw new Error("Terminal decision was not saved.");
+  return body.terminal;
+}
+
+export async function attachManagedAgentChatTerminal(input: {
+  sessionId: string;
+  cols?: number;
+  rows?: number;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_attach",
+    sessionId: input.sessionId,
+    cols: input.cols,
+    rows: input.rows,
+  });
+  if (!body.pty) throw new Error("Terminal did not attach.");
+  return body.pty;
+}
+
+export async function writeManagedAgentChatTerminal(input: {
+  sessionId: string;
+  data: string;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_input",
+    sessionId: input.sessionId,
+    data: input.data,
+  });
+  if (!body.pty) throw new Error("Terminal did not accept input.");
+  return body.pty;
+}
+
+export async function resizeManagedAgentChatTerminal(input: {
+  sessionId: string;
+  cols: number;
+  rows: number;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_resize",
+    sessionId: input.sessionId,
+    cols: input.cols,
+    rows: input.rows,
+  });
+  if (!body.pty) throw new Error("Terminal did not resize.");
+  return body.pty;
+}
+
+export async function readManagedAgentChatTerminal(input: {
+  sessionId: string;
+  afterSeq?: number;
+}): Promise<ManagedAgentChatPtySnapshot> {
+  const body = await postAgentChatJson<{ pty?: ManagedAgentChatPtySnapshot }>({
+    action: "pty_read",
+    sessionId: input.sessionId,
+    afterSeq: input.afterSeq,
+  });
+  if (!body.pty) throw new Error("Terminal did not return scrollback.");
+  return body.pty;
+}
+
 export async function runManagedAgentChatWorkspaceCommand(input: {
   sessionId: string;
   command?: string;
@@ -628,17 +881,58 @@ export async function runManagedAgentChatWorkspaceCommand(input: {
   return body.session;
 }
 
-export async function setManagedAgentChatPreviewUrl(input: {
+export type ManagedAgentChatBrowserPort = {
+  port: number;
+  address: string;
+  pid: number | null;
+  cwd: string | null;
+  url: string;
+};
+
+export type ManagedAgentChatBrowserStatus = {
+  available: boolean;
+  running: boolean;
+  url: string | null;
+  reason: string | null;
+  ports: ManagedAgentChatBrowserPort[];
+};
+
+export async function fetchManagedAgentChatBrowserStatus(
+  sessionId: string
+): Promise<ManagedAgentChatBrowserStatus> {
+  return getJson(`/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&browser=1`);
+}
+
+export async function postManagedAgentChatBrowser(input: {
   sessionId: string;
-  previewUrl: string;
-}): Promise<ManagedAgentChatSession> {
-  const body = await postAgentChatJson<{ session?: ManagedAgentChatSession }>({
-    action: "set_preview_url",
+  action: string;
+  url?: string;
+  port?: number;
+  input?: Record<string, unknown>;
+  x?: number;
+  y?: number;
+  frameWidth?: number;
+  frameHeight?: number;
+}): Promise<{
+  session?: ManagedAgentChatSession;
+  capture?: ManagedAgentChatSession["lastBrowserCapture"];
+  draft?: string;
+  status?: unknown;
+  error?: string;
+  message?: string;
+}> {
+  return postAgentChatJson({
+    action: "hosted_browser",
     sessionId: input.sessionId,
-    previewUrl: input.previewUrl,
+    browserAction: input.action,
+    url: input.url,
+    port: input.port,
+    input: input.input,
+    x: input.x,
+    y: input.y,
+    frameWidth: input.frameWidth,
+    frameHeight: input.frameHeight,
   });
-  if (!body.session) throw new Error("Preview URL was not saved.");
-  return body.session;
 }
 
 export async function fetchManagedAgentChatRunners(): Promise<
@@ -710,6 +1004,93 @@ export async function fetchManagedAgentChatRepositories(): Promise<{
   source: "live";
 }> {
   return getJson("/api/managed/agent-chat?listRepos=1");
+}
+
+export async function registerManagedAgentChatAcpAgent(input: {
+  name: string;
+  command: string;
+}): Promise<{
+  agent: { id: string; name: string; command: string };
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "register_acp_agent",
+      acpAgentName: input.name,
+      acpLaunchCommand: input.command,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    agent?: { id: string; name: string; command: string };
+    error?: string;
+  };
+  if (!res.ok || !body.agent) {
+    throw new Error(body.error || `Register ACP agent failed (${res.status})`);
+  }
+  return { agent: body.agent, source: "live" };
+}
+
+export type ManagedAgentChatAutomation = {
+  readonly id: string;
+  readonly kind: "schedule" | "webhook";
+  readonly name: string;
+  readonly repositoryId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly prompt: string;
+  readonly intervalMs: number | null;
+  readonly nextRunAt: string | null;
+  readonly createdBy: string;
+  readonly createdAt: string;
+  readonly lastFiredAt: string | null;
+  readonly webhookPath: string | null;
+};
+
+export type ManagedAgentChatAutomationTrigger = {
+  readonly id: string;
+  readonly automationId: string;
+  readonly source: "schedule" | "webhook";
+  readonly at: string;
+  readonly sessionId: string | null;
+  readonly status: "started" | "blocked" | "failed";
+  readonly reason: string | null;
+};
+
+export async function fetchManagedAgentChatAutomations(): Promise<{
+  automations: readonly ManagedAgentChatAutomation[];
+  triggers: readonly ManagedAgentChatAutomationTrigger[];
+  source: "live";
+  scheduler: "in-process";
+}> {
+  return getJson("/api/managed/agent-chat/automations");
+}
+
+export async function createManagedAgentChatAutomation(input: {
+  kind: "schedule" | "webhook";
+  name?: string;
+  repositoryId: string;
+  providerId: string;
+  modelId: string;
+  prompt: string;
+  intervalMs?: number;
+}): Promise<{ automation: ManagedAgentChatAutomation; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat/automations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    automation?: ManagedAgentChatAutomation;
+    error?: string;
+  };
+  if (!res.ok || !body.automation) {
+    throw new Error(body.error || `Create automation failed (${res.status})`);
+  }
+  return { automation: body.automation, source: "live" };
+}
+
 }
 
 export async function addManagedAgentChatRepository(input: {
@@ -902,6 +1283,24 @@ export async function requestManagedAgentChatPullRequest(input: {
   };
   if (!res.ok || !body.session) {
     throw new Error(body.error || `Open pull request failed (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function watchManagedAgentChatPullRequest(input: {
+  sessionId: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "watch_pull_request", sessionId: input.sessionId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Watch pull request failed (${res.status})`);
   }
   return { session: body.session, source: "live" };
 }

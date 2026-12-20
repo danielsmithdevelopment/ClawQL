@@ -1,6 +1,6 @@
 # Cloud Agent Chat journal schema
 
-Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`).
+Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). Guest-link hashes live beside it in `Dashboard/agent-chat-guest-links.json` (cleartext tokens are never stored).
 
 ## Versioning
 
@@ -36,8 +36,11 @@ Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashb
 | `archivedAt`                                                                                                                                                                                         | string \| null                       | S1 (soft-archive; hidden from default list)                                         |
 | `deletedAt`                                                                                                                                                                                          | string \| null                       | S1 (soft-delete; excluded from list + get)                                          |
 | `lastCommandResult`                                                                                                                                                                                  | object \| null                       | Setup, check, or shell. `passed` is true only when `exitCode` is 0 and no signal.   |
-| `previewUrl`                                                                                                                                                                                         | string \| null                       | http or https URL a person typed; the URL pane shows it and does not start a server |
+| `pullRequest.checks`                                                                                                                                                                                 | object \| null                       | GitHub check poll or signed webhook. `conclusion` is success, failure, pending, or unread. Success requires `source: github`. Never inferred from a finished turn. |
+| `previewUrl`                                                                                                                                                                                         | string \| null                       | Legacy typed URL. The Browser pane does not use it.                                 |
+| `lastBrowserCapture` / `browserCaptures[]`                                                                                                                                                           | object / array                       | Hosted-browser visual reply: URL, selector, HTML, computed CSS, cropped PNG         |
 | `handoffFromSessionId`                                                                                                                                                                               | string \| null                       | Source thread when a person copied it to choose another agent                       |
+| `parentSessionId`                                                                                                                                                                                    | string \| null                       | Parent thread when this session was started as a delegated child                    |
 | Missing `archivedAt` / `deletedAt` on load normalize to `null`. List defaults hide archived and deleted; `?includeArchived=1` returns archived rows. Soft-delete does not wipe journal or WORM rows. |
 
 ## Activity event (work-log row)
