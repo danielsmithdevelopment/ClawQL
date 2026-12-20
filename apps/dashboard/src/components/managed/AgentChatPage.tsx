@@ -746,8 +746,8 @@ export function AgentChatPage() {
         </div>
       ) : null}
 
-      <div className="grid min-h-[36rem] gap-3 xl:h-[min(74vh,52rem)] xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
-        <aside className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
+      <div className="grid h-[min(74vh,52rem)] min-h-[36rem] gap-3 xl:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)_minmax(16rem,24rem)]">
+        <aside className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
             <h2 className="text-sm font-medium">{boardOpen ? "Board" : "Threads"}</h2>
             <Button
@@ -797,7 +797,10 @@ export function AgentChatPage() {
             />
             Show archived
           </label>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+          <div
+            className="min-h-[14rem] flex-1 overflow-y-auto px-2 pb-2"
+            data-testid="agent-chat-thread-scroll"
+          >
             {boardOpen ? (
               <div className="flex flex-col gap-2" data-testid="agent-chat-board">
                 {Object.entries(
@@ -1027,7 +1030,10 @@ export function AgentChatPage() {
               </ul>
             )}
           </div>
-          <div className="border-t px-3 py-2" data-testid="agent-chat-runners">
+          <div
+            className="max-h-40 min-h-0 overflow-y-auto border-t px-3 py-2"
+            data-testid="agent-chat-runners"
+          >
             <p className="text-xs font-medium">Runners</p>
             <ul className="mt-1 flex flex-col gap-1">
               {runners.map((runner) => (
@@ -1072,7 +1078,7 @@ export function AgentChatPage() {
           />
         </aside>
 
-        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0">
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
           <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
             {!selected ? (
               <Empty className="flex-1 border-0" data-testid="agent-chat-start">
@@ -1253,7 +1259,7 @@ export function AgentChatPage() {
                 ) : null}
                 <GovernanceSummary session={selected} />
                 <MessageScrollerProvider autoScroll defaultScrollPosition="end">
-                  <MessageScroller className="min-h-0 flex-1">
+                  <MessageScroller className="h-auto min-h-0 flex-1">
                     <MessageScrollerViewport className="px-4 py-4">
                       <MessageScrollerContent className="gap-5">
                         {selected.messages.map((message) => (
@@ -1740,7 +1746,7 @@ export function AgentChatPage() {
         </section>
 
         <aside
-          className="flex min-h-64 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 xl:min-h-0"
+          className="flex min-h-0 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10"
           data-testid="agent-chat-changes"
         >
           <AgentChatWorkspacePane
@@ -1967,7 +1973,7 @@ export function AgentChatPage() {
             }
           />
           {selected?.repository?.repositoryId ? (
-            <>
+            <div className="max-h-56 min-h-0 shrink overflow-y-auto">
               <form
                 className="flex flex-col gap-1 border-t p-2"
                 data-testid="agent-chat-repo-commands"
@@ -2088,7 +2094,7 @@ export function AgentChatPage() {
                   Save MCP and skills
                 </Button>
               </form>
-            </>
+            </div>
           ) : null}
         </aside>
       </div>

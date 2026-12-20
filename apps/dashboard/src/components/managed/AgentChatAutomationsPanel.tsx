@@ -55,7 +55,10 @@ export function AgentChatAutomationsPanel(props: {
   }, []);
 
   return (
-    <div className="border-t px-3 py-2" data-testid="agent-chat-automations">
+    <div
+      className="max-h-40 min-h-0 overflow-y-auto border-t px-3 py-2"
+      data-testid="agent-chat-automations"
+    >
       <p className="text-xs font-medium">Schedules and webhooks</p>
       <p className="mt-1 text-xs text-muted-foreground">
         Bound to one repository and one agent. Schedules fire in this console process. The poller
