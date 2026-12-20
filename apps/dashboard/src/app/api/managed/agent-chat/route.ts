@@ -20,6 +20,12 @@ import {
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import {
+  AgentChatGuestLinkError,
+  createAgentChatGuestLinkEffect,
+  listAgentChatGuestLinksEffect,
+  revokeAgentChatGuestLinkEffect,
+} from "@/lib/managed/live/agent-chat-guest-links";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import { requestOpenAgentChatPullRequestEffect } from "@/lib/managed/live/agent-chat-pr";
 import { watchAgentChatPullRequestChecksEffect } from "@/lib/managed/live/agent-chat-pr-watch";
@@ -134,6 +140,7 @@ export async function GET(req: Request) {
   const browser = url.searchParams.get("browser") === "1";
   const browserFrame = url.searchParams.get("browserFrame") === "1";
   const includeArchived = url.searchParams.get("includeArchived") === "1";
+  const guestLinks = url.searchParams.get("guestLinks") === "1";
   await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
@@ -293,6 +300,22 @@ export async function GET(req: Request) {
     return NextResponse.json({ checkpoint: exit.value, providers, source: "live" });
   }
 
+  if (sessionId && guestLinks) {
+    const exit = await Effect.runPromiseExit(
+      listAgentChatGuestLinksEffect({
+        sessionId,
+        orgId: auth.session.orgId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      return NextResponse.json(
+        { error: "Could not list guest links", detail: effectExitFailureMessage(exit) },
+        { status: 500 }
+      );
+    }
+    return NextResponse.json({ links: exit.value, source: "live" });
+  }
+
   if (sessionId) {
     const reconciled = await Effect.runPromiseExit(
       reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId })
@@ -419,6 +442,9 @@ export async function POST(req: Request) {
     afterSeq?: number;
     acpAgentName?: string;
     acpLaunchCommand?: string;
+    expiresAt?: string;
+    ttlHours?: number;
+    linkId?: string;
   };
 
   if (body.action === "register_acp_agent") {
@@ -440,6 +466,73 @@ export async function POST(req: Request) {
       );
     }
     return NextResponse.json({ agent: exit.value, source: "live" });
+  }
+
+
+  if (body.action === "create_guest_link") {
+    if (!body.sessionId?.trim()) {
+      return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+    }
+    const ttlHours =
+      typeof body.ttlHours === "number" && Number.isFinite(body.ttlHours) ? body.ttlHours : null;
+    const exit = await Effect.runPromiseExit(
+      createAgentChatGuestLinkEffect({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        actorUserId: auth.session.userId,
+        actor: auth.session.email || auth.session.userId,
+        expiresAt: body.expiresAt ?? null,
+        ttlMs: ttlHours != null ? ttlHours * 60 * 60 * 1000 : null,
+      })
+    );
+    if (exit._tag === "Failure") {
+      const first = firstEffectFailureError(exit.cause);
+      const status =
+        first instanceof AgentChatGuestLinkError
+          ? first.status
+          : first && typeof first === "object" && "status" in first
+            ? Number((first as { status?: unknown }).status) || 400
+            : 400;
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not create a guest link") },
+        { status }
+      );
+    }
+    return NextResponse.json({
+      link: exit.value.link,
+      token: exit.value.token,
+      path: exit.value.path,
+      source: "live",
+    });
+  }
+
+  if (body.action === "revoke_guest_link") {
+    if (!body.sessionId?.trim() || !body.linkId?.trim()) {
+      return NextResponse.json({ error: "sessionId and linkId are required" }, { status: 400 });
+    }
+    const exit = await Effect.runPromiseExit(
+      revokeAgentChatGuestLinkEffect({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        linkId: body.linkId.trim(),
+        actorUserId: auth.session.userId,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (exit._tag === "Failure") {
+      const first = firstEffectFailureError(exit.cause);
+      const status =
+        first instanceof AgentChatGuestLinkError
+          ? first.status
+          : first && typeof first === "object" && "status" in first
+            ? Number((first as { status?: unknown }).status) || 400
+            : 400;
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Could not revoke the guest link") },
+        { status }
+      );
+    }
+    return NextResponse.json({ link: exit.value, source: "live" });
   }
 
   if (body.action === "add_repository") {

@@ -513,6 +513,78 @@ export async function fetchManagedAgentChat(
   return getJson(`/api/managed/agent-chat${suffix}`);
 }
 
+export type ManagedAgentChatGuestLink = {
+  readonly linkId: string;
+  readonly sessionId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly scope: "read";
+  readonly status: "active" | "expired" | "revoked";
+  readonly revokedAt: string | null;
+};
+
+export async function fetchManagedAgentChatGuestLinks(sessionId: string): Promise<{
+  links: readonly ManagedAgentChatGuestLink[];
+  source: "live";
+}> {
+  return getJson(`/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&guestLinks=1`);
+}
+
+export async function createManagedAgentChatGuestLink(input: {
+  sessionId: string;
+  ttlHours?: number;
+  expiresAt?: string;
+}): Promise<{
+  link: ManagedAgentChatGuestLink;
+  token: string;
+  path: string;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "create_guest_link",
+      sessionId: input.sessionId,
+      ttlHours: input.ttlHours,
+      expiresAt: input.expiresAt,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    link?: ManagedAgentChatGuestLink;
+    token?: string;
+    path?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.link || !body.token || !body.path) {
+    throw new Error(body.error || `Create guest link failed (${res.status})`);
+  }
+  return { link: body.link, token: body.token, path: body.path, source: "live" };
+}
+
+export async function revokeManagedAgentChatGuestLink(input: {
+  sessionId: string;
+  linkId: string;
+}): Promise<{ link: ManagedAgentChatGuestLink; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "revoke_guest_link",
+      sessionId: input.sessionId,
+      linkId: input.linkId,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    link?: ManagedAgentChatGuestLink;
+    error?: string;
+  };
+  if (!res.ok || !body.link) {
+    throw new Error(body.error || `Revoke guest link failed (${res.status})`);
+  }
+  return { link: body.link, source: "live" };
+}
+
 async function postManagedAgentChatAction(input: {
   readonly action: string;
   readonly sessionId: string;

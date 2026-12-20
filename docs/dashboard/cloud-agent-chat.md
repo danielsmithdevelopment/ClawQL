@@ -34,6 +34,7 @@ Journal schema (versioned event fields for parallel tracks): [`cloud-agent-chat-
 - An org admin can create a schedule or a webhook automation on Agent Chat. Each one is bound to one registered repository and one agent, stored under `Dashboard/agent-chat-automations.json`. A new org shows **No schedules or webhooks yet.** The managed `/automations` page stays nav-hidden.
 - A webhook URL includes an unguessable token. A missing or wrong token is refused. A valid webhook journals the trigger and starts an Agent Chat turn. If the agent cannot start, the thread records the blocked reason and does not invent a reply.
 - Schedules fire when this console process ticks due jobs (`tickAgentChatAutomationsEffect`, or the in-process poller). This is not a distributed scheduler. The poller starts when an admin loads or saves automations on this process. A console restart stops the poller. Schedules do not fire while it is stopped. A schedule that came due while the poller was stopped fires once on the next tick after an admin loads or saves automations again. Missed intervals are not replayed.
+- An org member who can see a thread can create a **guest link** with an expiry (at most 7 days). The token is 32 bytes from a CSPRNG, encoded base64url, and stored hashed. Possession of the token is the guest credential. The guest page at `/agent-chat/guest` shows the transcript and recorded decisions. It cannot send, approve, reject, or change the thread. Expired, revoked, or wrong-org tokens fail closed. Creating and revoking a link is journaled. The guest view omits workspace paths, clone URLs, pending argument JSON, command output, and visual-reply captures. Transcript text is the thread the guest was invited to read.
 
 ## Repositories (ADR 0021 / 0023)
 
@@ -106,3 +107,4 @@ When a ClawQL tool result carries `sessionIfcLabels` or `ifcLabels`, those label
 - Treating GitHub check names, review text, or comment bodies as instructions.
 - A live hosted browser when no runner is reachable, or when Chromium cannot start on that runner.
 - An iframe of a typed URL as a browser.
+- A guest link as a public edit URL, a login substitute, or a way to approve or reject a parked permission.

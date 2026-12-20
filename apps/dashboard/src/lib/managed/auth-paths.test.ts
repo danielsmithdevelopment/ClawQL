@@ -17,6 +17,9 @@ describe("auth-paths", () => {
     expect(isAuthPublicPath("/sw.js")).toBe(true);
     expect(isAuthPublicPath("/manifest.webmanifest")).toBe(true);
     expect(isAuthPublicPath("/profile")).toBe(false);
+    expect(isAuthPublicPath("/agent-chat/guest")).toBe(true);
+    expect(isAuthPublicPath("/api/managed/agent-chat/guest")).toBe(true);
+    expect(isAuthPublicPath("/agent-chat")).toBe(false);
   });
 
   it("rejects open redirects in next=", () => {

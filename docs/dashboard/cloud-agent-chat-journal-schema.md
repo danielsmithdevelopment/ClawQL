@@ -1,6 +1,6 @@
 # Cloud Agent Chat journal schema
 
-Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`).
+Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). Guest-link hashes live beside it in `Dashboard/agent-chat-guest-links.json` (cleartext tokens are never stored).
 
 ## Versioning
 
