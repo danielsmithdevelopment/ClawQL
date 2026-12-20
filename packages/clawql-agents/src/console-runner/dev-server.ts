@@ -45,7 +45,7 @@ function looksLikeUrl(value: string): boolean {
 
 async function listChildPids(parentPid: number): Promise<number[]> {
   const found: number[] = [];
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = await readdir("/proc");
   } catch {

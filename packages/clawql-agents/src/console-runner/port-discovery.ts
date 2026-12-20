@@ -82,7 +82,7 @@ function contained(rootAbs: string, candidateAbs: string): boolean {
 
 async function inodeToPidMap(): Promise<Map<string, number>> {
   const map = new Map<string, number>();
-  let pids: string[] = [];
+  let pids: string[];
   try {
     pids = await readdir("/proc");
   } catch {
@@ -91,7 +91,7 @@ async function inodeToPidMap(): Promise<Map<string, number>> {
   for (const pidText of pids) {
     if (!/^\d+$/.test(pidText)) continue;
     const pid = Number(pidText);
-    let fds: string[] = [];
+    let fds: string[];
     try {
       fds = await readdir(`/proc/${pid}/fd`);
     } catch {
