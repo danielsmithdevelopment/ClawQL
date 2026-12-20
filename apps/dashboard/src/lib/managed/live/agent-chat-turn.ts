@@ -32,13 +32,11 @@ import {
   attachLiveCancel,
   beginLiveTurn,
   endLiveTurn,
-  hasLiveTurn,
   liveTurnStopped,
   requestLiveStop,
 } from "@/lib/managed/live/agent-chat-runtime";
 import {
   assertSessionWorkspaceEffect,
-  orphanWorkingAfterRestart,
   sessionWorkspaceLabel,
 } from "@/lib/managed/live/agent-chat-workspace-invariant";
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -84,7 +82,14 @@ import {
   executeOpenAgentChatPullRequestEffect,
   parseOpenPullRequestArgs,
 } from "@/lib/managed/live/agent-chat-pr";
-import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
+import {
+  notifyAgentChatParkedEffect,
+  notifyAgentChatTurnCompleteEffect,
+} from "@/lib/managed/live/agent-chat-push";
+import {
+  continuityJournalAlreadyRecorded,
+  evaluateSessionContinuityEffect,
+} from "@/lib/managed/live/agent-chat-continuity";
 import {
   AGENT_CHAT_RULE,
   policyDecisionForAcpActivity,
@@ -466,6 +471,8 @@ const runRemoteRunnerTurnEffect = (input: {
     if (!baseUrl) {
       return yield* Effect.fail(new Error("Remote runner URL missing after probe"));
     }
+    // Same-process list/send must not treat a remote working turn as a restart.
+    beginLiveTurn(input.session.id);
     let session = withRunnerHost(
       {
         ...input.session,
@@ -621,16 +628,22 @@ const runRemoteRunnerTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (input.orgId) {
-      return yield* Effect.promise(() =>
+      const metered = yield* Effect.promise(() =>
         recordAgentChatUsageOrNote({
           orgId: input.orgId!,
           session: saved,
           env: input.env,
         })
       );
+      notifyTurnCompleteIfEnabled({
+        orgId: input.orgId,
+        session: metered,
+        env: input.env,
+      });
+      return metered;
     }
     return saved;
-  });
+  }).pipe(Effect.ensuring(Effect.sync(() => endLiveTurn(input.session.id))));
 
 function permissionPrompt(params: Record<string, unknown> | undefined): string {
   if (!params) return "The coding agent asked for permission.";
@@ -1012,22 +1025,38 @@ export const sendAgentChatTurnEffect = (input: {
       );
     }
     if (existing && input.resume !== true) {
-      const orphan = orphanWorkingAfterRestart({
-        status: existing.status,
-        liveTurnPresent: hasLiveTurn(existing.id),
+      const continuity = yield* evaluateSessionContinuityEffect({
+        session: existing,
+        orgId: input.orgId,
+        env,
       });
-      if (orphan.orphan && orphan.reason) {
+      if (continuity.needed && continuity.reason && !continuity.keepWorking) {
+        if (!continuityJournalAlreadyRecorded(existing, continuity.reason)) {
+          existing = appendAgentChatMessage(existing, "system", continuity.reason);
+        }
         existing = {
-          ...appendAgentChatMessage(existing, "system", orphan.reason),
+          ...existing,
           status: "blocked",
-          reason: orphan.reason,
+          reason: continuity.reason,
           updatedAt: new Date().toISOString(),
         };
         yield* Effect.tryPromise({
           try: () => saveSession(input.orgId, env, existing!),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
-      } else if (
+      } else if (continuity.needed && continuity.keepWorking && continuity.reason) {
+        if (!continuityJournalAlreadyRecorded(existing, continuity.reason)) {
+          existing = appendAgentChatMessage(existing, "system", continuity.reason);
+          for (const envelope of continuity.envelopes) {
+            existing = applyRunnerEnvelopeToSession(existing, envelope);
+          }
+          yield* Effect.tryPromise({
+            try: () => saveSession(input.orgId, env, existing!),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+        }
+      }
+      if (
         !input.resume &&
         (existing.status === "working" || existing.status === "waiting_approval")
       ) {
@@ -1355,9 +1384,32 @@ export const sendAgentChatTurnEffect = (input: {
             env,
           })
         );
+        notifyTurnCompleteIfEnabled({
+          orgId: input.orgId,
+          session: metered,
+          env,
+        });
         return yield* drainQueuedPrompt(metered, input);
       } catch (error) {
         endLiveTurn(session.id);
+        const reason = error instanceof Error ? error.message : String(error);
+        const current =
+          (yield* getAgentChatSessionEffect({
+            id: session.id,
+            orgId: input.orgId,
+            env,
+          })) ?? session;
+        const blocked = {
+          ...appendAgentChatMessage(current, "system", reason),
+          status: "blocked" as const,
+          reason,
+          pendingPermission: null,
+          updatedAt: new Date().toISOString(),
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, blocked),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
       }
     }
@@ -1866,6 +1918,11 @@ export const sendAgentChatTurnEffect = (input: {
         env,
       })
     );
+    notifyTurnCompleteIfEnabled({
+      orgId: input.orgId,
+      session: metered,
+      env,
+    });
     return yield* drainQueuedPrompt(metered, input);
   });
 
@@ -1928,12 +1985,14 @@ function drainQueuedPrompt(
 }
 
 /**
- * A local_fallback journal row can stay `working` after the process that owned
- * the turn is gone. List/get must not keep showing Working in that case.
+ * A journal row can stay `working` after the process that owned the turn is
+ * gone. List/get must name whether the runner still has the agent process.
+ * Decision durability is not process survival.
  */
 export const reconcileOrphanAgentChatSessionsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -1943,17 +2002,42 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
       includeArchived: true,
     });
     for (const session of sessions) {
-      if (session.runnerKind === "remote") continue;
-      const orphan = orphanWorkingAfterRestart({
-        status: session.status,
-        liveTurnPresent: hasLiveTurn(session.id),
+      const continuity = yield* evaluateSessionContinuityEffect({
+        session,
+        orgId: input.orgId,
+        env,
+        fetchImpl: input.fetchImpl,
       });
-      if (!orphan.orphan || !orphan.reason) continue;
-      const already = session.messages.some((message) => message.text === orphan.reason);
+      if (!continuity.needed || !continuity.reason) continue;
+      if (continuity.keepWorking) {
+        if (continuityJournalAlreadyRecorded(session, continuity.reason)) continue;
+        let next = appendAgentChatMessage(session, "system", continuity.reason);
+        for (const envelope of continuity.envelopes) {
+          next = applyRunnerEnvelopeToSession(next, envelope);
+        }
+        if (next.status !== "working" && next.status !== "waiting_approval") {
+          // Attach caught the turn up; keep the runner status and the sentence.
+        } else {
+          next = {
+            ...next,
+            status: next.status === "waiting_approval" ? "waiting_approval" : "working",
+            reason: next.status === "waiting_approval" ? next.reason : null,
+          };
+        }
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, next),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        continue;
+      }
+      const already = continuityJournalAlreadyRecorded(session, continuity.reason);
+      const noted = already
+        ? session
+        : appendAgentChatMessage(session, "system", continuity.reason);
       const next = {
-        ...(already ? session : appendAgentChatMessage(session, "system", orphan.reason)),
+        ...noted,
         status: "blocked" as const,
-        reason: session.reason ?? orphan.reason,
+        reason: session.reason ?? continuity.reason,
         updatedAt: new Date().toISOString(),
       };
       yield* Effect.tryPromise({
@@ -1962,6 +2046,21 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
       });
     }
   });
+
+function notifyTurnCompleteIfEnabled(input: {
+  readonly orgId: string;
+  readonly session: AgentChatSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): void {
+  if (input.session.status !== "idle" && input.session.status !== "done") return;
+  void Effect.runPromise(
+    notifyAgentChatTurnCompleteEffect({
+      orgId: input.orgId,
+      sessionId: input.session.id,
+      env: input.env,
+    })
+  ).catch(() => undefined);
+}
 
 /**
  * Track D4 — when the browser reopens a remote-runner thread, reattach so the

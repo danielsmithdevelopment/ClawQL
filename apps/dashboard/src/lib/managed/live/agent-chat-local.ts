@@ -5,6 +5,12 @@
  */
 import { Effect } from "effect";
 
+import {
+  classifyLocalCompletionFailure,
+  lastLocalModelVerifyAt,
+  rememberLocalModelVerifySuccess,
+} from "@/lib/managed/live/agent-chat-local-sleep";
+
 export type AgentChatCredentialSource = "org_vault" | "host_env" | "none";
 
 export type AgentChatProvider = {
@@ -44,9 +50,7 @@ export function assertLocalHttpUrl(base: string): URL {
 }
 
 /** Loopback base URL when configured and valid; otherwise null (do not invent). */
-export function resolvedLocalModelBaseUrl(
-  env: NodeJS.ProcessEnv = process.env
-): string | null {
+export function resolvedLocalModelBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   try {
     const base = localModelBaseUrl(env);
     assertLocalHttpUrl(base);
@@ -56,11 +60,7 @@ export function resolvedLocalModelBaseUrl(
   }
 }
 
-async function fetchJson(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<unknown> {
+async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -70,6 +70,14 @@ async function fetchJson(
       throw new Error(`Local model request failed (${res.status})`);
     }
     return body;
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error("Local model request timed out"), {
+        code: "ETIMEDOUT",
+        cause,
+      });
+    }
+    throw cause instanceof Error ? cause : new Error(String(cause));
   } finally {
     clearTimeout(timer);
   }
@@ -105,7 +113,7 @@ function openAiModels(body: unknown): string[] {
 }
 
 export const probeLocalModelProviderEffect = (
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<AgentChatProvider> =>
   Effect.tryPromise({
     try: async () => {
@@ -127,6 +135,7 @@ export const probeLocalModelProviderEffect = (
         const tags = await fetchJson(`${base}/api/tags`, { method: "GET" }, PROBE_MS);
         const models = ollamaModels(tags);
         if (models.length > 0) {
+          rememberLocalModelVerifySuccess(base);
           return {
             id: "local",
             label: "Local model",
@@ -144,6 +153,7 @@ export const probeLocalModelProviderEffect = (
         const listed = await fetchJson(`${base}/v1/models`, { method: "GET" }, PROBE_MS);
         const models = openAiModels(listed);
         if (models.length > 0) {
+          rememberLocalModelVerifySuccess(base);
           return {
             id: "local",
             label: "Local model",
@@ -176,8 +186,8 @@ export const probeLocalModelProviderEffect = (
         available: false,
         models: [],
         reason: error.message,
-      }),
-    ),
+      })
+    )
   );
 
 function replyFromOllama(body: unknown): string | null {
@@ -208,6 +218,7 @@ export async function completeLocalChat(input: {
   const base = localModelBaseUrl(env);
   assertLocalHttpUrl(base);
 
+  let firstFailure: unknown = null;
   try {
     const body = await fetchJson(
       `${base}/api/chat`,
@@ -220,29 +231,52 @@ export async function completeLocalChat(input: {
           stream: false,
         }),
       },
-      TURN_MS,
+      TURN_MS
     );
     const reply = replyFromOllama(body);
-    if (reply) return reply;
-  } catch {
+    if (reply) {
+      rememberLocalModelVerifySuccess(base);
+      return reply;
+    }
+  } catch (cause) {
+    firstFailure = cause;
     // Fall through to the OpenAI-compatible path.
   }
 
-  const body = await fetchJson(
-    `${base}/v1/chat/completions`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: input.model,
-        messages: input.messages,
-      }),
-    },
-    TURN_MS,
-  );
-  const reply = replyFromOpenAi(body);
-  if (!reply) {
-    throw new Error("The local model returned no text");
+  try {
+    const body = await fetchJson(
+      `${base}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: input.model,
+          messages: input.messages,
+        }),
+      },
+      TURN_MS
+    );
+    const reply = replyFromOpenAi(body);
+    if (!reply) {
+      throw new Error("The local model returned no text");
+    }
+    rememberLocalModelVerifySuccess(base);
+    return reply;
+  } catch (cause) {
+    const classified = classifyLocalCompletionFailure({
+      error: firstFailure ?? cause,
+      lastSuccessAt: lastLocalModelVerifyAt(base),
+    });
+    if (classified.kind === "sleep_or_stopped") {
+      throw new Error(classified.message);
+    }
+    const fallback = classifyLocalCompletionFailure({
+      error: cause,
+      lastSuccessAt: lastLocalModelVerifyAt(base),
+    });
+    if (fallback.kind === "sleep_or_stopped") {
+      throw new Error(fallback.message);
+    }
+    throw cause instanceof Error ? cause : new Error(String(cause));
   }
-  return reply;
 }

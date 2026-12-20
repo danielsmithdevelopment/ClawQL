@@ -1,6 +1,7 @@
 /**
- * Track E2 — push when an Agent Chat turn parks for approval.
- * Uses registered Expo push tokens; never fails the park path if push fails.
+ * Track E2 — push when an Agent Chat turn parks for approval, and when a
+ * turn finishes so a person who walked away can pick it up.
+ * Uses registered Expo push tokens; never fails the turn if push fails.
  */
 import { Effect } from "effect";
 
@@ -13,11 +14,25 @@ export type AgentChatParkPushPayload = {
   readonly url: string;
 };
 
+export type AgentChatTurnCompletePushPayload = {
+  readonly type: "agent_chat_turn_complete";
+  readonly sessionId: string;
+  readonly url: string;
+};
+
 export type AgentChatParkPushMessage = {
   readonly to: string;
   readonly title: string;
   readonly body: string;
   readonly data: AgentChatParkPushPayload;
+  readonly sound: "default";
+};
+
+export type AgentChatTurnCompletePushMessage = {
+  readonly to: string;
+  readonly title: string;
+  readonly body: string;
+  readonly data: AgentChatTurnCompletePushPayload;
   readonly sound: "default";
 };
 
@@ -27,6 +42,13 @@ export function agentChatParkDeepLink(input: {
 }): string {
   const base = input.apiBase.replace(/\/$/, "");
   return `${base}/app/agent-chat/${encodeURIComponent(input.sessionId)}`;
+}
+
+export function agentChatTurnCompleteDeepLink(input: {
+  readonly apiBase: string;
+  readonly sessionId: string;
+}): string {
+  return agentChatParkDeepLink(input);
 }
 
 export function buildAgentChatParkPushMessages(input: {
@@ -58,7 +80,68 @@ export function buildAgentChatParkPushMessages(input: {
     }));
 }
 
+export function buildAgentChatTurnCompletePushMessages(input: {
+  readonly tokens: readonly string[];
+  readonly sessionId: string;
+  readonly apiBase: string;
+}): readonly AgentChatTurnCompletePushMessage[] {
+  const url = agentChatTurnCompleteDeepLink({
+    apiBase: input.apiBase,
+    sessionId: input.sessionId,
+  });
+  return input.tokens
+    .map((token) => token.trim())
+    .filter(Boolean)
+    .map((to) => ({
+      to,
+      title: "Agent Chat turn finished",
+      body: "Open the thread to pick up the result.",
+      sound: "default" as const,
+      data: {
+        type: "agent_chat_turn_complete" as const,
+        sessionId: input.sessionId,
+        url,
+      },
+    }));
+}
+
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
+
+function pushApiBase(env: NodeJS.ProcessEnv): string {
+  return (
+    env.CLAWQL_PUBLIC_APP_ORIGIN?.trim() ||
+    env.NEXT_PUBLIC_CLAWQL_APP_ORIGIN?.trim() ||
+    "https://cloud.clawql.com"
+  );
+}
+
+const sendExpoPushMessagesEffect = (input: {
+  readonly messages: readonly { readonly to: string }[];
+  readonly env: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<void, never> =>
+  Effect.gen(function* () {
+    const fetchImpl = input.fetchImpl ?? fetch;
+    yield* Effect.tryPromise({
+      try: async () => {
+        const res = await fetchImpl(EXPO_PUSH_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            ...(input.env.EXPO_ACCESS_TOKEN?.trim()
+              ? { Authorization: `Bearer ${input.env.EXPO_ACCESS_TOKEN.trim()}` }
+              : {}),
+          },
+          body: JSON.stringify(input.messages),
+        });
+        if (!res.ok) {
+          throw new Error(`Expo push HTTP ${res.status}`);
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.catch(() => Effect.void));
+  });
 
 export const notifyAgentChatParkedEffect = (input: {
   readonly orgId: string;
@@ -81,40 +164,56 @@ export const notifyAgentChatParkedEffect = (input: {
     if (tokens.length === 0) {
       return { attempted: 0, skipped: "no_devices" as const };
     }
-    const apiBase =
-      env.CLAWQL_PUBLIC_APP_ORIGIN?.trim() ||
-      env.NEXT_PUBLIC_CLAWQL_APP_ORIGIN?.trim() ||
-      "https://cloud.clawql.com";
     const messages = buildAgentChatParkPushMessages({
       tokens,
       sessionId: input.sessionId,
       permissionId: input.permissionId,
       prompt: input.prompt,
-      apiBase,
+      apiBase: pushApiBase(env),
     });
     if (messages.length === 0) {
       return { attempted: 0, skipped: "no_messages" as const };
     }
-    const fetchImpl = input.fetchImpl ?? fetch;
-    yield* Effect.tryPromise({
-      try: async () => {
-        const res = await fetchImpl(EXPO_PUSH_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            ...(env.EXPO_ACCESS_TOKEN?.trim()
-              ? { Authorization: `Bearer ${env.EXPO_ACCESS_TOKEN.trim()}` }
-              : {}),
-          },
-          body: JSON.stringify(messages),
-        });
-        if (!res.ok) {
-          throw new Error(`Expo push HTTP ${res.status}`);
-        }
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(Effect.catch(() => Effect.void));
+    yield* sendExpoPushMessagesEffect({
+      messages,
+      env,
+      fetchImpl: input.fetchImpl,
+    });
+    return { attempted: messages.length, skipped: null };
+  }).pipe(Effect.catch(() => Effect.succeed({ attempted: 0, skipped: "error" as const })));
+
+export const notifyAgentChatTurnCompleteEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<{ readonly attempted: number; readonly skipped: string | null }, never> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (truthy(env.CLAWQL_PUSH_DISABLED) || truthy(env.CLAWQL_AGENT_CHAT_PUSH_DISABLED)) {
+      return { attempted: 0, skipped: "disabled" as const };
+    }
+    const listed = yield* listManagedPushDevicesEffect({
+      orgId: input.orgId,
+      env,
+    }).pipe(Effect.catch(() => Effect.succeed({ devices: [], source: "fixture" as const })));
+    const tokens = listed.devices.map((d) => d.token).filter(Boolean);
+    if (tokens.length === 0) {
+      return { attempted: 0, skipped: "no_devices" as const };
+    }
+    const messages = buildAgentChatTurnCompletePushMessages({
+      tokens,
+      sessionId: input.sessionId,
+      apiBase: pushApiBase(env),
+    });
+    if (messages.length === 0) {
+      return { attempted: 0, skipped: "no_messages" as const };
+    }
+    yield* sendExpoPushMessagesEffect({
+      messages,
+      env,
+      fetchImpl: input.fetchImpl,
+    });
     return { attempted: messages.length, skipped: null };
   }).pipe(Effect.catch(() => Effect.succeed({ attempted: 0, skipped: "error" as const })));
 
