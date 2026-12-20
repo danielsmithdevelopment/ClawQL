@@ -8,6 +8,7 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { Context, Deferred, Effect, Layer, Ref } from "effect";
 import { filterAcpChildEnv } from "./child-env.js";
+import { toAcpMcpServers } from "./mcp-servers.js";
 import { AcpError } from "./errors.js";
 import {
   attachAcpReader,
@@ -139,7 +140,7 @@ const makeApi = (
   newSession: (input) =>
     requestOverTransport(transport, stateRef, "session/new", {
       cwd: input.cwd,
-      mcpServers: input.mcpServers ?? [],
+      mcpServers: toAcpMcpServers(input.mcpServers),
       ...(input.additionalDirectories
         ? { additionalDirectories: input.additionalDirectories }
         : {}),
@@ -307,6 +308,12 @@ export const makeAgentClientProtocolLayer = (
       if (!stdin || !stdout) {
         throw new Error("ACP child missing stdio pipes");
       }
+      // A failed spawn emits `error`. Without a listener that event kills the runner.
+      // Closing the pipes makes the pending ACP request fail instead of hanging.
+      child.on("error", () => {
+        stdin.destroy();
+        stdout.destroy();
+      });
 
       // Sync Ref + reader bootstrap (forced host spawn boundary).
       const stateRef = Effect.runSync(makeAcpRpcState());

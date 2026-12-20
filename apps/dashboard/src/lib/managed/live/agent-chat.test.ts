@@ -507,11 +507,18 @@ describe("cloud agent chat journal", () => {
     expect(JSON.stringify(session.activity)).not.toMatch(/tok_must_not_leak/);
 
     const captured = JSON.parse(await readFile(capturePath, "utf8")) as {
-      mcpServers?: Array<{ name?: string; url?: string; headers?: Record<string, string> }>;
+      mcpServers?: Array<{
+        type?: string;
+        name?: string;
+        url?: string;
+        headers?: Array<{ name?: string; value?: string }>;
+      }>;
     };
+    expect(captured.mcpServers?.[0]?.type).toBe("http");
     expect(captured.mcpServers?.[0]?.name).toBe("clawql");
     expect(captured.mcpServers?.[0]?.url).toBe("https://gw.example.test/mcp");
-    const auth = captured.mcpServers?.[0]?.headers?.Authorization ?? "";
+    const auth =
+      captured.mcpServers?.[0]?.headers?.find((row) => row.name === "Authorization")?.value ?? "";
     expect(auth.startsWith("Bearer ")).toBe(true);
     expect(auth).not.toContain("tok_must_not_leak");
     expect(auth.split(".").length).toBe(3); // JWT
