@@ -111,6 +111,8 @@ function isObjectLockDeleteRefused(err: unknown): boolean {
     message?: string;
     $metadata?: { httpStatusCode?: number };
   };
+  // AWS SDK errors carry text on message. This is not an AuditError read.
+  // eslint-disable-next-line clawql/readable-error-message -- SDK shape, not a tagged error
   const blob = `${e?.name ?? ""} ${e?.Code ?? ""} ${e?.message ?? ""}`;
   const status = e?.$metadata?.httpStatusCode;
   if (status === 403 || status === 405 || status === 409) return true;

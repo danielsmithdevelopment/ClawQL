@@ -74,6 +74,26 @@ describe("anti-demo fixture string gate", () => {
   it("still flags a fixture session that names Claude Code beside a demo persona", () => {
     const hits = findBannedFixtureLeaks("Claude Code, Priya Shah, started 09:22");
     expect(hits.map((hit) => hit.match).join("\n")).toMatch(/Priya Shah/);
+    expect(hits.map((hit) => hit.match).join("\n")).toMatch(/Claude Code/);
+  });
+
+  it("flags the fixtures-ops client row that names Claude Code with no persona", () => {
+    const hits = findBannedFixtureLeaks("Claude Code legal-ops, research 41");
+    expect(hits.map((hit) => hit.match).join("\n")).toMatch(/Claude Code/);
+  });
+
+  it("does not flag the live Agent Chat provider label", () => {
+    const probe = [
+      "Claude Code",
+      '<button data-testid="agent-chat-provider"><span>Claude Code</span></button>',
+      '<div data-testid="agent-chat-provider-option-claude">Claude Code</div>',
+    ].join("\n");
+    expect(findBannedFixtureLeaks(probe)).toEqual([]);
+  });
+
+  it("still flags a bare Claude Code client cell when the picker is absent", () => {
+    const hits = findBannedFixtureLeaks("Claude Code");
+    expect(hits.map((hit) => hit.match).join("\n")).toMatch(/Claude Code/);
   });
 
   it("flags dishonest plan Included claims for nav-hidden shells", () => {
