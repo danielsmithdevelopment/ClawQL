@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { cookies, headers } from "next/headers";
 import { Geist } from "next/font/google";
 
-import { ManagedShell } from "@/components/managed/ManagedShell";
+import { ManagedBareShell, ManagedShell } from "@/components/managed/ManagedShell";
 import { RegisterPwa } from "@/components/managed/RegisterPwa";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
@@ -79,7 +79,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     // Must await: token paths hit async Supabase user lookup (runSync → AsyncFiberError).
     const layoutSession = await resolveManagedLayoutSession({ accessToken });
     if (layoutSession.kind === "session") {
-      body = <ManagedShell session={layoutSession.session}>{children}</ManagedShell>;
+      const pairPage = pathname === "/local-inference/pair";
+      body = pairPage ? (
+        <ManagedBareShell session={layoutSession.session}>{children}</ManagedBareShell>
+      ) : (
+        <ManagedShell session={layoutSession.session}>{children}</ManagedShell>
+      );
     }
   }
 
