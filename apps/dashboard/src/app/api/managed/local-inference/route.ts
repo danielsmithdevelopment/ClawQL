@@ -153,16 +153,23 @@ export async function POST(req: Request) {
       if (!origin) {
         return fail(new Error("Pair phone: console origin is required to build the QR URL."));
       }
+      const channel = body.channel === "link" ? "link" : "qr";
       const issued = await Effect.runPromise(
-        issueLocalInferencePairingEffect({ orgId, consoleOrigin: origin }),
+        issueLocalInferencePairingEffect({ orgId, consoleOrigin: origin, channel }),
       );
-      const svg = await QRCode.toString(issued.url, { type: "svg", margin: 1, width: 240 });
       await Effect.runPromise(
         recordLocalInferenceFunnelEventEffect({ orgId, step: "pair" }),
       );
+      if (channel === "link") {
+        return NextResponse.json({
+          ...issued.stored,
+          pairingLinkUrl: issued.url,
+          pairingLinkExpiresAt: issued.expiresAt,
+        });
+      }
+      const svg = await QRCode.toString(issued.url, { type: "svg", margin: 1, width: 240 });
       return NextResponse.json({
         ...issued.stored,
-        pairingUrl: issued.url,
         pairingSvg: svg,
         pairingExpiresAt: issued.expiresAt,
         pairingRotateAfterMs: issued.rotateAfterMs,
@@ -179,6 +186,7 @@ export async function POST(req: Request) {
         pairedHttpsUrl: consumed.httpsUrl,
         pairedNodeName: consumed.nodeName,
         pairedControlPlane: consumed.controlPlane,
+        pairedMeshLoginServer: consumed.meshLoginServer,
       });
     }
 

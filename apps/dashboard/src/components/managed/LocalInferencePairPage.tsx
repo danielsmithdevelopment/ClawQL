@@ -21,6 +21,7 @@ export function LocalInferencePairPage() {
   const [error, setError] = useState<string | null>(null);
   const [diagnosis, setDiagnosis] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
@@ -51,6 +52,7 @@ export function LocalInferencePairPage() {
 
   const httpsUrl = state?.pairedHttpsUrl || state?.httpsUrl || null;
   const controlPlane = state?.pairedControlPlane || state?.meshControlPlane;
+  const headscaleUrl = state?.pairedMeshLoginServer || state?.meshLoginServer || null;
 
   return (
     <PageChrome
@@ -85,16 +87,46 @@ export function LocalInferencePairPage() {
 
           <section className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
             <h2 className="text-sm font-medium">Join the tailnet</h2>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Install the Tailscale app, then join the same control plane as the workstation.
-              Whether the mobile app accepts a custom Headscale control server from a deep
-              link is not confirmed. If it does not, enter the Headscale URL in the app
-              settings. That is the one hostname this flow may still ask you to type.
-            </p>
             {controlPlane === "headscale" ? (
-              <p className="mt-2 text-sm">Control plane: Headscale.</p>
+              <>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Open Tailscale and join this Headscale control plane. If Tailscale does
+                  not pick up the server, paste this URL into Tailscale settings.
+                </p>
+                {headscaleUrl ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <code
+                      className="rounded-md bg-slate-50 px-2 py-1 font-mono text-xs"
+                      data-testid="local-inference-pair-headscale-url"
+                    >
+                      {headscaleUrl}
+                    </code>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="local-inference-pair-copy-headscale"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(headscaleUrl).then(() => {
+                          setCopied(true);
+                        });
+                      }}
+                    >
+                      {copied ? "Copied" : "Copy URL"}
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-sm">
+                    Paste the Headscale login server from the workstation setup into
+                    Tailscale settings.
+                  </p>
+                )}
+              </>
             ) : (
-              <p className="mt-2 text-sm">Control plane: hosted Tailscale.</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                Open Tailscale, sign in, and join the same hosted tailnet as the
+                workstation.
+              </p>
             )}
           </section>
 

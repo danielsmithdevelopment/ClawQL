@@ -147,6 +147,8 @@ export const consumeLocalInferenceMeshEffect = (input: {
       {
         ...stored,
         meshControlPlane: controlPlane,
+        meshLoginServer:
+          controlPlane === "headscale" ? input.loginServer?.trim() || null : null,
         certTier,
       },
       "mesh",

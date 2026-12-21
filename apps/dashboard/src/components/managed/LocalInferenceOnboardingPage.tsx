@@ -21,6 +21,10 @@ import {
   browserVerifyRegisteredEndpoint,
   reporterFromThisBrowser,
 } from "@/lib/managed/live/local-inference-browser-check";
+import {
+  formatAbsoluteCheckedAt,
+  formatRelativeCheckedAt,
+} from "@/lib/managed/relative-time";
 
 type GpuInfoLike = {
   description?: string;
@@ -87,7 +91,8 @@ export function LocalInferenceOnboardingPage() {
   const [nodeName, setNodeName] = useState("");
   const [meshDetail, setMeshDetail] = useState<string | null>(null);
   const [pairingSvg, setPairingSvg] = useState<string | null>(null);
-  const [pairingUrl, setPairingUrl] = useState<string | null>(null);
+  const [pairingLinkUrl, setPairingLinkUrl] = useState<string | null>(null);
+  const [pairingLinkOpen, setPairingLinkOpen] = useState(false);
   const [pairingExpiresAt, setPairingExpiresAt] = useState<string | null>(null);
 
   useEffect(() => {
@@ -117,7 +122,6 @@ export function LocalInferenceOnboardingPage() {
         .then((next) => {
           setState((prev) => ({ ...(prev ?? next), ...next }));
           setPairingSvg(next.pairingSvg ?? null);
-          setPairingUrl(next.pairingUrl ?? null);
           setPairingExpiresAt(next.pairingExpiresAt ?? null);
         })
         .catch(() => {
@@ -428,7 +432,11 @@ export function LocalInferenceOnboardingPage() {
           {state?.httpsUrl ? (
             <p className="mt-2 text-sm">
               Registered {state.httpsUrl}
-              {state.registeredAt ? ` · ${state.registeredAt}` : ""}
+              {state.registeredAt ? (
+                <span title={formatAbsoluteCheckedAt(state.registeredAt)}>
+                  {` · ${formatRelativeCheckedAt(state.registeredAt).replace(/^checked /, "")}`}
+                </span>
+              ) : null}
             </p>
           ) : null}
           <Button
@@ -466,7 +474,11 @@ export function LocalInferenceOnboardingPage() {
           </p>
           {state?.lastVerify ? (
             <p className="mt-3 text-sm" data-testid="local-inference-last-verify">
-              Last verify: {state.lastVerify.status} at {state.lastVerify.at}. {state.lastVerify.detail}
+              <span title={formatAbsoluteCheckedAt(state.lastVerify.at)}>
+                Last verify: {state.lastVerify.status},{" "}
+                {formatRelativeCheckedAt(state.lastVerify.at)}.
+              </span>{" "}
+              {state.lastVerify.detail}
             </p>
           ) : null}
           {diagnosis ? (
@@ -536,14 +548,43 @@ export function LocalInferenceOnboardingPage() {
               Finish the desktop verify before showing a QR.
             </p>
           )}
-          {pairingUrl ? (
-            <p className="mt-2 break-all text-xs text-muted-foreground" data-testid="local-inference-pair-url">
-              Pairing URL: {pairingUrl}
-            </p>
+          {pairingSvg ? (
+            <div className="mt-3">
+              <button
+                type="button"
+                className="text-xs text-sky-700 hover:underline"
+                data-testid="local-inference-pair-show-link"
+                onClick={() => {
+                  if (pairingLinkOpen) {
+                    setPairingLinkOpen(false);
+                    return;
+                  }
+                  void run("pair-link", async () => {
+                    const next = await issueManagedLocalInferencePairing(
+                      window.location.origin,
+                      "link",
+                    );
+                    setState((prev) => ({ ...(prev ?? next), ...next }));
+                    setPairingLinkUrl(next.pairingLinkUrl ?? null);
+                    setPairingLinkOpen(true);
+                  });
+                }}
+              >
+                {pairingLinkOpen ? "Hide link" : "Can't scan? Show link"}
+              </button>
+              {pairingLinkOpen && pairingLinkUrl ? (
+                <p
+                  className="mt-2 break-all text-xs text-muted-foreground"
+                  data-testid="local-inference-pair-url"
+                >
+                  {pairingLinkUrl}
+                </p>
+              ) : null}
+            </div>
           ) : null}
           {pairingExpiresAt ? (
             <p className="mt-2 text-xs text-muted-foreground">
-              Current token expires {pairingExpiresAt}.
+              QR expires in two minutes and rotates while this page stays open.
             </p>
           ) : null}
           {state?.phoneVerify ? (
@@ -563,7 +604,8 @@ export function LocalInferenceOnboardingPage() {
                 const next = await issueManagedLocalInferencePairing(window.location.origin);
                 setState((prev) => ({ ...(prev ?? next), ...next }));
                 setPairingSvg(next.pairingSvg ?? null);
-                setPairingUrl(next.pairingUrl ?? null);
+                setPairingLinkUrl(null);
+                setPairingLinkOpen(false);
                 setPairingExpiresAt(next.pairingExpiresAt ?? null);
               });
             }}

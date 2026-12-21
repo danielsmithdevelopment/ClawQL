@@ -17,15 +17,40 @@ import {
 export const LOCAL_INFERENCE_PAIRING_TTL_MS = 120_000;
 export const LOCAL_INFERENCE_PAIRING_ROTATE_MS = 90_000;
 
+export type LocalInferencePairingChannel = "qr" | "link";
+
 export type LocalInferencePairingPayload = {
   readonly v: 1;
   readonly orgId: string;
   readonly httpsUrl: string;
   readonly nodeName: string;
   readonly controlPlane: "headscale" | "tailscale" | null;
+  readonly channel: LocalInferencePairingChannel;
   readonly jti: string;
   readonly exp: number;
 };
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "::1";
+}
+
+export function resolvePairingConsoleOrigin(
+  requested: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configured = env.CLAWQL_PUBLIC_APP_ORIGIN?.trim().replace(/\/$/, "");
+  const raw = (configured || requested).replace(/\/$/, "");
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("Pair phone: console origin is not a valid URL.");
+  }
+  if (!isLoopbackHost(url.hostname) && url.protocol !== "https:") {
+    url.protocol = "https:";
+  }
+  return url.origin;
+}
 
 function pairingSecret(env: NodeJS.ProcessEnv): string {
   const secret =
@@ -86,6 +111,7 @@ function verifyToken(token: string, secret: string): LocalInferencePairingPayloa
       row.controlPlane === "headscale" || row.controlPlane === "tailscale"
         ? row.controlPlane
         : null,
+    channel: row.channel === "link" ? "link" : "qr",
     jti: row.jti,
     exp: row.exp,
   };
@@ -103,6 +129,7 @@ function prunePairing(
 export const issueLocalInferencePairingEffect = (input: {
   readonly orgId: string;
   readonly consoleOrigin: string;
+  readonly channel?: LocalInferencePairingChannel;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: number;
 }): Effect.Effect<
@@ -110,6 +137,7 @@ export const issueLocalInferencePairingEffect = (input: {
     readonly url: string;
     readonly expiresAt: string;
     readonly rotateAfterMs: number;
+    readonly channel: LocalInferencePairingChannel;
     readonly stored: StoredLocalInference;
   },
   Error
@@ -132,6 +160,7 @@ export const issueLocalInferencePairingEffect = (input: {
       );
     }
     const secret = pairingSecret(env);
+    const channel: LocalInferencePairingChannel = input.channel === "link" ? "link" : "qr";
     const jti = randomBytes(16).toString("hex");
     const exp = now + LOCAL_INFERENCE_PAIRING_TTL_MS;
     const payload: LocalInferencePairingPayload = {
@@ -140,17 +169,18 @@ export const issueLocalInferencePairingEffect = (input: {
       httpsUrl,
       nodeName: stored.nodeName ?? new URL(httpsUrl).hostname,
       controlPlane: stored.meshControlPlane,
+      channel,
       jti,
       exp,
     };
     const token = signPayload(payload, secret);
-    const origin = input.consoleOrigin.replace(/\/$/, "");
+    const origin = resolvePairingConsoleOrigin(input.consoleOrigin, env);
     const url = `${origin}/local-inference/pair?t=${encodeURIComponent(token)}`;
     const expiresAt = new Date(exp).toISOString();
     const next: StoredLocalInference = {
       ...stored,
       pairingIssued: prunePairing(
-        [...stored.pairingIssued, { jti, expiresAt, usedAt: null }],
+        [...stored.pairingIssued, { jti, expiresAt, usedAt: null, channel }],
         now,
       ),
     };
@@ -159,6 +189,7 @@ export const issueLocalInferencePairingEffect = (input: {
       url,
       expiresAt,
       rotateAfterMs: LOCAL_INFERENCE_PAIRING_ROTATE_MS,
+      channel,
       stored: saved,
     };
   });
@@ -174,6 +205,7 @@ export const consumeLocalInferencePairingEffect = (input: {
     readonly httpsUrl: string;
     readonly nodeName: string;
     readonly controlPlane: "headscale" | "tailscale" | null;
+    readonly meshLoginServer: string | null;
   },
   Error
 > =>
@@ -223,5 +255,6 @@ export const consumeLocalInferencePairingEffect = (input: {
       httpsUrl,
       nodeName: stored.nodeName ?? payload.nodeName,
       controlPlane: stored.meshControlPlane,
+      meshLoginServer: stored.meshLoginServer,
     };
   });

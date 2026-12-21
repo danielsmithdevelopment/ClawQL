@@ -88,6 +88,7 @@ describe("local inference pairing", () => {
       }),
     );
     expect(issued.url).toMatch(/^https:\/\/cloud\.clawql\.com\/local-inference\/pair\?t=/);
+    expect(issued.channel).toBe("qr");
     const token = new URL(issued.url).searchParams.get("t");
     expect(token).toBeTruthy();
     const path = await Effect.runPromise(
@@ -140,5 +141,52 @@ describe("local inference pairing", () => {
         }),
       ),
     ).rejects.toThrow(/expired/);
+  });
+
+  it("mints a separate link token that a QR redeem does not consume", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-link-"));
+    const env = envFor(home);
+    await seedVerified(home, env);
+    const qr = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "http://cloud.clawql.com",
+        channel: "qr",
+        env,
+        now: 1_000_000,
+      }),
+    );
+    const link = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "http://cloud.clawql.com",
+        channel: "link",
+        env,
+        now: 1_000_000,
+      }),
+    );
+    expect(qr.url.startsWith("https://cloud.clawql.com/")).toBe(true);
+    expect(link.url.startsWith("https://cloud.clawql.com/")).toBe(true);
+    expect(qr.url).not.toBe(link.url);
+
+    const qrToken = new URL(qr.url).searchParams.get("t")!;
+    const linkToken = new URL(link.url).searchParams.get("t")!;
+    await Effect.runPromise(
+      consumeLocalInferencePairingEffect({
+        orgId: "org_local",
+        token: qrToken,
+        env,
+        now: 1_000_000 + 1_000,
+      }),
+    );
+    const consumedLink = await Effect.runPromise(
+      consumeLocalInferencePairingEffect({
+        orgId: "org_local",
+        token: linkToken,
+        env,
+        now: 1_000_000 + 2_000,
+      }),
+    );
+    expect(consumedLink.httpsUrl).toBe("https://gpu-box.tailnet.ts.net");
   });
 });

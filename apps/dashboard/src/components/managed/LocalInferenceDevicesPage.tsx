@@ -15,6 +15,10 @@ import {
   browserVerifyRegisteredEndpoint,
   reporterFromThisBrowser,
 } from "@/lib/managed/live/local-inference-browser-check";
+import {
+  formatAbsoluteCheckedAt,
+  formatRelativeCheckedAt,
+} from "@/lib/managed/relative-time";
 
 function triLabel(value: boolean | null | undefined): string {
   if (value === true) return "yes";
@@ -26,6 +30,12 @@ export function LocalInferenceDevicesPage() {
   const [state, setState] = useState<ManagedLocalInferenceState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function refreshFromThisDevice(current: ManagedLocalInferenceState) {
     if (!current.httpsUrl) return current;
@@ -115,7 +125,10 @@ export function LocalInferenceDevicesPage() {
                 <li>Node reachable: {triLabel(device.nodeReachable)}</li>
                 <li>Endpoint answering: {triLabel(device.endpointAnswering)}</li>
                 <li>Model loaded: {triLabel(device.modelLoaded)}</li>
-                <li>Last check from this role: {device.checkedAt}</li>
+                <li title={formatAbsoluteCheckedAt(device.checkedAt)}>
+                  Last checked from this {device.role === "phone" ? "phone" : "workstation"}:{" "}
+                  {formatRelativeCheckedAt(device.checkedAt, nowMs)}
+                </li>
               </ul>
             </li>
           ))}

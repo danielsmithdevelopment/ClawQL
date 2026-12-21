@@ -1864,10 +1864,13 @@ export type ManagedLocalInferenceState = {
     modelLoaded: boolean | null;
     checkedAt: string;
   }>;
-  pairingUrl?: string;
+  pairingLinkUrl?: string;
+  pairingLinkExpiresAt?: string;
   pairingSvg?: string;
   pairingExpiresAt?: string;
   pairingRotateAfterMs?: number;
+  meshLoginServer?: string | null;
+  pairedMeshLoginServer?: string | null;
   pairedHttpsUrl?: string;
   pairedNodeName?: string;
   pairedControlPlane?: "headscale" | "tailscale" | null;
@@ -1988,9 +1991,10 @@ export async function pwaManagedLocalInference(): Promise<ManagedLocalInferenceS
 }
 
 export async function issueManagedLocalInferencePairing(
-  consoleOrigin: string
+  consoleOrigin: string,
+  channel: "qr" | "link" = "qr"
 ): Promise<ManagedLocalInferenceState> {
-  return postLocalInference({ action: "issuePairing", consoleOrigin });
+  return postLocalInference({ action: "issuePairing", consoleOrigin, channel });
 }
 
 export async function consumeManagedLocalInferencePairing(

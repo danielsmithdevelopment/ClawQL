@@ -25,10 +25,13 @@ export type LocalInferenceLastVerify = {
   readonly attestation: true;
 };
 
+export type LocalInferencePairingChannel = "qr" | "link";
+
 export type LocalInferencePairingRecord = {
   readonly jti: string;
   readonly expiresAt: string;
   readonly usedAt: string | null;
+  readonly channel: LocalInferencePairingChannel;
 };
 
 export type LocalInferenceDeviceRole = "workstation" | "phone";
@@ -63,6 +66,7 @@ export type StoredLocalInference = {
   readonly lastVerify: LocalInferenceLastVerify | null;
   readonly phoneVerify: LocalInferenceLastVerify | null;
   readonly meshControlPlane: LocalInferenceMeshControlPlane | null;
+  readonly meshLoginServer: string | null;
   readonly detect: LocalInferenceDetectRecord | null;
   readonly installCommand: string | null;
   readonly selectedModel: string | null;
@@ -81,6 +85,7 @@ export const EMPTY_LOCAL_INFERENCE: StoredLocalInference = {
   lastVerify: null,
   phoneVerify: null,
   meshControlPlane: null,
+  meshLoginServer: null,
   detect: null,
   installCommand: null,
   selectedModel: null,
@@ -146,6 +151,7 @@ function parsePairingIssued(value: unknown, path: string): LocalInferencePairing
       jti: rec.jti.trim(),
       expiresAt: rec.expiresAt.trim(),
       usedAt: typeof rec.usedAt === "string" && rec.usedAt.trim() ? rec.usedAt.trim() : null,
+      channel: rec.channel === "link" ? "link" : "qr",
     };
   });
 }
@@ -244,6 +250,7 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredLocal
     lastVerify: parseLastVerify(parsed.lastVerify, path),
     phoneVerify: parseLastVerify(parsed.phoneVerify, path),
     meshControlPlane,
+    meshLoginServer: asNullableString(parsed.meshLoginServer),
     detect: parseDetect(parsed.detect, path),
     installCommand: asNullableString(parsed.installCommand),
     selectedModel: asNullableString(parsed.selectedModel),
