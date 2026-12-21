@@ -100,6 +100,7 @@ describe("managed runner dev servers", () => {
     );
     await mkdir(workspace, { recursive: true });
     const childPidPath = join(workspace, "child.pid");
+    const cachePath = join(workspace, "npm-cache.path");
     const script = join(workspace, "listen.mjs");
     await writeFile(
       script,
@@ -108,6 +109,7 @@ import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 writeFileSync(${JSON.stringify(childPidPath)}, String(child.pid));
+writeFileSync(${JSON.stringify(cachePath)}, process.env.npm_config_cache ?? "");
 createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
 `,
       "utf8"
@@ -157,6 +159,10 @@ createServer((_req, res) => res.end("dev-ok")).listen(0, "127.0.0.1");
       const childPid = Number(
         await import("node:fs/promises").then((fs) => fs.readFile(childPidPath, "utf8"))
       );
+      const recordedCache = await import("node:fs/promises").then((fs) =>
+        fs.readFile(cachePath, "utf8")
+      );
+      expect(recordedCache.endsWith("/clawql-build-npm-cache/org_live")).toBe(true);
       expect(alive(pid)).toBe(true);
       expect(alive(childPid)).toBe(true);
 

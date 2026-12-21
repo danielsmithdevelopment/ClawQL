@@ -330,6 +330,7 @@ export function createConsoleRunnerServer(options: ConsoleRunnerServerOptions): 
             body,
             ctx: {
               owner: sessions,
+              orgId: claims.orgId,
               sessionId,
               workspaceRoot,
             },
