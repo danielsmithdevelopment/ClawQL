@@ -179,7 +179,9 @@ createServer((_req, res) => res.end("stored-ok")).listen(0, "127.0.0.1");
     const journaled = await Effect.runPromise(
       getAgentChatSessionEffect({ id: session.id, orgId, env })
     );
-    expect(journaled?.activity.some((row) => row.title === "Managed dev server start")).toBe(true);
+    const startRow = journaled?.activity.find((row) => row.title === "Managed dev server start");
+    expect(startRow?.policyDecision?.outcome).toBe("allowed");
+    expect(startRow?.wormEntryId).toMatch(/^aud_/);
     const chain = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
     expect(chain.some((row) => row.action === "agent_chat.dev_server.start")).toBe(true);
 

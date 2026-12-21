@@ -79,7 +79,9 @@ import {
 import {
   decideAgentChatPermissionEffect,
   listAgentChatProvidersEffect,
+  noteAgentChatConsoleRestartEffect,
   reattachAgentChatSessionEffect,
+  reconcileBlockedAgentChatSessionsEffect,
   reconcileOrphanAgentChatSessionsEffect,
   sendAgentChatTurnEffect,
   stopAgentChatTurnEffect,
@@ -318,7 +320,9 @@ export async function GET(req: Request) {
 
   if (sessionId) {
     const reconciled = await Effect.runPromiseExit(
-      reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId })
+      reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
+        Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
+      )
     );
     if (reconciled._tag === "Failure") {
       return NextResponse.json(
@@ -337,7 +341,15 @@ export async function GET(req: Request) {
           return reattachAgentChatSessionEffect({
             session,
             orgId: auth.session.orgId,
-          }).pipe(Effect.orElseSucceed(() => session));
+          }).pipe(
+            Effect.orElseSucceed(() => session),
+            Effect.flatMap((attached) =>
+              noteAgentChatConsoleRestartEffect({
+                session: attached,
+                orgId: auth.session.orgId,
+              })
+            )
+          );
         })
       )
     );
@@ -354,7 +366,9 @@ export async function GET(req: Request) {
   }
 
   const reconciled = await Effect.runPromiseExit(
-    reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId })
+    reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
+      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
+    )
   );
   if (reconciled._tag === "Failure") {
     return NextResponse.json(

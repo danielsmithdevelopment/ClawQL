@@ -33,7 +33,6 @@ export function governanceSummaryFromSession(
     if ((row.taintLabels?.length ?? 0) > 0) flagged += 1;
   }
   if (session.pendingPermission) parked += 1;
-  if (session.status === "blocked" && blocked === 0) blocked += 1;
   return { parked, blocked, flagged, allowed, outsideGateway };
 }
 
@@ -57,9 +56,7 @@ export function policyBadgeLabel(
 }
 
 /** True when labels came from the path-scrape heuristic, not gateway taint. */
-export function taintLabelsAreHeuristic(
-  labels: readonly string[] | null | undefined
-): boolean {
+export function taintLabelsAreHeuristic(labels: readonly string[] | null | undefined): boolean {
   if (!labels || labels.length === 0) return false;
   return labels.some((label) => label.startsWith("heuristic:"));
 }
@@ -67,7 +64,7 @@ export function taintLabelsAreHeuristic(
 export function taintSourceLabel(labels: readonly string[] | null | undefined): string | null {
   if (!labels || labels.length === 0) return null;
   const source = labels.find((label) => label.startsWith("source:"));
-  return source ? source.slice("source:".length) : labels[0] ?? null;
+  return source ? source.slice("source:".length) : (labels[0] ?? null);
 }
 
 export function taintAlertCopy(labels: readonly string[] | null | undefined): string | null {
