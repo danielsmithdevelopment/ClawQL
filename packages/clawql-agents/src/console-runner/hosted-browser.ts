@@ -292,6 +292,9 @@ export async function resolveHostedChromiumPath(
   return null;
 }
 
+/** Suite skip reason when no Chromium binary resolves. Launch failure is not absence. */
+export const CHROMIUM_UNAVAILABLE_SKIP = "skipped: no Chromium available";
+
 function continueOrBlockPausedRequest(cdp: CdpClient, params: CdpResult, sessionId?: string): void {
   const requestId = typeof params.requestId === "string" ? params.requestId : "";
   const request = params.request as { url?: string } | undefined;
@@ -564,10 +567,19 @@ export class HostedBrowserSession {
     }
   }
 
+  /** A popup can leave the opener in the background, and the next screenshot then never returns. */
+  private async capturePrimaryPage(
+    cdp: CdpClient,
+    params: Record<string, unknown>
+  ): Promise<CdpResult> {
+    await cdp.send("Page.bringToFront");
+    return cdp.send("Page.captureScreenshot", params);
+  }
+
   async frame(): Promise<HostedBrowserFrame> {
     await this.assertLoopbackLocation();
     const cdp = this.requireCdp();
-    const shot = await cdp.send("Page.captureScreenshot", {
+    const shot = await this.capturePrimaryPage(cdp, {
       format: "jpeg",
       quality: 55,
       fromSurface: true,
@@ -689,7 +701,7 @@ export class HostedBrowserSession {
     if (!value) throw new Error("No element at that point.");
     const width = Math.max(1, Math.ceil(value.box.width));
     const height = Math.max(1, Math.ceil(value.box.height));
-    const shot = await cdp.send("Page.captureScreenshot", {
+    const shot = await this.capturePrimaryPage(cdp, {
       format: "png",
       fromSurface: true,
       clip: {
