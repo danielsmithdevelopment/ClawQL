@@ -173,9 +173,18 @@ export const registerLocalInferenceEndpointEffect = (input: {
         httpsUrl: normalizeLocalInferenceUrl(url.toString()),
         nodeName: input.nodeName?.trim() || host,
         registeredAt: new Date().toISOString(),
-        lastVerify: stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
-          ? stored.lastVerify
-          : null,
+        lastVerify:
+          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
+            ? stored.lastVerify
+            : null,
+        phoneVerify:
+          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
+            ? stored.phoneVerify
+            : null,
+        pairingIssued:
+          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
+            ? stored.pairingIssued
+            : [],
       },
       "register",
     );
@@ -194,6 +203,13 @@ export const markLocalInferencePwaEffect = (input: {
     if (!stored.httpsUrl) {
       return yield* Effect.fail(
         new Error("PWA: register the node HTTPS endpoint first so the phone needs no second setup."),
+      );
+    }
+    if (stored.phoneVerify?.status !== "ok") {
+      return yield* Effect.fail(
+        new Error(
+          "PWA: the phone must report a successful completion first. The desktop check is provisional.",
+        ),
       );
     }
     const next = withCompletedStep(stored, "pwa");

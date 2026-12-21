@@ -93,7 +93,7 @@ export function installCommandsFor(runtime: LocalRuntime, os: string): string[] 
   }
   if (runtime === "muse") {
     return [
-      "Install muse-inference so it serves an OpenAI-compatible API at http://127.0.0.1:8000/v1",
+      "muse-inference is not a catalog runtime until its API is confirmed OpenAI-compatible. Use llama.cpp or vLLM for Glimmer.",
     ];
   }
   if (os === "darwin") {
@@ -121,7 +121,10 @@ export function startCommandsFor(recommendation: LocalModelRecommendation): stri
     ];
   }
   if (runtime === "muse") {
-    return ["muse-inference", "# OpenAI-compatible base URL: http://127.0.0.1:8000/v1"];
+    return [
+      "# muse-inference is not selected until its API is confirmed OpenAI-compatible",
+      "llama-server --host 127.0.0.1 --port 8081",
+    ];
   }
   return [
     `llama-server --host ${LOCAL_INFERENCE_BIND_HOST} --port 8081  # model ${model} checkpoint ${checkpoint}`,

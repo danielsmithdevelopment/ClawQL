@@ -25,7 +25,9 @@ export type OpenAiCompatProviderSpec = {
   defaultBaseUrl: string;
   /**
    * When set, used if no API key env is present. Local OpenAI-compatible
-   * runtimes (MLX, llama.cpp, vLLM, Muse) typically need no vendor key.
+   * runtimes (MLX, llama.cpp, vLLM) typically need no vendor key. Muse is
+   * registered only as an operator-configured loopback URL; OpenAI
+   * compatibility is unconfirmed.
    */
   defaultApiKey?: string;
 };

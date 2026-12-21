@@ -209,7 +209,7 @@ export const probeLocalModelProviderEffect = (
 
       if (registeredHttpsUrl && orgId) {
         const stored = await Effect.runPromise(loadLocalInferenceEffect({ orgId, env }));
-        if (stored.lastVerify?.status === "ok") {
+        if (stored.phoneVerify?.status === "ok" || stored.lastVerify?.status === "ok") {
           const model = stored.selectedModel?.trim() || "qwen4-35b-a3b";
           return {
             id: "local",

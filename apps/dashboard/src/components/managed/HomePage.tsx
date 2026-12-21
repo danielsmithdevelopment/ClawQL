@@ -347,6 +347,13 @@ export function HomePage() {
           >
             Open onboarding
           </Link>
+          <Link
+            href="/devices"
+            className="text-sm text-sky-700 hover:underline"
+            data-testid="home-devices-link"
+          >
+            Devices
+          </Link>
         </div>
       </section>
 

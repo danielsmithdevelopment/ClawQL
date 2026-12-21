@@ -9,12 +9,18 @@ import {
   detectManagedLocalInference,
   fetchManagedLocalInference,
   installManagedLocalInference,
+  issueManagedLocalInferencePairing,
   meshManagedLocalInference,
   pwaManagedLocalInference,
   registerManagedLocalInference,
+  reportManagedLocalInferenceDevice,
   verifyManagedLocalInference,
   type ManagedLocalInferenceState,
 } from "@/lib/managed/client";
+import {
+  browserVerifyRegisteredEndpoint,
+  reporterFromThisBrowser,
+} from "@/lib/managed/live/local-inference-browser-check";
 
 type GpuInfoLike = {
   description?: string;
@@ -65,146 +71,6 @@ function formatMemory(bytes: number | null | undefined): string {
   return `${Math.round((bytes / (1024 * 1024 * 1024)) * 10) / 10} GB`;
 }
 
-function completionText(body: unknown): string {
-  if (!body || typeof body !== "object") return "";
-  const choices = (body as { choices?: unknown }).choices;
-  if (!Array.isArray(choices) || choices.length === 0) return "";
-  const first = choices[0];
-  if (!first || typeof first !== "object") return "";
-  const content = (first as { message?: { content?: unknown } }).message?.content;
-  return typeof content === "string" ? content.trim() : "";
-}
-
-async function browserVerifyRegisteredEndpoint(input: {
-  httpsUrl: string;
-  model: string | null;
-}): Promise<{
-  healthOk: boolean;
-  healthStatus: number | null;
-  completionOk: boolean;
-  completionChars: number;
-  completionTimedOut: boolean;
-  browserError: string | null;
-  mixedContent: boolean;
-  corsBlocked: boolean;
-  endpointIsHttp: boolean;
-  pageIsHttps: boolean;
-}> {
-  const pageIsHttps = window.location.protocol === "https:";
-  let endpointIsHttp = false;
-  try {
-    endpointIsHttp = new URL(input.httpsUrl).protocol === "http:";
-  } catch {
-    endpointIsHttp = false;
-  }
-  const mixedContent = pageIsHttps && endpointIsHttp;
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 20_000);
-  let healthOk = false;
-  let healthStatus: number | null = null;
-  let completionOk = false;
-  let completionChars = 0;
-  let completionTimedOut = false;
-  let browserError: string | null = null;
-  let corsBlocked = false;
-
-  try {
-    const health = await fetch(new URL("/healthz", input.httpsUrl).toString(), {
-      method: "GET",
-      mode: "cors",
-      signal: controller.signal,
-    });
-    healthStatus = health.status;
-    healthOk = health.ok;
-    if (!healthOk) {
-      const tags = await fetch(new URL("/api/tags", input.httpsUrl).toString(), {
-        method: "GET",
-        mode: "cors",
-        signal: controller.signal,
-      }).catch(() => null);
-      if (tags?.ok) {
-        healthOk = true;
-        healthStatus = tags.status;
-      }
-    }
-  } catch (error) {
-    browserError = error instanceof Error ? error.message : String(error);
-    if (!mixedContent && /cors/i.test(browserError)) {
-      corsBlocked = true;
-    }
-  }
-
-  if (healthOk) {
-    try {
-      const completion = await fetch(
-        new URL("/v1/chat/completions", input.httpsUrl).toString(),
-        {
-          method: "POST",
-          mode: "cors",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: input.model || "qwen4-35b-a3b",
-            messages: [{ role: "user", content: "Reply with the single word pong." }],
-            max_tokens: 8,
-          }),
-          signal: controller.signal,
-        },
-      );
-      const body = (await completion.json().catch(() => null)) as unknown;
-      const text = completionText(body);
-      completionChars = text.length;
-      completionOk = completion.ok && completionChars > 0;
-      if (!completionOk && completion.status === 404) {
-        const ollama = await fetch(new URL("/api/chat", input.httpsUrl).toString(), {
-          method: "POST",
-          mode: "cors",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: (input.model || "qwen2.5:3b").replace(/^ollama\//, ""),
-            messages: [{ role: "user", content: "Reply with the single word pong." }],
-            stream: false,
-          }),
-          signal: controller.signal,
-        });
-        const ollamaBody = (await ollama.json().catch(() => null)) as {
-          message?: { content?: unknown };
-        } | null;
-        const ollamaText =
-          typeof ollamaBody?.message?.content === "string"
-            ? ollamaBody.message.content.trim()
-            : "";
-        completionChars = ollamaText.length;
-        completionOk = ollama.ok && completionChars > 0;
-      }
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        completionTimedOut = true;
-      }
-      browserError = error instanceof Error ? error.message : String(error);
-      if (!mixedContent && /cors/i.test(browserError)) {
-        corsBlocked = true;
-      }
-    }
-  }
-
-  window.clearTimeout(timer);
-  if (controller.signal.aborted && !completionOk) {
-    completionTimedOut = true;
-  }
-
-  return {
-    healthOk,
-    healthStatus,
-    completionOk,
-    completionChars,
-    completionTimedOut,
-    browserError,
-    mixedContent,
-    corsBlocked,
-    endpointIsHttp,
-    pageIsHttps,
-  };
-}
 
 export function LocalInferenceOnboardingPage() {
   const [state, setState] = useState<ManagedLocalInferenceState | null>(null);
@@ -220,6 +86,9 @@ export function LocalInferenceOnboardingPage() {
   const [httpsUrl, setHttpsUrl] = useState("");
   const [nodeName, setNodeName] = useState("");
   const [meshDetail, setMeshDetail] = useState<string | null>(null);
+  const [pairingSvg, setPairingSvg] = useState<string | null>(null);
+  const [pairingUrl, setPairingUrl] = useState<string | null>(null);
+  const [pairingExpiresAt, setPairingExpiresAt] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -240,6 +109,57 @@ export function LocalInferenceOnboardingPage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!pairingSvg) return;
+    const timer = window.setInterval(() => {
+      void issueManagedLocalInferencePairing(window.location.origin)
+        .then((next) => {
+          setState((prev) => ({ ...(prev ?? next), ...next }));
+          setPairingSvg(next.pairingSvg ?? null);
+          setPairingUrl(next.pairingUrl ?? null);
+          setPairingExpiresAt(next.pairingExpiresAt ?? null);
+        })
+        .catch(() => {
+          /* keep the last QR if rotation fails */
+        });
+    }, 90_000);
+    return () => window.clearInterval(timer);
+  }, [pairingSvg]);
+
+  useEffect(() => {
+    if (!state?.httpsUrl) return;
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
+    if (!standalone) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const report = await browserVerifyRegisteredEndpoint({
+          httpsUrl: state.httpsUrl!,
+          model: state.selectedModel,
+        });
+        if (cancelled) return;
+        const reporter = reporterFromThisBrowser();
+        const outcome = await verifyManagedLocalInference({ ...report, reporter });
+        if (cancelled) return;
+        setState((prev) => ({ ...(prev ?? outcome.stored), ...outcome.stored }));
+        await reportManagedLocalInferenceDevice({
+          role: reporter === "phone" ? "phone" : "workstation",
+          nodeName: state.nodeName || new URL(state.httpsUrl!).hostname,
+          nodeReachable: report.endpointReached ? true : report.tlsOrDnsFailed ? false : null,
+          endpointAnswering: report.healthOk,
+          modelLoaded: report.completionOk,
+        });
+      } catch {
+        /* Devices tab shows the last stored check */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state?.httpsUrl, state?.nodeName, state?.selectedModel]);
 
   async function run(label: string, work: () => Promise<void>) {
     setBusy(label);
@@ -267,6 +187,15 @@ export function LocalInferenceOnboardingPage() {
         </Link>
       }
     >
+      {state?.httpsUrl ? (
+        <p className="mb-3 text-sm">
+          <Link href="/devices" className="text-sky-700 hover:underline">
+            Devices
+          </Link>
+          {" · "}
+          Endpoint answering comes from a recent joined-device check, not from mesh presence alone.
+        </p>
+      ) : null}
       {error ? (
         <p className="mb-3 text-sm text-destructive" data-testid="local-inference-error">
           {error}
@@ -531,12 +460,13 @@ export function LocalInferenceOnboardingPage() {
           <h2 className="text-sm font-medium">5. Verify</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             This browser fetches the registered endpoint for health and a tiny completion,
-            then reports the result. The cloud does not probe the node. Advance only after a
-            real completion.
+            then reports the result. The cloud does not probe the node. A desktop result is
+            provisional. The phone check is the meaningful green state. The report is a
+            device attestation, not a cloud measurement.
           </p>
           {state?.lastVerify ? (
             <p className="mt-3 text-sm" data-testid="local-inference-last-verify">
-              Last verify: {state.lastVerify.status}. {state.lastVerify.detail}
+              Last verify: {state.lastVerify.status} at {state.lastVerify.at}. {state.lastVerify.detail}
             </p>
           ) : null}
           {diagnosis ? (
@@ -560,7 +490,15 @@ export function LocalInferenceOnboardingPage() {
                   httpsUrl: state.httpsUrl,
                   model: state.selectedModel,
                 });
-                const outcome = await verifyManagedLocalInference(report);
+                const reporter = reporterFromThisBrowser();
+                const outcome = await verifyManagedLocalInference({ ...report, reporter });
+                await reportManagedLocalInferenceDevice({
+                  role: reporter === "phone" ? "phone" : "workstation",
+                  nodeName: state.nodeName || new URL(state.httpsUrl).hostname,
+                  nodeReachable: report.endpointReached ? true : report.tlsOrDnsFailed ? false : null,
+                  endpointAnswering: report.healthOk,
+                  modelLoaded: report.completionOk,
+                });
                 setState((prev) => ({ ...(prev ?? outcome.stored), ...outcome.stored }));
                 if (!outcome.advanced) {
                   setDiagnosis(
@@ -579,13 +517,71 @@ export function LocalInferenceOnboardingPage() {
 
         <section
           className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+          data-testid="local-inference-pair"
+        >
+          <h2 className="text-sm font-medium">6. Pair the phone</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            After the desktop endpoint check passes, this page shows a QR. The token is
+            single-use, bound to this organization, expires in two minutes, and rotates
+            while displayed. The phone types nothing.
+          </p>
+          {pairingSvg ? (
+            <div
+              className="mt-3 inline-block rounded-md bg-white p-2"
+              data-testid="local-inference-pair-qr"
+              dangerouslySetInnerHTML={{ __html: pairingSvg }}
+            />
+          ) : (
+            <p className="mt-3 text-sm text-muted-foreground">
+              Finish the desktop verify before showing a QR.
+            </p>
+          )}
+          {pairingUrl ? (
+            <p className="mt-2 break-all text-xs text-muted-foreground" data-testid="local-inference-pair-url">
+              Pairing URL: {pairingUrl}
+            </p>
+          ) : null}
+          {pairingExpiresAt ? (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Current token expires {pairingExpiresAt}.
+            </p>
+          ) : null}
+          {state?.phoneVerify ? (
+            <p className="mt-2 text-sm" data-testid="local-inference-phone-verify">
+              Phone verify: {state.phoneVerify.status}. {state.phoneVerify.detail}
+            </p>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="mt-3"
+            disabled={busy !== null || state?.lastVerify?.status !== "ok"}
+            data-testid="local-inference-pair-run"
+            onClick={() => {
+              void run("pair", async () => {
+                const next = await issueManagedLocalInferencePairing(window.location.origin);
+                setState((prev) => ({ ...(prev ?? next), ...next }));
+                setPairingSvg(next.pairingSvg ?? null);
+                setPairingUrl(next.pairingUrl ?? null);
+                setPairingExpiresAt(next.pairingExpiresAt ?? null);
+              });
+            }}
+          >
+            {busy === "pair" ? "Issuing…" : pairingSvg ? "Rotate pairing QR" : "Show pairing QR"}
+          </Button>
+        </section>
+
+        <section
+          className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
           data-testid="local-inference-pwa"
         >
-          <h2 className="text-sm font-medium">6. PWA</h2>
+          <h2 className="text-sm font-medium">7. PWA</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             Install this console on a phone. The org endpoint is already registered, so the
-            phone does not need a second local-inference setup. Agent Chat stays network-only
-            in the service worker.
+            phone does not need a second local-inference setup. iOS uses Share, then Add to
+            Home Screen. Android can use the browser install prompt. Agent Chat stays
+            network-only in the service worker.
           </p>
           <p className="mt-3 text-sm">
             Use the browser install control for ClawQL Cloud, or open{" "}
@@ -599,7 +595,7 @@ export function LocalInferenceOnboardingPage() {
             size="sm"
             variant="outline"
             className="mt-3"
-            disabled={busy !== null || !state?.httpsUrl}
+            disabled={busy !== null || state?.phoneVerify?.status !== "ok"}
             data-testid="local-inference-pwa-run"
             onClick={() => {
               void run("pwa", async () => {

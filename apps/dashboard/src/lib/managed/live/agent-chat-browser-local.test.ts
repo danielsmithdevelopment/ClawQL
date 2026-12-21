@@ -28,7 +28,13 @@ describe("mesh local browser handoff", () => {
         next: {
           ...EMPTY_LOCAL_INFERENCE,
           httpsUrl: "https://gpu-box.tailnet.ts.net",
-          lastVerify: { status: "ok", at: new Date().toISOString(), detail: "pong" },
+          lastVerify: {
+            status: "ok",
+            at: new Date().toISOString(),
+            detail: "pong",
+            reporter: "desktop",
+            attestation: true,
+          },
           selectedModel: "qwen4-35b-a3b",
         },
       })

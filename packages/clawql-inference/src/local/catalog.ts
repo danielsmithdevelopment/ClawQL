@@ -21,7 +21,7 @@ export const MISTRAL5_LICENSE_RESTRICTION =
   "Mistral 5 Ecosystem Open-Weight License, restricted commercial use";
 
 export const GLIMMER_ENGINE_NOTE =
-  "Some Muse Glimmer 1.5 features need llama.cpp or vLLM engine patches. muse-inference is OpenAI-compatible at http://127.0.0.1:8000/v1 and is a valid runtime option; llama.cpp and vLLM remain valid catalog runtimes.";
+  "Some Muse Glimmer 1.5 features need llama.cpp or vLLM engine patches. Ship Glimmer over llama.cpp or vLLM. muse-inference is not a catalog runtime until its API is confirmed OpenAI-compatible.";
 
 export type LocalRuntime = "llamacpp" | "mlx" | "vllm" | "muse";
 
@@ -84,7 +84,7 @@ export function selectQwen4Checkpoint(hardware: LocalHardware): LocalCheckpointS
       checkpoint: "mlx-4bit",
       quant: "mlx-4bit",
       reason:
-        "Default local model is Qwen4-35B-A3B (MoE, ~35B total / ~3.8B active, Apache 2.0) on the laptop path. Apple Silicon uses MLX 4bit when MLX is the runtime.",
+        "Default local model is Qwen4-35B-A3B (MoE, 35B total / 3B active, Apache 2.0) on the laptop path. Apple Silicon uses MLX 4bit when MLX is the runtime.",
       memoryFloorBytes: Qwen4MemoryFloorBytes,
     };
   }
@@ -94,7 +94,7 @@ export function selectQwen4Checkpoint(hardware: LocalHardware): LocalCheckpointS
     checkpoint: "Q4_K_M",
     quant: "Q4_K_M",
     reason:
-      "Default local model is Qwen4-35B-A3B (MoE, ~35B total / ~3.8B active, Apache 2.0) on the laptop path. Modest RAM uses GGUF Q4_K_M with llama.cpp.",
+      "Default local model is Qwen4-35B-A3B (MoE, 35B total / 3B active, Apache 2.0) on the laptop path. Modest RAM uses GGUF Q4_K_M with llama.cpp.",
     memoryFloorBytes: Qwen4MemoryFloorBytes,
   };
 }

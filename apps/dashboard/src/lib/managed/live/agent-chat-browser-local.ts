@@ -56,7 +56,7 @@ export const meshLocalHandoffIfVerifiedEffect = (input: {
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
     const url = registeredLocalInferenceUrl(stored);
     if (!url || !isMeshLocalEndpoint(url)) return null;
-    if (stored.lastVerify?.status !== "ok") return null;
+    if (stored.phoneVerify?.status !== "ok" && stored.lastVerify?.status !== "ok") return null;
     const resolved = yield* resolveLocalChatBaseUrlEffect({ env, orgId: input.orgId });
     return {
       url: resolved.base,

@@ -15,10 +15,31 @@ import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 export type LocalInferenceVerifyStatus = "ok" | "failed";
 
+export type LocalInferenceVerifyReporter = "desktop" | "phone";
+
 export type LocalInferenceLastVerify = {
   readonly status: LocalInferenceVerifyStatus;
   readonly at: string;
   readonly detail: string;
+  readonly reporter: LocalInferenceVerifyReporter;
+  readonly attestation: true;
+};
+
+export type LocalInferencePairingRecord = {
+  readonly jti: string;
+  readonly expiresAt: string;
+  readonly usedAt: string | null;
+};
+
+export type LocalInferenceDeviceRole = "workstation" | "phone";
+
+export type LocalInferenceDeviceReport = {
+  readonly role: LocalInferenceDeviceRole;
+  readonly nodeName: string;
+  readonly nodeReachable: boolean | null;
+  readonly endpointAnswering: boolean | null;
+  readonly modelLoaded: boolean | null;
+  readonly checkedAt: string;
 };
 
 export type LocalInferenceDetectRecord = {
@@ -40,12 +61,15 @@ export type StoredLocalInference = {
   readonly certTier: LocalInferenceCertTier | null;
   readonly registeredAt: string | null;
   readonly lastVerify: LocalInferenceLastVerify | null;
+  readonly phoneVerify: LocalInferenceLastVerify | null;
   readonly meshControlPlane: LocalInferenceMeshControlPlane | null;
   readonly detect: LocalInferenceDetectRecord | null;
   readonly installCommand: string | null;
   readonly selectedModel: string | null;
   readonly memoryFloorGb: number | null;
   readonly stepsCompleted: readonly string[];
+  readonly pairingIssued: readonly LocalInferencePairingRecord[];
+  readonly devices: readonly LocalInferenceDeviceReport[];
 };
 
 export const EMPTY_LOCAL_INFERENCE: StoredLocalInference = {
@@ -55,12 +79,15 @@ export const EMPTY_LOCAL_INFERENCE: StoredLocalInference = {
   certTier: null,
   registeredAt: null,
   lastVerify: null,
+  phoneVerify: null,
   meshControlPlane: null,
   detect: null,
   installCommand: null,
   selectedModel: null,
   memoryFloorGb: null,
   stepsCompleted: [],
+  pairingIssued: [],
+  devices: [],
 };
 
 const AUTH_KEY_FIELD_RE =
@@ -95,7 +122,64 @@ function parseLastVerify(value: unknown, path: string): LocalInferenceLastVerify
   if (typeof row.detail !== "string") {
     throw new Error(`corrupt local-inference file (lastVerify.detail): ${path}`);
   }
-  return { status: row.status, at: row.at, detail: row.detail };
+  const reporter = row.reporter === "phone" ? "phone" : "desktop";
+  return { status: row.status, at: row.at, detail: row.detail, reporter, attestation: true };
+}
+
+function parsePairingIssued(value: unknown, path: string): LocalInferencePairingRecord[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(`corrupt local-inference file (pairingIssued): ${path}`);
+  }
+  return value.map((row, index) => {
+    if (!row || typeof row !== "object") {
+      throw new Error(`corrupt local-inference file (pairingIssued[${index}]): ${path}`);
+    }
+    const rec = row as Record<string, unknown>;
+    if (typeof rec.jti !== "string" || !rec.jti.trim()) {
+      throw new Error(`corrupt local-inference file (pairingIssued.jti): ${path}`);
+    }
+    if (typeof rec.expiresAt !== "string" || !rec.expiresAt.trim()) {
+      throw new Error(`corrupt local-inference file (pairingIssued.expiresAt): ${path}`);
+    }
+    return {
+      jti: rec.jti.trim(),
+      expiresAt: rec.expiresAt.trim(),
+      usedAt: typeof rec.usedAt === "string" && rec.usedAt.trim() ? rec.usedAt.trim() : null,
+    };
+  });
+}
+
+function parseDevices(value: unknown, path: string): LocalInferenceDeviceReport[] {
+  if (value == null) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(`corrupt local-inference file (devices): ${path}`);
+  }
+  return value.map((row, index) => {
+    if (!row || typeof row !== "object") {
+      throw new Error(`corrupt local-inference file (devices[${index}]): ${path}`);
+    }
+    const rec = row as Record<string, unknown>;
+    if (rec.role !== "workstation" && rec.role !== "phone") {
+      throw new Error(`corrupt local-inference file (devices.role): ${path}`);
+    }
+    if (typeof rec.nodeName !== "string" || !rec.nodeName.trim()) {
+      throw new Error(`corrupt local-inference file (devices.nodeName): ${path}`);
+    }
+    if (typeof rec.checkedAt !== "string" || !rec.checkedAt.trim()) {
+      throw new Error(`corrupt local-inference file (devices.checkedAt): ${path}`);
+    }
+    const tri = (field: unknown): boolean | null =>
+      field === true ? true : field === false ? false : null;
+    return {
+      role: rec.role,
+      nodeName: rec.nodeName.trim(),
+      nodeReachable: tri(rec.nodeReachable),
+      endpointAnswering: tri(rec.endpointAnswering),
+      modelLoaded: tri(rec.modelLoaded),
+      checkedAt: rec.checkedAt.trim(),
+    };
+  });
 }
 
 function parseDetect(value: unknown, path: string): LocalInferenceDetectRecord | null {
@@ -158,6 +242,7 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredLocal
     certTier,
     registeredAt: asNullableString(parsed.registeredAt),
     lastVerify: parseLastVerify(parsed.lastVerify, path),
+    phoneVerify: parseLastVerify(parsed.phoneVerify, path),
     meshControlPlane,
     detect: parseDetect(parsed.detect, path),
     installCommand: asNullableString(parsed.installCommand),
@@ -167,6 +252,8 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredLocal
         ? parsed.memoryFloorGb
         : null,
     stepsCompleted: steps,
+    pairingIssued: parsePairingIssued(parsed.pairingIssued, path),
+    devices: parseDevices(parsed.devices, path),
   };
 }
 

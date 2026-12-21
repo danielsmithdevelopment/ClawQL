@@ -1,0 +1,144 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+import { describe, expect, it } from "vitest";
+
+import {
+  consumeLocalInferencePairingEffect,
+  issueLocalInferencePairingEffect,
+} from "./local-inference-pairing";
+import {
+  EMPTY_LOCAL_INFERENCE,
+  resolveLocalInferencePathEffect,
+  saveLocalInferenceEffect,
+} from "./local-inference-store";
+
+function envFor(home: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    CLAWQL_HOME: home,
+    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_CONSOLE_SURFACE: "managed",
+    CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET: "test-local-inference-pairing-secret",
+  };
+}
+
+async function seedVerified(home: string, env: NodeJS.ProcessEnv) {
+  await Effect.runPromise(
+    saveLocalInferenceEffect({
+      orgId: "org_local",
+      env,
+      next: {
+        ...EMPTY_LOCAL_INFERENCE,
+        httpsUrl: "https://gpu-box.tailnet.ts.net",
+        nodeName: "gpu-box",
+        certTier: "own-domain",
+        registeredAt: new Date().toISOString(),
+        lastVerify: {
+          status: "ok",
+          at: new Date().toISOString(),
+          detail: "desktop provisional",
+          reporter: "desktop",
+          attestation: true,
+        },
+        stepsCompleted: ["register", "verify"],
+      },
+    }),
+  );
+}
+
+describe("local inference pairing", () => {
+  it("refuses to mint a QR before the desktop endpoint check passes", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-early-"));
+    const env = envFor(home);
+    await Effect.runPromise(
+      saveLocalInferenceEffect({
+        orgId: "org_local",
+        env,
+        next: {
+          ...EMPTY_LOCAL_INFERENCE,
+          httpsUrl: "https://gpu-box.tailnet.ts.net",
+          nodeName: "gpu-box",
+        },
+      }),
+    );
+    await expect(
+      Effect.runPromise(
+        issueLocalInferencePairingEffect({
+          orgId: "org_local",
+          consoleOrigin: "https://cloud.clawql.com",
+          env,
+        }),
+      ),
+    ).rejects.toThrow(/desktop endpoint check/);
+  });
+
+  it("issues a short-lived token, consumes it once, and never stores the token", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-ok-"));
+    const env = envFor(home);
+    await seedVerified(home, env);
+    const issued = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "https://cloud.clawql.com",
+        env,
+        now: 1_000_000,
+      }),
+    );
+    expect(issued.url).toMatch(/^https:\/\/cloud\.clawql\.com\/local-inference\/pair\?t=/);
+    const token = new URL(issued.url).searchParams.get("t");
+    expect(token).toBeTruthy();
+    const path = await Effect.runPromise(
+      resolveLocalInferencePathEffect({ orgId: "org_local", env }),
+    );
+    expect(readFileSync(path, "utf8")).not.toContain(token!);
+
+    const consumed = await Effect.runPromise(
+      consumeLocalInferencePairingEffect({
+        orgId: "org_local",
+        token: token!,
+        env,
+        now: 1_000_000 + 1_000,
+      }),
+    );
+    expect(consumed.httpsUrl).toBe("https://gpu-box.tailnet.ts.net");
+
+    await expect(
+      Effect.runPromise(
+        consumeLocalInferencePairingEffect({
+          orgId: "org_local",
+          token: token!,
+          env,
+          now: 1_000_000 + 2_000,
+        }),
+      ),
+    ).rejects.toThrow(/already used/);
+  });
+
+  it("refuses an expired token", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-exp-"));
+    const env = envFor(home);
+    await seedVerified(home, env);
+    const issued = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "https://cloud.clawql.com",
+        env,
+        now: 1_000_000,
+      }),
+    );
+    const token = new URL(issued.url).searchParams.get("t")!;
+    await expect(
+      Effect.runPromise(
+        consumeLocalInferencePairingEffect({
+          orgId: "org_local",
+          token,
+          env,
+          now: 1_000_000 + 120_001,
+        }),
+      ),
+    ).rejects.toThrow(/expired/);
+  });
+});

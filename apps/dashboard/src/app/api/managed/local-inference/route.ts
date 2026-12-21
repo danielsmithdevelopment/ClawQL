@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import QRCode from "qrcode";
+
 import {
   applyLocalInferenceVerifyReportEffect,
   consumeLocalInferenceMeshEffect,
@@ -13,6 +15,15 @@ import {
   registerLocalInferenceEndpointEffect,
   saveLocalInferenceInstallEffect,
 } from "@/lib/managed/live/local-inference";
+import {
+  parseDeviceReport,
+  reportLocalInferenceDeviceEffect,
+} from "@/lib/managed/live/local-inference-devices";
+import {
+  consumeLocalInferencePairingEffect,
+  issueLocalInferencePairingEffect,
+} from "@/lib/managed/live/local-inference-pairing";
+import { recordLocalInferenceFunnelEventEffect } from "@/lib/managed/live/local-inference-telemetry";
 
 export const runtime = "nodejs";
 
@@ -134,8 +145,58 @@ export async function POST(req: Request) {
       return NextResponse.json(stored);
     }
 
+    if (action === "issuePairing") {
+      const origin =
+        (typeof body.consoleOrigin === "string" && body.consoleOrigin.trim()) ||
+        req.headers.get("origin") ||
+        "";
+      if (!origin) {
+        return fail(new Error("Pair phone: console origin is required to build the QR URL."));
+      }
+      const issued = await Effect.runPromise(
+        issueLocalInferencePairingEffect({ orgId, consoleOrigin: origin }),
+      );
+      const svg = await QRCode.toString(issued.url, { type: "svg", margin: 1, width: 240 });
+      await Effect.runPromise(
+        recordLocalInferenceFunnelEventEffect({ orgId, step: "pair" }),
+      );
+      return NextResponse.json({
+        ...issued.stored,
+        pairingUrl: issued.url,
+        pairingSvg: svg,
+        pairingExpiresAt: issued.expiresAt,
+        pairingRotateAfterMs: issued.rotateAfterMs,
+      });
+    }
+
+    if (action === "consumePairing") {
+      const token = typeof body.token === "string" ? body.token : "";
+      const consumed = await Effect.runPromise(
+        consumeLocalInferencePairingEffect({ orgId, token }),
+      );
+      return NextResponse.json({
+        ...consumed.stored,
+        pairedHttpsUrl: consumed.httpsUrl,
+        pairedNodeName: consumed.nodeName,
+        pairedControlPlane: consumed.controlPlane,
+      });
+    }
+
+    if (action === "reportDevice") {
+      const stored = await Effect.runPromise(
+        reportLocalInferenceDeviceEffect({
+          orgId,
+          report: parseDeviceReport(body),
+        }),
+      );
+      return NextResponse.json(stored);
+    }
+
     return NextResponse.json(
-      { error: "Unknown local-inference action. Use detect, install, mesh, register, verify, or pwa." },
+      {
+        error:
+          "Unknown local-inference action. Use detect, install, mesh, register, verify, pwa, issuePairing, consumePairing, or reportDevice.",
+      },
       { status: 400 },
     );
   } catch (cause) {

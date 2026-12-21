@@ -29,6 +29,8 @@ export type LocalInferenceVerifyReport = {
   readonly corsBlocked: boolean;
   readonly endpointIsHttp: boolean;
   readonly pageIsHttps: boolean;
+  readonly reporter: "desktop" | "phone";
+  readonly tlsOrDnsFailed: boolean;
 };
 
 export type LocalInferenceVerifyOutcome = {
@@ -60,6 +62,8 @@ export function parseVerifyReport(body: Record<string, unknown>): LocalInference
     corsBlocked: asBool(body.corsBlocked),
     endpointIsHttp: asBool(body.endpointIsHttp),
     pageIsHttps: asBool(body.pageIsHttps),
+    reporter: body.reporter === "phone" ? "phone" : "desktop",
+    tlsOrDnsFailed: asBool(body.tlsOrDnsFailed),
   };
 }
 
@@ -96,28 +100,39 @@ export const applyLocalInferenceVerifyReportEffect = (input: {
           pageIsHttps: input.report.pageIsHttps,
           memoryBytes: stored.detect?.memoryBytes ?? null,
           memoryFloorGb: stored.memoryFloorGb,
-          previouslyWorked: stored.lastVerify?.status === "ok",
+          previouslyWorked:
+            stored.lastVerify?.status === "ok" || stored.phoneVerify?.status === "ok",
           platform: stored.detect?.platform ?? null,
+          tlsOrDnsFailed: input.report.tlsOrDnsFailed,
         });
 
     const at = new Date().toISOString();
+    const reporter = input.report.reporter;
+    const verifyRecord = {
+      status: advanced ? ("ok" as const) : ("failed" as const),
+      at,
+      reporter,
+      attestation: true as const,
+      detail: advanced
+        ? reporter === "phone"
+          ? "Phone reported a successful health check and a tiny completion. This is a device attestation, not a cloud measurement. The hosted console did not poll the node."
+          : "Desktop browser reported a successful health check and a tiny completion. This desktop result is provisional. The phone check is the meaningful green state. The hosted console did not poll the node."
+        : (diagnosis?.detail ??
+          "Verify: the browser report did not include a successful completion."),
+    };
     const nextBase: StoredLocalInference = {
       ...stored,
-      lastVerify: {
-        status: advanced ? "ok" : "failed",
-        at,
-        detail: advanced
-          ? "Browser reported a successful health check and a tiny completion. The hosted console did not poll the node."
-          : (diagnosis?.detail ??
-            "Verify: the browser report did not include a successful completion."),
-      },
+      lastVerify: reporter === "desktop" ? verifyRecord : stored.lastVerify,
+      phoneVerify: reporter === "phone" ? verifyRecord : stored.phoneVerify,
     };
-    const next = advanced ? withCompletedStep(nextBase, "verify") : nextBase;
+    const next = advanced
+      ? withCompletedStep(nextBase, reporter === "phone" ? "phone-verify" : "verify")
+      : nextBase;
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
     if (advanced) {
       yield* recordLocalInferenceFunnelEventEffect({
         orgId: input.orgId,
-        step: "verify",
+        step: reporter === "phone" ? "phone-verify" : "verify",
         env,
       });
     }

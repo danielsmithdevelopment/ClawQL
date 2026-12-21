@@ -91,6 +91,8 @@ describe("local inference store and verify", () => {
           corsBlocked: false,
           endpointIsHttp: false,
           pageIsHttps: true,
+          reporter: "desktop",
+          tlsOrDnsFailed: false,
         },
       }),
     );
@@ -115,13 +117,41 @@ describe("local inference store and verify", () => {
           corsBlocked: false,
           endpointIsHttp: false,
           pageIsHttps: true,
+          reporter: "desktop",
+          tlsOrDnsFailed: false,
         },
       }),
     );
     expect(ok.advanced).toBe(true);
     expect(ok.stored.stepsCompleted).toContain("verify");
     expect(ok.stored.lastVerify?.status).toBe("ok");
-    expect(ok.stored.lastVerify?.detail).toMatch(/hosted console did not poll/i);
+    expect(ok.stored.lastVerify?.detail).toMatch(/provisional/i);
+    expect(ok.stored.lastVerify?.attestation).toBe(true);
+
+    const phone = await Effect.runPromise(
+      applyLocalInferenceVerifyReportEffect({
+        orgId: "org_local",
+        env,
+        report: {
+          healthOk: true,
+          healthStatus: 200,
+          completionOk: true,
+          completionChars: 4,
+          completionTimedOut: false,
+          browserError: null,
+          mixedContent: false,
+          corsBlocked: false,
+          endpointIsHttp: false,
+          pageIsHttps: true,
+          reporter: "phone",
+          tlsOrDnsFailed: false,
+        },
+      }),
+    );
+    expect(phone.advanced).toBe(true);
+    expect(phone.stored.stepsCompleted).toContain("phone-verify");
+    expect(phone.stored.phoneVerify?.status).toBe("ok");
+    expect(phone.stored.phoneVerify?.detail).toMatch(/attestation/i);
   });
 
   it("gates funnel telemetry to the hosted console", async () => {

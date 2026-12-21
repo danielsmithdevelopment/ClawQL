@@ -17,6 +17,8 @@ export const LOCAL_INFERENCE_FUNNEL_STEPS = [
   "mesh",
   "register",
   "verify",
+  "pair",
+  "phone-verify",
   "pwa",
 ] as const;
 

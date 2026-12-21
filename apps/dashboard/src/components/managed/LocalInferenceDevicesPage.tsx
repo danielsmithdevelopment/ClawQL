@@ -1,0 +1,147 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+
+import { PageChrome } from "@/components/managed/PageChrome";
+import { Button } from "@/components/ui/button";
+import {
+  fetchManagedLocalInference,
+  reportManagedLocalInferenceDevice,
+  verifyManagedLocalInference,
+  type ManagedLocalInferenceState,
+} from "@/lib/managed/client";
+import {
+  browserVerifyRegisteredEndpoint,
+  reporterFromThisBrowser,
+} from "@/lib/managed/live/local-inference-browser-check";
+
+function triLabel(value: boolean | null | undefined): string {
+  if (value === true) return "yes";
+  if (value === false) return "no";
+  return "not reported";
+}
+
+export function LocalInferenceDevicesPage() {
+  const [state, setState] = useState<ManagedLocalInferenceState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function refreshFromThisDevice(current: ManagedLocalInferenceState) {
+    if (!current.httpsUrl) return current;
+    const report = await browserVerifyRegisteredEndpoint({
+      httpsUrl: current.httpsUrl,
+      model: current.selectedModel,
+    });
+    const reporter = reporterFromThisBrowser();
+    const outcome = await verifyManagedLocalInference({ ...report, reporter });
+    return reportManagedLocalInferenceDevice({
+      role: reporter === "phone" ? "phone" : "workstation",
+      nodeName: current.nodeName || new URL(current.httpsUrl).hostname,
+      nodeReachable: report.endpointReached ? true : report.tlsOrDnsFailed ? false : null,
+      endpointAnswering: report.healthOk,
+      modelLoaded: report.completionOk,
+    }).then((devicesState) => ({ ...outcome.stored, ...devicesState }));
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchManagedLocalInference()
+      .then(async (next) => {
+        if (cancelled) return;
+        setState(next);
+        if (!next.httpsUrl) return;
+        setBusy(true);
+        try {
+          const refreshed = await refreshFromThisDevice(next);
+          if (!cancelled) setState(refreshed);
+        } catch (err) {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : "Devices check failed.");
+          }
+        } finally {
+          if (!cancelled) setBusy(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load devices.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const devices = state?.devices ?? [];
+
+  return (
+    <PageChrome
+      crumbs={["Devices"]}
+      title="Devices"
+      description="A joined browser or phone reports node presence, endpoint answering, and model loaded as three separate states. This hosted console does not query Headscale. A client report is an attestation, not a measurement."
+      actions={
+        <Link href="/local-inference" className="text-sm text-sky-700 hover:underline">
+          Local inference
+        </Link>
+      }
+    >
+      {error ? (
+        <p className="mb-3 text-sm text-destructive" data-testid="devices-error">
+          {error}
+        </p>
+      ) : null}
+      <p className="mb-3 text-xs text-muted-foreground">
+        Launch scope is one workstation and one phone. This list does not keep operating
+        system or last-seen fields for a workforce view.
+      </p>
+      {devices.length === 0 ? (
+        <p className="text-sm text-muted-foreground" data-testid="devices-empty">
+          No device has reported yet. Open this page from a browser or phone on the mesh
+          after the endpoint is registered.
+        </p>
+      ) : (
+        <ul className="grid gap-3" data-testid="devices-list">
+          {devices.map((device) => (
+            <li
+              key={device.role}
+              className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+              data-testid={`devices-${device.role}`}
+            >
+              <p className="text-sm font-medium">
+                {device.role === "phone" ? "Phone" : "Workstation"} · {device.nodeName}
+              </p>
+              <ul className="mt-2 space-y-1 text-sm">
+                <li>Node reachable: {triLabel(device.nodeReachable)}</li>
+                <li>Endpoint answering: {triLabel(device.endpointAnswering)}</li>
+                <li>Model loaded: {triLabel(device.modelLoaded)}</li>
+                <li>Last check from this role: {device.checkedAt}</li>
+              </ul>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="mt-4"
+        disabled={busy || !state?.httpsUrl}
+        data-testid="devices-recheck"
+        onClick={() => {
+          if (!state) return;
+          setBusy(true);
+          setError(null);
+          void refreshFromThisDevice(state)
+            .then(setState)
+            .catch((err: unknown) => {
+              setError(err instanceof Error ? err.message : "Devices check failed.");
+            })
+            .finally(() => setBusy(false));
+        }}
+      >
+        {busy ? "Checking…" : "Re-check from this device"}
+      </Button>
+    </PageChrome>
+  );
+}

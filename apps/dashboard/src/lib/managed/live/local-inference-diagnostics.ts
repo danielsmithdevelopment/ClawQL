@@ -20,6 +20,7 @@ export type LocalInferenceDiagnoseInput = {
   readonly memoryFloorGb: number | null;
   readonly previouslyWorked: boolean;
   readonly platform: string | null;
+  readonly tlsOrDnsFailed?: boolean;
 };
 
 export type LocalInferenceDiagnosis = {
@@ -97,6 +98,16 @@ export function diagnoseLocalInferenceVerify(
     error.includes("name not resolved") ||
     error.includes("dns") ||
     error.includes("err_name_not_resolved");
+  if (input.tlsOrDnsFailed) {
+    return {
+      step: "Mesh and certificate",
+      remedy:
+        "Confirm the node is on the chosen control plane and that a certificate was issued for the registered HTTPS name. A no-cors probe did not reach the endpoint, so this is DNS, TLS, or the service bind — not CORS.",
+      detail:
+        "Mesh and certificate: this browser could not complete DNS or TLS to the registered HTTPS name. CORS is not the remaining cause.",
+    };
+  }
+
   if (neverAppeared) {
     return {
       step: "Mesh and certificate",

@@ -43,6 +43,7 @@ describe("managed dashboard PWA", () => {
     expect(src).toContain("/api/managed/agent-chat");
     expect(MANAGED_PWA_NETWORK_ONLY_PATHS).toContain("/api/managed/agent-chat");
     expect(src).toMatch(/event\.respondWith\(\s*fetch\(\s*event\.request\s*\)\s*\)/);
+    expect(src).toMatch(/url\.origin !== self\.location\.origin/);
     expect(src).not.toMatch(/caches\.open\s*\(/);
     expect(src).not.toMatch(/caches\.match\s*\(/);
     expect(src).not.toMatch(/cache\.(put|add|addAll)\s*\(/);

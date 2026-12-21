@@ -1842,7 +1842,35 @@ export type ManagedLocalInferenceState = {
   nodeName: string | null;
   certTier: "own-domain" | "internal-acme" | "airgap" | null;
   registeredAt: string | null;
-  lastVerify: { status: "ok" | "failed"; at: string; detail: string } | null;
+  lastVerify: {
+    status: "ok" | "failed";
+    at: string;
+    detail: string;
+    reporter?: "desktop" | "phone";
+    attestation?: true;
+  } | null;
+  phoneVerify?: {
+    status: "ok" | "failed";
+    at: string;
+    detail: string;
+    reporter?: "desktop" | "phone";
+    attestation?: true;
+  } | null;
+  devices?: Array<{
+    role: "workstation" | "phone";
+    nodeName: string;
+    nodeReachable: boolean | null;
+    endpointAnswering: boolean | null;
+    modelLoaded: boolean | null;
+    checkedAt: string;
+  }>;
+  pairingUrl?: string;
+  pairingSvg?: string;
+  pairingExpiresAt?: string;
+  pairingRotateAfterMs?: number;
+  pairedHttpsUrl?: string;
+  pairedNodeName?: string;
+  pairedControlPlane?: "headscale" | "tailscale" | null;
   meshControlPlane: "headscale" | "tailscale" | null;
   detect: {
     source: "console-host" | "browser-reported";
@@ -1927,6 +1955,8 @@ export async function verifyManagedLocalInference(report: {
   corsBlocked: boolean;
   endpointIsHttp: boolean;
   pageIsHttps: boolean;
+  reporter?: "desktop" | "phone";
+  tlsOrDnsFailed?: boolean;
 }): Promise<{
   advanced: boolean;
   stored: ManagedLocalInferenceState;
@@ -1955,4 +1985,26 @@ export async function verifyManagedLocalInference(report: {
 
 export async function pwaManagedLocalInference(): Promise<ManagedLocalInferenceState> {
   return postLocalInference({ action: "pwa" });
+}
+
+export async function issueManagedLocalInferencePairing(
+  consoleOrigin: string
+): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "issuePairing", consoleOrigin });
+}
+
+export async function consumeManagedLocalInferencePairing(
+  token: string
+): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "consumePairing", token });
+}
+
+export async function reportManagedLocalInferenceDevice(input: {
+  role: "workstation" | "phone";
+  nodeName: string;
+  nodeReachable: boolean | null;
+  endpointAnswering: boolean | null;
+  modelLoaded: boolean | null;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "reportDevice", ...input });
 }
