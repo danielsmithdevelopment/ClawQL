@@ -78,11 +78,10 @@ import json, sys
 from pathlib import Path
 out_dir, tier, corr = sys.argv[1], sys.argv[2], sys.argv[3]
 stages = [
-    "nextcloud_download",
+    "archive_read_inbox",
     "docling",
-    "paperless",
+    "archive_store",
     "onyx",
-    "nextcloud_upload",
     "coneshare",
 ]
 opt_in_converter_stages = ["tika", "gotenberg", "stirling"]

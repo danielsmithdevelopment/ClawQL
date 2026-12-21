@@ -905,7 +905,8 @@ documentPipeline:
       # Keep extra enterprise/admin features available when login is enabled.
       disableAdditionalFeatures: false
   paperless:
-    enabled: true
+    # GPL-3.0 — off by default. Native archive replaces Paperless in DEFAULT_IDP_PIPELINE.
+    enabled: false
     image:
       repository: ghcr.io/paperless-ngx/paperless-ngx
       # OpenAPI `/api/schema/` (drf-spectacular) exists from v2.15 onward; older tags return SPA login (302).
@@ -944,7 +945,8 @@ documentPipeline:
 idpCollaboration:
   enabled: false
   nextcloud:
-    enabled: true
+    # AGPL-3.0 — off by default. Native archive intake replaces Nextcloud in DEFAULT_IDP_PIPELINE.
+    enabled: false
     image:
       repository: nextcloud
       tag: "29-apache"

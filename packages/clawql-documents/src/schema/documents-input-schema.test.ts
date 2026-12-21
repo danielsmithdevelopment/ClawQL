@@ -30,9 +30,9 @@ describe("documents Effect Schema", () => {
 
   it("decodes idp skip_stages", async () => {
     const d = await Effect.runPromise(
-      decodeRunIdpPipelineInput({ dry_run: true, skip_stages: ["paperless", "onyx"] })
+      decodeRunIdpPipelineInput({ dry_run: true, skip_stages: ["archive", "onyx"] })
     );
-    expect(d.skip_stages).toEqual(["paperless", "onyx"]);
+    expect(d.skip_stages).toEqual(["archive", "onyx"]);
   });
 
   it("decodes classify min_confidence", async () => {

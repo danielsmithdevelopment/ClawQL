@@ -72,6 +72,8 @@ export type PipelineHopHookEvent = {
 export type RunIdpPipelineOptions = {
   execute: PipelineExecuteFn;
   onHop?: (event: PipelineHopHookEvent) => void | Promise<void>;
+  /** Authenticated org for native archive hops. Resolved from request context when omitted. */
+  orgId?: string;
 };
 
 /** Promise façade over {@link runIdpPipelineEffect} (tests + legacy callers). */

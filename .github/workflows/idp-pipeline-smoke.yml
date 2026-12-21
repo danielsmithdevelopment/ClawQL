@@ -4,9 +4,9 @@
 # Stubbed OpenBench orchestration remains `idp-safe-pipeline-lite` (retired WIN) —
 # that does NOT replace this smoke.
 #
-# 8.0 converter cut: Docling is the sole DEFAULT_IDP_PIPELINE converter. Tika/Gotenberg/Stirling stages are
-# opt-in-only in the compose tier (IDP_SMOKE_INCLUDE_CONVERTERS=1, set below) so this workflow keeps covering
-# them even though they are no longer part of the default/recommended surface.
+# Default recipe: native archive + Docling. Paperless/Nextcloud are copyleft and opt-in
+# (IDP_SMOKE_INCLUDE_COPYLEFT_STORES=1). Tika/Gotenberg/Stirling stay opt-in
+# (IDP_SMOKE_INCLUDE_CONVERTERS=1).
 #
 # - pull_request (path-filtered): always runs **compose** (Docling primary; Tika/Gotenberg/Stirling opt-in checks)
 # - schedule: weekly compose

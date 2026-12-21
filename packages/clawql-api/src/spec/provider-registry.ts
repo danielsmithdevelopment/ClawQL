@@ -389,13 +389,7 @@ export const BUNDLED_MERGED_VENDOR_LABELS: readonly string[] =
  * row). Their OpenAPI specs still live under `providers/` and remain selectable via explicit
  * **`CLAWQL_BUNDLED_PROVIDERS=gotenberg,stirling,tika,…`** for operators who need those JVM/LibreOffice hops.
  */
-export const BUNDLED_DOCUMENT_VENDOR_IDS: readonly string[] = [
-  "coneshare",
-  "docling",
-  "nextcloud",
-  "onyx",
-  "paperless",
-];
+export const BUNDLED_DOCUMENT_VENDOR_IDS: readonly string[] = ["coneshare", "docling", "onyx"];
 
 const BUNDLED_DOCUMENT_VENDOR_SET = new Set(BUNDLED_DOCUMENT_VENDOR_IDS);
 
@@ -409,6 +403,15 @@ const BUNDLED_DOCUMENT_VENDOR_SET = new Set(BUNDLED_DOCUMENT_VENDOR_IDS);
 export const OPT_IN_DOCUMENT_CONVERTER_IDS: readonly string[] = ["gotenberg", "stirling", "tika"];
 
 const OPT_IN_DOCUMENT_CONVERTER_SET = new Set(OPT_IN_DOCUMENT_CONVERTER_IDS);
+
+/**
+ * Copyleft document stores kept as optional providers for operators who already run them.
+ * Specs stay on disk; they are omitted from `all-providers` unless listed in
+ * `CLAWQL_BUNDLED_PROVIDERS=paperless,nextcloud`.
+ */
+export const OPT_IN_DOCUMENT_STORE_IDS: readonly string[] = ["nextcloud", "paperless"];
+
+const OPT_IN_DOCUMENT_STORE_SET = new Set(OPT_IN_DOCUMENT_STORE_IDS);
 
 /**
  * Opinionated curated pack — **`CLAWQL_PROVIDER=default`** / instance `providers.pack: "default"`.
@@ -457,6 +460,7 @@ async function resolveAllBundledProvidersItems(): Promise<ProviderGroupItem[]> {
   const allowDocuments = flags.enableDocuments;
   const labels = BUNDLED_MERGED_VENDOR_LABELS.filter((id) => {
     if (OPT_IN_DOCUMENT_CONVERTER_SET.has(id)) return false;
+    if (OPT_IN_DOCUMENT_STORE_SET.has(id)) return false;
     if (!allowDocuments && BUNDLED_DOCUMENT_VENDOR_SET.has(id)) return false;
     return true;
   });

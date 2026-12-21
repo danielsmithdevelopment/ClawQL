@@ -11,8 +11,8 @@ import { site } from '@/lib/site'
 const pipelineStages = [
   {
     name: 'Intake',
-    stack: 'Nextcloud / Email',
-    detail: 'Uploads land in a watched inbox — WebDAV, email, or API — ready for agents.',
+    stack: 'Archive upload',
+    detail: 'Uploads land in the native archive inbox through the API, ready for agents.',
   },
   {
     name: 'Convert',
@@ -345,7 +345,7 @@ export function IdpLanding() {
               Natural-language control
             </p>
             <blockquote className="border-l-2 border-mist-950/20 pl-4 text-sm/7 text-mist-800 dark:border-white/20 dark:text-mist-200">
-              “Ingest the closing package from Nextcloud, redact SSNs, archive to Onyx, and open a ConeShare room for
+              “Ingest the closing package, store it in the archive, index it in Onyx, and open a ConeShare room for
               legal teams with watermarked PDFs.”
             </blockquote>
             <p className="text-sm/7 text-mist-700 dark:text-mist-300">

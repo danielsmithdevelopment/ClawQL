@@ -3,6 +3,7 @@
  */
 
 import { Effect } from "effect";
+import { runWithMcpRequestContext } from "clawql-core";
 import { workflowToolEnabled } from "../workflow/env.js";
 import {
   parseHitlWorkflowRef,
@@ -78,6 +79,9 @@ async function runIdpPipelineFromPayload(
     return { ok: false, error: "document_path required" };
   }
 
+  const orgFromPayload = typeof payload?.org === "string" ? payload.org.trim() : "";
+  const orgFromPath = document_path.split("/").filter(Boolean)[0] ?? "";
+  const orgId = orgFromPayload || orgFromPath;
   const input = {
     dry_run: payload?.dry_run === true,
     document_path,
@@ -92,22 +96,25 @@ async function runIdpPipelineFromPayload(
     const { runIdpPipeline } = await import("clawql-documents");
     const { getDocumentsPluginDeps } = await import("clawql-documents/plugin");
     const deps = getDocumentsPluginDeps();
-    const result = await runIdpPipeline(input, {
-      execute: deps.execute,
-      onHop: async (event) => {
-        void publishDocumentPipelineHopEvent({
-          correlation_id: event.correlation_id,
-          hop: {
-            index: event.hop.index,
-            stage: event.hop.stage,
-            operationId: event.hop.operationId,
-            ok: event.hop.ok,
-            skipped: event.hop.skipped,
-            error: event.hop.error,
-          },
-        });
-      },
-    });
+    const result = await runWithMcpRequestContext({ orgId, tenantId: orgId }, () =>
+      runIdpPipeline(input, {
+        execute: deps.execute,
+        orgId,
+        onHop: async (event) => {
+          void publishDocumentPipelineHopEvent({
+            correlation_id: event.correlation_id,
+            hop: {
+              index: event.hop.index,
+              stage: event.hop.stage,
+              operationId: event.hop.operationId,
+              ok: event.hop.ok,
+              skipped: event.hop.skipped,
+              error: event.hop.error,
+            },
+          });
+        },
+      })
+    );
     void publishDocumentPipelineTerminalEvent({
       ok: result.ok,
       correlation_id,

@@ -3,6 +3,9 @@ paths-ignore:
   # In-process WebAuthn soft authenticator uses SHA-256 for protocol digests
   # (rpIdHash / clientDataHash), which CodeQL mislabels as password hashing.
   - apps/dashboard/src/test-utils/soft-webauthn.ts
+  # Native IDP archive stores a SHA-256 content digest of document bytes.
+  # CodeQL js/insufficient-password-hash mislabels that digest as password hashing.
+  - packages/clawql-documents/src/archive/archive-content-digest.ts
 query-filters:
   # Custom sources intentionally fetch user URLs after assertSafeSourceFetchUrl validation.
   - exclude:

@@ -18,23 +18,17 @@ describe("resolveArgsTemplate", () => {
     expect(resolved).toEqual({ fileInput: "JVBERi0x", listOfText: "SSN,EIN" });
   });
 
-  it("builds Nextcloud WebDAV url when base and user are set", () => {
-    const prevBase = process.env.NEXTCLOUD_BASE_URL;
-    const prevUser = process.env.NEXTCLOUD_USERNAME;
-    process.env.NEXTCLOUD_BASE_URL = "http://nextcloud.local";
-    process.env.NEXTCLOUD_USERNAME = "agent";
-    try {
-      const resolved = resolveArgsTemplate("${document_url}", {
-        document_path: "IDP/inbox/document.pdf",
-      });
-      expect(resolved).toBe(
-        "http://nextcloud.local/remote.php/dav/files/agent/IDP/inbox/document.pdf"
-      );
-    } finally {
-      if (prevBase === undefined) delete process.env.NEXTCLOUD_BASE_URL;
-      else process.env.NEXTCLOUD_BASE_URL = prevBase;
-      if (prevUser === undefined) delete process.env.NEXTCLOUD_USERNAME;
-      else process.env.NEXTCLOUD_USERNAME = prevUser;
-    }
+  it("does not invent a Nextcloud WebDAV url for the default pipeline", () => {
+    const resolved = resolveArgsTemplate("${document_url}", {
+      document_path: "inbox/document.pdf",
+    });
+    expect(resolved).toBe("");
+  });
+
+  it("substitutes document_filename from document_path", () => {
+    const resolved = resolveArgsTemplate("${document_filename}", {
+      document_path: "inbox/doc_abc_1234-w2.pdf",
+    });
+    expect(resolved).toBe("doc_abc_1234-w2.pdf");
   });
 });

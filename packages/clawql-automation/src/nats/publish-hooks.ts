@@ -177,12 +177,14 @@ export function publishDocumentInboxArrivedEventEffect(fields: {
   redact_list?: string;
   dry_run?: boolean;
   source?: string;
+  org?: string;
 }): Effect.Effect<boolean> {
   return publishDocumentEventEffect(
     buildDocumentEvent("inbox.arrived", fields.source ?? "nextcloud-webhook", {
       correlation_id: fields.correlation_id,
       payload: {
         document_path: fields.document_path,
+        org: fields.org,
         document_url: fields.document_url,
         processed_path: fields.processed_path,
         redact_list: fields.redact_list,
@@ -201,6 +203,7 @@ export async function publishDocumentInboxArrivedEvent(fields: {
   redact_list?: string;
   dry_run?: boolean;
   source?: string;
+  org?: string;
 }): Promise<boolean> {
   return Effect.runPromise(publishDocumentInboxArrivedEventEffect(fields));
 }
