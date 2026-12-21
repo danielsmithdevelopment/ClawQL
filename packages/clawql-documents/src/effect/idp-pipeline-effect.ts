@@ -6,6 +6,7 @@
 
 import { Duration, Effect, Result } from "effect";
 import type { McpToolResult } from "clawql-core";
+import { executeNativeArchiveHop, isNativeArchiveOperation } from "../archive/native-hops.js";
 import {
   DEFAULT_IDP_PIPELINE,
   pipelineStepsForDashboard,
@@ -231,10 +232,12 @@ export function runIdpPipelineEffect(
         attempts++;
         const execEither = yield* Effect.result(
           documentsFromPromise(() =>
-            options.execute({
-              operationId: step.operationId,
-              args,
-            })
+            isNativeArchiveOperation(step.operationId)
+              ? executeNativeArchiveHop(step.operationId, args)
+              : options.execute({
+                  operationId: step.operationId,
+                  args,
+                })
           )
         );
 
@@ -247,6 +250,20 @@ export function runIdpPipelineEffect(
             // Extract PDF bytes from the full response before excerpt truncation.
             const nextPdf = extractBase64Artifact(text);
             if (nextPdf) bag.pdfBase64 = nextPdf;
+            try {
+              const parsedJson = JSON.parse(text) as Record<string, unknown>;
+              if (typeof parsedJson.filename === "string" && parsedJson.filename.trim()) {
+                ctx.document_filename = parsedJson.filename.trim();
+              }
+              if (typeof parsedJson.document_path === "string" && parsedJson.document_path.trim()) {
+                ctx.document_path = parsedJson.document_path.trim();
+              }
+            } catch {
+              /* non-JSON hop bodies stay opaque */
+            }
+            if (step.stage === "docling" && excerpt) {
+              ctx.document_text = excerpt;
+            }
             break;
           }
           error = parsed.error ?? "execute returned error payload";

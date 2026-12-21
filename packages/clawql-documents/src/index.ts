@@ -25,3 +25,10 @@ export {
   type RunIdpPipelineInput,
   type RunIdpPipelineResult,
 } from "./pipeline/runner.js";
+export {
+  ingestArchiveUpload,
+  readArchiveInboxFile,
+  resolveIdpArchiveRoot,
+  storeArchiveExtraction,
+  type ArchiveRecord,
+} from "./archive/archive-store.js";

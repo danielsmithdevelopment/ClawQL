@@ -134,7 +134,7 @@ export const mcpToolTiers = {
       },
       {
         name: 'run_idp_pipeline',
-        help: 'Automated multi-hop pipeline: Nextcloud intake → Docling/Tika → Gotenberg → Stirling → archive → Onyx → Coneshare VDR.',
+        help: 'Automated multi-hop pipeline: native archive intake → Docling → archive store → Onyx → Coneshare VDR.',
       },
       {
         name: 'classify_document',
@@ -154,9 +154,9 @@ export const mcpToolTiers = {
 
 export const idpPipelineStages = [
   {
-    vendor: 'Nextcloud',
-    role: 'Intake & sync',
-    detail: 'WebDAV inbox receives uploads; processed files sync back to team folders.',
+    vendor: 'ClawQL Archive',
+    role: 'Intake & store',
+    detail: 'Upload API lands originals in the native archive; extracted text is stored beside them.',
   },
   {
     vendor: 'pdf-inspector',
@@ -182,7 +182,7 @@ export const idpPipelineStages = [
     vendor: 'ClawQL Archive Layer',
     role: 'Managed archive',
     detail:
-      'Nextcloud + Postgres metadata store, Onyx-indexed — the default on managed accounts. Paperless-ngx compatible for self-hosted deployments.',
+      'Native filesystem archive with JSON metadata — the default store. Onyx indexes the extracted text.',
   },
   {
     vendor: 'Onyx',

@@ -333,7 +333,7 @@ providerIngress:
   enabled: true
   className: nginx
   paperless:
-    enabled: true
+    enabled: false
     host: paperless.localhost
   stirling:
     enabled: true
@@ -357,7 +357,7 @@ providerIngress:
     enabled: true
     host: onyx.localhost
   nextcloud:
-    enabled: true
+    enabled: false
     host: nextcloud.localhost
   coneshare:
     enabled: false
@@ -368,7 +368,7 @@ providerIngress:
 idpCollaboration:
   enabled: true
   nextcloud:
-    enabled: true
+    enabled: false
     auth:
       adminUser: admin
       adminPassword: clawql-local-nextcloud-dev

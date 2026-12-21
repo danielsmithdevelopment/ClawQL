@@ -1,10 +1,18 @@
 /**
  * IDP document pipeline recipes — operationId sequences for agents and clawql-documents.
- * Each stage maps to bundled MCP `execute` calls (see providers/nextcloud, paperless, …).
+ * Native archive hops run in-process. Remaining hops map to bundled MCP `execute` calls.
  */
 
 export type IdpPipelineStage =
-  "nextcloud" | "docling" | "tika" | "gotenberg" | "stirling" | "paperless" | "onyx" | "coneshare";
+  | "archive"
+  | "nextcloud"
+  | "docling"
+  | "tika"
+  | "gotenberg"
+  | "stirling"
+  | "paperless"
+  | "onyx"
+  | "coneshare";
 
 export type IdpPipelineStep = {
   stage: IdpPipelineStage;
@@ -15,26 +23,35 @@ export type IdpPipelineStep = {
 };
 
 /**
- * Default multi-hop IDP flow: Nextcloud intake → Docling (sole default converter) → archive → index → share.
+ * Default multi-hop IDP flow: native archive intake → Docling → native archive store → Onyx → Coneshare.
  *
- * Tika / Gotenberg / Stirling are **opt-in only** as of 8.0 (see
- * `docs/releases/8.0.0-purge-inventory-spec-v0.1.md` — "Document convert" row). Their stages/operationIds
- * still exist (see {@link IdpPipelineStage}) for custom `pipeline` overrides on `run_idp_pipeline`; they are
- * simply no longer part of this default recipe.
+ * Paperless and Nextcloud are **out of the default recipe** (copyleft; not shipped). Their stages remain
+ * available for a custom `pipeline` override when an operator runs those services themselves.
+ *
+ * Tika / Gotenberg / Stirling stay **opt-in only** as of 8.0.
  */
 export const DEFAULT_IDP_PIPELINE: IdpPipelineStep[] = [
   {
-    stage: "nextcloud",
-    operationId: "nextcloud::nextcloud_webdav_download",
-    label: "Download from Nextcloud",
-    argsTemplate: { username: "${NEXTCLOUD_USERNAME}", filePath: "${document_path}" },
+    stage: "archive",
+    operationId: "archive::archive_read_inbox",
+    label: "Read inbox from native archive",
+    argsTemplate: {
+      document_path: "${document_path}",
+      pdf_base64: "${pdf_base64}",
+    },
   },
   {
     stage: "docling",
     operationId: "docling::docling_convert_source",
     label: "Layout parse (Docling)",
     argsTemplate: {
-      sources: [{ kind: "http", url: "${document_url}" }],
+      sources: [
+        {
+          kind: "file",
+          base64_string: "${pdf_base64}",
+          filename: "${document_filename}",
+        },
+      ],
       options: {
         to_formats: ["md", "json"],
         do_ocr: true,
@@ -43,24 +60,27 @@ export const DEFAULT_IDP_PIPELINE: IdpPipelineStep[] = [
     },
   },
   {
-    stage: "paperless",
-    operationId: "paperless::documents_post_document_create",
-    label: "Archive (Paperless)",
+    stage: "archive",
+    operationId: "archive::archive_store",
+    label: "Store original and extracted text",
+    argsTemplate: {
+      document_path: "${document_path}",
+      pdf_base64: "${pdf_base64}",
+      extracted_text: "${document_text}",
+    },
   },
   {
     stage: "onyx",
     operationId: "onyx::upsert_ingestion_doc",
     label: "Index (Onyx)",
-  },
-  {
-    stage: "nextcloud",
-    operationId: "nextcloud::nextcloud_webdav_upload",
-    label: "Sync processed file to Nextcloud",
     argsTemplate: {
-      username: "${NEXTCLOUD_USERNAME}",
-      filePath: "${processed_path}",
-      body: "${pdf_base64}",
-      bodyEncoding: "base64",
+      document: {
+        id: "${document_path}",
+        semantic_identifier: "${document_filename}",
+        metadata: {},
+        sections: [{ text: "${document_text}" }],
+        source: "ingestion_api",
+      },
     },
   },
   {
@@ -91,6 +111,7 @@ export function idpStageFromOperationId(operationId: string): IdpPipelineStage |
   const bare = operationId.includes("::") ? operationId.split("::")[0] : operationId.split("_")[0];
   const stage = bare?.toLowerCase();
   if (
+    stage === "archive" ||
     stage === "nextcloud" ||
     stage === "docling" ||
     stage === "tika" ||

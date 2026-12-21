@@ -24,8 +24,8 @@ export async function handleIdpPipelineRunRequest(req: Request, res: Response): 
   }
 
   const body = (req.body ?? {}) as RunIdpPipelineInput;
-  if (!body.document_path?.trim()) {
-    res.status(400).json({ ok: false, error: "document_path is required" });
+  if (!body.document_path?.trim() && !body.pdf_base64?.trim()) {
+    res.status(400).json({ ok: false, error: "document_path or pdf_base64 is required" });
     return;
   }
 

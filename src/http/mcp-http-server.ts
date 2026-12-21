@@ -688,6 +688,23 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     });
   }
 
+  if (optionalFlags.enableDocuments) {
+    app.post("/idp/archive/upload", createWebhookRateLimiter(), async (req, res) => {
+      try {
+        const { handleIdpArchiveUploadRequest } = await import("./idp-archive-upload-http.js");
+        await handleIdpArchiveUploadRequest(req, res);
+      } catch (err: unknown) {
+        console.error("[clawql-mcp-http] POST /idp/archive/upload error:", err);
+        if (!res.headersSent) {
+          res.status(500).json({
+            ok: false,
+            error: "internal server error",
+          });
+        }
+      }
+    });
+  }
+
   if (optionalFlags.enableIdpPipeline) {
     app.post("/idp/pipeline/run", createWebhookRateLimiter(), async (req, res) => {
       try {
