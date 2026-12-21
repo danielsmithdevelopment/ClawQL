@@ -177,6 +177,8 @@ export function AgentChatPage() {
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
   const [visualReplyPng, setVisualReplyPng] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
+  const [phoneThreadOpen, setPhoneThreadOpen] = useState(false);
+  const [phoneSurface, setPhoneSurface] = useState<"chat" | "workspace">("chat");
 
   const selected = composingNew
     ? null
@@ -706,6 +708,7 @@ export function AgentChatPage() {
   return (
     <PageChrome
       fill
+      headerClassName={phoneThreadOpen ? "max-md:hidden" : undefined}
       crumbs={["Agent Chat"]}
       title="Agent Chat"
       description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs."
@@ -719,7 +722,13 @@ export function AgentChatPage() {
         </Link>
       }
     >
-      <p className="mb-2 shrink-0 text-xs text-muted-foreground" data-testid="agent-chat-source">
+      <p
+        className={cn(
+          "mb-2 shrink-0 text-xs text-muted-foreground",
+          phoneThreadOpen ? "max-md:hidden" : null
+        )}
+        data-testid="agent-chat-source"
+      >
         Agent Chat source: Org session journal
       </p>
       {pendingConfirm ? (
@@ -765,8 +774,60 @@ export function AgentChatPage() {
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
-        <aside className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0">
+      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto max-md:flex max-md:flex-col max-md:overflow-hidden min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
+        {phoneThreadOpen ? (
+          <div
+            className="hidden shrink-0 flex-wrap items-center gap-1 max-md:flex"
+            data-testid="agent-chat-phone-bar"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="agent-chat-phone-back"
+              onClick={() => setPhoneThreadOpen(false)}
+            >
+              Threads
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={phoneSurface === "chat" ? "default" : "ghost"}
+              data-testid="agent-chat-phone-chat"
+              onClick={() => setPhoneSurface("chat")}
+            >
+              Chat
+            </Button>
+            {(
+              [
+                ["changes", "Changes"],
+                ["files", "Files"],
+                ["terminal", "Terminal"],
+                ["preview", "Browser"],
+              ] as const
+            ).map(([id, label]) => (
+              <Button
+                key={id}
+                type="button"
+                size="sm"
+                variant={phoneSurface === "workspace" && pane === id ? "default" : "ghost"}
+                data-testid={`agent-chat-phone-${id}`}
+                onClick={() => {
+                  setPane(id);
+                  setPhoneSurface("workspace");
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        <aside
+          className={cn(
+            "flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+            phoneThreadOpen ? "max-md:hidden" : null
+          )}
+        >
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
             <h2 className="min-w-0 truncate text-sm font-medium">
               {boardOpen ? "Board" : "Threads"}
@@ -791,6 +852,8 @@ export function AgentChatPage() {
                 setSelectedId(null);
                 setDraft("");
                 setChangeAgent(false);
+                setPhoneThreadOpen(true);
+                setPhoneSurface("chat");
               }}
             >
               New
@@ -843,6 +906,8 @@ export function AgentChatPage() {
                               setSelectedId(session.id);
                               setComposingNew(false);
                               setBoardOpen(false);
+                              setPhoneThreadOpen(true);
+                              setPhoneSurface("chat");
                             }}
                           >
                             <span className="block truncate" title={threadPromptText(session)}>
@@ -872,7 +937,7 @@ export function AgentChatPage() {
                   <EmptyTitle>No threads yet</EmptyTitle>
                   <EmptyDescription>
                     {anyProviderAvailable
-                      ? "Send a message to start one."
+                      ? "Choose New to start one."
                       : "No coding agent or local model is available on this server yet."}
                   </EmptyDescription>
                 </EmptyHeader>
@@ -950,6 +1015,8 @@ export function AgentChatPage() {
                               setSelectedId(session.id);
                               if (session.providerId) setProviderId(session.providerId);
                               if (session.modelId) setModelId(session.modelId);
+                              setPhoneThreadOpen(true);
+                              setPhoneSurface("chat");
                             }}
                             className="min-w-0 flex-1 px-2.5 py-2 text-left"
                             title={threadPromptText(session)}
@@ -1072,8 +1139,16 @@ export function AgentChatPage() {
           </p>
         </aside>
 
-        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0">
-          <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
+        <section
+          className={cn(
+            "flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+            phoneThreadOpen && phoneSurface === "chat" ? null : "max-md:hidden"
+          )}
+        >
+          <div
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+            data-testid="agent-chat-transcript"
+          >
             {!selected ? (
               <Empty className="flex-1 border-0" data-testid="agent-chat-start">
                 <EmptyHeader>
@@ -1385,7 +1460,7 @@ export function AgentChatPage() {
           ) : null}
 
           <form
-            className="border-t p-3"
+            className="min-w-0 overflow-x-hidden border-t p-3"
             onSubmit={(event) => {
               event.preventDefault();
               void onSend();
@@ -1513,7 +1588,7 @@ export function AgentChatPage() {
               <InputGroupTextarea
                 id="agent-chat-composer"
                 data-testid="agent-chat-composer"
-                className="mx-3 mb-1 min-h-20 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
+                className="mx-3 mb-1 min-h-20 w-[calc(100%-1.5rem)] rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -1701,7 +1776,10 @@ export function AgentChatPage() {
         </section>
 
         <aside
-          className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0"
+          className={cn(
+            "flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+            phoneThreadOpen && phoneSurface === "workspace" ? null : "max-md:hidden"
+          )}
           data-testid="agent-chat-changes"
         >
           <AgentChatWorkspacePane
