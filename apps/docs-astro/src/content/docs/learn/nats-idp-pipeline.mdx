@@ -5,7 +5,7 @@ description: "1. Know the vendor stack — this path orchestrates the seven-vend
 
 # NATS IDP pipeline
 
-**Document JetStream** is how ClawQL runs the IDP path asynchronously: a Nextcloud inbox webhook publishes to NATS, a **worker Deployment** calls **`run_idp_pipeline`**, and optional follow-up (Coneshare viewer, agent bridge, KEDA scale) happens without blocking MCP HTTP. This guide is the dedicated walkthrough — shorter [Streams Lab 2b](/learn/streams-getting-started#lab-2b--idp-document-pipeline-overlay-45-min) rehearses the same loop in the Streams context. 
+**Document JetStream** is how ClawQL runs the IDP path asynchronously: **`POST /idp/archive/upload`** lands bytes in the native archive and publishes to NATS, a **worker Deployment** calls **`run_idp_pipeline`**, and optional follow-up (Coneshare viewer, agent bridge, KEDA scale) happens without blocking MCP HTTP. This guide is the dedicated walkthrough — shorter [Streams Lab 2b](/learn/streams-getting-started#lab-2b--idp-document-pipeline-overlay-45-min) rehearses the same loop in the Streams context. 
 
 **Canonical references:** [NATS IDP E2E runbook](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/nats-idp-e2e.md) · [NATS KEDA worker](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/nats-keda-worker.md) · [IDP pipeline runner](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/mcp/idp-pipeline-runner.md) · [Document pipeline (Learn)](/learn/document-pipeline) · [NATS JetStream (Helm)](/nats-jetstream)
 

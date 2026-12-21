@@ -17,6 +17,7 @@ import {
 
 export type DevServerHttpContext = {
   readonly owner: object;
+  readonly orgId: string;
   readonly sessionId: string;
   readonly workspaceRoot: string | null;
 };
@@ -89,6 +90,7 @@ export async function handleManagedDevServerHttp(input: {
     try {
       const started = await startManagedDevServer({
         registry,
+        orgId: ctx.orgId,
         sessionId: ctx.sessionId,
         workspaceRoot,
         command,

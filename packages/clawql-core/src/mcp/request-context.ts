@@ -10,6 +10,8 @@ export type McpRequestContext = {
   readonly atrScopeTokens?: readonly string[];
   /** Virtual-key / OIDC tenant — scopes events and durable stores when set. */
   readonly tenantId?: string;
+  /** Company org id from verified claims (`orgId`, else `tenantId`). */
+  readonly orgId?: string;
   /** Verified subject from claims (`sub`). */
   readonly sub?: string;
   /** Optional agent id when distinct from `sub`. */

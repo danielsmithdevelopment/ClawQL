@@ -28,6 +28,11 @@
       "import": "./dist/plugin/index.js",
       "require": "./dist/plugin/index.cjs"
     },
+    "./archive": {
+      "types": "./dist/archive/archive-store.d.ts",
+      "import": "./dist/archive/archive-store.js",
+      "require": "./dist/archive/archive-store.cjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

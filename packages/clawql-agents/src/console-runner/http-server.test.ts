@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
@@ -11,8 +11,9 @@ import {
   type SessionEnvelope,
 } from "./session-protocol.js";
 
-function fakeAcpAgent(reply: string): string {
+function fakeAcpAgent(reply: string, captureNewSessionPath = ""): string {
   return `#!/usr/bin/env node
+const captureNewSessionPath = ${JSON.stringify(captureNewSessionPath)};
 let buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -26,6 +27,9 @@ process.stdin.on("data", (chunk) => {
     if (msg.method === "initialize") {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
     } else if (msg.method === "session/new") {
+      if (captureNewSessionPath) {
+        require("node:fs").writeFileSync(captureNewSessionPath, JSON.stringify(msg.params ?? {}));
+      }
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake", configOptions: [{ id: "model", category: "model", currentValue: "fake" }] } }) + "\\n");
     } else if (msg.method === "session/set_config_option") {
       const value = msg.params && msg.params.value;
@@ -179,6 +183,74 @@ describe("console runner HTTP host", () => {
       expect(crossed.status).toBe(200);
       const crossedBody = (await crossed.json()) as SessionEnvelope[];
       expect(crossedBody[0]?.event.type).toBe("session.error");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("omits mcpServers when starting OpenClaw ACP", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-runner-openclaw-"));
+    const workspace = join(
+      root,
+      "orgs",
+      "org_live",
+      "Dashboard",
+      "agent-workspaces",
+      "acs_openclaw"
+    );
+    await mkdir(workspace, { recursive: true });
+    const capturePath = join(root, "session-new.json");
+    const agentPath = join(root, "fake-openclaw");
+    await writeFile(agentPath, fakeAcpAgent("openclaw-ok", capturePath), "utf8");
+    await chmod(agentPath, 0o755);
+
+    const { server } = createConsoleRunnerServer({
+      hostLabel: "runner-test",
+      authToken: RUNNER_SECRET,
+      env: { ...SIGNING_ENV, CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" },
+      resolveLaunch: () => ({ command: agentPath, args: [] }),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const started = await post(baseUrl, {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId: "acs_openclaw",
+        seq: 1,
+        at: new Date().toISOString(),
+        event: {
+          type: "session.start",
+          orgId: "org_live",
+          workspaceRoot: workspace,
+          codingAgent: "openclaw",
+          modelId: "fake",
+          hostPreference: "runner",
+          mcpServers: [{ name: "clawql", url: "http://127.0.0.1:9/mcp" }],
+        },
+      });
+      expect(started.some((row) => row.event.type === "session.started")).toBe(true);
+      const prompted = await post(baseUrl, {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId: "acs_openclaw",
+        seq: 2,
+        at: new Date().toISOString(),
+        event: { type: "session.prompt", text: "hello" },
+      });
+      expect(
+        prompted.some(
+          (row) =>
+            row.event.type === "message.append" && row.event.text === `openclaw-ok ${workspace}`
+        )
+      ).toBe(true);
+      const captured = JSON.parse(await readFile(capturePath, "utf8")) as { mcpServers?: unknown };
+      expect(Object.hasOwn(captured, "mcpServers")).toBe(false);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   BROWSER_UNAVAILABLE_MESSAGE,
   HostedBrowserSession,
+  hostedBrowserChildEnv,
   hostedBrowserRequestAllowed,
   hostedBrowserTargetNeedsFetch,
   resolveHostedChromiumPath,
@@ -319,6 +320,44 @@ async function dedicatedWorkerRequestFailures(
   socket.close();
   return failures;
 }
+
+describe("hosted browser child environment", () => {
+  it("copies only the Chromium allowlist and drops everything else", () => {
+    const child = hostedBrowserChildEnv({
+      PATH: "/usr/bin",
+      HOME: "/tmp",
+      DISPLAY: ":1",
+      XAUTHORITY: "/tmp/xauth",
+      TMPDIR: "/tmp",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      XDG_RUNTIME_DIR: "/tmp/runtime",
+      HTTPS_PROXY: "http://proxy.example",
+      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+      PGPASSFILE: "/tmp/pgpass",
+      CLAWQL_OBSIDIAN_VAULT_PATH: "/tmp/vault",
+      CLAWQL_MEMORY_DB: "/tmp/memory.db",
+      CLAWQL_AGENT_CHAT_CONSOLE_URL: "http://127.0.0.1:13040",
+      CLAWQL_ADAPTER_ALLOW_UNAUTHENTICATED: "1",
+      CLAWQL_AGENT_CHAT_CHROMIUM: "/usr/bin/google-chrome",
+      CLAWQL_SYNC_ACCESS_KEY_ID: "sync-id",
+      GITHUB_TOKEN: "gh",
+      PLATFORM_INJECTED_VALUE: "unexpected",
+    });
+    expect(child).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/tmp",
+      DISPLAY: ":1",
+      XAUTHORITY: "/tmp/xauth",
+      TMPDIR: "/tmp",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+      LC_ALL: "C.UTF-8",
+      XDG_RUNTIME_DIR: "/tmp/runtime",
+    });
+  });
+});
 
 describe("hosted browser session lifecycle", () => {
   it("allows loopback page requests and refuses metadata and external hosts", () => {

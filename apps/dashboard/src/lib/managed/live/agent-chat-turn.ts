@@ -32,6 +32,7 @@ import {
   attachLiveCancel,
   beginLiveTurn,
   endLiveTurn,
+  hasLiveTurn,
   liveTurnStopped,
   requestLiveStop,
 } from "@/lib/managed/live/agent-chat-runtime";
@@ -102,6 +103,7 @@ import {
 } from "@/lib/managed/live/agent-chat-governance";
 import {
   gatewayTaintLabelsFromText,
+  mcpInjectionForCodingAgent,
   policyDecisionForAcpToolActivity,
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
@@ -440,7 +442,13 @@ const prepareAgentChatTurnWorkspaceEffect = (input: {
               })
             : workspace;
         const setupResult = yield* Effect.tryPromise({
-          try: () => runRecordedCommand({ cwd: setupCwd, command: setupCommand }),
+          try: () =>
+            runRecordedCommand({
+              cwd: setupCwd,
+              command: setupCommand,
+              sessionId: session.id,
+              orgId: input.orgId ?? "",
+            }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         session = {
@@ -542,7 +550,10 @@ const runRemoteRunnerTurnEffect = (input: {
       workspaceAbs: remoteWorkspace.workspaceAbs,
       env: input.env,
     });
-    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
+    const mcpInjection = mcpInjectionForCodingAgent(
+      input.provider.id,
+      mergeProjectMcpInjection(gatewayInjection, projectTurn)
+    );
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -573,6 +584,14 @@ const runRemoteRunnerTurnEffect = (input: {
           : {}),
       },
     };
+    const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(input.workspaceAbs));
+    const before = beforeCapture.files;
+    const gitBefore = yield* Effect.promise(() =>
+      captureGitBeforeState(input.workspaceAbs, input.env)
+    );
+    const beforeGitRef = gitBefore?.beforeGitRef ?? null;
+    const beforeUntrackedPaths = gitBefore?.beforeUntrackedPaths ?? null;
+
     const started = yield* postConsoleRunnerEnvelopeEffect({
       baseUrl,
       orgId: orgId || input.orgId || "",
@@ -628,8 +647,39 @@ const runRemoteRunnerTurnEffect = (input: {
         updatedAt: new Date().toISOString(),
       };
     }
+    const afterCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(input.workspaceAbs));
+    const after = afterCapture.files;
+    const diff = yield* Effect.promise(() =>
+      diffTurnWorkspace({
+        workspace: input.workspaceAbs,
+        before,
+        after,
+        beforeGitRef,
+        beforeUntrackedPaths,
+        beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
+        env: input.env,
+        authoredBy: "agent",
+      })
+    );
+    const checkpointed = input.orgId
+      ? yield* attachTurnCheckpointEffect({
+          orgId: input.orgId,
+          env: input.env,
+          session,
+          changes: diff.changes,
+          changesTruncated: diff.truncated,
+          beforeSnapshot: before,
+          beforeGitRef,
+          beforeUntrackedPaths,
+          beforeFilesTruncated: beforeCapture.truncated,
+          afterSnapshot: after,
+          workspace: input.workspaceAbs,
+          diffSource: diff.source,
+          diffFallbackNote: diff.fallbackNote,
+        })
+      : session;
     const saved = yield* Effect.tryPromise({
-      try: () => saveSession(input.orgId, input.env, session),
+      try: () => saveSession(input.orgId, input.env, checkpointed),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (input.orgId) {
@@ -1502,7 +1552,10 @@ export const sendAgentChatTurnEffect = (input: {
       workspaceAbs: workspace,
       env,
     });
-    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
+    const mcpInjection = mcpInjectionForCodingAgent(
+      provider.id,
+      mergeProjectMcpInjection(gatewayInjection, projectTurn)
+    );
     const mcpAttached = mcpInjection.attached;
     session = {
       ...appendAgentChatActivity(
@@ -1778,7 +1831,7 @@ export const sendAgentChatTurnEffect = (input: {
                 }
                 const created = yield* acp.newSession({
                   cwd: recheck.workspaceAbs,
-                  mcpServers: mcpInjection.servers,
+                  mcpServers: provider.id === "openclaw" ? null : mcpInjection.servers,
                   additionalDirectories: projectTurn.additionalDirectories,
                 });
                 attachLiveCancel(session.id, async () => {
@@ -2158,8 +2211,31 @@ export const reattachAgentChatSessionEffect = (input: {
       lastSeq: input.lastSeq ?? null,
       env,
     });
+    // Detach returns while the runner session is still being started. An attach
+    // in that window sees unknown_session even though this console still owns
+    // the turn. Do not journal that race as a finished failure.
+    const runnerMissing =
+      envelopes.length > 0 &&
+      envelopes.every(
+        (envelope) =>
+          envelope.event.type === "session.error" && envelope.event.code === "unknown_session"
+      );
+    if (runnerMissing && hasLiveTurn(session.id)) {
+      return input.session;
+    }
+    const liveStatus = session.status;
+    const liveReason = session.reason;
     for (const envelope of envelopes) {
       session = applyRunnerEnvelopeToSession(session, envelope);
+    }
+    // Start replies with idle before the prompt finishes. Replaying that idle
+    // must not mark a turn this console still owns as finished.
+    if (
+      hasLiveTurn(session.id) &&
+      session.status === "idle" &&
+      (liveStatus === "working" || liveStatus === "waiting_approval")
+    ) {
+      session = { ...session, status: liveStatus, reason: liveReason };
     }
     session = withRunnerHost(session, host);
     return yield* Effect.tryPromise({

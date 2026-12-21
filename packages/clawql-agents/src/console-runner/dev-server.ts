@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 
 import { Context, Effect, Layer } from "effect";
 
+import { buildNpmCacheDir, buildScratchHome, prepareBuildChildEnv } from "../acp/child-env.js";
 import { discoverSessionListenPorts, type DiscoveredListenPort } from "./port-discovery.js";
 
 export const DEV_SERVER_URL_REFUSED = "dev_server_url_refused";
@@ -142,6 +143,7 @@ async function waitForDiscoveredPort(input: {
 
 export async function startManagedDevServer(input: {
   readonly registry: Map<string, OwnedProcess>;
+  readonly orgId: string;
   readonly sessionId: string;
   readonly workspaceRoot: string;
   readonly command: string;
@@ -180,9 +182,13 @@ export async function startManagedDevServer(input: {
   if (existing) input.registry.delete(input.sessionId);
 
   const cwd = resolve(workspaceRoot);
+  const env = await prepareBuildChildEnv({
+    scratchHome: buildScratchHome(cwd, input.sessionId),
+    cacheDir: buildNpmCacheDir(input.orgId, process.env),
+  });
   const child = spawn("bash", ["-c", command], {
     cwd,
-    env: process.env,
+    env,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -246,6 +252,7 @@ export async function readManagedDevServerStatus(input: {
 
 export type ManagedDevServerApi = {
   readonly start: (input: {
+    readonly orgId: string;
     readonly sessionId: string;
     readonly workspaceRoot: string;
     readonly command: string;

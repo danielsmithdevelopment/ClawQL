@@ -41,7 +41,8 @@ export type AgentClientProtocolApi = {
   readonly authenticate: (methodId: string) => Effect.Effect<unknown, AcpError>;
   readonly newSession: (input: {
     readonly cwd: string;
-    readonly mcpServers?: readonly AcpMcpServerRef[];
+    /** `null` omits `mcpServers` on `session/new` for bridges that reject the field. */
+    readonly mcpServers?: readonly AcpMcpServerRef[] | null;
     readonly additionalDirectories?: readonly string[];
     /** Initial config values when the agent advertised session config options. */
     readonly configOptions?: readonly { readonly id: string; readonly value: string }[];
@@ -140,7 +141,7 @@ const makeApi = (
   newSession: (input) =>
     requestOverTransport(transport, stateRef, "session/new", {
       cwd: input.cwd,
-      mcpServers: toAcpMcpServers(input.mcpServers),
+      ...(input.mcpServers === null ? {} : { mcpServers: toAcpMcpServers(input.mcpServers) }),
       ...(input.additionalDirectories
         ? { additionalDirectories: input.additionalDirectories }
         : {}),

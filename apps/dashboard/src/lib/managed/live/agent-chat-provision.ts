@@ -355,7 +355,7 @@ async function workspaceHasGit(workspace: string): Promise<boolean> {
   }
 }
 
-async function refreshExistingCheckout(input: {
+export async function refreshExistingCheckout(input: {
   readonly workspace: string;
   readonly repo: AgentChatRepositoryBinding;
   readonly env: NodeJS.ProcessEnv;

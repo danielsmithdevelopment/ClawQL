@@ -8,11 +8,17 @@ import { describe, expect, it } from "vitest";
 
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
 import {
+  reattachAgentChatSessionEffect,
   reconcileOrphanAgentChatSessionsEffect,
   recordBrowserLocalFailureEffect,
   sendAgentChatTurnEffect,
 } from "./agent-chat-turn";
-import { createAgentChatSession, listAgentChatSessionsEffect } from "./agent-session-journal";
+import { beginLiveTurn, endLiveTurn } from "./agent-chat-runtime";
+import {
+  createAgentChatSession,
+  listAgentChatSessionsEffect,
+  replaceAgentChatSession,
+} from "./agent-session-journal";
 import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
 import { listManagedAuditEffect } from "./audit";
 import { listManagedReviewEffect } from "./review";
@@ -618,6 +624,8 @@ describe("cloud agent chat journal", () => {
       "muse",
       "fx",
       "droid",
+      "hermes",
+      "openclaw",
     ]);
   });
 
@@ -633,6 +641,7 @@ describe("cloud agent chat journal", () => {
       muse: ["acp"],
       fx: ["acp"],
       droid: ["exec", "--output-format", "acp"],
+      openclaw: ["acp"],
     };
     for (const id of Object.keys(expected)) {
       const path = join(bin, id);
@@ -644,6 +653,30 @@ describe("cloud agent chat journal", () => {
       const row = agents.find((agent) => agent.id === id);
       expect(row?.launch).toEqual({ command: join(bin, id), args });
     }
+  });
+
+  it("launches Hermes from hermes-acp, or from hermes acp when that launcher is absent", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const hermesPath = join(bin, "hermes");
+    await writeFile(hermesPath, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(hermesPath, 0o755);
+    const isolated = { ...liveEnv(home, bin), PATH: bin };
+    const withHermes = await Effect.runPromise(listOfficialCodingAgentsEffect(isolated));
+    expect(withHermes.find((row) => row.id === "hermes")?.launch).toEqual({
+      command: hermesPath,
+      args: ["acp"],
+    });
+
+    const hermesAcpPath = join(bin, "hermes-acp");
+    await writeFile(hermesAcpPath, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(hermesAcpPath, 0o755);
+    const withLauncher = await Effect.runPromise(listOfficialCodingAgentsEffect(isolated));
+    expect(withLauncher.find((row) => row.id === "hermes")?.launch).toEqual({
+      command: hermesAcpPath,
+      args: [],
+    });
   });
 
   it("stores only the assistant reply and keeps the agent's model label", async () => {
@@ -761,6 +794,47 @@ describe("cloud agent chat journal", () => {
       outcome: "blocked",
       ruleId: "native-tool-gate.untrusted_read_taint",
     });
+  });
+
+  it("does not send per-session MCP servers to OpenClaw ACP", async () => {
+    const home = await tempHome();
+    const bin = join(home, "bin");
+    await mkdir(bin, { recursive: true });
+    const capturePath = join(home, "openclaw-session-new.json");
+    const openclawPath = join(bin, "openclaw");
+    await writeFile(
+      openclawPath,
+      fakeAcpAgent({ reply: "openclaw-ok", captureNewSessionPath: capturePath }),
+      "utf8"
+    );
+    await chmod(openclawPath, 0o755);
+    const repository = await fixtureRepository();
+    const session = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "ping",
+        providerId: "openclaw",
+        modelId: "Agent default",
+        orgId: "org_live",
+        actor: "dana@example.test",
+        repository,
+        env: {
+          ...liveEnv(home, bin),
+          CLAWQL_AGENT_CHAT_RUNNER_DISABLED: "1",
+          CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.test",
+          CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+        },
+      })
+    );
+    expect(session.status).toBe("idle");
+    expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
+    const skipped = session.activity?.find((row) => row.title === "ClawQL MCP skipped");
+    expect(skipped?.detail).toMatch(/not attached per turn/);
+    expect(skipped?.detail).toMatch(/OpenClaw ACP rejects per-session MCP servers/);
+    expect(skipped?.detail).toMatch(/cannot verify that configuration/);
+    const captured = JSON.parse(await readFile(capturePath, "utf8")) as {
+      mcpServers?: unknown;
+    };
+    expect(Object.hasOwn(captured, "mcpServers")).toBe(false);
   });
 
   it("journals MCP skipped when gateway URL is unset (L4 PR1)", async () => {
@@ -1272,7 +1346,99 @@ describe("cloud agent chat journal", () => {
           (message) => message.role === "agent" && message.text === "should-not-run"
         )
       ).toBe(false);
+      expect(session.checkpointRef).toBeTruthy();
     } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("does not block a live remote turn when attach races session.start", async () => {
+    const home = await tempHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, hostLabel: "runner-host-ci" }));
+        return;
+      }
+      if (req.url === "/v1/session" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            sessionId: string;
+            event: { type: string };
+          };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify([
+              {
+                protocolVersion: 1,
+                direction: "runner_to_console",
+                sessionId: body.sessionId,
+                seq: 1,
+                at: new Date().toISOString(),
+                event: {
+                  type: "session.error",
+                  code: "unknown_session",
+                  message: "Runner has no live session for that id.",
+                  retryable: false,
+                },
+              },
+            ])
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "runner-test-secret",
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+    };
+    const created = createAgentChatSession({
+      title: "reattach race",
+      codingAgent: "OpenCode",
+      providerId: "opencode",
+      providerLabel: "OpenCode",
+      modelId: "Agent default",
+    });
+    const working = {
+      ...created,
+      status: "working" as const,
+      runnerKind: "remote" as const,
+      hostLabel: "runner-host-ci",
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => ({
+          sessions: replaceAgentChatSession(sessions, working),
+          result: working,
+        }),
+      })
+    );
+    beginLiveTurn(working.id);
+    try {
+      const next = await Effect.runPromise(
+        reattachAgentChatSessionEffect({
+          session: working,
+          orgId: "org_live",
+          env,
+        })
+      );
+      expect(next.status).toBe("working");
+      expect(next.messages.some((message) => message.text.includes("no live session"))).toBe(false);
+    } finally {
+      endLiveTurn(working.id);
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );

@@ -1,4 +1,8 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { ingestArchiveUpload } from "../archive/archive-store.js";
 import { runIdpPipeline } from "./runner.js";
 
 const miniPipeline = [
@@ -137,6 +141,43 @@ describe("runIdpPipeline", () => {
     expect(stirlingCall.operationId).toBe("stirling::redactPdfAuto");
     expect(stirlingCall.args.fileInput).toBe(pdf);
     expect(stirlingCall.args.listOfText).toBe("SSN");
+  });
+
+  it("runs native archive hops without calling execute", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-idp-run-"));
+    const prev = process.env.CLAWQL_IDP_ARCHIVE_ROOT;
+    process.env.CLAWQL_IDP_ARCHIVE_ROOT = root;
+    try {
+      const ingested = await ingestArchiveUpload({
+        filename: "smoke.pdf",
+        bytes: Buffer.from("%PDF-archive"),
+        channel: "api",
+        orgId: "local",
+      });
+      const execute = vi.fn().mockResolvedValue({
+        content: [{ type: "text", text: '{"ok":true,"markdown":"extracted"}' }],
+      });
+      const result = await runIdpPipeline(
+        {
+          dry_run: false,
+          document_path: ingested.document_path,
+          skip_stages: ["onyx", "coneshare"],
+          max_retries: 0,
+        },
+        { execute, orgId: "local" }
+      );
+      expect(result.ok).toBe(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0]?.[0]?.operationId).toBe("docling::docling_convert_source");
+      expect(result.hops.filter((h) => !h.skipped).map((h) => h.operationId)).toEqual([
+        "archive::archive_read_inbox",
+        "docling::docling_convert_source",
+        "archive::archive_store",
+      ]);
+    } finally {
+      if (prev === undefined) delete process.env.CLAWQL_IDP_ARCHIVE_ROOT;
+      else process.env.CLAWQL_IDP_ARCHIVE_ROOT = prev;
+    }
   });
 
   it("fails when Stirling redact is skipped under require flag", async () => {

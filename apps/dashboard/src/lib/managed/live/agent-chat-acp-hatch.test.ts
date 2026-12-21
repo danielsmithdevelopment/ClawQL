@@ -214,6 +214,8 @@ describe("agent chat ACP hatch", () => {
 
     const official = await Effect.runPromise(listOfficialCodingAgentsEffect(env));
     expect(official.map((row) => row.id)).toContain("droid");
+    expect(official.map((row) => row.id)).toContain("hermes");
+    expect(official.map((row) => row.id)).toContain("openclaw");
     expect(official.map((row) => row.id)).not.toContain("amp");
 
     const session = await Effect.runPromise(

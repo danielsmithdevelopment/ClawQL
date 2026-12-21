@@ -115,11 +115,11 @@ export const IDP_DRY_RUN_DESCRIPTION =
 export const IDP_CORRELATION_ID_DESCRIPTION =
   "Correlation id for audit, dashboard, and optional NATS hooks.";
 export const IDP_DOCUMENT_PATH_DESCRIPTION =
-  "Nextcloud relative path for inbox file (substitutes ${document_path} / ${source_path} in templates).";
+  "Archive-relative inbox path beginning with the caller org segment (substitutes ${document_path} / ${source_path} in templates).";
 export const IDP_PROCESSED_PATH_DESCRIPTION =
-  "Nextcloud relative path for processed upload (${processed_path}); default swaps inbox→processed.";
+  "Archive-relative processed path (${processed_path}); default swaps inbox→processed.";
 export const IDP_DOCUMENT_URL_DESCRIPTION =
-  "HTTP(S) URL for Docling layout parse (${document_url} template). Defaults from IDP_DOCUMENT_URL or Nextcloud WebDAV.";
+  "Optional HTTP(S) URL for Docling (${document_url}). Default pipeline sends archive bytes as a Docling file source.";
 export const IDP_REDACT_LIST_DESCRIPTION =
   "Stirling listOfText patterns (comma-separated). Falls back to CLAWQL_IDP_REDACT_LIST.";
 export const IDP_PDF_BASE64_DESCRIPTION =
@@ -127,7 +127,7 @@ export const IDP_PDF_BASE64_DESCRIPTION =
 export const IDP_STEP_ARGS_DESCRIPTION =
   "Per operationId execute args (merged over step argsTemplate).";
 export const IDP_SKIP_STAGES_DESCRIPTION =
-  "Omit hops for these pipeline stages (e.g. skip paperless when using archive layer).";
+  "Omit hops for these pipeline stages (e.g. skip onyx or coneshare when those services are not deployed).";
 export const IDP_STOP_ON_ERROR_DESCRIPTION =
   "Default true: halt remaining hops after first failure.";
 export const IDP_MAX_RETRIES_DESCRIPTION =
@@ -137,6 +137,7 @@ export const IDP_FROM_STEP_DESCRIPTION =
 export const IDP_TO_STEP_DESCRIPTION = "Inclusive end index into DEFAULT_IDP_PIPELINE (0-based).";
 
 const IdpStageSchema = Schema.Literals([
+  "archive",
   "nextcloud",
   "docling",
   "tika",

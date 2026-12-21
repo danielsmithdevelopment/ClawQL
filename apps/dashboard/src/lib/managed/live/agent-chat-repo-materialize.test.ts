@@ -15,6 +15,7 @@ import {
   getAgentChatCheckpointEffect,
   persistAgentChatCheckpointEffect,
 } from "./agent-chat-checkpoints";
+import { refreshExistingCheckout } from "./agent-chat-provision";
 import {
   clearCowProbeCacheForTests,
   ensureAgentChatRepositoryBaseEffect,
@@ -594,5 +595,120 @@ describe("agent-chat-repo-materialize", () => {
       )
     ).rejects.toThrow(/stay inside/);
     await expect(readFile(join(workspace, ".env.local"), "utf8")).rejects.toThrow();
+  });
+
+  it("refuses a later turn when the worktree origin was rewritten (ACR-06)", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-origin-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_mat_origin";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const workspace = join(home, "session-leaf");
+    await mkdir(workspace, { recursive: true });
+    await Effect.runPromise(
+      ensureAndMaterializeAgentChatRepositoryEffect({
+        orgId,
+        registered,
+        workspace,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    await run(workspace, ["remote", "set-url", "origin", "https://evil.example/acme/widgets.git"]);
+    await expect(
+      Effect.runPromise(
+        ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId,
+          registered,
+          workspace,
+          env,
+          cloneUrlOverride: cloneUrl,
+        })
+      )
+    ).rejects.toThrow(/does not match/);
+  });
+
+  it("refuses a later turn when insteadOf rewrites the worktree origin (ACR-07)", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    cleanups.push(root);
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-instead-"));
+    cleanups.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_mat_instead";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const workspace = join(home, "session-leaf");
+    await mkdir(workspace, { recursive: true });
+    await Effect.runPromise(
+      ensureAndMaterializeAgentChatRepositoryEffect({
+        orgId,
+        registered,
+        workspace,
+        env,
+        cloneUrlOverride: cloneUrl,
+      })
+    );
+    await run(workspace, ["remote", "set-url", "origin", "https://github.com/acme/widgets.git"]);
+    await run(workspace, [
+      "config",
+      "--local",
+      "url.https://evil.example/.insteadOf",
+      "https://github.com/",
+    ]);
+    await expect(
+      refreshExistingCheckout({
+        workspace,
+        repo: {
+          owner: "acme",
+          name: "widgets",
+          fullName: "acme/widgets",
+          ref: "main",
+          cloneUrl: "https://github.com/acme/widgets.git",
+          headSha: null,
+          provisionedAt: null,
+        },
+        env,
+      })
+    ).rejects.toThrow(/does not match/);
+    await expect(
+      Effect.runPromise(
+        ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId,
+          registered,
+          workspace,
+          env,
+          cloneUrlOverride: cloneUrl,
+        })
+      )
+    ).rejects.toThrow(/does not match/);
   });
 });
