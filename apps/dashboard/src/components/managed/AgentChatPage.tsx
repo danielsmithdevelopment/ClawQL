@@ -1276,6 +1276,14 @@ export function AgentChatPage() {
                     ) : null}
                   </div>
                 ) : null}
+                <p
+                  className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+                  data-testid="agent-chat-child-limits"
+                >
+                  A person or the parent agent can start a child. Copy for another agent does not
+                  send the work to another agent. A child cannot start another child, and one parent
+                  can have at most 8 live children.
+                </p>
                 <GovernanceSummary session={selected} />
                 <details className="border-b px-4 py-1.5" data-testid="agent-chat-guest-links">
                   <summary className="cursor-pointer text-xs text-muted-foreground">
@@ -1655,25 +1663,6 @@ export function AgentChatPage() {
                 placeholder="Describe the change you want"
               />
               <div className="flex w-full flex-wrap items-center justify-start gap-3 px-3">
-                <label className="text-xs text-muted-foreground">
-                  Attach a text file
-                  <input
-                    data-testid="agent-chat-attach"
-                    type="file"
-                    accept=".txt,.md,.json,.ts,.tsx,.js,.py"
-                    className="ml-2"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (!file) return;
-                      void file.text().then((text) => {
-                        setDraft(
-                          (prev) => `${prev}${prev ? "\n\n" : ""}[attachment ${file.name}]\n${text}`
-                        );
-                      });
-                      event.target.value = "";
-                    }}
-                  />
-                </label>
                 <Button
                   type="button"
                   size="sm"
@@ -1717,6 +1706,25 @@ export function AgentChatPage() {
                 >
                   Dictate
                 </Button>
+                <label className="text-xs text-muted-foreground">
+                  Attach a text file
+                  <input
+                    data-testid="agent-chat-attach"
+                    type="file"
+                    accept=".txt,.md,.json,.ts,.tsx,.js,.py"
+                    className="ml-2"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((text) => {
+                        setDraft(
+                          (prev) => `${prev}${prev ? "\n\n" : ""}[attachment ${file.name}]\n${text}`
+                        );
+                      });
+                      event.target.value = "";
+                    }}
+                  />
+                </label>
               </div>
               <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
                 <div className="flex w-full flex-col gap-1 md:flex-row md:items-center md:gap-2">
@@ -1740,25 +1748,21 @@ export function AgentChatPage() {
                         <ChevronDownIcon />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent side="top" className="w-64">
-                        {providers
-                          .filter(
-                            (provider) => !provider.id.startsWith("acp_") || provider.available
-                          )
-                          .map((provider) => (
-                            <DropdownMenuItem
-                              key={provider.id}
-                              disabled={provider.models.length === 0}
-                              data-testid={`agent-chat-provider-option-${provider.id}`}
-                              onClick={() => {
-                                setProviderId(provider.id);
-                                setModelId(provider.models[0] ?? "");
-                              }}
-                            >
-                              {provider.available
-                                ? provider.label
-                                : `${provider.label} — unavailable`}
-                            </DropdownMenuItem>
-                          ))}
+                        {providers.map((provider) => (
+                          <DropdownMenuItem
+                            key={provider.id}
+                            disabled={provider.models.length === 0}
+                            data-testid={`agent-chat-provider-option-${provider.id}`}
+                            onClick={() => {
+                              setProviderId(provider.id);
+                              setModelId(provider.models[0] ?? "");
+                            }}
+                          >
+                            {provider.available
+                              ? provider.label
+                              : `${provider.label} — unavailable`}
+                          </DropdownMenuItem>
+                        ))}
                       </DropdownMenuContent>
                     </DropdownMenu>
                     <DropdownMenu>

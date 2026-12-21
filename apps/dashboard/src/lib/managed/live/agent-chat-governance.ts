@@ -28,6 +28,10 @@ export const AGENT_CHAT_RULE = {
   localTurn: "agent-chat.local.turn",
   /** Local-model turn failed before a reply was journaled. */
   localTurnFailed: "agent-chat.local.turn-failed",
+  /** A person started the org-stored dev-server command. */
+  devServerStart: "agent-chat.dev-server.start",
+  /** The coding-agent turn stopped without a reply. */
+  turnBlocked: "agent-chat.turn.blocked",
 } as const;
 
 const INSTRUCTION_RE =

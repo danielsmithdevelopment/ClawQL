@@ -120,4 +120,19 @@ describe("agent chat governance honesty", () => {
     });
     expect(governanceSummaryFromSession(sealed).blocked).toBe(1);
   });
+
+  it("does not count a blocked thread that has no blocked work-log row", () => {
+    const session = {
+      ...createAgentChatSession({
+        title: "blocked",
+        codingAgent: "Claude Code",
+        providerId: "claude",
+        providerLabel: "Claude Code",
+        modelId: "Agent default",
+      }),
+      status: "blocked" as const,
+      reason: "Authentication required",
+    };
+    expect(governanceSummaryFromSession(session).blocked).toBe(0);
+  });
 });
