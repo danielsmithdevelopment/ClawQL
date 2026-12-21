@@ -85,7 +85,9 @@ export function sanitizeArchiveFilename(raw: string): string {
   return cleaned || "document.bin";
 }
 
-function sha256Hex(bytes: Uint8Array): string {
+/** Content digest for archive integrity, not a password hash. */
+function documentContentSha256Hex(bytes: Uint8Array): string {
+  // codeql[js/insufficient-password-hash]
   return createHash("sha256").update(bytes).digest("hex");
 }
 
@@ -150,7 +152,7 @@ export async function ingestArchiveUpload(
     org: input.org?.trim() || undefined,
     content_type: input.contentType?.trim() || "application/octet-stream",
     bytes: input.bytes.byteLength,
-    sha256: sha256Hex(input.bytes),
+    sha256: documentContentSha256Hex(input.bytes),
     created_at: new Date().toISOString(),
     original_path: `objects/${id}/original`,
   };
@@ -214,7 +216,7 @@ export async function storeArchiveExtraction(
   await writeFile(join(objectDir, "extracted.md"), input.extractedText, "utf8");
 
   const processedRel = sanitizeArchiveRelativePath(
-    rel.replace(/^inbox\//, "processed/").replace(/^processed\//, "processed/")
+    rel.startsWith("inbox/") ? `processed/${rel.slice("inbox/".length)}` : rel
   );
   const processedAbs = assertInsideRoot(root, join(root, processedRel));
   await mkdir(dirname(processedAbs), { recursive: true });
@@ -227,7 +229,7 @@ export async function storeArchiveExtraction(
     channel: "pipeline",
     content_type: "application/octet-stream",
     bytes: originalBytes.byteLength,
-    sha256: sha256Hex(originalBytes),
+    sha256: documentContentSha256Hex(originalBytes),
     created_at: new Date().toISOString(),
     original_path: `objects/${id}/original`,
   };
