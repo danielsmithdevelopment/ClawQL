@@ -18,6 +18,10 @@ export function formatRelativeCheckedAt(iso: string, nowMs: number = Date.now())
   return `checked ${days} day${days === 1 ? "" : "s"} ago`;
 }
 
+export function formatRelativeAge(iso: string, nowMs: number = Date.now()): string {
+  return formatRelativeCheckedAt(iso, nowMs).replace(/^checked /, "");
+}
+
 export function formatAbsoluteCheckedAt(iso: string): string {
   const then = Date.parse(iso);
   if (!Number.isFinite(then)) return iso;

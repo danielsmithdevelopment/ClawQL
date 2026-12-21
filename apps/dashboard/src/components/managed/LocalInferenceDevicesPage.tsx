@@ -15,10 +15,7 @@ import {
   browserVerifyRegisteredEndpoint,
   reporterFromThisBrowser,
 } from "@/lib/managed/live/local-inference-browser-check";
-import {
-  formatAbsoluteCheckedAt,
-  formatRelativeCheckedAt,
-} from "@/lib/managed/relative-time";
+import { formatAbsoluteCheckedAt, formatRelativeAge } from "@/lib/managed/relative-time";
 
 function triLabel(value: boolean | null | undefined): string {
   if (value === true) return "yes";
@@ -102,13 +99,13 @@ export function LocalInferenceDevicesPage() {
         </p>
       ) : null}
       <p className="mb-3 text-xs text-muted-foreground">
-        Launch scope is one workstation and one phone. This list does not keep operating
-        system or last-seen fields for a workforce view.
+        Launch scope is one workstation and one phone. This list does not keep operating system or
+        last-seen fields for a workforce view.
       </p>
       {devices.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="devices-empty">
-          No device has reported yet. Open this page from a browser or phone on the mesh
-          after the endpoint is registered.
+          No device has reported yet. Open this page from a browser or phone on the mesh after the
+          endpoint is registered.
         </p>
       ) : (
         <ul className="grid gap-3" data-testid="devices-list">
@@ -127,7 +124,7 @@ export function LocalInferenceDevicesPage() {
                 <li>Model loaded: {triLabel(device.modelLoaded)}</li>
                 <li title={formatAbsoluteCheckedAt(device.checkedAt)}>
                   Last checked from this {device.role === "phone" ? "phone" : "workstation"}:{" "}
-                  {formatRelativeCheckedAt(device.checkedAt, nowMs)}
+                  {formatRelativeAge(device.checkedAt, nowMs)}
                 </li>
               </ul>
             </li>

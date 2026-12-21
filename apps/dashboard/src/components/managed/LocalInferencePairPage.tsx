@@ -53,16 +53,24 @@ export function LocalInferencePairPage() {
   const httpsUrl = state?.pairedHttpsUrl || state?.httpsUrl || null;
   const controlPlane = state?.pairedControlPlane || state?.meshControlPlane;
   const headscaleUrl = state?.pairedMeshLoginServer || state?.meshLoginServer || null;
+  const pairingFailed = Boolean(error) || !token;
+  const recovery = "Go back to the computer. The pairing page there will show a new code.";
 
   return (
     <PageChrome
       crumbs={["Local inference", "Pair phone"]}
       title="Pair this phone"
-      description="This phone already knows the organization and endpoint. Join the tailnet, verify the node from this device, then add ClawQL Cloud to the home screen."
+      description={
+        httpsUrl
+          ? "This phone already knows the organization and endpoint. Join the tailnet, verify the node from this device, then add ClawQL Cloud to the home screen."
+          : pairingFailed
+            ? recovery
+            : "Opening the pairing code from the computer."
+      }
     >
       {!token ? (
         <p className="mb-3 text-sm text-destructive" data-testid="local-inference-pair-error">
-          Pair phone: scan the QR from the desktop. This page needs a pairing token.
+          Pair phone: this page needs a pairing code from the computer.
         </p>
       ) : null}
       {error ? (
@@ -90,8 +98,8 @@ export function LocalInferencePairPage() {
             {controlPlane === "headscale" ? (
               <>
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Open Tailscale and join this Headscale control plane. If Tailscale does
-                  not pick up the server, paste this URL into Tailscale settings.
+                  Open Tailscale and join this Headscale control plane. If Tailscale does not pick
+                  up the server, paste this URL into Tailscale settings.
                 </p>
                 {headscaleUrl ? (
                   <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -117,15 +125,14 @@ export function LocalInferencePairPage() {
                   </div>
                 ) : (
                   <p className="mt-2 text-sm">
-                    Paste the Headscale login server from the workstation setup into
-                    Tailscale settings.
+                    Paste the Headscale login server from the workstation setup into Tailscale
+                    settings.
                   </p>
                 )}
               </>
             ) : (
               <p className="mt-2 text-sm text-muted-foreground">
-                Open Tailscale, sign in, and join the same hosted tailnet as the
-                workstation.
+                Open Tailscale, sign in, and join the same hosted tailnet as the workstation.
               </p>
             )}
           </section>
@@ -133,8 +140,8 @@ export function LocalInferencePairPage() {
           <section className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
             <h2 className="text-sm font-medium">Verify from this phone</h2>
             <p className="mt-2 text-xs text-muted-foreground">
-              The phone result is the real one. This report is an attestation from the
-              joined device. The hosted console does not poll the node.
+              The phone result is the real one. This report is an attestation from the joined
+              device. The hosted console does not poll the node.
             </p>
             <Button
               type="button"
@@ -161,9 +168,7 @@ export function LocalInferencePairPage() {
                     await reportManagedLocalInferenceDevice({
                       role: "phone",
                       nodeName:
-                        state?.pairedNodeName ||
-                        state?.nodeName ||
-                        new URL(httpsUrl).hostname,
+                        state?.pairedNodeName || state?.nodeName || new URL(httpsUrl).hostname,
                       nodeReachable: report.endpointReached
                         ? true
                         : report.tlsOrDnsFailed
@@ -176,7 +181,7 @@ export function LocalInferencePairPage() {
                       setDiagnosis(
                         outcome.diagnosis
                           ? `${outcome.diagnosis.detail} Remedy: ${outcome.diagnosis.remedy}`
-                          : "Verify: the phone report did not include a successful completion.",
+                          : "Verify: the phone report did not include a successful completion."
                       );
                     }
                   } catch (err) {
@@ -199,8 +204,8 @@ export function LocalInferencePairPage() {
           <section className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
             <h2 className="text-sm font-medium">Add to Home Screen</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              iOS cannot add a PWA from code. Use Share, then Add to Home Screen. Android
-              can show an install prompt when the browser offers one.
+              iOS cannot add a PWA from code. Use Share, then Add to Home Screen. Android can show
+              an install prompt when the browser offers one.
             </p>
             {installEvent ? (
               <Button
