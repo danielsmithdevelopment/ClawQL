@@ -30,9 +30,15 @@ describe("local inference URL allowlist", () => {
     );
   });
 
-  it("refuses javascript: and credentials in the URL", () => {
+  it("refuses javascript:, data:, vbscript:, and credentials in the URL", () => {
     expect(() => assertRegisterableLocalInferenceUrl("javascript:alert(1)")).toThrow(
-      /javascript/,
+      /javascript:|data:|vbscript:/,
+    );
+    expect(() =>
+      assertRegisterableLocalInferenceUrl("data:text/html,<script>alert(1)</script>"),
+    ).toThrow(/javascript:|data:|vbscript:/);
+    expect(() => assertRegisterableLocalInferenceUrl("vbscript:msgbox(1)")).toThrow(
+      /javascript:|data:|vbscript:/,
     );
     expect(() =>
       assertRegisterableLocalInferenceUrl("https://user:secret@gpu-box.tailnet.ts.net"),

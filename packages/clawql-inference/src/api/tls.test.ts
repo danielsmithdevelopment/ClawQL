@@ -80,6 +80,8 @@ describe("inference TLS config", () => {
         "-nodes",
         "-subj",
         "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
       ],
       { stdio: "ignore" }
     );
@@ -111,7 +113,8 @@ describe("inference TLS config", () => {
             port: address.port,
             path: "/healthz",
             method: "GET",
-            rejectUnauthorized: false,
+            ca: material.cert,
+            servername: "localhost",
           },
           (res) => {
             let data = "";

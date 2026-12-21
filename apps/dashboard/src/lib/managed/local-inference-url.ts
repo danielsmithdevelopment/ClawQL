@@ -64,13 +64,15 @@ function isDnsHostname(host: string): boolean {
   );
 }
 
+const REFUSED_URL_PROTOCOLS = new Set(["javascript:", "data:", "vbscript:"]);
+
 function refuseDangerousUrl(raw: string): void {
   const trimmed = raw.trim();
   if (!trimmed) {
     throw new Error("Local inference URL is empty");
   }
-  if (/^javascript:/i.test(trimmed)) {
-    throw new Error("Local inference URL must not use javascript:");
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) {
+    throw new Error("Local inference URL must not use javascript:, data:, or vbscript:");
   }
 }
 
@@ -87,8 +89,8 @@ export function parseLocalInferenceUrl(raw: string): URL {
   } catch {
     throw new Error("Local inference URL is not a valid URL");
   }
-  if (url.protocol === "javascript:") {
-    throw new Error("Local inference URL must not use javascript:");
+  if (REFUSED_URL_PROTOCOLS.has(url.protocol.toLowerCase())) {
+    throw new Error("Local inference URL must not use javascript:, data:, or vbscript:");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("Local inference URL must be http or https");
