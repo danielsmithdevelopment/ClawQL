@@ -26,6 +26,8 @@ export const AGENT_CHAT_RULE = {
   outsideGateway: "agent-chat.acp.outside-gateway",
   /** Local-model (no-agent) turn completed — status row, not a gateway tool allow. */
   localTurn: "agent-chat.local.turn",
+  /** Local-model turn failed before a reply was journaled. */
+  localTurnFailed: "agent-chat.local.turn-failed",
 } as const;
 
 const INSTRUCTION_RE =
@@ -40,9 +42,7 @@ export function policyDecisionForAcpActivity(): AgentChatPolicyDecision | null {
 }
 
 /** @deprecated Use policyDecisionForAcpActivity() — always null. */
-export function defaultPolicyForActivity(
-  _kind?: string
-): AgentChatPolicyDecision | null {
+export function defaultPolicyForActivity(_kind?: string): AgentChatPolicyDecision | null {
   return null;
 }
 

@@ -7,9 +7,14 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
-import { reconcileOrphanAgentChatSessionsEffect, sendAgentChatTurnEffect } from "./agent-chat-turn";
+import {
+  reconcileOrphanAgentChatSessionsEffect,
+  recordBrowserLocalFailureEffect,
+  sendAgentChatTurnEffect,
+} from "./agent-chat-turn";
 import { createAgentChatSession, listAgentChatSessionsEffect } from "./agent-session-journal";
 import { decideAgentChatPermissionEffect } from "./agent-chat-turn";
+import { listManagedAuditEffect } from "./audit";
 import { listManagedReviewEffect } from "./review";
 import { listManagedSessionsEffect } from "./sessions";
 import { mutateAgentChatJournalEffect } from "./agent-session-journal";
@@ -324,6 +329,120 @@ describe("cloud agent chat journal", () => {
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
+  });
+
+  it("records a blocked work-log row when a detached local turn fails", async () => {
+    const home = await tempHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      req.socket.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const env = {
+      ...liveEnv(home, ""),
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
+    };
+    try {
+      const first = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "ping",
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          actorUserId: "user_local_fail",
+          env,
+          detach: true,
+        })
+      );
+      expect(first.status).toBe("working");
+
+      const deadline = Date.now() + 8_000;
+      let latest = first;
+      while (Date.now() < deadline) {
+        const rows = await Effect.runPromise(
+          listAgentChatSessionsEffect({ orgId: "org_live", env })
+        );
+        latest = rows.find((row) => row.id === first.id) ?? latest;
+        if (latest.status !== "working") break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(latest.status).toBe("blocked");
+      const failed = latest.activity?.filter((row) => row.title === "Local turn failed") ?? [];
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.policyDecision).toEqual({
+        outcome: "blocked",
+        ruleId: "agent-chat.local.turn-failed",
+      });
+      expect(failed[0]?.wormEntryId).toMatch(/^aud_/);
+      expect(latest.reason).toMatch(/Local turn:/);
+      const audit = await Effect.runPromise(listManagedAuditEffect({ orgId: "org_live", env }));
+      expect(audit.entries.some((entry) => entry.id === failed[0]?.wormEntryId)).toBe(true);
+      expect(
+        audit.entries.some(
+          (entry) =>
+            entry.id === failed[0]?.wormEntryId && entry.action === "agent_chat.local_turn_failed"
+        )
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("records a blocked work-log row when the browser reports a local failure", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "");
+    const created = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: "org_live",
+        env,
+        mutate: (sessions) => {
+          const session = {
+            ...createAgentChatSession({
+              title: "Browser local",
+              codingAgent: "Local model",
+              providerId: "local",
+              providerLabel: "Local model",
+              modelId: "qwen4-35b-a3b",
+              createdByUserId: "user_dana",
+            }),
+            status: "working" as const,
+            runnerKind: "local_fallback" as const,
+            hostLabel: "local",
+          };
+          return { sessions: [session, ...sessions], result: session };
+        },
+      })
+    );
+    const reason =
+      "Local turn: the console could not verify the certificate on https://127.0.0.1:18443.";
+    const blocked = await Effect.runPromise(
+      recordBrowserLocalFailureEffect({
+        orgId: "org_live",
+        sessionId: created.id,
+        reason,
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    expect(blocked.status).toBe("blocked");
+    const failed = blocked.activity?.find((row) => row.title === "Local turn failed");
+    expect(failed?.detail).toBe(reason);
+    expect(failed?.policyDecision).toEqual({
+      outcome: "blocked",
+      ruleId: "agent-chat.local.turn-failed",
+    });
+    expect(failed?.wormEntryId).toMatch(/^aud_/);
+    const audit = await Effect.runPromise(listManagedAuditEffect({ orgId: "org_live", env }));
+    expect(audit.entries.some((entry) => entry.id === failed?.wormEntryId)).toBe(true);
   });
 
   it("records a usage-write failure on the finished local turn", async () => {

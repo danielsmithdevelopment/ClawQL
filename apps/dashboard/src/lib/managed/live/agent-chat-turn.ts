@@ -1202,10 +1202,30 @@ export const sendAgentChatTurnEffect = (input: {
             env,
           })
         )
-          .then((current) => {
+          .then(async (current) => {
             if (!current || current.status !== "working") return;
+            const localFailure = current.providerId === "local";
+            const wormEntryId = localFailure
+              ? await audit(
+                  input.orgId,
+                  input.actor,
+                  "agent_chat.local_turn_failed",
+                  reason,
+                  "danger",
+                  env
+                )
+              : null;
+            const noted = appendAgentChatMessage(current, "system", reason);
             const blocked = {
-              ...appendAgentChatMessage(current, "system", reason),
+              ...(localFailure
+                ? appendAgentChatActivity(noted, "status", "Local turn failed", reason, {
+                    policyDecision: {
+                      outcome: "blocked",
+                      ruleId: AGENT_CHAT_RULE.localTurnFailed,
+                    },
+                    wormEntryId,
+                  })
+                : noted),
               status: "blocked" as const,
               reason,
               updatedAt: new Date().toISOString(),
@@ -1431,8 +1451,23 @@ export const sendAgentChatTurnEffect = (input: {
             orgId: input.orgId,
             env,
           })) ?? session;
+        const wormEntryId = yield* Effect.promise(() =>
+          audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+        );
         const blocked = {
-          ...appendAgentChatMessage(current, "system", reason),
+          ...appendAgentChatActivity(
+            appendAgentChatMessage(current, "system", reason),
+            "status",
+            "Local turn failed",
+            reason,
+            {
+              policyDecision: {
+                outcome: "blocked",
+                ruleId: AGENT_CHAT_RULE.localTurnFailed,
+              },
+              wormEntryId,
+            }
+          ),
           status: "blocked" as const,
           reason,
           pendingPermission: null,
@@ -2562,8 +2597,23 @@ export const recordBrowserLocalFailureEffect = (input: {
         new Error("Browser local failures are only for the local provider.")
       );
     }
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+    );
     const blocked = {
-      ...appendAgentChatMessage(session, "system", reason),
+      ...appendAgentChatActivity(
+        appendAgentChatMessage(session, "system", reason),
+        "status",
+        "Local turn failed",
+        reason,
+        {
+          policyDecision: {
+            outcome: "blocked",
+            ruleId: AGENT_CHAT_RULE.localTurnFailed,
+          },
+          wormEntryId,
+        }
+      ),
       status: "blocked" as const,
       reason,
       pendingPermission: null,
