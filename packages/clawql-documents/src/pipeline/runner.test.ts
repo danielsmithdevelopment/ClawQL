@@ -152,6 +152,7 @@ describe("runIdpPipeline", () => {
         filename: "smoke.pdf",
         bytes: Buffer.from("%PDF-archive"),
         channel: "api",
+        orgId: "local",
       });
       const execute = vi.fn().mockResolvedValue({
         content: [{ type: "text", text: '{"ok":true,"markdown":"extracted"}' }],
@@ -163,7 +164,7 @@ describe("runIdpPipeline", () => {
           skip_stages: ["onyx", "coneshare"],
           max_retries: 0,
         },
-        { execute }
+        { execute, orgId: "local" }
       );
       expect(result.ok).toBe(true);
       expect(execute).toHaveBeenCalledTimes(1);

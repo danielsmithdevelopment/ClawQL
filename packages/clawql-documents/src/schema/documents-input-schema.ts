@@ -115,7 +115,7 @@ export const IDP_DRY_RUN_DESCRIPTION =
 export const IDP_CORRELATION_ID_DESCRIPTION =
   "Correlation id for audit, dashboard, and optional NATS hooks.";
 export const IDP_DOCUMENT_PATH_DESCRIPTION =
-  "Archive-relative inbox path (substitutes ${document_path} / ${source_path} in templates).";
+  "Archive-relative inbox path beginning with the caller org segment (substitutes ${document_path} / ${source_path} in templates).";
 export const IDP_PROCESSED_PATH_DESCRIPTION =
   "Archive-relative processed path (${processed_path}); default swaps inbox→processed.";
 export const IDP_DOCUMENT_URL_DESCRIPTION =

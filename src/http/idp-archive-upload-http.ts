@@ -5,19 +5,43 @@
  */
 
 import type { Request, Response } from "express";
-import { ingestArchiveUpload, ArchiveError } from "clawql-documents/archive";
+import {
+  ingestArchiveUpload,
+  ArchiveError,
+  resolveAuthenticatedArchiveOrgId,
+} from "clawql-documents/archive";
 import { runIdpPipeline } from "clawql-documents";
 import { getDocumentsPluginDeps } from "clawql-documents/plugin";
 import { publishDocumentInboxArrivedEvent } from "clawql-automation/nats/publish-hooks";
+import { runWithMcpRequestContext } from "clawql-core";
 
 import { bearerFromRequest, checkWebhookToken } from "./webhooks/webhook-token-auth.js";
 import { sendGenericClientError } from "./generic-client-error.js";
+
+type ArchiveRequestClaims = {
+  orgId?: string;
+  tenantId?: string;
+};
+
+function claimsFromRequest(req: Request): ArchiveRequestClaims | undefined {
+  return (req as Request & { clawqlClaims?: ArchiveRequestClaims }).clawqlClaims;
+}
+
+export function claimsOrgIdFromRequest(req: Request): string | undefined {
+  const claims = claimsFromRequest(req);
+  const org = claims?.orgId?.trim() || claims?.tenantId?.trim();
+  return org || undefined;
+}
+
+/** Org comes from verified claims or process binding — never from the JSON body. */
+export function archiveOrgIdFromRequest(req: Request): string {
+  return resolveAuthenticatedArchiveOrgId(claimsOrgIdFromRequest(req));
+}
 
 function decodeUpload(body: Record<string, unknown>): {
   filename: string;
   bytes: Buffer;
   channel?: string;
-  org?: string;
   idempotencyKey?: string;
   contentType?: string;
   runPipeline: boolean;
@@ -37,7 +61,6 @@ function decodeUpload(body: Record<string, unknown>): {
     filename,
     bytes: Buffer.from(b64, "base64"),
     channel: typeof body.channel === "string" ? body.channel : undefined,
-    org: typeof body.org === "string" ? body.org : undefined,
     idempotencyKey:
       (typeof body.idempotency_key === "string" && body.idempotency_key) ||
       (typeof body.idempotencyKey === "string" && body.idempotencyKey) ||
@@ -58,42 +81,51 @@ export async function handleIdpArchiveUploadRequest(req: Request, res: Response)
   }
 
   try {
-    const upload = decodeUpload((req.body ?? {}) as Record<string, unknown>);
-    const record = await ingestArchiveUpload({
-      filename: upload.filename,
-      bytes: upload.bytes,
-      channel: upload.channel,
-      org: upload.org,
-      idempotencyKey: upload.idempotencyKey,
-      contentType: upload.contentType,
-    });
+    const orgId = archiveOrgIdFromRequest(req);
+    await runWithMcpRequestContext({ orgId, tenantId: orgId }, async () => {
+      const upload = decodeUpload((req.body ?? {}) as Record<string, unknown>);
+      const record = await ingestArchiveUpload({
+        filename: upload.filename,
+        bytes: upload.bytes,
+        channel: upload.channel,
+        orgId,
+        idempotencyKey: upload.idempotencyKey,
+        contentType: upload.contentType,
+      });
 
-    const published = await publishDocumentInboxArrivedEvent({
-      document_path: record.document_path,
-      correlation_id: upload.idempotencyKey,
-      source: "archive-upload",
-    });
-
-    if (!upload.runPipeline) {
-      res.status(200).json({ ok: true, archive: record, nats_published: published });
-      return;
-    }
-
-    const deps = getDocumentsPluginDeps();
-    const result = await runIdpPipeline(
-      {
+      const published = await publishDocumentInboxArrivedEvent({
         document_path: record.document_path,
-        dry_run: false,
+        org: orgId,
         correlation_id: upload.idempotencyKey,
-      },
-      { execute: deps.execute }
-    );
-    res
-      .status(200)
-      .json({ ok: result.ok, archive: record, nats_published: published, pipeline: result });
+        source: "archive-upload",
+      });
+
+      if (!upload.runPipeline) {
+        res.status(200).json({ ok: true, archive: record, nats_published: published });
+        return;
+      }
+
+      const deps = getDocumentsPluginDeps();
+      const result = await runIdpPipeline(
+        {
+          document_path: record.document_path,
+          dry_run: false,
+          correlation_id: upload.idempotencyKey,
+        },
+        { execute: deps.execute, orgId }
+      );
+      res
+        .status(200)
+        .json({ ok: result.ok, archive: record, nats_published: published, pipeline: result });
+    });
   } catch (err: unknown) {
     if (err instanceof ArchiveError) {
-      const status = err.code === "too_large" ? 413 : 400;
+      const status =
+        err.code === "too_large"
+          ? 413
+          : err.code === "org_required" || err.code === "org_invalid"
+            ? 403
+            : 400;
       res.status(status).json({ ok: false, error: err.message, code: err.code });
       return;
     }

@@ -12,7 +12,7 @@ ClawQL ships a native filesystem archive and **Docling** as the default intellig
 
 ## Deployment models
 
-Self-hosted and hosted deployments run the same pipeline logic. The archive is ClawQL-native: files and JSON metadata under `CLAWQL_IDP_ARCHIVE_ROOT` (default `$CLAWQL_HOME/idp-archive`). Onyx remains the retrieval index. Paperless and Nextcloud are optional operator-run stores, not bundled services.
+Self-hosted and hosted deployments run the same pipeline logic. The archive is ClawQL-native: files and JSON metadata under `CLAWQL_IDP_ARCHIVE_ROOT` (default `$CLAWQL_HOME/idp-archive`), partitioned as `<orgId>/inbox`, `<orgId>/objects`, and `<orgId>/idempotency`. Onyx remains the retrieval index. Paperless and Nextcloud are optional operator-run stores, not bundled services.
 
 ---
 
@@ -51,13 +51,12 @@ Default **`all-providers`** document vendors: **`coneshare`**, **`docling`**, **
   "filename": "w2.pdf",
   "content_base64": "<bytes>",
   "channel": "web",
-  "org": "org-a",
   "idempotency_key": "upload-1",
   "run_pipeline": false
 }
 ```
 
-The response includes `archive.document_path` (for example `inbox/doc_…-w2.pdf`). **`POST /idp/pipeline/run`** accepts that `document_path` or a seed `pdf_base64`. Auth uses `CLAWQL_IDP_PIPELINE_RUN_TOKEN` when set.
+The archive namespaces every object and idempotency key under the authenticated org (`orgId` or `tenantId` from gateway claims, otherwise `CLAWQL_ORG_ID` / `CLAWQL_MANAGED_ORG_ID`, otherwise `local` on self-hosted single-tenant). A JSON `org` field is ignored. The response includes `archive.document_path` (for example `local/inbox/doc_…-w2.pdf`). Submitted paths must begin with that org segment. **`POST /idp/pipeline/run`** accepts that `document_path` or a seed `pdf_base64`. Auth uses `CLAWQL_IDP_PIPELINE_RUN_TOKEN` when set.
 
 MCP **`run_idp_pipeline`** reads the same archive-relative `document_path`.
 

@@ -158,11 +158,11 @@ record OK compose_stack_health "native archive default (copyleft stores opt-in v
 
 # --- Stage 1: native archive inbox ---
 ARCHIVE_ROOT="${WORK}/idp-archive"
-mkdir -p "${ARCHIVE_ROOT}/inbox"
+mkdir -p "${ARCHIVE_ROOT}/local/inbox"
 FIXTURE_TXT="${WORK}/inbox-smoke.txt"
 printf 'ClawQL IDP B2.3 smoke SSN 123-45-6789 deal=%s\n' "${CORR}" >"${FIXTURE_TXT}"
-if cp "${FIXTURE_TXT}" "${ARCHIVE_ROOT}/inbox/smoke.txt" \
-  && grep -q "ClawQL IDP" "${ARCHIVE_ROOT}/inbox/smoke.txt"
+if cp "${FIXTURE_TXT}" "${ARCHIVE_ROOT}/local/inbox/smoke.txt" \
+  && grep -q "ClawQL IDP" "${ARCHIVE_ROOT}/local/inbox/smoke.txt"
 then
   record OK stage_archive_read_inbox
 else

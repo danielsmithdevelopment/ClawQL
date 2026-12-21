@@ -688,9 +688,21 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     });
   }
 
+  const attachOptionalGatewayClaims = (req: import("express").Request): Promise<void> =>
+    Effect.runPromise(
+      resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+        Effect.map((claims) => {
+          (req as import("express").Request & { clawqlClaims?: typeof claims }).clawqlClaims =
+            claims;
+        }),
+        Effect.catch(() => Effect.void)
+      )
+    );
+
   if (optionalFlags.enableDocuments) {
     app.post("/idp/archive/upload", createWebhookRateLimiter(), async (req, res) => {
       try {
+        await attachOptionalGatewayClaims(req);
         const { handleIdpArchiveUploadRequest } = await import("./idp-archive-upload-http.js");
         await handleIdpArchiveUploadRequest(req, res);
       } catch (err: unknown) {
@@ -708,6 +720,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   if (optionalFlags.enableIdpPipeline) {
     app.post("/idp/pipeline/run", createWebhookRateLimiter(), async (req, res) => {
       try {
+        await attachOptionalGatewayClaims(req);
         const { handleIdpPipelineRunRequest } = await import("./idp-pipeline-run-http.js");
         await handleIdpPipelineRunRequest(req, res);
       } catch (err: unknown) {
@@ -1062,6 +1075,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
                   sessionId: mcpSession,
                   atrScopeTokens,
                   tenantId,
+                  orgId: claimsForScope?.orgId?.trim() || tenantId,
                   sub: claimSub,
                   agentId: claimSub,
                 },
@@ -1239,6 +1253,7 @@ export async function startMcpHttpServer(): Promise<void> {
             ok: true as const,
             scope: claims.scope,
             tenantId: claims.tenantId,
+            orgId: claims.orgId?.trim() || claims.tenantId,
             sub: claims.sub,
           })),
           Effect.catch(() => Effect.succeed(false as const))

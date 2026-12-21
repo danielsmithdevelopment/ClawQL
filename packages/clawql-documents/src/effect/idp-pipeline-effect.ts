@@ -233,7 +233,7 @@ export function runIdpPipelineEffect(
         const execEither = yield* Effect.result(
           documentsFromPromise(() =>
             isNativeArchiveOperation(step.operationId)
-              ? executeNativeArchiveHop(step.operationId, args)
+              ? executeNativeArchiveHop(step.operationId, args, options.orgId)
               : options.execute({
                   operationId: step.operationId,
                   args,

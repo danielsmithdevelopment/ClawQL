@@ -4,7 +4,12 @@
  */
 
 import type { McpToolResult } from "clawql-core";
-import { ArchiveError, readArchiveInboxFile, storeArchiveExtraction } from "./archive-store.js";
+import {
+  ArchiveError,
+  readArchiveInboxFile,
+  resolveAuthenticatedArchiveOrgId,
+  storeArchiveExtraction,
+} from "./archive-store.js";
 
 export const ARCHIVE_READ_INBOX = "archive::archive_read_inbox";
 export const ARCHIVE_STORE = "archive::archive_store";
@@ -23,9 +28,11 @@ function errResult(message: string): McpToolResult {
 
 export async function executeNativeArchiveHop(
   operationId: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  orgId?: string
 ): Promise<McpToolResult> {
   try {
+    const callerOrg = resolveAuthenticatedArchiveOrgId(orgId);
     if (operationId === ARCHIVE_READ_INBOX) {
       const documentPath = typeof args.document_path === "string" ? args.document_path : "";
       const seeded = typeof args.pdf_base64 === "string" ? args.pdf_base64.trim() : "";
@@ -39,7 +46,7 @@ export async function executeNativeArchiveHop(
           source: "pdf_base64",
         });
       }
-      const file = await readArchiveInboxFile(documentPath);
+      const file = await readArchiveInboxFile(documentPath, callerOrg);
       return okResult({
         ok: true,
         encoding: "base64",
@@ -63,6 +70,7 @@ export async function executeNativeArchiveHop(
         documentPath,
         extractedText: extracted || `(no extracted text for ${documentPath})`,
         pdfBase64,
+        orgId: callerOrg,
       });
       return okResult({ ok: true, archive: record });
     }
