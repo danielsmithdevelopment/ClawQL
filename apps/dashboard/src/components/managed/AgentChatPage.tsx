@@ -1718,57 +1718,73 @@ export function AgentChatPage() {
                 </Button>
               </div>
               <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      data-testid="agent-chat-provider"
-                      disabled={threadLocked}
-                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-52")}
-                    >
-                      <span className="truncate">{providerName}</span>
-                      <ChevronDownIcon />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" className="w-64">
-                      {providers
-                        .filter((provider) => !provider.id.startsWith("acp_") || provider.available)
-                        .map((provider) => (
+                <div className="flex w-full flex-col gap-1 md:flex-row md:items-center md:gap-2">
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="agent-chat-agent-model-label"
+                  >
+                    Agent and model
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        data-testid="agent-chat-provider"
+                        disabled={threadLocked}
+                        className={cn(
+                          buttonVariants({ variant: "outline", size: "sm" }),
+                          "max-w-52"
+                        )}
+                      >
+                        <span className="truncate">{providerName}</span>
+                        <ChevronDownIcon />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" className="w-64">
+                        {providers
+                          .filter(
+                            (provider) => !provider.id.startsWith("acp_") || provider.available
+                          )
+                          .map((provider) => (
+                            <DropdownMenuItem
+                              key={provider.id}
+                              disabled={provider.models.length === 0}
+                              data-testid={`agent-chat-provider-option-${provider.id}`}
+                              onClick={() => {
+                                setProviderId(provider.id);
+                                setModelId(provider.models[0] ?? "");
+                              }}
+                            >
+                              {provider.available
+                                ? provider.label
+                                : `${provider.label} — unavailable`}
+                            </DropdownMenuItem>
+                          ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        data-testid="agent-chat-model"
+                        disabled={!selectedProvider || modelChoices.length === 0}
+                        className={cn(
+                          buttonVariants({ variant: "outline", size: "sm" }),
+                          "max-w-56"
+                        )}
+                      >
+                        <span className="truncate">{modelName}</span>
+                        <ChevronDownIcon />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" className="w-64">
+                        {modelChoices.map((model) => (
                           <DropdownMenuItem
-                            key={provider.id}
-                            disabled={provider.models.length === 0}
-                            data-testid={`agent-chat-provider-option-${provider.id}`}
-                            onClick={() => {
-                              setProviderId(provider.id);
-                              setModelId(provider.models[0] ?? "");
-                            }}
+                            key={model}
+                            data-testid={`agent-chat-model-option-${model}`}
+                            onClick={() => setModelId(model)}
                           >
-                            {provider.available
-                              ? provider.label
-                              : `${provider.label} — unavailable`}
+                            {model}
                           </DropdownMenuItem>
                         ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      data-testid="agent-chat-model"
-                      disabled={!selectedProvider || modelChoices.length === 0}
-                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-56")}
-                    >
-                      <span className="truncate">{modelName}</span>
-                      <ChevronDownIcon />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" className="w-64">
-                      {modelChoices.map((model) => (
-                        <DropdownMenuItem
-                          key={model}
-                          data-testid={`agent-chat-model-option-${model}`}
-                          onClick={() => setModelId(model)}
-                        >
-                          {model}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {selectedRunning ? (
