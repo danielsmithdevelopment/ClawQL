@@ -143,7 +143,7 @@ describe("local inference pairing", () => {
     ).rejects.toThrow(/expired/);
   });
 
-  it("mints a separate link token that a QR redeem does not consume", async () => {
+  it("ties the link token to the QR intent and invalidates the other path on redeem", async () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-pair-link-"));
     const env = envFor(home);
     await seedVerified(home, env);
@@ -179,14 +179,101 @@ describe("local inference pairing", () => {
         now: 1_000_000 + 1_000,
       }),
     );
-    const consumedLink = await Effect.runPromise(
-      consumeLocalInferencePairingEffect({
+    await expect(
+      Effect.runPromise(
+        consumeLocalInferencePairingEffect({
+          orgId: "org_local",
+          token: linkToken,
+          env,
+          now: 1_000_000 + 2_000,
+        }),
+      ),
+    ).rejects.toThrow(/already used/);
+  });
+
+  it("lets a link redeem invalidate the QR for the same pairing intent", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-link-first-"));
+    const env = envFor(home);
+    await seedVerified(home, env);
+    const qr = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
         orgId: "org_local",
-        token: linkToken,
+        consoleOrigin: "https://cloud.clawql.com",
+        channel: "qr",
         env,
-        now: 1_000_000 + 2_000,
+        now: 1_000_000,
       }),
     );
-    expect(consumedLink.httpsUrl).toBe("https://gpu-box.tailnet.ts.net");
+    const link = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "https://cloud.clawql.com",
+        channel: "link",
+        env,
+        now: 1_000_000,
+      }),
+    );
+    await Effect.runPromise(
+      consumeLocalInferencePairingEffect({
+        orgId: "org_local",
+        token: new URL(link.url).searchParams.get("t")!,
+        env,
+        now: 1_000_000 + 1_000,
+      }),
+    );
+    await expect(
+      Effect.runPromise(
+        consumeLocalInferencePairingEffect({
+          orgId: "org_local",
+          token: new URL(qr.url).searchParams.get("t")!,
+          env,
+          now: 1_000_000 + 2_000,
+        }),
+      ),
+    ).rejects.toThrow(/already used/);
+  });
+
+  it("rotates the QR on the same intent without extending the window", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-rotate-"));
+    const env = envFor(home);
+    await seedVerified(home, env);
+    const first = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "https://cloud.clawql.com",
+        channel: "qr",
+        env,
+        now: 1_000_000,
+      }),
+    );
+    const rotated = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "https://cloud.clawql.com",
+        channel: "qr",
+        env,
+        now: 1_000_000 + 90_000,
+      }),
+    );
+    expect(rotated.expiresAt).toBe(first.expiresAt);
+    await expect(
+      Effect.runPromise(
+        consumeLocalInferencePairingEffect({
+          orgId: "org_local",
+          token: new URL(first.url).searchParams.get("t")!,
+          env,
+          now: 1_000_000 + 91_000,
+        }),
+      ),
+    ).rejects.toThrow(/rotated out/);
+    const consumed = await Effect.runPromise(
+      consumeLocalInferencePairingEffect({
+        orgId: "org_local",
+        token: new URL(rotated.url).searchParams.get("t")!,
+        env,
+        now: 1_000_000 + 91_000,
+      }),
+    );
+    expect(consumed.httpsUrl).toBe("https://gpu-box.tailnet.ts.net");
   });
 });

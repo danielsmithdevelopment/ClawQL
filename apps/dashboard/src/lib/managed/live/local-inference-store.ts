@@ -28,10 +28,11 @@ export type LocalInferenceLastVerify = {
 export type LocalInferencePairingChannel = "qr" | "link";
 
 export type LocalInferencePairingRecord = {
-  readonly jti: string;
+  readonly intentId: string;
+  readonly qrJti: string | null;
+  readonly linkJti: string | null;
   readonly expiresAt: string;
   readonly usedAt: string | null;
-  readonly channel: LocalInferencePairingChannel;
 };
 
 export type LocalInferenceDeviceRole = "workstation" | "phone";
@@ -141,17 +142,36 @@ function parsePairingIssued(value: unknown, path: string): LocalInferencePairing
       throw new Error(`corrupt local-inference file (pairingIssued[${index}]): ${path}`);
     }
     const rec = row as Record<string, unknown>;
-    if (typeof rec.jti !== "string" || !rec.jti.trim()) {
-      throw new Error(`corrupt local-inference file (pairingIssued.jti): ${path}`);
-    }
     if (typeof rec.expiresAt !== "string" || !rec.expiresAt.trim()) {
       throw new Error(`corrupt local-inference file (pairingIssued.expiresAt): ${path}`);
     }
+    const usedAt =
+      typeof rec.usedAt === "string" && rec.usedAt.trim() ? rec.usedAt.trim() : null;
+    if (typeof rec.intentId === "string" && rec.intentId.trim()) {
+      const qrJti = typeof rec.qrJti === "string" && rec.qrJti.trim() ? rec.qrJti.trim() : null;
+      const linkJti =
+        typeof rec.linkJti === "string" && rec.linkJti.trim() ? rec.linkJti.trim() : null;
+      if (!qrJti && !linkJti) {
+        throw new Error(`corrupt local-inference file (pairingIssued.jti): ${path}`);
+      }
+      return {
+        intentId: rec.intentId.trim(),
+        qrJti,
+        linkJti,
+        expiresAt: rec.expiresAt.trim(),
+        usedAt,
+      };
+    }
+    if (typeof rec.jti !== "string" || !rec.jti.trim()) {
+      throw new Error(`corrupt local-inference file (pairingIssued.jti): ${path}`);
+    }
+    const legacyJti = rec.jti.trim();
     return {
-      jti: rec.jti.trim(),
+      intentId: legacyJti,
+      qrJti: rec.channel === "link" ? null : legacyJti,
+      linkJti: rec.channel === "link" ? legacyJti : null,
       expiresAt: rec.expiresAt.trim(),
-      usedAt: typeof rec.usedAt === "string" && rec.usedAt.trim() ? rec.usedAt.trim() : null,
-      channel: rec.channel === "link" ? "link" : "qr",
+      usedAt,
     };
   });
 }

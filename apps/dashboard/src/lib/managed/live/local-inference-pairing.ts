@@ -126,6 +126,23 @@ function prunePairing(
     .slice(-8);
 }
 
+function currentPairingIntent(
+  issued: readonly LocalInferencePairingRecord[],
+  now: number,
+): LocalInferencePairingRecord | null {
+  for (let i = issued.length - 1; i >= 0; i -= 1) {
+    const row = issued[i];
+    if (!row || row.usedAt) continue;
+    if (Date.parse(row.expiresAt) <= now) continue;
+    return row;
+  }
+  return null;
+}
+
+function intentHasJti(row: LocalInferencePairingRecord, jti: string): boolean {
+  return row.qrJti === jti || row.linkJti === jti;
+}
+
 export const issueLocalInferencePairingEffect = (input: {
   readonly orgId: string;
   readonly consoleOrigin: string;
@@ -161,8 +178,16 @@ export const issueLocalInferencePairingEffect = (input: {
     }
     const secret = pairingSecret(env);
     const channel: LocalInferencePairingChannel = input.channel === "link" ? "link" : "qr";
+    const open = currentPairingIntent(stored.pairingIssued, now);
+    if (channel === "link" && !open) {
+      return yield* Effect.fail(
+        new Error("Pair phone: show the QR before revealing the pairing link."),
+      );
+    }
     const jti = randomBytes(16).toString("hex");
-    const exp = now + LOCAL_INFERENCE_PAIRING_TTL_MS;
+    const intentId = open?.intentId ?? randomBytes(16).toString("hex");
+    const exp = open ? Date.parse(open.expiresAt) : now + LOCAL_INFERENCE_PAIRING_TTL_MS;
+    const expiresAt = new Date(exp).toISOString();
     const payload: LocalInferencePairingPayload = {
       v: 1,
       orgId: input.orgId,
@@ -176,13 +201,25 @@ export const issueLocalInferencePairingEffect = (input: {
     const token = signPayload(payload, secret);
     const origin = resolvePairingConsoleOrigin(input.consoleOrigin, env);
     const url = `${origin}/local-inference/pair?t=${encodeURIComponent(token)}`;
-    const expiresAt = new Date(exp).toISOString();
+    const rotated: LocalInferencePairingRecord = open
+      ? {
+          ...open,
+          qrJti: channel === "qr" ? jti : open.qrJti,
+          linkJti: channel === "link" ? jti : open.linkJti,
+        }
+      : {
+          intentId,
+          qrJti: channel === "qr" ? jti : null,
+          linkJti: channel === "link" ? jti : null,
+          expiresAt,
+          usedAt: null,
+        };
+    const withoutOpen = open
+      ? stored.pairingIssued.filter((row) => row.intentId !== open.intentId)
+      : stored.pairingIssued;
     const next: StoredLocalInference = {
       ...stored,
-      pairingIssued: prunePairing(
-        [...stored.pairingIssued, { jti, expiresAt, usedAt: null, channel }],
-        now,
-      ),
+      pairingIssued: prunePairing([...withoutOpen, rotated], now),
     };
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
     return {
@@ -225,7 +262,7 @@ export const consumeLocalInferencePairingEffect = (input: {
       );
     }
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    const record = stored.pairingIssued.find((row) => row.jti === payload.jti);
+    const record = stored.pairingIssued.find((row) => intentHasJti(row, payload.jti));
     if (!record) {
       return yield* Effect.fail(
         new Error("Pair phone: this pairing token is unknown or was rotated out."),
@@ -246,7 +283,7 @@ export const consumeLocalInferencePairingEffect = (input: {
     const next: StoredLocalInference = {
       ...stored,
       pairingIssued: stored.pairingIssued.map((row) =>
-        row.jti === payload.jti ? { ...row, usedAt } : row,
+        row.intentId === record.intentId ? { ...row, usedAt } : row,
       ),
     };
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });

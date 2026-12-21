@@ -533,9 +533,9 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">6. Pair the phone</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            After the desktop endpoint check passes, this page shows a QR. The token is
-            single-use, bound to this organization, expires in two minutes, and rotates
-            while displayed. The phone types nothing.
+            After the desktop endpoint check passes, this page shows a QR. One pairing
+            intent covers the QR and the optional link. Redeeming either path pairs one
+            phone. The QR expires in two minutes and rotates while displayed.
           </p>
           {pairingSvg ? (
             <div
