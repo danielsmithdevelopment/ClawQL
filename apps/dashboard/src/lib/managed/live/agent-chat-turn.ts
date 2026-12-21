@@ -92,6 +92,7 @@ import {
 } from "@/lib/managed/live/agent-chat-governance";
 import {
   gatewayTaintLabelsFromText,
+  mcpInjectionForCodingAgent,
   policyDecisionForAcpToolActivity,
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
@@ -530,7 +531,10 @@ const runRemoteRunnerTurnEffect = (input: {
       workspaceAbs: remoteWorkspace.workspaceAbs,
       env: input.env,
     });
-    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
+    const mcpInjection = mcpInjectionForCodingAgent(
+      input.provider.id,
+      mergeProjectMcpInjection(gatewayInjection, projectTurn)
+    );
     const startEnvelope: SessionEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
       direction: "console_to_runner",
@@ -1383,7 +1387,10 @@ export const sendAgentChatTurnEffect = (input: {
       workspaceAbs: workspace,
       env,
     });
-    const mcpInjection = mergeProjectMcpInjection(gatewayInjection, projectTurn);
+    const mcpInjection = mcpInjectionForCodingAgent(
+      provider.id,
+      mergeProjectMcpInjection(gatewayInjection, projectTurn)
+    );
     const mcpAttached = mcpInjection.attached;
     session = {
       ...appendAgentChatActivity(
@@ -1659,7 +1666,7 @@ export const sendAgentChatTurnEffect = (input: {
                 }
                 const created = yield* acp.newSession({
                   cwd: recheck.workspaceAbs,
-                  mcpServers: mcpInjection.servers,
+                  mcpServers: provider.id === "openclaw" ? null : mcpInjection.servers,
                   additionalDirectories: projectTurn.additionalDirectories,
                 });
                 attachLiveCancel(session.id, async () => {

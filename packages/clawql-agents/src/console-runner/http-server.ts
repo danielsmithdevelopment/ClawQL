@@ -744,7 +744,11 @@ async function runPrompt(
         yield* acp.initialize();
         const created = yield* acp.newSession({
           cwd: session.workspaceRoot,
-          mcpServers: session.mcpServers as readonly AcpMcpServerRef[],
+          // OpenClaw ACP bridge rejects per-session mcpServers, including an empty list.
+          mcpServers:
+            session.codingAgent === "openclaw"
+              ? null
+              : (session.mcpServers as readonly AcpMcpServerRef[]),
           additionalDirectories: session.additionalDirectories,
         });
         const applied = yield* applyAcpSessionModelEffect({

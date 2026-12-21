@@ -159,6 +159,23 @@ export function publicMcpInjectionNote(injection: AgentChatMcpInjection): string
 }
 
 /**
+ * OpenClaw `openclaw acp` is a Gateway bridge. It rejects per-session
+ * `mcpServers`, so the console must not attach ClawQL or project servers
+ * and must not journal an attach that did not happen.
+ */
+export function mcpInjectionForCodingAgent(
+  providerId: string,
+  injection: AgentChatMcpInjection
+): AgentChatMcpInjection {
+  if (providerId !== "openclaw") return injection;
+  return {
+    servers: [],
+    attached: false,
+    note: "ClawQL MCP not attached — OpenClaw ACP rejects per-session MCP servers. Configure MCP on the OpenClaw Gateway instead.",
+  };
+}
+
+/**
  * Parse a NativeToolGate deny payload from MCP/ACP tool detail text.
  * Gate denies ship as `JSON.stringify(block)` inside MCP error content.
  */
