@@ -87,6 +87,7 @@ export const knowledgeSearchOnyxToolZodShape = {
 } as const;
 
 const stageEnum = z.enum([
+  "archive",
   "nextcloud",
   "docling",
   "tika",

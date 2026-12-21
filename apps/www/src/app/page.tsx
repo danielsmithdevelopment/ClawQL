@@ -215,7 +215,7 @@ export default function Page() {
             Core discovery and execution — plus skills_list / skills_get — are always on. Memory and documents are
             default on (opt out). Schedule, notify, workflow, Onyx, sandbox, and IDP tools opt in when you need them —
             compose with CLAWQL_INSTANCE_SPEC / CLAWQL_TIER in 8.0. Same surface in Cursor, OpenClaw, or your Kubernetes
-            cluster. Document workflows (Nextcloud → OCR → redaction → Onyx → VDR) live on the{' '}
+            cluster. Document workflows (archive intake → Docling → Onyx → VDR) live on the{' '}
             <Link href={site.urls.idp} className="font-medium underline underline-offset-2">
               IDP page
             </Link>

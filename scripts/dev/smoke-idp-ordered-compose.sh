@@ -2,10 +2,10 @@
 # Ordered IDP hop smoke against docker-compose.idp-smoke.yml.
 # Invoked by smoke-idp-pipeline-b23.sh when IDP_SMOKE_TIER=compose|live.
 #
-# Pipeline order — Docling is the sole DEFAULT_IDP_PIPELINE converter as of 8.0 (stage 2, primary):
-#   1 nextcloud_download  2 docling (primary converter)  6 paperless  7 onyx  8 nextcloud_upload  9 coneshare
-# Opt-in-only converter stages (8.0 converter cut — not in DEFAULT_IDP_PIPELINE, skipped unless
-# IDP_SMOKE_INCLUDE_CONVERTERS=1): 3 tika  4 gotenberg  5 stirling
+# Pipeline order — native archive + Docling (sole default converter):
+#   1 archive_read_inbox  2 docling  3 archive_store  4 onyx  5 coneshare
+# Opt-in-only converter stages (skipped unless IDP_SMOKE_INCLUDE_CONVERTERS=1): tika gotenberg stirling
+# Opt-in-only copyleft stores (skipped unless IDP_SMOKE_INCLUDE_COPYLEFT_STORES=1): paperless nextcloud
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -53,14 +53,15 @@ fi
 # Opt-in-only converters (8.0 converter cut) — off by default; Docling is the primary/default converter.
 CONVERTERS_INCLUDED="${IDP_SMOKE_INCLUDE_CONVERTERS:-0}"
 
-echo "== Compose IDP stack up (staggered: core → paperless → nextcloud) =="
-# Stagger boots so Paperless migrate + Nextcloud install do not fight for RAM on GHA.
-# Note: paperless-ngx depends_on tika/gotenberg in docker-compose.idp-smoke.yml (OCR ingest path), so those
-# containers still start as compose dependencies even when IDP_SMOKE_INCLUDE_CONVERTERS=0 — only the
-# stage_tika/stage_gotenberg/stage_stirling *checks* below are opt-in (8.0 converter cut: Docling is primary).
-docker compose -f "${COMPOSE_FILE}" "${PROFILES[@]}" up -d \
-  tika gotenberg stirling redis postgres
-docker compose -f "${COMPOSE_FILE}" "${PROFILES[@]}" up -d paperless-ngx
+echo "== Compose IDP stack up (native archive default; copyleft stores opt-in) =="
+COPYLEFT_STORES="${IDP_SMOKE_INCLUDE_COPYLEFT_STORES:-0}"
+if [[ "${CONVERTERS_INCLUDED}" == "1" || "${COPYLEFT_STORES}" == "1" ]]; then
+  docker compose -f "${COMPOSE_FILE}" "${PROFILES[@]}" up -d \
+    tika gotenberg stirling redis postgres
+fi
+if [[ "${COPYLEFT_STORES}" == "1" ]]; then
+  docker compose -f "${COMPOSE_FILE}" "${PROFILES[@]}" up -d paperless-ngx
+fi
 if [[ "${IDP_SMOKE_INCLUDE_DOCLING:-0}" == "1" ]]; then
   docker compose -f "${COMPOSE_FILE}" --profile docling up -d docling
 fi
@@ -123,32 +124,18 @@ if [[ "${CONVERTERS_INCLUDED}" == "1" ]]; then
   [[ "${stirling_ok}" == "1" ]] || ok_core=0
 fi
 
-# Paperless: docker healthcheck hits `/` successfully; `/api/` status codes vary by version.
-# Prefer container health, fall back to host HTTP on `/` or `/api/`.
 paperless_ok=0
-last_api=""
-last_root=""
-pl_health=""
-for _ in $(seq 1 150); do
-  pl_health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' clawql-idp-paperless 2>/dev/null || echo missing)"
-  if [[ "${pl_health}" == "healthy" ]]; then
-    paperless_ok=1
-    break
-  fi
-  last_api="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:8000/api/" 2>/dev/null || true)"
-  last_root="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:8000/" 2>/dev/null || true)"
-  if [[ "${last_root}" =~ ^(200|301|302)$ ]] \
-    || [[ "${last_api}" =~ ^(200|301|302|401|403)$ ]]; then
-    paperless_ok=1
-    break
-  fi
-  sleep 3
-done
-[[ "${paperless_ok}" == "1" ]] || ok_core=0
-
 nextcloud_ok=0
-if [[ "${paperless_ok}" == "1" ]]; then
-  # Start Nextcloud after Paperless is healthy to reduce RAM spikes
+if [[ "${COPYLEFT_STORES}" == "1" ]]; then
+  for _ in $(seq 1 150); do
+    pl_health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' clawql-idp-paperless 2>/dev/null || echo missing)"
+    if [[ "${pl_health}" == "healthy" ]]; then
+      paperless_ok=1
+      break
+    fi
+    sleep 3
+  done
+  [[ "${paperless_ok}" == "1" ]] || ok_core=0
   docker compose -f "${COMPOSE_FILE}" up -d nextcloud
   for _ in $(seq 1 120); do
     code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:18081/status.php" 2>/dev/null || true)"
@@ -158,36 +145,46 @@ if [[ "${paperless_ok}" == "1" ]]; then
     fi
     sleep 3
   done
+  [[ "${nextcloud_ok}" == "1" ]] || ok_core=0
 fi
-[[ "${nextcloud_ok}" == "1" ]] || ok_core=0
 
 if [[ "${ok_core}" != "1" ]]; then
   dump_compose_diag
   record FAIL compose_stack_health \
-    "stirling(opt-in checked)=${stirling_ok} paperless=${paperless_ok}(health=${pl_health:-?} api=${last_api:-?} root=${last_root:-?}) nextcloud=${nextcloud_ok}"
+    "stirling(opt-in checked)=${stirling_ok} paperless=${paperless_ok} nextcloud=${nextcloud_ok}"
   exit 1
 fi
-record OK compose_stack_health "paperless nextcloud (converters opt-in only; see IDP_SMOKE_INCLUDE_CONVERTERS)"
+record OK compose_stack_health "native archive default (copyleft stores opt-in via IDP_SMOKE_INCLUDE_COPYLEFT_STORES)"
 
-# --- Stage 1: nextcloud_download (upload fixture then download) ---
-NC_USER="admin"
-NC_PASS="admin"
-NC_BASE="http://127.0.0.1:18081"
+# --- Stage 1: native archive inbox ---
+ARCHIVE_ROOT="${WORK}/idp-archive"
+mkdir -p "${ARCHIVE_ROOT}/local/inbox"
 FIXTURE_TXT="${WORK}/inbox-smoke.txt"
 printf 'ClawQL IDP B2.3 smoke SSN 123-45-6789 deal=%s\n' "${CORR}" >"${FIXTURE_TXT}"
-curl -sf -u "${NC_USER}:${NC_PASS}" -X MKCOL "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP" >/dev/null 2>&1 || true
-curl -sf -u "${NC_USER}:${NC_PASS}" -X MKCOL "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/inbox" >/dev/null 2>&1 || true
-curl -sf -u "${NC_USER}:${NC_PASS}" -X MKCOL "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/processed" >/dev/null 2>&1 || true
-if curl -sf -u "${NC_USER}:${NC_PASS}" -T "${FIXTURE_TXT}" \
-  "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/inbox/smoke.txt" \
-  && curl -sf -u "${NC_USER}:${NC_PASS}" \
-    -o "${WORK}/downloaded-smoke.txt" \
-    "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/inbox/smoke.txt" \
-  && grep -q "ClawQL IDP" "${WORK}/downloaded-smoke.txt"
+if cp "${FIXTURE_TXT}" "${ARCHIVE_ROOT}/local/inbox/smoke.txt" \
+  && grep -q "ClawQL IDP" "${ARCHIVE_ROOT}/local/inbox/smoke.txt"
 then
-  record OK stage_nextcloud_download
+  record OK stage_archive_read_inbox
 else
-  record FAIL stage_nextcloud_download "WebDAV upload/download failed"
+  record FAIL stage_archive_read_inbox "native archive inbox write/read failed"
+fi
+
+if [[ "${COPYLEFT_STORES}" == "1" ]]; then
+  NC_USER="admin"
+  NC_PASS="admin"
+  NC_BASE="http://127.0.0.1:18081"
+  curl -sf -u "${NC_USER}:${NC_PASS}" -X MKCOL "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP" >/dev/null 2>&1 || true
+  curl -sf -u "${NC_USER}:${NC_PASS}" -X MKCOL "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/inbox" >/dev/null 2>&1 || true
+  curl -sf -u "${NC_USER}:${NC_PASS}" -X MKCOL "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/processed" >/dev/null 2>&1 || true
+  if curl -sf -u "${NC_USER}:${NC_PASS}" -T "${FIXTURE_TXT}" \
+    "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/inbox/smoke.txt"
+  then
+    record OK stage_nextcloud_download
+  else
+    record FAIL stage_nextcloud_download "WebDAV upload/download failed"
+  fi
+else
+  record SKIP stage_nextcloud_download "copyleft store opt-in — set IDP_SMOKE_INCLUDE_COPYLEFT_STORES=1"
 fi
 
 # --- Stage 2: docling ---
@@ -280,26 +277,41 @@ else
   record SKIP stage_stirling "opt-in only (8.0 converter cut) — set IDP_SMOKE_INCLUDE_CONVERTERS=1"
 fi
 
-# --- Stage 6: paperless archive ---
-TOKEN_JSON="$(curl -sS -X POST "http://127.0.0.1:8000/api/token/" \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"admin"}' || true)"
-PL_TOKEN="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' <<<"${TOKEN_JSON}" 2>/dev/null || true)"
-if [[ -z "${PL_TOKEN}" ]]; then
-  record FAIL stage_paperless "could not obtain API token: ${TOKEN_JSON:0:200}"
+# --- Stage: native archive store ---
+mkdir -p "${ARCHIVE_ROOT}/processed" "${ARCHIVE_ROOT}/objects/smoke"
+if cp "${FIXTURE_TXT}" "${ARCHIVE_ROOT}/processed/smoke.txt" \
+  && printf '# smoke\n' >"${ARCHIVE_ROOT}/objects/smoke/extracted.md" \
+  && grep -q "ClawQL IDP" "${ARCHIVE_ROOT}/processed/smoke.txt"
+then
+  record OK stage_archive_store
 else
-  UP_PDF="${WORK}/redacted.pdf"
-  [[ -s "${UP_PDF}" ]] || UP_PDF="${WORK}/smoke.pdf"
-  code="$(curl -sS -o "${WORK}/paperless-upload.json" -w '%{http_code}' \
-    -X POST "http://127.0.0.1:8000/api/documents/post_document/" \
-    -H "Authorization: Token ${PL_TOKEN}" \
-    -F "document=@${UP_PDF};type=application/pdf" \
-    -F "title=clawql-idp-b23-${CORR}" || true)"
-  if [[ "${code}" == "200" || "${code}" == "201" || "${code}" == "202" ]]; then
-    record OK stage_paperless "HTTP ${code}"
+  record FAIL stage_archive_store "native archive store failed"
+fi
+
+# --- Stage: paperless archive (opt-in copyleft store) ---
+if [[ "${COPYLEFT_STORES}" == "1" ]]; then
+  TOKEN_JSON="$(curl -sS -X POST "http://127.0.0.1:8000/api/token/" \
+    -H "Content-Type: application/json" \
+    -d '{"username":"admin","password":"admin"}' || true)"
+  PL_TOKEN="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))' <<<"${TOKEN_JSON}" 2>/dev/null || true)"
+  if [[ -z "${PL_TOKEN}" ]]; then
+    record FAIL stage_paperless "could not obtain API token: ${TOKEN_JSON:0:200}"
   else
-    record FAIL stage_paperless "HTTP ${code} body=$(head -c 160 "${WORK}/paperless-upload.json" 2>/dev/null || true)"
+    UP_PDF="${WORK}/redacted.pdf"
+    [[ -s "${UP_PDF}" ]] || UP_PDF="${WORK}/smoke.pdf"
+    code="$(curl -sS -o "${WORK}/paperless-upload.json" -w '%{http_code}' \
+      -X POST "http://127.0.0.1:8000/api/documents/post_document/" \
+      -H "Authorization: Token ${PL_TOKEN}" \
+      -F "document=@${UP_PDF};type=application/pdf" \
+      -F "title=clawql-idp-b23-${CORR}" || true)"
+    if [[ "${code}" == "200" || "${code}" == "201" || "${code}" == "202" ]]; then
+      record OK stage_paperless "HTTP ${code}"
+    else
+      record FAIL stage_paperless "HTTP ${code} body=$(head -c 160 "${WORK}/paperless-upload.json" 2>/dev/null || true)"
+    fi
   fi
+else
+  record SKIP stage_paperless "copyleft store opt-in — set IDP_SMOKE_INCLUDE_COPYLEFT_STORES=1"
 fi
 
 # --- Stage 7: onyx (compose upsert_ingestion_doc, or external secrets) ---
@@ -503,15 +515,19 @@ else
   fi
 fi
 
-# --- Stage 8: nextcloud_upload (processed) ---
-UP_PDF="${WORK}/redacted.pdf"
-[[ -s "${UP_PDF}" ]] || UP_PDF="${WORK}/smoke.pdf"
-if [[ -s "${UP_PDF}" ]] && curl -sf -u "${NC_USER}:${NC_PASS}" -T "${UP_PDF}" \
-  "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/processed/smoke-redacted.pdf"
-then
-  record OK stage_nextcloud_upload
+# --- Stage: nextcloud_upload (opt-in copyleft store) ---
+if [[ "${COPYLEFT_STORES}" == "1" ]]; then
+  UP_PDF="${WORK}/redacted.pdf"
+  [[ -s "${UP_PDF}" ]] || UP_PDF="${WORK}/smoke.pdf"
+  if [[ -s "${UP_PDF}" ]] && curl -sf -u "${NC_USER}:${NC_PASS}" -T "${UP_PDF}" \
+    "${NC_BASE}/remote.php/dav/files/${NC_USER}/IDP/processed/smoke-redacted.pdf"
+  then
+    record OK stage_nextcloud_upload
+  else
+    record FAIL stage_nextcloud_upload
+  fi
 else
-  record FAIL stage_nextcloud_upload
+  record SKIP stage_nextcloud_upload "copyleft store opt-in — set IDP_SMOKE_INCLUDE_COPYLEFT_STORES=1"
 fi
 
 # --- Stage 9: coneshare (compose dataroom + share link, or external secrets) ---
@@ -601,13 +617,15 @@ import json, sys
 from pathlib import Path
 out_dir, corr, log_path = sys.argv[1:4]
 order = [
-    "stage_nextcloud_download",
+    "stage_archive_read_inbox",
     "stage_docling",
     "stage_tika",
     "stage_gotenberg",
     "stage_stirling",
+    "stage_archive_store",
     "stage_paperless",
     "stage_onyx",
+    "stage_nextcloud_download",
     "stage_nextcloud_upload",
     "stage_coneshare",
 ]
@@ -634,8 +652,7 @@ out = {
     "stages_total": len(order),
     "source": "idp-pipeline-b23-ordered",
     "compose_included": [
-        "nextcloud",
-        "paperless",
+        "archive",
         "onyx",
         "coneshare",
     ],

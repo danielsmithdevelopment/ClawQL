@@ -19,6 +19,7 @@ import {
   deriveHttpsCloneUrl,
   isAllowedHttpsCloneUrl,
   isE2eFileCloneAllowed,
+  refreshExistingCheckout,
   type AgentChatMaterializationStrategy,
   type AgentChatRepositoryBinding,
 } from "@/lib/managed/live/agent-chat-provision";
@@ -400,6 +401,14 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
     const registered = input.registered;
     const ref = (input.ref ?? registered.defaultRef).trim() || registered.defaultRef;
     const derived = deriveHttpsCloneUrl(registered.owner, registered.name, env);
+    const override = input.cloneUrlOverride?.trim() ?? "";
+    const leafCloneUrl =
+      override &&
+      /^file:\/\//i.test(override) &&
+      isE2eFileCloneAllowed(env) &&
+      !override.includes("..")
+        ? override
+        : derived;
 
     const base = yield* ensureAgentChatRepositoryBaseEffect({
       orgId: input.orgId,
@@ -413,10 +422,30 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
     const alreadyGit = yield* Effect.promise(() => workspaceHasGit(input.workspace));
 
     let strategy: AgentChatMaterializationStrategy = "copy";
+    let refreshNote: string | null = null;
     if (alreadyGit) {
       // Idempotent: leaf already materialized — do not overwrite agent work.
+      // Still refresh so a rewritten origin or insteadOf cannot fetch another host.
       const gitStat = yield* Effect.promise(() => lstat(join(input.workspace, ".git")));
       strategy = gitStat.isFile() ? "worktree" : cowSupported ? "cow" : "copy";
+      const refreshed = yield* Effect.tryPromise({
+        try: () =>
+          refreshExistingCheckout({
+            workspace: input.workspace,
+            repo: {
+              owner: registered.owner,
+              name: registered.name,
+              fullName: registered.fullName,
+              ref,
+              cloneUrl: leafCloneUrl,
+              headSha: null,
+              provisionedAt: null,
+            },
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      refreshNote = refreshed.refreshNote ?? null;
     } else if (cowSupported) {
       const cowOk = yield* Effect.tryPromise({
         try: async () => {
@@ -493,7 +522,7 @@ export const ensureAndMaterializeAgentChatRepositoryEffect = (input: {
       cloneUrl: derived,
       headSha: head.stdout.trim() || base.headSha,
       provisionedAt: new Date().toISOString(),
-      refreshNote: null,
+      refreshNote,
       repositoryId: registered.id,
       materialization: strategy,
       baseHeadSha: base.headSha,

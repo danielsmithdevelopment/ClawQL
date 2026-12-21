@@ -33,11 +33,11 @@ Helm: **`enableIdpPipeline=true`** (or `extraEnv`).
 ## Behavior
 
 - **`dry_run`** defaults **`true`**: resolve args templates and return the hop plan without calling **`execute`**. Set **`dry_run: false`** to run the pipeline.
-- **Pipeline:** defaults to **`DEFAULT_IDP_PIPELINE`** (Nextcloud → Tika → … → Stirling redact → … → Coneshare). Override with a custom **`pipeline`** array (advanced).
-- **Artifact bag:** binary REST responses (`application/pdf`, images, octet-stream) are wrapped as `{ encoding: "base64", data, contentType }`. Successful hops update an in-memory **`pdf_base64`** bag so Stirling and the processed Nextcloud upload receive prior hop bytes.
-- **Args:** each step uses **`argsTemplate`** from the recipe unless **`step_args[operationId]`** overrides. Templates support **`${document_path}`**, **`${processed_path}`**, **`${document_url}`**, **`${pdf_base64}`**, **`${redact_list}`**, **`${NEXTCLOUD_USERNAME}`**, **`${NEXTCLOUD_APP_PASSWORD}`**.
-- **Inputs:** **`redact_list`**, **`processed_path`**, optional seed **`pdf_base64`**.
-- **`skip_stages`:** omit hops by stage id (e.g. **`paperless`** when using the ClawQL archive layer).
+- **Pipeline:** defaults to **`DEFAULT_IDP_PIPELINE`** (native archive inbox → Docling → native archive store → Onyx → Coneshare). Override with a custom **`pipeline`** array (advanced). Paperless and Nextcloud hops remain available on a custom override.
+- **Artifact bag:** the archive read hop seeds **`pdf_base64`**. Successful binary hops update the same bag so Docling, optional Stirling, and archive store receive prior hop bytes.
+- **Args:** each step uses **`argsTemplate`** from the recipe unless **`step_args[operationId]`** overrides. Templates support **`${document_path}`**, **`${processed_path}`**, **`${document_filename}`**, **`${document_text}`**, **`${document_url}`**, **`${pdf_base64}`**, **`${redact_list}`**.
+- **Inputs:** **`document_path`** (archive-relative) or seed **`pdf_base64`**, plus optional **`redact_list`**.
+- **`skip_stages`:** omit hops by stage id (e.g. **`onyx`** or **`coneshare`** when those services are not deployed).
 - **`from_step` / `to_step`:** inclusive slice into the default recipe (0-based).
 - **`stop_on_error`:** default **`true`** — halt after the first failed hop.
 
@@ -50,16 +50,16 @@ Response JSON includes **`hops[]`** (per-hop latency, attempts, excerpts with la
 Synchronous MCP calls are fine for demos. Production intake uses **JetStream**:
 
 ```text
-Nextcloud Flow / webhook
+POST /idp/archive/upload
         │
         ▼
-POST /idp/nextcloud/webhook  ──publish──►  clawql.document.inbox.arrived
-                                                    │
-                                                    ▼
-                              nats worker (CLAWQL_NATS_CONSUMER_IDP_PIPELINE=1)
-                                                    │
-                                                    ▼
-                              run_idp_pipeline  (or POST /idp/pipeline/run)
+clawql.document.inbox.arrived
+        │
+        ▼
+nats worker (CLAWQL_NATS_CONSUMER_IDP_PIPELINE=1)
+        │
+        ▼
+run_idp_pipeline  (or POST /idp/pipeline/run)
 ```
 
 See [nats-keda-worker.md](../deployment/nats-keda-worker.md) and [nextcloud-onboarding.md](../providers/nextcloud-onboarding.md).

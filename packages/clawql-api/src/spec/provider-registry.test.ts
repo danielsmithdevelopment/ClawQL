@@ -103,9 +103,10 @@ describe("provider-registry", () => {
     expect(labels.has("n8n")).toBe(true);
     expect(labels.has("github")).toBe(true);
     expect(labels.has("notion")).toBe(true);
-    expect(labels.has("paperless")).toBe(true);
     expect(labels.has("docling")).toBe(true);
-    // 8.0 converter cut: JVM/LibreOffice converters stay opt-in-only, not in the default merge.
+    // Copyleft stores and 8.0 converters stay opt-in-only, not in the default merge.
+    expect(labels.has("paperless")).toBe(false);
+    expect(labels.has("nextcloud")).toBe(false);
     expect(labels.has("tika")).toBe(false);
     expect(labels.has("gotenberg")).toBe(false);
     expect(labels.has("stirling")).toBe(false);

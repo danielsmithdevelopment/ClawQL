@@ -29,6 +29,7 @@ import {
 } from "@/lib/managed/agent-chat-governance-view";
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
+import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import {
   threadDisplayTitle,
@@ -1661,6 +1662,14 @@ export function AgentChatPage() {
             </InputGroup>
             {selectedProvider && !selectedProvider.available && selectedProvider.reason ? (
               <p className="mt-2 text-sm text-muted-foreground">{selectedProvider.reason}</p>
+            ) : null}
+            {selectedProvider?.id === "openclaw" ? (
+              <p
+                className="mt-2 text-sm text-muted-foreground"
+                data-testid="agent-chat-openclaw-mcp-note"
+              >
+                {OPENCLAW_MCP_SELECTION_NOTE}
+              </p>
             ) : null}
             {selectedProvider?.available && selectedProvider.kind === "coding-agent" ? (
               <p

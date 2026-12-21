@@ -92,7 +92,7 @@ export default function Page() {
               headline="run_idp_pipeline"
               subheadline={
                 <p>
-                  Automated Nextcloud → Docling/Tika → Gotenberg → Stirling → archive → Onyx → Coneshare — one tool
+                  Automated archive intake → Docling → archive store → Onyx → Coneshare — one tool
                   call, retries and Merkle snapshots included.
                 </p>
               }
