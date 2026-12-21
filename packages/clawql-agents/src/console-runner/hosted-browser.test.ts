@@ -6,11 +6,21 @@ import { describe, expect, it } from "vitest";
 
 import {
   BROWSER_UNAVAILABLE_MESSAGE,
+  CHROMIUM_UNAVAILABLE_SKIP,
   HostedBrowserSession,
   hostedBrowserRequestAllowed,
   hostedBrowserTargetNeedsFetch,
-  resolveHostedChromiumPath,
+  probeHostedChromiumLaunch,
 } from "./hosted-browser.js";
+
+const chromiumLaunch = await probeHostedChromiumLaunch(process.env);
+const chromiumReady = chromiumLaunch.ok;
+
+function skipWithoutChromium(ctx: { skip: (note?: string) => void }): void {
+  if (chromiumReady) return;
+  const detail = chromiumLaunch.ok ? "" : `: ${chromiumLaunch.reason}`;
+  ctx.skip(`${CHROMIUM_UNAVAILABLE_SKIP}${detail}`);
+}
 
 /** Debug port of the hosted Chromium that currently has this page open. */
 async function debugPortForPage(pageUrl: string): Promise<number> {
@@ -346,6 +356,15 @@ describe("hosted browser session lifecycle", () => {
     ).toBe(false);
   });
 
+  it("reports a missing Chromium binary as unavailable to launch", async () => {
+    const probe = await probeHostedChromiumLaunch({
+      ...process.env,
+      CLAWQL_AGENT_CHAT_CHROMIUM: "/no/such/clawql-chromium",
+    });
+    expect(probe.ok).toBe(false);
+    if (!probe.ok) expect(probe.reason).toMatch(/no Chromium binary/);
+  });
+
   it("reports the browser unavailable when Chromium cannot start", async () => {
     const session = new HostedBrowserSession("acs_missing_chrome");
     const status = await session.start({
@@ -358,9 +377,8 @@ describe("hosted browser session lifecycle", () => {
     await session.close();
   });
 
-  it("starts Chromium, serves a frame, and stops", async () => {
-    const chromium = await resolveHostedChromiumPath(process.env);
-    expect(chromium).toBeTruthy();
+  it("starts Chromium, serves a frame, and stops", async (ctx) => {
+    skipWithoutChromium(ctx);
     const session = new HostedBrowserSession("acs_browser_life");
     try {
       const started = await session.start(process.env);
@@ -375,9 +393,8 @@ describe("hosted browser session lifecycle", () => {
     expect(session.running).toBe(false);
   }, 20_000);
 
-  it("captures element HTML, computed CSS, and a cropped PNG", async () => {
-    const chromium = await resolveHostedChromiumPath(process.env);
-    expect(chromium).toBeTruthy();
+  it("captures element HTML, computed CSS, and a cropped PNG", async (ctx) => {
+    skipWithoutChromium(ctx);
     const server = createServer((_req, res) => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(
@@ -413,9 +430,8 @@ describe("hosted browser session lifecycle", () => {
     }
   }, 20_000);
 
-  it("blocks a page from fetching metadata or an external host", async () => {
-    const chromium = await resolveHostedChromiumPath(process.env);
-    expect(chromium).toBeTruthy();
+  it("blocks a page from fetching metadata or an external host", async (ctx) => {
+    skipWithoutChromium(ctx);
     const server = createServer((req, res) => {
       if (req.url === "/same") {
         res.writeHead(200, { "content-type": "text/plain" });
@@ -464,9 +480,8 @@ describe("hosted browser session lifecycle", () => {
     }
   }, 20_000);
 
-  it("intercepts requests from a window the page opens", async () => {
-    const chromium = await resolveHostedChromiumPath(process.env);
-    expect(chromium).toBeTruthy();
+  it("intercepts requests from a window the page opens", async (ctx) => {
+    skipWithoutChromium(ctx);
     const lan = Object.values(networkInterfaces())
       .flat()
       .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
@@ -556,9 +571,8 @@ describe("hosted browser session lifecycle", () => {
     }
   }, 40_000);
 
-  it("intercepts requests from workers the page starts", async () => {
-    const chromium = await resolveHostedChromiumPath(process.env);
-    expect(chromium).toBeTruthy();
+  it("intercepts requests from workers the page starts", async (ctx) => {
+    skipWithoutChromium(ctx);
     const lan = Object.values(networkInterfaces())
       .flat()
       .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
