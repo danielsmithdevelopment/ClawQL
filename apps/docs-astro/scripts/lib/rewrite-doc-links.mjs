@@ -31,6 +31,7 @@ export const DOC_SITE_ROUTES = {
   'docs/getting-started/agent-setup.md': '/agent-setup',
   'docs/getting-started/agent-setup-prompt.md': '/agent-setup',
   'docs/getting-started/inference.md': '/getting-started/inference',
+  'docs/getting-started/local-inference.md': '/getting-started/local-inference',
   'docs/getting-started/custom-sources.md': '/getting-started/custom-sources',
   'docs/getting-started/migrate-to-8.0.md': '/getting-started/migrate-to-8.0',
   'docs/getting-started/cloud.md': '/getting-started/cloud',

@@ -60,6 +60,11 @@ import {
   resolvedLocalModelBaseUrl,
   type AgentChatProvider,
 } from "@/lib/managed/live/agent-chat-local";
+import {
+  meshLocalHandoffIfVerifiedEffect,
+  rememberBrowserLocalComplete,
+  takeBrowserLocalComplete,
+} from "@/lib/managed/live/agent-chat-browser-local";
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
@@ -1304,11 +1309,37 @@ export const sendAgentChatTurnEffect = (input: {
 
     if (provider.kind === "local") {
       try {
+        const messages = historyForLocal(session);
+        const meshHandoff = yield* meshLocalHandoffIfVerifiedEffect({
+          orgId: input.orgId,
+          model: modelId,
+          messages,
+          env,
+        });
+        if (meshHandoff) {
+          rememberBrowserLocalComplete(session.id, meshHandoff);
+          const waiting = {
+            ...appendAgentChatActivity(
+              session,
+              "status",
+              "Waiting for this browser to complete the local turn",
+              "The hosted console does not fetch a private tailnet name."
+            ),
+            status: "working" as const,
+            reason: null,
+            updatedAt: new Date().toISOString(),
+          };
+          const saved = yield* Effect.tryPromise({
+            try: () => saveSession(input.orgId, env, waiting),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+          return saved;
+        }
         const reply = yield* Effect.tryPromise({
           try: () =>
             completeLocalChat({
               model: modelId,
-              messages: historyForLocal(session),
+              messages,
               env,
               orgId: input.orgId,
             }),
@@ -2433,3 +2464,74 @@ export function attachTurnCheckpointEffect(input: {
 export function agentWorkspaceHint(home: string, sessionId: string): string {
   return join(home, "Dashboard", "agent-workspaces", sessionId);
 }
+
+export { takeBrowserLocalComplete };
+
+export const recordBrowserLocalReplyEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly reply: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const reply = input.reply.trim();
+    if (!reply) {
+      return yield* Effect.fail(new Error("The local model returned no text"));
+    }
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (session.providerId !== "local") {
+      return yield* Effect.fail(
+        new Error("Browser local replies are only for the local provider.")
+      );
+    }
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(
+        input.orgId,
+        input.actor,
+        "agent_chat.local_turn",
+        `Local model · ${session.modelId ?? "local"}`,
+        "ok",
+        env
+      )
+    );
+    const finished = {
+      ...appendAgentChatActivity(
+        appendAgentChatMessage(session, "agent", reply),
+        "status",
+        "Local turn completed",
+        "Completed in the joined browser. The hosted console did not fetch the node.",
+        {
+          policyDecision: {
+            outcome: "allowed" as const,
+            ruleId: AGENT_CHAT_RULE.localTurn,
+          },
+          wormEntryId,
+        }
+      ),
+      status: "idle" as const,
+      reason: null,
+      pendingPermission: null,
+      updatedAt: new Date().toISOString(),
+    };
+    endLiveTurn(session.id);
+    takeBrowserLocalComplete(session.id);
+    const saved = yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, finished),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    notifyTurnCompleteIfEnabled({
+      orgId: input.orgId,
+      session: saved,
+      env,
+    });
+    return saved;
+  });

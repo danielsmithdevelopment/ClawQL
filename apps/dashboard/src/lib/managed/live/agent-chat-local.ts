@@ -207,6 +207,23 @@ export const probeLocalModelProviderEffect = (
         // No local server answered.
       }
 
+      if (registeredHttpsUrl && orgId) {
+        const stored = await Effect.runPromise(loadLocalInferenceEffect({ orgId, env }));
+        if (stored.lastVerify?.status === "ok") {
+          const model = stored.selectedModel?.trim() || "qwen4-35b-a3b";
+          return {
+            id: "local",
+            label: "Local model",
+            kind: "local" as const,
+            available: true,
+            models: [model],
+            reason:
+              "This hosted console cannot reach the private tailnet name. Turns complete from a browser or phone joined to the mesh.",
+            baseUrl: base,
+          };
+        }
+      }
+
       return {
         id: "local",
         label: "Local model",

@@ -117,6 +117,7 @@ import {
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
+  recordManagedAgentChatLocalReply,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -481,15 +482,41 @@ export function AgentChatPage() {
             : null,
         repositoryId: composingNew && repositoryReady ? repoId : null,
       });
+      let session = res.session;
+      if (res.browserComplete) {
+        const completion = await fetch(
+          new URL("/v1/chat/completions", res.browserComplete.url).toString(),
+          {
+            method: "POST",
+            mode: "cors",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              model: res.browserComplete.model,
+              messages: res.browserComplete.messages,
+            }),
+          }
+        );
+        const payload = (await completion.json().catch(() => null)) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        } | null;
+        const reply = payload?.choices?.[0]?.message?.content?.trim() ?? "";
+        if (!completion.ok || !reply) {
+          throw new Error(
+            "This browser could not complete the local turn against the registered HTTPS endpoint."
+          );
+        }
+        const recorded = await recordManagedAgentChatLocalReply({
+          sessionId: session.id,
+          reply,
+        });
+        session = recorded.session;
+      }
       setDraft("");
       setVisualReplyPng(null);
       setComposingNew(false);
       setChangeAgent(false);
-      setSessions((prev) => [
-        res.session,
-        ...prev.filter((session) => session.id !== res.session.id),
-      ]);
-      setSelectedId(res.session.id);
+      setSessions((prev) => [session, ...prev.filter((row) => row.id !== session.id)]);
+      setSelectedId(session.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send message");
     } finally {

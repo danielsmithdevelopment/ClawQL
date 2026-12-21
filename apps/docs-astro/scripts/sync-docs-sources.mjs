@@ -53,6 +53,7 @@ const SYNC_PAGES = [
   ],
   ["docs/getting-started/getting-started-for-teams.md", "getting-started/for-teams"],
   ["docs/getting-started/inference.md", "getting-started/inference"],
+  ["docs/getting-started/local-inference.md", "getting-started/local-inference"],
   ["docs/getting-started/custom-sources.md", "getting-started/custom-sources"],
   [
     "docs/getting-started/immutable-releases.md",

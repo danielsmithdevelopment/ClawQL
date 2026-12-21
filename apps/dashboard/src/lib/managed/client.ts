@@ -1137,7 +1137,15 @@ export async function sendManagedAgentChat(input: {
   repository?: { fullName: string; ref?: string } | null;
   /** ADR 0023: prefer a registered repository id. */
   repositoryId?: string | null;
-}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+}): Promise<{
+  session: ManagedAgentChatSession;
+  source: "live";
+  browserComplete: {
+    url: string;
+    model: string;
+    messages: readonly { role: "user" | "assistant"; content: string }[];
+  } | null;
+}> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1147,9 +1155,37 @@ export async function sendManagedAgentChat(input: {
     session?: ManagedAgentChatSession;
     source?: "live";
     error?: string;
+    browserComplete?: {
+      url: string;
+      model: string;
+      messages: readonly { role: "user" | "assistant"; content: string }[];
+    } | null;
   };
   if (!res.ok || !body.session) {
     throw new Error(body.error || `Send failed (${res.status})`);
+  }
+  return {
+    session: body.session,
+    source: "live",
+    browserComplete: body.browserComplete ?? null,
+  };
+}
+
+export async function recordManagedAgentChatLocalReply(input: {
+  sessionId: string;
+  reply: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "record_local_reply", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not record the local reply (${res.status})`);
   }
   return { session: body.session, source: "live" };
 }
@@ -1827,7 +1863,9 @@ export type ManagedLocalInferenceState = {
   meshDetail?: string;
 };
 
-async function postLocalInference(body: Record<string, unknown>): Promise<ManagedLocalInferenceState> {
+async function postLocalInference(
+  body: Record<string, unknown>
+): Promise<ManagedLocalInferenceState> {
   const res = await fetch("/api/managed/local-inference", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1857,7 +1895,7 @@ export async function detectManagedLocalInference(browserReport?: {
 }
 
 export async function installManagedLocalInference(
-  consoleOrigin: string,
+  consoleOrigin: string
 ): Promise<ManagedLocalInferenceState> {
   return postLocalInference({ action: "install", consoleOrigin });
 }

@@ -143,7 +143,7 @@ async function browserVerifyRegisteredEndpoint(input: {
           mode: "cors",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            model: input.model || "ollama/qwen2.5:3b",
+            model: input.model || "qwen4-35b-a3b",
             messages: [{ role: "user", content: "Reply with the single word pong." }],
             max_tokens: 8,
           }),
@@ -449,15 +449,18 @@ export function LocalInferenceOnboardingPage() {
             data-testid="local-inference-mesh-run"
             onClick={() => {
               void run("mesh", async () => {
-                const next = await meshManagedLocalInference({
-                  authKey,
-                  controlPlane,
-                  certTier,
-                  loginServer: controlPlane === "headscale" ? loginServer : undefined,
-                });
-                setAuthKey("");
-                setMeshDetail(next.meshDetail ?? null);
-                setState((prev) => ({ ...(prev ?? next), ...next }));
+                try {
+                  const next = await meshManagedLocalInference({
+                    authKey,
+                    controlPlane,
+                    certTier,
+                    loginServer: controlPlane === "headscale" ? loginServer : undefined,
+                  });
+                  setMeshDetail(next.meshDetail ?? null);
+                  setState((prev) => ({ ...(prev ?? next), ...next }));
+                } finally {
+                  setAuthKey("");
+                }
               });
             }}
           >

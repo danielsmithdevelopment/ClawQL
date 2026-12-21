@@ -128,10 +128,11 @@ export function startCommandsFor(recommendation: LocalModelRecommendation): stri
   ];
 }
 
-export function inferenceBindCommands(): string[] {
+export function inferenceBindCommands(corsOrigin: string = DEFAULT_PUBLIC_APP_ORIGIN): string[] {
   return [
-    `CLAWQL_INFERENCE_HOST=${LOCAL_INFERENCE_BIND_HOST} clawql inference serve`,
+    `CLAWQL_INFERENCE_HOST=${LOCAL_INFERENCE_BIND_HOST} CLAWQL_INFERENCE_CORS_ORIGIN=${corsOrigin} clawql inference serve`,
     `# clawql-inference binds ${LOCAL_INFERENCE_BIND_HOST} by default`,
+    `# After the mesh certificate is issued, set CLAWQL_INFERENCE_TLS_CERT and CLAWQL_INFERENCE_TLS_KEY and bind the tailnet address`,
   ];
 }
 
@@ -195,7 +196,7 @@ export function buildLocalSetupPlan(options: {
   const sleepGuidance = sleepGuidanceForOs(options.hardware.os);
   const installCommands = installCommandsFor(recommendation.runtime, options.hardware.os);
   const startCommands = startCommandsFor(recommendation);
-  const bindCommands = inferenceBindCommands();
+  const bindCommands = inferenceBindCommands(corsOrigin);
   const base = {
     hardware: options.hardware,
     recommendation,
