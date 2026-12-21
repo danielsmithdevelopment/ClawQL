@@ -2535,3 +2535,44 @@ export const recordBrowserLocalReplyEffect = (input: {
     });
     return saved;
   });
+
+export const recordBrowserLocalFailureEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly reason: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const reason = input.reason.trim();
+    if (!reason) {
+      return yield* Effect.fail(new Error("The local turn failed without a reason."));
+    }
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (session.providerId !== "local") {
+      return yield* Effect.fail(
+        new Error("Browser local failures are only for the local provider.")
+      );
+    }
+    const blocked = {
+      ...appendAgentChatMessage(session, "system", reason),
+      status: "blocked" as const,
+      reason,
+      pendingPermission: null,
+      updatedAt: new Date().toISOString(),
+    };
+    endLiveTurn(session.id);
+    takeBrowserLocalComplete(session.id);
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, blocked),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });

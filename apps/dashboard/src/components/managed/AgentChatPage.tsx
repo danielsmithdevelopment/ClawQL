@@ -30,6 +30,8 @@ import {
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
+import { browserVerifyRegisteredEndpoint } from "@/lib/managed/live/local-inference-browser-check";
+import { diagnoseLocalInferenceVerify } from "@/lib/managed/live/local-inference-diagnostics";
 import {
   threadDisplayTitle,
   threadListTitle,
@@ -117,6 +119,7 @@ import {
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
+  recordManagedAgentChatLocalFailure,
   recordManagedAgentChatLocalReply,
   sendManagedAgentChat,
   stopManagedAgentChat,
@@ -486,32 +489,76 @@ export function AgentChatPage() {
       });
       let session = res.session;
       if (res.browserComplete) {
-        const completion = await fetch(
-          new URL("/v1/chat/completions", res.browserComplete.url).toString(),
-          {
-            method: "POST",
-            mode: "cors",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              model: res.browserComplete.model,
-              messages: res.browserComplete.messages,
-            }),
-          }
-        );
-        const payload = (await completion.json().catch(() => null)) as {
-          choices?: Array<{ message?: { content?: string } }>;
-        } | null;
-        const reply = payload?.choices?.[0]?.message?.content?.trim() ?? "";
-        if (!completion.ok || !reply) {
-          throw new Error(
-            "This browser could not complete the local turn against the registered HTTPS endpoint."
+        try {
+          const completion = await fetch(
+            new URL("/v1/chat/completions", res.browserComplete.url).toString(),
+            {
+              method: "POST",
+              mode: "cors",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                model: res.browserComplete.model,
+                messages: res.browserComplete.messages,
+              }),
+            }
           );
+          const payload = (await completion.json().catch(() => null)) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          } | null;
+          const reply = payload?.choices?.[0]?.message?.content?.trim() ?? "";
+          if (!completion.ok || !reply) {
+            throw new Error(
+              completion.ok
+                ? "Local turn: the endpoint answered, but the model returned no text. The checkpoint may still be loading. Wait for the load to finish, then send again."
+                : `Local turn: the endpoint returned HTTP ${completion.status}. Confirm the selected model is loaded, then send again.`
+            );
+          }
+          const recorded = await recordManagedAgentChatLocalReply({
+            sessionId: session.id,
+            reply,
+          });
+          session = recorded.session;
+        } catch (cause) {
+          const report = await browserVerifyRegisteredEndpoint({
+            httpsUrl: res.browserComplete.url,
+            model: res.browserComplete.model,
+          });
+          const diagnosis = diagnoseLocalInferenceVerify({
+            registeredUrl: res.browserComplete.url,
+            certTier: null,
+            healthOk: report.healthOk,
+            healthStatus: report.healthStatus,
+            completionOk: report.completionOk,
+            completionChars: report.completionChars,
+            completionTimedOut: report.completionTimedOut,
+            browserError:
+              report.browserError ?? (cause instanceof Error ? cause.message : String(cause)),
+            mixedContent: report.mixedContent,
+            corsBlocked: report.corsBlocked,
+            endpointIsHttp: report.endpointIsHttp,
+            pageIsHttps: report.pageIsHttps,
+            memoryBytes: null,
+            memoryFloorGb: null,
+            previouslyWorked: true,
+            platform: navigator.platform,
+            tlsOrDnsFailed: report.tlsOrDnsFailed,
+          });
+          const reason =
+            cause instanceof Error && cause.message.startsWith("Local turn:")
+              ? cause.message
+              : `${diagnosis.detail} Remedy: ${diagnosis.remedy}`;
+          const recorded = await recordManagedAgentChatLocalFailure({
+            sessionId: session.id,
+            reason,
+          });
+          setSessions((prev) => [
+            recorded.session,
+            ...prev.filter((row) => row.id !== recorded.session.id),
+          ]);
+          setSelectedId(recorded.session.id);
+          setComposingNew(false);
+          throw new Error(reason);
         }
-        const recorded = await recordManagedAgentChatLocalReply({
-          sessionId: session.id,
-          reply,
-        });
-        session = recorded.session;
       }
       setDraft("");
       setVisualReplyPng(null);

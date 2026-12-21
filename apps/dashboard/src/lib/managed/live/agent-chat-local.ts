@@ -11,9 +11,10 @@ import {
   normalizeLocalInferenceUrl,
 } from "@/lib/managed/local-inference-url";
 import {
-  classifyLocalCompletionFailure,
+  diagnoseLocalChatFailure,
   lastLocalModelVerifyAt,
   rememberLocalModelVerifySuccess,
+  type LocalChatProbe,
 } from "@/lib/managed/live/agent-chat-local-sleep";
 import {
   loadLocalInferenceEffect,
@@ -325,20 +326,40 @@ export async function completeLocalChat(input: {
     rememberLocalModelVerifySuccess(base);
     return reply;
   } catch (cause) {
-    const classified = classifyLocalCompletionFailure({
-      error: firstFailure ?? cause,
-      lastSuccessAt: lastLocalModelVerifyAt(base),
-    });
-    if (classified.kind === "sleep_or_stopped") {
-      throw new Error(classified.message);
-    }
-    const fallback = classifyLocalCompletionFailure({
-      error: cause,
-      lastSuccessAt: lastLocalModelVerifyAt(base),
-    });
-    if (fallback.kind === "sleep_or_stopped") {
-      throw new Error(fallback.message);
-    }
-    throw cause instanceof Error ? cause : new Error(String(cause));
+    const probe = await probeLocalChatHealth(base);
+    throw new Error(
+      diagnoseLocalChatFailure({
+        error: firstFailure ?? cause,
+        base,
+        lastSuccessAt: lastLocalModelVerifyAt(base),
+        probe,
+      })
+    );
+  }
+}
+
+async function probeLocalChatHealth(base: string): Promise<LocalChatProbe> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_MS);
+  try {
+    const res = await fetch(`${base}/healthz`, { method: "GET", signal: controller.signal });
+    return {
+      healthOk: res.ok,
+      healthStatus: res.status,
+      timedOut: false,
+      error: null,
+    };
+  } catch (cause) {
+    return {
+      healthOk: false,
+      healthStatus: null,
+      timedOut: controller.signal.aborted,
+      error:
+        cause instanceof Error
+          ? `${cause.message} ${cause.cause instanceof Error ? cause.cause.message : ""}`.trim()
+          : String(cause),
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }

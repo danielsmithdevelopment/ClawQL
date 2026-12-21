@@ -81,6 +81,7 @@ import {
   listAgentChatProvidersEffect,
   reattachAgentChatSessionEffect,
   reconcileOrphanAgentChatSessionsEffect,
+  recordBrowserLocalFailureEffect,
   recordBrowserLocalReplyEffect,
   sendAgentChatTurnEffect,
   takeBrowserLocalComplete,
@@ -393,6 +394,7 @@ export async function POST(req: Request) {
     action?: string;
     prompt?: string;
     reply?: string;
+    reason?: string;
     sessionId?: string;
     providerId?: string;
     modelId?: string;
@@ -1331,6 +1333,27 @@ export async function POST(req: Request) {
     if (recorded._tag === "Failure") {
       return NextResponse.json(
         { error: effectExitFailureMessage(recorded, "Could not record the local reply") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: recorded.value, source: "live" });
+  }
+
+  if (body.action === "record_local_failure") {
+    if (!body.sessionId?.trim() || !body.reason?.trim()) {
+      return NextResponse.json({ error: "sessionId and reason are required" }, { status: 400 });
+    }
+    const recorded = await Effect.runPromiseExit(
+      recordBrowserLocalFailureEffect({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        reason: body.reason,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (recorded._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(recorded, "Could not record the local failure") },
         { status: 400 }
       );
     }

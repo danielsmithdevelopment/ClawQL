@@ -69,3 +69,53 @@ describe("local completion sleep classifier", () => {
     expect(localSleepSettingsHint("linux")).toMatch(/systemd sleep/);
   });
 });
+
+describe("local chat failure diagnosis", () => {
+  it("names a rejected certificate instead of fetch failed", async () => {
+    const { diagnoseLocalChatFailure } = await import("./agent-chat-local-sleep");
+    const error = new TypeError("fetch failed");
+    (error as Error & { cause: unknown }).cause = Object.assign(
+      new Error("self-signed certificate"),
+      {
+        code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+      }
+    );
+    const detail = diagnoseLocalChatFailure({
+      error,
+      base: "https://127.0.0.1:18443",
+      lastSuccessAt: null,
+    });
+    expect(detail).toMatch(/certificate/i);
+    expect(detail).not.toMatch(/^fetch failed$/i);
+  });
+
+  it("says the model may still be loading when health answers and completion times out", async () => {
+    const { diagnoseLocalChatFailure } = await import("./agent-chat-local-sleep");
+    const detail = diagnoseLocalChatFailure({
+      error: Object.assign(new Error("Local model request timed out"), { code: "ETIMEDOUT" }),
+      base: "http://127.0.0.1:11434",
+      lastSuccessAt: null,
+      probe: { healthOk: true, healthStatus: 200, timedOut: true, error: null },
+    });
+    expect(detail).toMatch(/still be loading/);
+    expect(detail).not.toMatch(/fetch failed/);
+  });
+
+  it("says the name did not resolve when the endpoint moved", async () => {
+    const { diagnoseLocalChatFailure } = await import("./agent-chat-local-sleep");
+    const error = new TypeError("fetch failed");
+    (error as Error & { cause: unknown }).cause = Object.assign(
+      new Error("getaddrinfo ENOTFOUND"),
+      {
+        code: "ENOTFOUND",
+      }
+    );
+    const detail = diagnoseLocalChatFailure({
+      error,
+      base: "https://gpu-box.tailnet.ts.net",
+      lastSuccessAt: null,
+    });
+    expect(detail).toMatch(/did not resolve/);
+    expect(detail).toMatch(/moved/);
+  });
+});

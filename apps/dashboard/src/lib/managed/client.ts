@@ -1190,6 +1190,25 @@ export async function recordManagedAgentChatLocalReply(input: {
   return { session: body.session, source: "live" };
 }
 
+export async function recordManagedAgentChatLocalFailure(input: {
+  sessionId: string;
+  reason: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "record_local_failure", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not record the local failure (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
 export async function revertManagedAgentChatTurn(input: {
   sessionId: string;
   checkpointRef: string;
