@@ -575,6 +575,13 @@ describe("hosted browser session lifecycle", () => {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       expect(text).toContain("msg:lan-blocked|local-ok");
+      const second = await session.captureAt({
+        x: 30,
+        y: 90,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
+      expect(second.html).toContain("msg:lan-blocked|local-ok");
       expect(text).not.toContain("SECRET-OK");
       expect(hits.some((hit) => hit.includes(`${lan}:`) && hit.includes("/secret"))).toBe(false);
       expect(
