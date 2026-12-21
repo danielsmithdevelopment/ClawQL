@@ -31,6 +31,8 @@ import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tie
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
+import { browserVerifyRegisteredEndpoint } from "@/lib/managed/live/local-inference-browser-check";
+import { diagnoseLocalInferenceVerify } from "@/lib/managed/live/local-inference-diagnostics";
 import {
   threadDisplayTitle,
   threadListTitle,
@@ -118,6 +120,8 @@ import {
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
+  recordManagedAgentChatLocalFailure,
+  recordManagedAgentChatLocalReply,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -177,6 +181,8 @@ export function AgentChatPage() {
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
   const [visualReplyPng, setVisualReplyPng] = useState<string | null>(null);
   const [boardOpen, setBoardOpen] = useState(false);
+  const [phoneThreadOpen, setPhoneThreadOpen] = useState(false);
+  const [phoneSurface, setPhoneSurface] = useState<"chat" | "workspace">("chat");
 
   const selected = composingNew
     ? null
@@ -482,15 +488,85 @@ export function AgentChatPage() {
             : null,
         repositoryId: composingNew && repositoryReady ? repoId : null,
       });
+      let session = res.session;
+      if (res.browserComplete) {
+        try {
+          const completion = await fetch(
+            new URL("/v1/chat/completions", res.browserComplete.url).toString(),
+            {
+              method: "POST",
+              mode: "cors",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                model: res.browserComplete.model,
+                messages: res.browserComplete.messages,
+              }),
+            }
+          );
+          const payload = (await completion.json().catch(() => null)) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          } | null;
+          const reply = payload?.choices?.[0]?.message?.content?.trim() ?? "";
+          if (!completion.ok || !reply) {
+            throw new Error(
+              completion.ok
+                ? "Local turn: the endpoint answered, but the model returned no text. The checkpoint may still be loading. Wait for the load to finish, then send again."
+                : `Local turn: the endpoint returned HTTP ${completion.status}. Confirm the selected model is loaded, then send again.`
+            );
+          }
+          const recorded = await recordManagedAgentChatLocalReply({
+            sessionId: session.id,
+            reply,
+          });
+          session = recorded.session;
+        } catch (cause) {
+          const report = await browserVerifyRegisteredEndpoint({
+            httpsUrl: res.browserComplete.url,
+            model: res.browserComplete.model,
+          });
+          const diagnosis = diagnoseLocalInferenceVerify({
+            registeredUrl: res.browserComplete.url,
+            certTier: null,
+            healthOk: report.healthOk,
+            healthStatus: report.healthStatus,
+            completionOk: report.completionOk,
+            completionChars: report.completionChars,
+            completionTimedOut: report.completionTimedOut,
+            browserError:
+              report.browserError ?? (cause instanceof Error ? cause.message : String(cause)),
+            mixedContent: report.mixedContent,
+            corsBlocked: report.corsBlocked,
+            endpointIsHttp: report.endpointIsHttp,
+            pageIsHttps: report.pageIsHttps,
+            memoryBytes: null,
+            memoryFloorGb: null,
+            previouslyWorked: true,
+            platform: navigator.platform,
+            tlsOrDnsFailed: report.tlsOrDnsFailed,
+          });
+          const reason =
+            cause instanceof Error && cause.message.startsWith("Local turn:")
+              ? cause.message
+              : `${diagnosis.detail} Remedy: ${diagnosis.remedy}`;
+          const recorded = await recordManagedAgentChatLocalFailure({
+            sessionId: session.id,
+            reason,
+          });
+          setSessions((prev) => [
+            recorded.session,
+            ...prev.filter((row) => row.id !== recorded.session.id),
+          ]);
+          setSelectedId(recorded.session.id);
+          setComposingNew(false);
+          throw new Error(reason);
+        }
+      }
       setDraft("");
       setVisualReplyPng(null);
       setComposingNew(false);
       setChangeAgent(false);
-      setSessions((prev) => [
-        res.session,
-        ...prev.filter((session) => session.id !== res.session.id),
-      ]);
-      setSelectedId(res.session.id);
+      setSessions((prev) => [session, ...prev.filter((row) => row.id !== session.id)]);
+      setSelectedId(session.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not send message");
     } finally {
@@ -680,6 +756,7 @@ export function AgentChatPage() {
   return (
     <PageChrome
       fill
+      headerClassName={phoneThreadOpen ? "max-md:hidden" : undefined}
       crumbs={["Agent Chat"]}
       title="Agent Chat"
       description="Each thread keeps its provider and model. Coding-agent turns ask before a tool runs."
@@ -693,7 +770,13 @@ export function AgentChatPage() {
         </Link>
       }
     >
-      <p className="mb-2 shrink-0 text-xs text-muted-foreground" data-testid="agent-chat-source">
+      <p
+        className={cn(
+          "mb-2 shrink-0 text-xs text-muted-foreground",
+          phoneThreadOpen ? "max-md:hidden" : null
+        )}
+        data-testid="agent-chat-source"
+      >
         Agent Chat source: Org session journal
       </p>
       {pendingConfirm ? (
@@ -739,8 +822,60 @@ export function AgentChatPage() {
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
-        <aside className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0">
+      <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto max-md:flex max-md:flex-col max-md:overflow-hidden min-[1440px]:grid-cols-[minmax(15rem,18rem)_minmax(0,1fr)_minmax(16rem,22rem)] min-[1440px]:overflow-hidden">
+        {phoneThreadOpen ? (
+          <div
+            className="hidden shrink-0 flex-wrap items-center gap-1 max-md:flex"
+            data-testid="agent-chat-phone-bar"
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="agent-chat-phone-back"
+              onClick={() => setPhoneThreadOpen(false)}
+            >
+              Threads
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={phoneSurface === "chat" ? "default" : "ghost"}
+              data-testid="agent-chat-phone-chat"
+              onClick={() => setPhoneSurface("chat")}
+            >
+              Chat
+            </Button>
+            {(
+              [
+                ["changes", "Changes"],
+                ["files", "Files"],
+                ["terminal", "Terminal"],
+                ["preview", "Browser"],
+              ] as const
+            ).map(([id, label]) => (
+              <Button
+                key={id}
+                type="button"
+                size="sm"
+                variant={phoneSurface === "workspace" && pane === id ? "default" : "ghost"}
+                data-testid={`agent-chat-phone-${id}`}
+                onClick={() => {
+                  setPane(id);
+                  setPhoneSurface("workspace");
+                }}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        ) : null}
+        <aside
+          className={cn(
+            "flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:h-full min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+            phoneThreadOpen ? "max-md:hidden" : null
+          )}
+        >
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
             <h2 className="min-w-0 truncate text-sm font-medium">
               {boardOpen ? "Board" : "Threads"}
@@ -765,6 +900,8 @@ export function AgentChatPage() {
                 setSelectedId(null);
                 setDraft("");
                 setChangeAgent(false);
+                setPhoneThreadOpen(true);
+                setPhoneSurface("chat");
               }}
             >
               New
@@ -817,6 +954,8 @@ export function AgentChatPage() {
                               setSelectedId(session.id);
                               setComposingNew(false);
                               setBoardOpen(false);
+                              setPhoneThreadOpen(true);
+                              setPhoneSurface("chat");
                             }}
                           >
                             <span className="block truncate" title={threadPromptText(session)}>
@@ -846,7 +985,7 @@ export function AgentChatPage() {
                   <EmptyTitle>No threads yet</EmptyTitle>
                   <EmptyDescription>
                     {anyProviderAvailable
-                      ? "Send a message to start one."
+                      ? "Choose New to start one."
                       : "No coding agent or local model is available on this server yet."}
                   </EmptyDescription>
                 </EmptyHeader>
@@ -924,6 +1063,8 @@ export function AgentChatPage() {
                               setSelectedId(session.id);
                               if (session.providerId) setProviderId(session.providerId);
                               if (session.modelId) setModelId(session.modelId);
+                              setPhoneThreadOpen(true);
+                              setPhoneSurface("chat");
                             }}
                             className="min-w-0 flex-1 px-2.5 py-2 text-left"
                             title={threadPromptText(session)}
@@ -1046,8 +1187,16 @@ export function AgentChatPage() {
           </p>
         </aside>
 
-        <section className="flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0">
-          <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-chat-transcript">
+        <section
+          className={cn(
+            "flex min-h-[28rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+            phoneThreadOpen && phoneSurface === "chat" ? null : "max-md:hidden"
+          )}
+        >
+          <div
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+            data-testid="agent-chat-transcript"
+          >
             {!selected ? (
               <Empty className="flex-1 border-0" data-testid="agent-chat-start">
                 <EmptyHeader>
@@ -1367,7 +1516,7 @@ export function AgentChatPage() {
           ) : null}
 
           <form
-            className="border-t p-3"
+            className="min-w-0 overflow-x-hidden border-t p-3"
             onSubmit={(event) => {
               event.preventDefault();
               void onSend();
@@ -1495,7 +1644,7 @@ export function AgentChatPage() {
               <InputGroupTextarea
                 id="agent-chat-composer"
                 data-testid="agent-chat-composer"
-                className="mx-3 mb-1 min-h-20 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
+                className="mx-3 mb-1 min-h-20 w-[calc(100%-1.5rem)] rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -1578,54 +1727,69 @@ export function AgentChatPage() {
                 </label>
               </div>
               <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">Agent and model</span>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      data-testid="agent-chat-provider"
-                      disabled={threadLocked}
-                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-52")}
-                    >
-                      <span className="truncate">{providerName}</span>
-                      <ChevronDownIcon />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" className="w-64">
-                      {providers.map((provider) => (
-                        <DropdownMenuItem
-                          key={provider.id}
-                          disabled={provider.models.length === 0}
-                          data-testid={`agent-chat-provider-option-${provider.id}`}
-                          onClick={() => {
-                            setProviderId(provider.id);
-                            setModelId(provider.models[0] ?? "");
-                          }}
-                        >
-                          {provider.available ? provider.label : `${provider.label} — unavailable`}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger
-                      data-testid="agent-chat-model"
-                      disabled={!selectedProvider || modelChoices.length === 0}
-                      className={cn(buttonVariants({ variant: "outline", size: "sm" }), "max-w-56")}
-                    >
-                      <span className="truncate">{modelName}</span>
-                      <ChevronDownIcon />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" className="w-64">
-                      {modelChoices.map((model) => (
-                        <DropdownMenuItem
-                          key={model}
-                          data-testid={`agent-chat-model-option-${model}`}
-                          onClick={() => setModelId(model)}
-                        >
-                          {model}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                <div className="flex w-full flex-col gap-1 md:flex-row md:items-center md:gap-2">
+                  <p
+                    className="text-xs text-muted-foreground"
+                    data-testid="agent-chat-agent-model-label"
+                  >
+                    Agent and model
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        data-testid="agent-chat-provider"
+                        disabled={threadLocked}
+                        className={cn(
+                          buttonVariants({ variant: "outline", size: "sm" }),
+                          "max-w-52"
+                        )}
+                      >
+                        <span className="truncate">{providerName}</span>
+                        <ChevronDownIcon />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" className="w-64">
+                        {providers.map((provider) => (
+                          <DropdownMenuItem
+                            key={provider.id}
+                            disabled={provider.models.length === 0}
+                            data-testid={`agent-chat-provider-option-${provider.id}`}
+                            onClick={() => {
+                              setProviderId(provider.id);
+                              setModelId(provider.models[0] ?? "");
+                            }}
+                          >
+                            {provider.available
+                              ? provider.label
+                              : `${provider.label} — unavailable`}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        data-testid="agent-chat-model"
+                        disabled={!selectedProvider || modelChoices.length === 0}
+                        className={cn(
+                          buttonVariants({ variant: "outline", size: "sm" }),
+                          "max-w-56"
+                        )}
+                      >
+                        <span className="truncate">{modelName}</span>
+                        <ChevronDownIcon />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" className="w-64">
+                        {modelChoices.map((model) => (
+                          <DropdownMenuItem
+                            key={model}
+                            data-testid={`agent-chat-model-option-${model}`}
+                            onClick={() => setModelId(model)}
+                          >
+                            {model}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {selectedRunning ? (
@@ -1688,7 +1852,10 @@ export function AgentChatPage() {
         </section>
 
         <aside
-          className="flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0"
+          className={cn(
+            "flex min-h-[22rem] flex-col overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10 min-[1440px]:min-h-0 max-md:min-h-0 max-md:flex-1",
+            phoneThreadOpen && phoneSurface === "workspace" ? null : "max-md:hidden"
+          )}
           data-testid="agent-chat-changes"
         >
           <AgentChatWorkspacePane
@@ -2028,7 +2195,7 @@ function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
   const summary = governanceSummaryFromSession(session);
   const total =
     summary.parked + summary.blocked + summary.flagged + summary.allowed + summary.outsideGateway;
-  if (total === 0 && !session.pendingPermission) return null;
+  if (total === 0 && !session.pendingPermission && session.status !== "blocked") return null;
   return (
     <div className="border-b px-4 py-2" data-testid="agent-chat-governance-summary">
       <div className="flex flex-wrap gap-2">

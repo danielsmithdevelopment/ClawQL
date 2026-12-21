@@ -100,6 +100,27 @@ describe("agent chat governance honesty", () => {
     expect(policyBadgeLabel(session.activity[2]?.policyDecision)).toBe("Allowed");
   });
 
+  it("counts blocked only from sealed activity rows", () => {
+    const bare = {
+      ...createAgentChatSession({
+        title: "old blocked",
+        codingAgent: "Local model",
+        providerId: "local",
+        providerLabel: "Local model",
+        modelId: "qwen4-35b-a3b",
+      }),
+      status: "blocked" as const,
+      activity: [],
+    };
+    expect(governanceSummaryFromSession(bare).blocked).toBe(0);
+
+    const sealed = appendAgentChatActivity(bare, "status", "Local turn failed", "certificate", {
+      policyDecision: { outcome: "blocked", ruleId: "agent-chat.local.turn-failed" },
+      wormEntryId: "aud_blocked",
+    });
+    expect(governanceSummaryFromSession(sealed).blocked).toBe(1);
+  });
+
   it("does not count a blocked thread that has no blocked work-log row", () => {
     const session = {
       ...createAgentChatSession({

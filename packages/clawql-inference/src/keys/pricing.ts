@@ -85,6 +85,11 @@ const PROVIDER_RATES_PER_1M: Readonly<Record<string, TokenRatesPerMillion>> = {
   together: { inputUsdPer1M: 0.88, outputUsdPer1M: 0.88 },
   mlx: ZERO,
   ollama: ZERO,
+  llamacpp: ZERO,
+  vllm: ZERO,
+  muse: ZERO,
+  hermes: ZERO,
+  openclaw: ZERO,
   local: ZERO,
   clawql: ZERO,
 };
@@ -104,6 +109,11 @@ function isLocalKey(key: string): boolean {
     key === "gliner-decide" ||
     key.startsWith("mlx/") ||
     key.startsWith("ollama/") ||
+    key.startsWith("llamacpp/") ||
+    key.startsWith("vllm/") ||
+    key.startsWith("muse/") ||
+    key.startsWith("hermes/") ||
+    key.startsWith("openclaw/") ||
     key.startsWith("local/")
   );
 }

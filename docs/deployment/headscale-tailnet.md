@@ -1,8 +1,12 @@
-# Headscale tailnet and MagicDNS (`*.clawql.local`)
+# Headscale tailnet and MagicDNS
 
 **New to Tailscale / Headscale?** Read the beginner-oriented guide **[`tailscale-and-headscale-for-clawql.md`](tailscale-and-headscale-for-clawql.md)** first (managed **Tailscale** vs **Headscale**, MagicDNS, **`CLAWQL_MCP_URL`**, Kubernetes vs tailnet DNS). The website mirrors it at **`/tailscale`**.
 
-This runbook supports **[#206](https://github.com/danielsmithdevelopment/ClawQL/issues/206)**: a **self-hosted Headscale** control plane so operator machines join a **WireGuard mesh**, with **MagicDNS** under **`clawql.local`**, and **tailnet-only** URLs for Streamable HTTP MCP (and aligned provider **`BASE_URL`**s).
+This runbook supports **[#206](https://github.com/danielsmithdevelopment/ClawQL/issues/206)**: a **self-hosted Headscale** control plane so operator machines join a **WireGuard mesh**, with **MagicDNS**, and **tailnet-only** URLs for Streamable HTTP MCP (and aligned provider **`BASE_URL`**s).
+
+**Lab / development** MagicDNS may use **`clawql.local`**. That name is **HTTP-on-mesh only**. Let's Encrypt (and other public ACME CAs) cannot issue node certificates for `clawql.local` or other `.local` names. HTTPS for local inference uses one of the three certificate tiers below.
+
+**Traffic path:** application payload (MCP, inference, provider `execute`) travels on the **WireGuard mesh between nodes**. It does **not** transit Headscale or Tailscale coordination servers. **DERP** is an **encrypted NAT fallback** relay when a direct UDP path is unavailable; DERP still sees ciphertext, not application plaintext. **Hosted Tailscale** (when used instead of Headscale) sees **coordination metadata** (node keys, endpoints, ACLs), not application payload. Self-hosted Headscale keeps that metadata on the operator's control plane.
 
 It is **control plane + client nodes + DNS**, not the ClawQL **Helm** chart tree. Kubernetes Ingress hostnames like **`grafana.clawql.local`** in [`../clawql-ecosystem.md`](../clawql-ecosystem.md) describe **in-cluster** naming; on a Headscale tailnet, **`*.clawql.local`** resolves to **Tailscale IPs** for enrolled hosts when MagicDNS is configured accordingly.
 
@@ -26,9 +30,9 @@ For **managed Tailscale** (no Headscale), **`*.ts.net`** and **Serve**, see **[`
 
 - **One** designated **Headscale server** (VM or always-on metal) runs the control plane API and stores state (often **SQLite** for small deployments — set a **stable path** on disk and back it up).
 - **Nodes** run the **Tailscale** client configured to use your **`login-server`** (Headscale) instead of Tailscale Inc.
-- **MagicDNS** publishes **`hostname.clawql.local`** (and similar) for each machine **registered in Headscale**, resolving to the node’s **tailnet IP** (not necessarily LAN `192.168.x.x` unless you use subnet routing — document what you enable).
+- **MagicDNS** publishes **`hostname.<dns.base_domain>`** for each machine **registered in Headscale**, resolving to the node’s **tailnet IP** (not necessarily LAN `192.168.x.x` unless you use subnet routing — document what you enable). Lab templates may still use **`hostname.clawql.local`**.
 
-Exact **`config.yaml`** keys (**`server_url`**, **`dns_config`**, **`ip_prefixes`**, database) follow the **Headscale version you install**; always prefer [upstream Headscale documentation](https://github.com/juanfont/headscale) for field names and migrations.
+Exact **`config.yaml`** keys (**`server_url`**, **`dns`**, prefixes, database) follow the **Headscale version you install**; always prefer [upstream Headscale documentation](https://github.com/juanfont/headscale) for field names and migrations. Current Headscale uses **`dns.magic_dns`** / **`dns.base_domain`**; **`dns_config`** was removed.
 
 ---
 
@@ -46,11 +50,89 @@ Exact **`config.yaml`** keys (**`server_url`**, **`dns_config`**, **`ip_prefixes
 
 1. Install Headscale on the control-plane host (package, container, or release binary — pick one operational style and keep it consistent).
 2. Configure **`server_url`** to the **HTTPS URL** clients use (terminate TLS on **nginx**, **Caddy**, **Traefik**, etc.).
-3. Enable **MagicDNS** with **`base_domain`** (or equivalent) **`clawql.local`** so records like **`mac-mini.clawql.local`** resolve on the tailnet.
+3. Enable **MagicDNS** with a lowercase **`dns.base_domain`**. Lab/dev may use **`clawql.local`** for HTTP-on-mesh names. Certificate tiers need a domain you control (see below). Current Headscale uses the **`dns:`** block (`dns_config` was removed).
 4. Choose **persistence** (**SQLite** path or other DB) and **backup** procedure.
-5. Create **users** / **namespaces** and issue **pre-auth keys** with **`headscale` CLI**.
+5. Create **users** / **namespaces** and issue **pre-auth keys** with **`headscale` CLI**. Pass a join key as a one-time argument or `CLAWQL_HEADSCALE_AUTHKEY` for the process that runs `tailscale up`. ClawQL does **not** write that key to `network.json`, the Headscale template, or logs.
 
-**Security:** never paste **live pre-auth keys**, auth keys, or API secrets into GitHub issues or git. Docs and issues should use **placeholders** only.
+**Security:** never paste **live pre-auth keys**, auth keys, or API secrets into GitHub issues or git. Docs and issues should use **placeholders** only. Generated Headscale YAML must use **`file:`** secret references or **`${ENV}`** placeholders, never credential values.
+
+---
+
+## Node certificate tiers
+
+Headscale **`dns.certificates`** lets a node run **`tailscale cert <magicdns-name>`**. The **node** performs ACME; Headscale publishes the **DNS-01** challenge through **`dns.challenge.provider`**. `dns.base_domain` must be **lowercase**. `dns.certificates.enabled` requires MagicDNS, that domain, and (for ACME tiers) a challenge provider.
+
+Supported **`dns.challenge.provider`** names: `acmedns`, `cloudflare`, `digitalocean`, `gigahost`, `googleclouddns`, `hetzner`, `ovh`, `porkbun`, `powerdns`, `rfc2136`.
+
+ClawQL launch supports **all three** tiers:
+
+### 1. own-domain — Let's Encrypt via DNS-01
+
+Use a **public domain you control**. Delegate the MagicDNS zone (or the parent **`dns.certificates.zone`**) so Headscale can write `_acme-challenge` records.
+
+```yaml
+dns:
+  magic_dns: true
+  base_domain: mesh.example.com
+  certificates:
+    enabled: true
+    zone: example.com
+  challenge:
+    provider:
+      name: cloudflare
+      api_token: file:/run/credentials/cloudflare-dns
+```
+
+On the inference (or MCP) node:
+
+```bash
+tailscale cert --cert-file /var/lib/clawql/certs/gpu.mesh.example.com.crt \
+  --key-file /var/lib/clawql/certs/gpu.mesh.example.com.key \
+  gpu.mesh.example.com
+```
+
+The node keeps the private key. Let's Encrypt records the certificate name on the public Certificate Transparency ledger.
+
+**Refuse** `clawql.local` and other `.local` names for this tier.
+
+### 2. internal-acme — self-hosted ACME, no external CA
+
+Run **acme-dns** and/or **step-ca** as the ACME server. Headscale still publishes DNS-01 (`dns.challenge.provider`, typically **`acmedns`** with a **`file:`** registration JSON). Nodes request certificates for an **operator-controlled** `dns.base_domain` (not `clawql.local`).
+
+```yaml
+dns:
+  magic_dns: true
+  base_domain: mesh.example.com
+  certificates:
+    enabled: true
+    zone: example.com
+  challenge:
+    provider:
+      name: acmedns
+      config: file:/etc/headscale/acme-dns-registrations.json
+```
+
+A single acme-dns account (`username` / `password` / `subdomain`) serves Headscale's own certificate only. Node certificates need per-name registrations in `config`. Point **`_acme-challenge.<node>.<base_domain>`** at each registration's `fulldomain`.
+
+`tailscale cert` defaults to Let's Encrypt. Directing it at step-ca uses the Tailscale **`TS_DEBUG_ACME_DIRECTORY_URL`** override (for example `https://ca.mesh.example.com/acme/acme/directory`). Install the internal ACME CA root on the node so that directory's HTTPS is trusted. This tier does **not** use an external CA.
+
+### 3. airgap — internal CA (MDM root)
+
+No ACME and **no** `dns.challenge.provider`. MagicDNS still names nodes. The node generates a key and CSR; the **internal CA** signs it; **MDM** distributes the CA root to clients.
+
+```yaml
+dns:
+  magic_dns: true
+  base_domain: mesh.example.com
+  certificates:
+    enabled: false
+```
+
+If there is **no domain**, a **self-signed** certificate with the mesh address (and name) in the SAN is allowed as a fallback. The real airgap form is the internal CA.
+
+Lab **`clawql.local`** remains HTTP-on-mesh: `http://mac-mini.clawql.local:8080/mcp`. Do not enable `dns.certificates` for that name.
+
+Programmatic helpers live in `packages/clawql-network` (`generateHeadscaleDnsFragment`, `planNodeCertificate`, `validateCertKeyPaths`).
 
 ---
 
@@ -75,13 +157,13 @@ tailscale up --login-server https://headscale.example.com
 
 After MagicDNS works, prefer **stable hostnames** for MCP and providers:
 
-| Service        | Example tailnet URL                         |
-| -------------- | ------------------------------------------- |
-| Streamable MCP | `http://mac-mini.clawql.local:8080/mcp`     |
-| Health check   | `http://mac-mini.clawql.local:8080/healthz` |
-| Ollama         | `http://mini-pc.clawql.local:11434`         |
+| Service        | Example tailnet URL                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| Streamable MCP | `http://mac-mini.clawql.local:8080/mcp` (lab) / `https://mac-mini.mesh.example.com:8080/mcp` (cert tier) |
+| Health check   | `http://mac-mini.clawql.local:8080/healthz`                                                              |
+| Ollama         | `http://mini-pc.clawql.local:11434`                                                                      |
 
-Use **HTTPS** where you terminate TLS (**Tailscale Serve**, reverse proxy on the node, or mesh ingress). Cursor **`mcp.json`** should reference **`${env:CLAWQL_MCP_URL}`** so secrets and host-specific URLs stay out of git — see **[`../readme/deployment.md`](../readme/deployment.md#private-tailnet-tailscale-magicdns)**.
+Use **HTTPS** with a certificate from one of the tiers above (**`tailscale cert`**, internal ACME, or internal CA), or terminate TLS with **Tailscale Serve** / a reverse proxy on the node. Cursor **`mcp.json`** should reference **`${env:CLAWQL_MCP_URL}`** so secrets and host-specific URLs stay out of git — see **[`../readme/deployment.md`](../readme/deployment.md#private-tailnet-tailscale-magicdns)**.
 
 **`CLAWQL_MCP_URL`** is consumed by **`scripts/workflows/mcp-workflow-complex-release-stack.mjs`** (workflow attaches to an existing HTTP server); **`clawql-mcp`** itself does not read it.
 

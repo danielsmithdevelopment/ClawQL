@@ -178,21 +178,17 @@ export const assertSessionWorkspaceEffect = (input: {
       )
     );
 
-    const orgHomeReal =
-      (yield* Effect.promise(() => realpathOrNull(orgHome))) ?? resolve(orgHome);
-    const expected = resolve(
-      join(orgHomeReal, "Dashboard", "agent-workspaces", input.sessionId)
-    );
+    const orgHomeReal = (yield* Effect.promise(() => realpathOrNull(orgHome))) ?? resolve(orgHome);
+    const expected = resolve(join(orgHomeReal, "Dashboard", "agent-workspaces", input.sessionId));
     const createIfMissing = input.createIfMissing !== false;
 
     if (createIfMissing) {
       yield* Effect.tryPromise({
         try: () => mkdir(expected, { recursive: true }),
         catch: (cause) =>
-          Object.assign(
-            new Error(cause instanceof Error ? cause.message : String(cause)),
-            { code: "realpath_failed" as const }
-          ) satisfies WorkspaceInvariantError,
+          Object.assign(new Error(cause instanceof Error ? cause.message : String(cause)), {
+            code: "realpath_failed" as const,
+          }) satisfies WorkspaceInvariantError,
       });
     }
 
@@ -203,10 +199,9 @@ export const assertSessionWorkspaceEffect = (input: {
         return rp;
       },
       catch: (cause) =>
-        Object.assign(
-          new Error(cause instanceof Error ? cause.message : String(cause)),
-          { code: "realpath_failed" as const }
-        ) satisfies WorkspaceInvariantError,
+        Object.assign(new Error(cause instanceof Error ? cause.message : String(cause)), {
+          code: "realpath_failed" as const,
+        }) satisfies WorkspaceInvariantError,
     });
 
     const st = yield* Effect.tryPromise({
@@ -258,3 +253,10 @@ export function orphanWorkingAfterRestart(input: {
       "Console restarted while this turn was running. Local ACP did not survive; resume or start again. A remote runner keeps the turn alive across console restarts.",
   };
 }
+
+export {
+  CONTINUITY_LOCAL_FALLBACK_LOST,
+  CONTINUITY_LOCAL_MODEL_LOST,
+  CONTINUITY_REMOTE_LOST,
+  CONTINUITY_REMOTE_SURVIVED,
+} from "@/lib/managed/live/agent-chat-continuity";

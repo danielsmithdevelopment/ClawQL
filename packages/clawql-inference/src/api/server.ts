@@ -1,3 +1,5 @@
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import express, { type Express } from "express";
 import { createX402PaymentMiddleware } from "clawql-payments/x402";
 import { attachPaymentsWellKnownRoutes } from "clawql-payments/discovery";
@@ -8,6 +10,8 @@ import { createProviderRegistry } from "../providers/registry.js";
 import { composeDefaultProviderPlugins } from "../plugin/compose.js";
 import type { ProviderRegistry } from "../providers/types.js";
 import { createVirtualKeyAuthMiddleware } from "./auth.js";
+import { createInferenceCorsMiddleware } from "./cors.js";
+import { loadInferenceTlsMaterial, resolveInferenceTlsConfig } from "./tls.js";
 import { createOpenAiCompatRouter } from "./openai-compat.js";
 import { createDecisionRouter } from "../decision/router.js";
 import { createMemoryRouter } from "../memory/router.js";
@@ -39,6 +43,7 @@ export function createInferenceHttpApp(options: CreateInferenceHttpAppOptions = 
   const gateway = options.gateway ?? createInferenceGateway({ env, providers: registry });
   const store = options.store === undefined ? createInferenceStore({ env }) : options.store;
   const app = express();
+  app.use(createInferenceCorsMiddleware({ env }));
   app.use((req, res, next) => {
     if (req.method === "POST" && req.path.startsWith("/events/inbound")) {
       express.raw({ type: "*/*", limit: "256kb" })(req, res, next);
@@ -134,6 +139,28 @@ export function assertInferenceBindAuthPolicy(
   }
 }
 
+export type RunInferenceHttpServerResult = {
+  app: Express;
+  port: number;
+  host: string;
+  tls: boolean;
+};
+
+async function listenApp(
+  app: Express,
+  port: number,
+  host: string,
+  tls: { cert: Buffer; key: Buffer } | undefined
+): Promise<void> {
+  const server = tls
+    ? createHttpsServer({ cert: tls.cert, key: tls.key }, app)
+    : createHttpServer(app);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => resolve());
+  });
+}
+
 async function runInferenceHttpServerImpl(
   options: {
     gateway?: InferenceGateway;
@@ -141,8 +168,9 @@ async function runInferenceHttpServerImpl(
     port?: number;
     host?: string;
   } = {}
-): Promise<{ app: Express; port: number; host: string }> {
+): Promise<RunInferenceHttpServerResult> {
   const env = resolveInferenceEffectiveEnv(options.env ?? process.env);
+  const tlsConfig = resolveInferenceTlsConfig(env);
   registerInferencePoolShutdownHooks();
   await maybeInitInferenceOtelTracing(env);
   const registry = createProviderRegistry({
@@ -155,10 +183,9 @@ async function runInferenceHttpServerImpl(
   const port = options.port ?? resolveInferencePort(env);
   const host = options.host ?? resolveInferenceHost(env);
   assertInferenceBindAuthPolicy(host, env);
-  await new Promise<void>((resolve) => {
-    app.listen(port, host, () => resolve());
-  });
-  return { app, port, host };
+  const tlsMaterial = tlsConfig.enabled ? await loadInferenceTlsMaterial(tlsConfig) : undefined;
+  await listenApp(app, port, host, tlsMaterial);
+  return { app, port, host, tls: tlsConfig.enabled };
 }
 
 export function runInferenceHttpServerEffect(
@@ -168,7 +195,7 @@ export function runInferenceHttpServerEffect(
     port?: number;
     host?: string;
   } = {}
-): Effect.Effect<{ app: Express; port: number; host: string }, Error> {
+): Effect.Effect<RunInferenceHttpServerResult, Error> {
   return Effect.tryPromise({
     try: () => runInferenceHttpServerImpl(options),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -183,6 +210,6 @@ export async function runInferenceHttpServer(
     port?: number;
     host?: string;
   } = {}
-): Promise<{ app: Express; port: number; host: string }> {
+): Promise<RunInferenceHttpServerResult> {
   return Effect.runPromise(runInferenceHttpServerEffect(options));
 }

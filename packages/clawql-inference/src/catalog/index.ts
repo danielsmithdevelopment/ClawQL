@@ -75,7 +75,15 @@ export function providerCredentialPresent(
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
   const id = provider.trim().toLowerCase();
-  if (id === "ollama" || id === "mlx") return true; // local runtime — no cloud key
+  if (id === "ollama" || id === "mlx" || id === "llamacpp" || id === "vllm" || id === "muse") {
+    return true; // local runtime — no cloud key
+  }
+  if (id === "hermes") {
+    return Boolean(env.CLAWQL_HERMES_API_KEY?.trim() || env.HERMES_API_SERVER_KEY?.trim());
+  }
+  if (id === "openclaw") {
+    return Boolean(env.CLAWQL_OPENCLAW_GATEWAY_TOKEN?.trim() || env.OPENCLAW_GATEWAY_TOKEN?.trim());
+  }
   const envName = PROVIDER_API_KEY_ENV[id];
   if (!envName) return Boolean(env[`${id.toUpperCase()}_API_KEY`]?.trim());
   return Boolean(env[envName]?.trim());

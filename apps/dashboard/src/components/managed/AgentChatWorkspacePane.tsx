@@ -126,7 +126,7 @@ export function AgentChatWorkspacePane({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap gap-1 border-b px-2 py-2">
+      <div className="flex flex-wrap gap-1 border-b px-2 py-2 max-md:hidden">
         {(["changes", "files", "terminal", "preview"] as const).map((item) => (
           <Button
             key={item}

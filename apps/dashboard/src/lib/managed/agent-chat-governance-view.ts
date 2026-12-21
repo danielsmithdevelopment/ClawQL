@@ -4,6 +4,7 @@
  *
  * Honesty: only label outcomes that something decided. Null policyDecision on
  * a tool row means Outside gateway — never invent "Allowed".
+ * Blocked counts sealed activity rows only. Thread status is a separate signal.
  */
 import type { ManagedAgentChatActivity, ManagedAgentChatSession } from "@/lib/managed/client";
 
@@ -18,7 +19,7 @@ export type AgentChatGovernanceSummary = {
 };
 
 export function governanceSummaryFromSession(
-  session: Pick<ManagedAgentChatSession, "activity" | "pendingPermission" | "status">
+  session: Pick<ManagedAgentChatSession, "activity" | "pendingPermission">
 ): AgentChatGovernanceSummary {
   let parked = 0;
   let blocked = 0;

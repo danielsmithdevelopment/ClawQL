@@ -18,4 +18,7 @@ export const MANAGED_PWA_NETWORK_ONLY_PATHS = [
   "/review",
   "/sessions",
   "/audit",
+  "/local-inference",
+  "/api/managed/local-inference",
+  "/devices",
 ] as const;

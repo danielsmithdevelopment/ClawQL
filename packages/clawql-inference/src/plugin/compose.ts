@@ -2,14 +2,16 @@ import {
   createAnthropicProviderPlugin,
   createOllamaProviderPlugin,
   createOpenAiCompatByokProviderPlugins,
+  createOpenAiCompatLocalProviderPlugins,
   createOpenAiProviderPlugin,
   createOpenRouterProviderPlugin,
 } from "./builtins.js";
 import type { InferenceProviderPlugin } from "../providers/types.js";
 
 /**
- * Built-in defaults: direct BYOK providers + local Ollama + optional OpenRouter
- * escape hatch. OpenRouter is never required — operators bring vendor keys.
+ * Built-in defaults: direct BYOK providers + local Ollama / OpenAI-compatible
+ * loopback runtimes + optional OpenRouter escape hatch. OpenRouter is never
+ * required — operators bring vendor keys.
  */
 export function composeDefaultProviderPlugins(): InferenceProviderPlugin[] {
   return [
@@ -17,6 +19,7 @@ export function composeDefaultProviderPlugins(): InferenceProviderPlugin[] {
     createAnthropicProviderPlugin(),
     createOllamaProviderPlugin(),
     ...createOpenAiCompatByokProviderPlugins(),
+    ...createOpenAiCompatLocalProviderPlugins(),
     // Optional aggregator — keep last so direct BYOK is the default narrative.
     createOpenRouterProviderPlugin(),
   ];

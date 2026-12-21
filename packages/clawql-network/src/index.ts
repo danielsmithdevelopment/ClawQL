@@ -1,4 +1,4 @@
-export { NetworkNotImplementedError } from "./errors.js";
+export { NetworkCertificateError, NetworkNotImplementedError } from "./errors.js";
 export {
   TAILCAT_CONNECT_TOOL_PATTERN,
   TAILCAT_EPHEMERAL_ATR_SCOPE,
@@ -6,7 +6,34 @@ export {
 export { tailcatConnectHook } from "./enforcement/tailcat-connect-hook.js";
 export { bootstrapHeadscale, type HeadscaleBootstrapConfig } from "./headscale/bootstrap.js";
 export {
+  ACME_CHALLENGE_PROVIDERS,
+  generateHeadscaleDnsFragment,
+  labDevDnsFragment,
+  renderHeadscaleDnsFragment,
+  type AcmeChallengeProvider,
+  type AcmeChallengeProviderName,
+  type AirgapCertificateTier,
+  type CertificateTier,
+  type CertificateTierId,
+  type HeadscaleDnsFragment,
+  type InternalAcmeCertificateTier,
+  type OwnDomainCertificateTier,
+} from "./headscale/certificates.js";
+export {
+  generateAirgapCsr,
+  planAirgapCertificate,
+  planNodeCertificate,
+  planTailscaleCert,
+  validateCertKeyPaths,
+  type AirgapCertPlan,
+  type CertKeyValidation,
+  type NodeCertDiagnostic,
+  type NodeCertPlan,
+  type TailscaleCertPlan,
+} from "./headscale/node-cert.js";
+export {
   joinMesh,
+  joinMeshWithOneTimeAuthKey,
   type MeshIdentity,
   type JoinMeshOptions,
 } from "./headscale/node-registration.js";

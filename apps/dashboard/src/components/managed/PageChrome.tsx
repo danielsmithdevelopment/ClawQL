@@ -13,6 +13,7 @@ export function PageChrome({
   actions,
   children,
   className,
+  headerClassName,
   fill = false,
 }: {
   crumbs: readonly string[];
@@ -21,6 +22,7 @@ export function PageChrome({
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
+  headerClassName?: string;
   fill?: boolean;
 }) {
   const session = useManagedSession();
@@ -34,7 +36,9 @@ export function PageChrome({
         className
       )}
     >
-      <header className={cn("shrink-0 px-6 sm:px-8", fill ? "pt-4 pb-3" : "pt-5 pb-4")}>
+      <header
+        className={cn("shrink-0 px-4 sm:px-8", fill ? "pt-4 pb-3" : "pt-5 pb-4", headerClassName)}
+      >
         <div className="mb-4 flex items-center justify-between gap-4">
           <p className="text-xs text-slate-500">{trail.join(" / ")}</p>
           <Link
@@ -65,7 +69,7 @@ export function PageChrome({
           ) : null}
         </div>
       </header>
-      <div className={cn("flex min-h-0 flex-1 flex-col px-6 sm:px-8", fill ? "pb-4" : "pb-10")}>
+      <div className={cn("flex min-h-0 flex-1 flex-col px-4 sm:px-8", fill ? "pb-4" : "pb-10")}>
         {children}
       </div>
     </div>

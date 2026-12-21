@@ -16,6 +16,9 @@ const NETWORK_ONLY_PREFIXES = [
   "/review",
   "/sessions",
   "/audit",
+  "/local-inference",
+  "/api/managed/local-inference",
+  "/devices",
   "/console/",
 ];
 
@@ -36,6 +39,12 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
+  // Leave cross-origin requests alone so a joined browser can call the
+  // registered clawql-inference URL. Intercepting those fetches can turn a
+  // reachable node into a generic network failure.
+  if (url.origin !== self.location.origin) {
+    return;
+  }
   // Live console data and documents always go to the network. Do not cache.
   if (isNetworkOnlyPath(url.pathname) || event.request.mode === "navigate") {
     event.respondWith(fetch(event.request));

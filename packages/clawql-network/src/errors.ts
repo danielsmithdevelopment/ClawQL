@@ -16,3 +16,9 @@ export class NetworkCommandError extends Data.TaggedError("NetworkCommandError")
   readonly stderr: string;
   readonly message: string;
 }> {}
+
+export class NetworkCertificateError extends Data.TaggedError("NetworkCertificateError")<{
+  readonly reason: string;
+  readonly message: string;
+  readonly remedy?: string;
+}> {}

@@ -327,6 +327,36 @@ export function HomePage() {
         </section>
       </div>
 
+      <section
+        className="mt-6 rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm shadow-slate-900/5"
+        data-testid="home-local-inference"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Local inference</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Register the organization HTTPS endpoint for on-machine models. A joined
+              browser or phone verifies the node; this hosted console does not poll the
+              tailnet.
+            </p>
+          </div>
+          <Link
+            href="/local-inference"
+            className="text-sm text-sky-700 hover:underline"
+            data-testid="home-local-inference-link"
+          >
+            Open onboarding
+          </Link>
+          <Link
+            href="/devices"
+            className="text-sm text-sky-700 hover:underline"
+            data-testid="home-devices-link"
+          >
+            Devices
+          </Link>
+        </div>
+      </section>
+
       <section className="mt-6 rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm shadow-slate-900/5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-slate-900">Your gateway</h2>

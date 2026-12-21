@@ -6,7 +6,18 @@
 import { parseModelId } from "../providers/parse-model-id.js";
 
 /** True local backends only (not routing aliases). */
-const LOCAL_PROVIDERS = new Set(["ollama", "mlx", "local"]);
+export const LOCAL_PROVIDERS = new Set([
+  "ollama",
+  "mlx",
+  "llamacpp",
+  "vllm",
+  "muse",
+  "hermes",
+  "openclaw",
+  "local",
+]);
+
+const LOCAL_PROVIDER_HINT = [...LOCAL_PROVIDERS].map((id) => `${id}/…`).join(", ");
 
 function envFlagOn(env: NodeJS.ProcessEnv, key: string): boolean {
   const v = env[key]?.trim().toLowerCase();
@@ -57,7 +68,7 @@ export function assertInferenceModelAllowed(
   if (isLocalInferenceModelId(modelId)) return;
   throw new Error(
     `Inference local-only (regulated or CLAWQL_INFERENCE_LOCAL_ONLY=1) refuses model ` +
-      `"${modelId}". Use ollama/… or mlx/… (or CLAWQL_INFERENCE_LOCAL_ALLOWLIST).`
+      `"${modelId}". Use ${LOCAL_PROVIDER_HINT} (or CLAWQL_INFERENCE_LOCAL_ALLOWLIST).`
   );
 }
 

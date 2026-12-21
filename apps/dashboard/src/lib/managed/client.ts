@@ -1137,7 +1137,15 @@ export async function sendManagedAgentChat(input: {
   repository?: { fullName: string; ref?: string } | null;
   /** ADR 0023: prefer a registered repository id. */
   repositoryId?: string | null;
-}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+}): Promise<{
+  session: ManagedAgentChatSession;
+  source: "live";
+  browserComplete: {
+    url: string;
+    model: string;
+    messages: readonly { role: "user" | "assistant"; content: string }[];
+  } | null;
+}> {
   const res = await fetch("/api/managed/agent-chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1147,9 +1155,56 @@ export async function sendManagedAgentChat(input: {
     session?: ManagedAgentChatSession;
     source?: "live";
     error?: string;
+    browserComplete?: {
+      url: string;
+      model: string;
+      messages: readonly { role: "user" | "assistant"; content: string }[];
+    } | null;
   };
   if (!res.ok || !body.session) {
     throw new Error(body.error || `Send failed (${res.status})`);
+  }
+  return {
+    session: body.session,
+    source: "live",
+    browserComplete: body.browserComplete ?? null,
+  };
+}
+
+export async function recordManagedAgentChatLocalReply(input: {
+  sessionId: string;
+  reply: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "record_local_reply", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not record the local reply (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function recordManagedAgentChatLocalFailure(input: {
+  sessionId: string;
+  reason: string;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "record_local_failure", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not record the local failure (${res.status})`);
   }
   return { session: body.session, source: "live" };
 }
@@ -1799,4 +1854,180 @@ export async function decideManagedReview(input: {
     throw new Error(body.error || `Decision failed (${res.status})`);
   }
   return { ok: true, id: body.id, status: body.status };
+}
+
+export type ManagedLocalInferenceState = {
+  httpsUrl: string | null;
+  nodeName: string | null;
+  certTier: "own-domain" | "internal-acme" | "airgap" | null;
+  registeredAt: string | null;
+  lastVerify: {
+    status: "ok" | "failed";
+    at: string;
+    detail: string;
+    reporter?: "desktop" | "phone";
+    attestation?: true;
+  } | null;
+  phoneVerify?: {
+    status: "ok" | "failed";
+    at: string;
+    detail: string;
+    reporter?: "desktop" | "phone";
+    attestation?: true;
+  } | null;
+  devices?: Array<{
+    role: "workstation" | "phone";
+    nodeName: string;
+    nodeReachable: boolean | null;
+    endpointAnswering: boolean | null;
+    modelLoaded: boolean | null;
+    checkedAt: string;
+  }>;
+  pairingLinkUrl?: string;
+  pairingLinkExpiresAt?: string;
+  pairingSvg?: string;
+  pairingExpiresAt?: string;
+  pairingRotateAfterMs?: number;
+  meshLoginServer?: string | null;
+  pairedMeshLoginServer?: string | null;
+  pairedHttpsUrl?: string;
+  pairedNodeName?: string;
+  pairedControlPlane?: "headscale" | "tailscale" | null;
+  meshControlPlane: "headscale" | "tailscale" | null;
+  detect: {
+    source: "console-host" | "browser-reported";
+    at: string;
+    memoryBytes: number | null;
+    cpuCount: number | null;
+    platform: string | null;
+    gpuModel: string | null;
+    webgpu: boolean | null;
+  } | null;
+  installCommand: string | null;
+  selectedModel: string | null;
+  memoryFloorGb: number | null;
+  stepsCompleted: string[];
+  hostProbeAvailable?: boolean;
+  telemetryEnabled?: boolean;
+  hostedConsoleCannotPollTailnet?: true;
+  meshDetail?: string;
+};
+
+async function postLocalInference(
+  body: Record<string, unknown>
+): Promise<ManagedLocalInferenceState> {
+  const res = await fetch("/api/managed/local-inference", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json().catch(() => ({}))) as ManagedLocalInferenceState & {
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(json.error || `Local inference request failed (${res.status})`);
+  }
+  return json;
+}
+
+export async function fetchManagedLocalInference(): Promise<ManagedLocalInferenceState> {
+  return getJson("/api/managed/local-inference");
+}
+
+export async function detectManagedLocalInference(browserReport?: {
+  memoryBytes?: number | null;
+  cpuCount?: number | null;
+  platform?: string | null;
+  gpuModel?: string | null;
+  webgpu?: boolean | null;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "detect", browserReport });
+}
+
+export async function installManagedLocalInference(
+  consoleOrigin: string
+): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "install", consoleOrigin });
+}
+
+export async function meshManagedLocalInference(input: {
+  authKey: string;
+  controlPlane: "headscale" | "tailscale";
+  certTier: "own-domain" | "internal-acme" | "airgap";
+  loginServer?: string;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "mesh", ...input });
+}
+
+export async function registerManagedLocalInference(input: {
+  httpsUrl: string;
+  nodeName?: string;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "register", ...input });
+}
+
+export async function verifyManagedLocalInference(report: {
+  healthOk: boolean;
+  healthStatus: number | null;
+  completionOk: boolean;
+  completionChars: number;
+  completionTimedOut: boolean;
+  browserError: string | null;
+  mixedContent: boolean;
+  corsBlocked: boolean;
+  endpointIsHttp: boolean;
+  pageIsHttps: boolean;
+  reporter?: "desktop" | "phone";
+  tlsOrDnsFailed?: boolean;
+}): Promise<{
+  advanced: boolean;
+  stored: ManagedLocalInferenceState;
+  diagnosis: { step: string; remedy: string; detail: string } | null;
+}> {
+  const res = await fetch("/api/managed/local-inference", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "verify", ...report }),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    advanced?: boolean;
+    stored?: ManagedLocalInferenceState;
+    diagnosis?: { step: string; remedy: string; detail: string } | null;
+    error?: string;
+  };
+  if (!res.ok || typeof json.advanced !== "boolean" || !json.stored) {
+    throw new Error(json.error || `Verify report failed (${res.status})`);
+  }
+  return {
+    advanced: json.advanced,
+    stored: json.stored,
+    diagnosis: json.diagnosis ?? null,
+  };
+}
+
+export async function pwaManagedLocalInference(): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "pwa" });
+}
+
+export async function issueManagedLocalInferencePairing(
+  consoleOrigin: string,
+  channel: "qr" | "link" = "qr"
+): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "issuePairing", consoleOrigin, channel });
+}
+
+export async function consumeManagedLocalInferencePairing(
+  token: string
+): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "consumePairing", token });
+}
+
+export async function reportManagedLocalInferenceDevice(input: {
+  role: "workstation" | "phone";
+  nodeName: string;
+  nodeReachable: boolean | null;
+  endpointAnswering: boolean | null;
+  modelLoaded: boolean | null;
+}): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "reportDevice", ...input });
 }

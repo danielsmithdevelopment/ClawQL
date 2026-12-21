@@ -150,6 +150,24 @@ export function AgentChatSetupPage() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section
+          className="rounded-xl bg-card p-4 ring-1 ring-foreground/10 lg:col-span-2"
+          data-testid="agent-chat-local-inference"
+        >
+          <h2 className="text-sm font-medium">Local inference</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Register one HTTPS clawql-inference endpoint for this organization. Hermes and
+            OpenClaw stay behind that URL; they are not coding-agent providers here.
+          </p>
+          <Link
+            href="/local-inference"
+            className="mt-3 inline-block text-sm text-sky-700 hover:underline"
+            data-testid="agent-chat-local-inference-link"
+          >
+            Open local inference onboarding
+          </Link>
+        </section>
+
+        <section
           className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
           data-testid="agent-chat-runners"
         >

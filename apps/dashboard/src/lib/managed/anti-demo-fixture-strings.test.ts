@@ -65,7 +65,7 @@ describe("anti-demo fixture string gate", () => {
       "example.com documentation",
       "invoice #42421",
       "Team plan",
-      "Agent Chat, Sessions, Review, Memory, Audit, Connections, Team, Settings, Usage",
+      "Agent Chat, Sessions, Review, Memory, Devices, Audit, Connections, Team, Settings, Usage",
       "A self-authenticating agent such as Claude Code signs in with its own login.",
     ].join("\n");
     expect(findBannedFixtureLeaks(clean)).toEqual([]);

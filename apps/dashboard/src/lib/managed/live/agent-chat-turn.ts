@@ -38,7 +38,6 @@ import {
 } from "@/lib/managed/live/agent-chat-runtime";
 import {
   assertSessionWorkspaceEffect,
-  orphanWorkingAfterRestart,
   sessionWorkspaceLabel,
 } from "@/lib/managed/live/agent-chat-workspace-invariant";
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -62,6 +61,11 @@ import {
   resolvedLocalModelBaseUrl,
   type AgentChatProvider,
 } from "@/lib/managed/live/agent-chat-local";
+import {
+  meshLocalHandoffIfVerifiedEffect,
+  rememberBrowserLocalComplete,
+  takeBrowserLocalComplete,
+} from "@/lib/managed/live/agent-chat-browser-local";
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
@@ -84,7 +88,14 @@ import {
   executeOpenAgentChatPullRequestEffect,
   parseOpenPullRequestArgs,
 } from "@/lib/managed/live/agent-chat-pr";
-import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
+import {
+  notifyAgentChatParkedEffect,
+  notifyAgentChatTurnCompleteEffect,
+} from "@/lib/managed/live/agent-chat-push";
+import {
+  continuityJournalAlreadyRecorded,
+  evaluateSessionContinuityEffect,
+} from "@/lib/managed/live/agent-chat-continuity";
 import {
   AGENT_CHAT_RULE,
   policyDecisionForAcpActivity,
@@ -481,6 +492,8 @@ const runRemoteRunnerTurnEffect = (input: {
     if (!baseUrl) {
       return yield* Effect.fail(new Error("Remote runner URL missing after probe"));
     }
+    // Same-process list/send must not treat a remote working turn as a restart.
+    beginLiveTurn(input.session.id);
     let session = withRunnerHost(
       {
         ...input.session,
@@ -678,16 +691,22 @@ const runRemoteRunnerTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (input.orgId) {
-      return yield* Effect.promise(() =>
+      const metered = yield* Effect.promise(() =>
         recordAgentChatUsageOrNote({
           orgId: input.orgId!,
           session: saved,
           env: input.env,
         })
       );
+      notifyTurnCompleteIfEnabled({
+        orgId: input.orgId,
+        session: metered,
+        env: input.env,
+      });
+      return metered;
     }
     return saved;
-  });
+  }).pipe(Effect.ensuring(Effect.sync(() => endLiveTurn(input.session.id))));
 
 function permissionPrompt(params: Record<string, unknown> | undefined): string {
   if (!params) return "The coding agent asked for permission.";
@@ -816,7 +835,7 @@ export const listAgentChatProvidersEffect = (
   orgId?: string | null
 ): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
-    const local = yield* probeLocalModelProviderEffect(env);
+    const local = yield* probeLocalModelProviderEffect(env, orgId);
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
       ? yield* loadRequireOrgVaultEffect({ orgId, env })
@@ -1069,22 +1088,38 @@ export const sendAgentChatTurnEffect = (input: {
       );
     }
     if (existing && input.resume !== true) {
-      const orphan = orphanWorkingAfterRestart({
-        status: existing.status,
-        liveTurnPresent: hasLiveTurn(existing.id),
+      const continuity = yield* evaluateSessionContinuityEffect({
+        session: existing,
+        orgId: input.orgId,
+        env,
       });
-      if (orphan.orphan && orphan.reason) {
+      if (continuity.needed && continuity.reason && !continuity.keepWorking) {
+        if (!continuityJournalAlreadyRecorded(existing, continuity.reason)) {
+          existing = appendAgentChatMessage(existing, "system", continuity.reason);
+        }
         existing = {
-          ...appendAgentChatMessage(existing, "system", orphan.reason),
+          ...existing,
           status: "blocked",
-          reason: orphan.reason,
+          reason: continuity.reason,
           updatedAt: new Date().toISOString(),
         };
         yield* Effect.tryPromise({
           try: () => saveSession(input.orgId, env, existing!),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
-      } else if (
+      } else if (continuity.needed && continuity.keepWorking && continuity.reason) {
+        if (!continuityJournalAlreadyRecorded(existing, continuity.reason)) {
+          existing = appendAgentChatMessage(existing, "system", continuity.reason);
+          for (const envelope of continuity.envelopes) {
+            existing = applyRunnerEnvelopeToSession(existing, envelope);
+          }
+          yield* Effect.tryPromise({
+            try: () => saveSession(input.orgId, env, existing!),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+        }
+      }
+      if (
         !input.resume &&
         (existing.status === "working" || existing.status === "waiting_approval")
       ) {
@@ -1225,10 +1260,30 @@ export const sendAgentChatTurnEffect = (input: {
             env,
           })
         )
-          .then((current) => {
+          .then(async (current) => {
             if (!current || current.status !== "working") return;
+            const localFailure = current.providerId === "local";
+            const wormEntryId = localFailure
+              ? await audit(
+                  input.orgId,
+                  input.actor,
+                  "agent_chat.local_turn_failed",
+                  reason,
+                  "danger",
+                  env
+                )
+              : null;
+            const noted = appendAgentChatMessage(current, "system", reason);
             const blocked = {
-              ...appendAgentChatMessage(current, "system", reason),
+              ...(localFailure
+                ? appendAgentChatActivity(noted, "status", "Local turn failed", reason, {
+                    policyDecision: {
+                      outcome: "blocked",
+                      ruleId: AGENT_CHAT_RULE.localTurnFailed,
+                    },
+                    wormEntryId,
+                  })
+                : noted),
               status: "blocked" as const,
               reason,
               updatedAt: new Date().toISOString(),
@@ -1332,12 +1387,39 @@ export const sendAgentChatTurnEffect = (input: {
 
     if (provider.kind === "local") {
       try {
+        const messages = historyForLocal(session);
+        const meshHandoff = yield* meshLocalHandoffIfVerifiedEffect({
+          orgId: input.orgId,
+          model: modelId,
+          messages,
+          env,
+        });
+        if (meshHandoff) {
+          rememberBrowserLocalComplete(session.id, meshHandoff);
+          const waiting = {
+            ...appendAgentChatActivity(
+              session,
+              "status",
+              "Waiting for this browser to complete the local turn",
+              "The hosted console does not fetch a private tailnet name."
+            ),
+            status: "working" as const,
+            reason: null,
+            updatedAt: new Date().toISOString(),
+          };
+          const saved = yield* Effect.tryPromise({
+            try: () => saveSession(input.orgId, env, waiting),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+          return saved;
+        }
         const reply = yield* Effect.tryPromise({
           try: () =>
             completeLocalChat({
               model: modelId,
-              messages: historyForLocal(session),
+              messages,
               env,
+              orgId: input.orgId,
             }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
@@ -1412,9 +1494,47 @@ export const sendAgentChatTurnEffect = (input: {
             env,
           })
         );
+        notifyTurnCompleteIfEnabled({
+          orgId: input.orgId,
+          session: metered,
+          env,
+        });
         return yield* drainQueuedPrompt(metered, input);
       } catch (error) {
         endLiveTurn(session.id);
+        const reason = error instanceof Error ? error.message : String(error);
+        const current =
+          (yield* getAgentChatSessionEffect({
+            id: session.id,
+            orgId: input.orgId,
+            env,
+          })) ?? session;
+        const wormEntryId = yield* Effect.promise(() =>
+          audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+        );
+        const blocked = {
+          ...appendAgentChatActivity(
+            appendAgentChatMessage(current, "system", reason),
+            "status",
+            "Local turn failed",
+            reason,
+            {
+              policyDecision: {
+                outcome: "blocked",
+                ruleId: AGENT_CHAT_RULE.localTurnFailed,
+              },
+              wormEntryId,
+            }
+          ),
+          status: "blocked" as const,
+          reason,
+          pendingPermission: null,
+          updatedAt: new Date().toISOString(),
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, blocked),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
         return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
       }
     }
@@ -1526,7 +1646,7 @@ export const sendAgentChatTurnEffect = (input: {
       });
     };
 
-    const local = yield* probeLocalModelProviderEffect(env);
+    const local = yield* probeLocalModelProviderEffect(env, input.orgId);
     const requireOrgVault = yield* loadRequireOrgVaultEffect({
       orgId: input.orgId,
       env,
@@ -1935,6 +2055,11 @@ export const sendAgentChatTurnEffect = (input: {
         env,
       })
     );
+    notifyTurnCompleteIfEnabled({
+      orgId: input.orgId,
+      session: metered,
+      env,
+    });
     return yield* drainQueuedPrompt(metered, input);
   });
 
@@ -1997,12 +2122,14 @@ function drainQueuedPrompt(
 }
 
 /**
- * A local_fallback journal row can stay `working` after the process that owned
- * the turn is gone. List/get must not keep showing Working in that case.
+ * A journal row can stay `working` after the process that owned the turn is
+ * gone. List/get must name whether the runner still has the agent process.
+ * Decision durability is not process survival.
  */
 export const reconcileOrphanAgentChatSessionsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -2012,17 +2139,42 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
       includeArchived: true,
     });
     for (const session of sessions) {
-      if (session.runnerKind === "remote") continue;
-      const orphan = orphanWorkingAfterRestart({
-        status: session.status,
-        liveTurnPresent: hasLiveTurn(session.id),
+      const continuity = yield* evaluateSessionContinuityEffect({
+        session,
+        orgId: input.orgId,
+        env,
+        fetchImpl: input.fetchImpl,
       });
-      if (!orphan.orphan || !orphan.reason) continue;
-      const already = session.messages.some((message) => message.text === orphan.reason);
+      if (!continuity.needed || !continuity.reason) continue;
+      if (continuity.keepWorking) {
+        if (continuityJournalAlreadyRecorded(session, continuity.reason)) continue;
+        let next = appendAgentChatMessage(session, "system", continuity.reason);
+        for (const envelope of continuity.envelopes) {
+          next = applyRunnerEnvelopeToSession(next, envelope);
+        }
+        if (next.status !== "working" && next.status !== "waiting_approval") {
+          // Attach caught the turn up; keep the runner status and the sentence.
+        } else {
+          next = {
+            ...next,
+            status: next.status === "waiting_approval" ? "waiting_approval" : "working",
+            reason: next.status === "waiting_approval" ? next.reason : null,
+          };
+        }
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, env, next),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        continue;
+      }
+      const already = continuityJournalAlreadyRecorded(session, continuity.reason);
+      const noted = already
+        ? session
+        : appendAgentChatMessage(session, "system", continuity.reason);
       const next = {
-        ...(already ? session : appendAgentChatMessage(session, "system", orphan.reason)),
+        ...noted,
         status: "blocked" as const,
-        reason: session.reason ?? orphan.reason,
+        reason: session.reason ?? continuity.reason,
         updatedAt: new Date().toISOString(),
       };
       yield* Effect.tryPromise({
@@ -2031,6 +2183,21 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
       });
     }
   });
+
+function notifyTurnCompleteIfEnabled(input: {
+  readonly orgId: string;
+  readonly session: AgentChatSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): void {
+  if (input.session.status !== "idle" && input.session.status !== "done") return;
+  void Effect.runPromise(
+    notifyAgentChatTurnCompleteEffect({
+      orgId: input.orgId,
+      sessionId: input.session.id,
+      env: input.env,
+    })
+  ).catch(() => undefined);
+}
 
 const CONSOLE_STARTED_AT = new Date().toISOString();
 
@@ -2575,3 +2742,130 @@ export function attachTurnCheckpointEffect(input: {
 export function agentWorkspaceHint(home: string, sessionId: string): string {
   return join(home, "Dashboard", "agent-workspaces", sessionId);
 }
+
+export { takeBrowserLocalComplete };
+
+export const recordBrowserLocalReplyEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly reply: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const reply = input.reply.trim();
+    if (!reply) {
+      return yield* Effect.fail(new Error("The local model returned no text"));
+    }
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (session.providerId !== "local") {
+      return yield* Effect.fail(
+        new Error("Browser local replies are only for the local provider.")
+      );
+    }
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(
+        input.orgId,
+        input.actor,
+        "agent_chat.local_turn",
+        `Local model · ${session.modelId ?? "local"}`,
+        "ok",
+        env
+      )
+    );
+    const finished = {
+      ...appendAgentChatActivity(
+        appendAgentChatMessage(session, "agent", reply),
+        "status",
+        "Local turn completed",
+        "Completed in the joined browser. The hosted console did not fetch the node.",
+        {
+          policyDecision: {
+            outcome: "allowed" as const,
+            ruleId: AGENT_CHAT_RULE.localTurn,
+          },
+          wormEntryId,
+        }
+      ),
+      status: "idle" as const,
+      reason: null,
+      pendingPermission: null,
+      updatedAt: new Date().toISOString(),
+    };
+    endLiveTurn(session.id);
+    takeBrowserLocalComplete(session.id);
+    const saved = yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, finished),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    notifyTurnCompleteIfEnabled({
+      orgId: input.orgId,
+      session: saved,
+      env,
+    });
+    return saved;
+  });
+
+export const recordBrowserLocalFailureEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly reason: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const reason = input.reason.trim();
+    if (!reason) {
+      return yield* Effect.fail(new Error("The local turn failed without a reason."));
+    }
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (session.providerId !== "local") {
+      return yield* Effect.fail(
+        new Error("Browser local failures are only for the local provider.")
+      );
+    }
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+    );
+    const blocked = {
+      ...appendAgentChatActivity(
+        appendAgentChatMessage(session, "system", reason),
+        "status",
+        "Local turn failed",
+        reason,
+        {
+          policyDecision: {
+            outcome: "blocked",
+            ruleId: AGENT_CHAT_RULE.localTurnFailed,
+          },
+          wormEntryId,
+        }
+      ),
+      status: "blocked" as const,
+      reason,
+      pendingPermission: null,
+      updatedAt: new Date().toISOString(),
+    };
+    endLiveTurn(session.id);
+    takeBrowserLocalComplete(session.id);
+    return yield* Effect.tryPromise({
+      try: () => saveSession(input.orgId, env, blocked),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });

@@ -12,7 +12,8 @@ export type ManagedNavHref =
   | "/team"
   | "/usage"
   | "/settings"
-  | "/profile";
+  | "/profile"
+  | "/devices";
 
 export type ManagedNavItem = {
   readonly href: ManagedNavHref;
@@ -50,6 +51,7 @@ export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
   { href: "/audit", label: "Audit", implemented: true },
   { href: "/team", label: "Team", implemented: true },
   { href: "/usage", label: "Usage & billing", implemented: true },
+  { href: "/devices", label: "Devices", implemented: true },
   { href: "/settings", label: "Settings", implemented: true },
 ];
 
@@ -59,7 +61,7 @@ export const MANAGED_SECONDARY_NAV: readonly ManagedNavItem[] = [
  * Short labels — do not invent Gateway / Skills / Automations.
  */
 export const MANAGED_LAUNCH_INCLUDED_SURFACES =
-  "Agent Chat, Sessions, Review, Memory, Audit, Connections, Team, Settings, Usage" as const;
+  "Agent Chat, Sessions, Review, Memory, Devices, Audit, Connections, Team, Settings, Usage" as const;
 
 export function withReviewBadge(
   items: readonly ManagedNavItem[],

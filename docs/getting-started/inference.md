@@ -4,7 +4,7 @@ Spin up ClawQL’s **Agentic Gateway** inference control plane in minutes: OpenA
 
 **Website:** [docs.clawql.com/getting-started/inference](https://docs.clawql.com/getting-started/inference)
 
-**Deep reference:** [clawql-inference](/inference/clawql-inference) · **Providers:** [Inference providers](/plugins/inference-providers) · **Fabric:** [Zero-Trust Agentic Fabric](/architecture/agentic-fabric)
+**Deep reference:** [clawql-inference](/inference/clawql-inference) · **Providers:** [Inference providers](/plugins/inference-providers) · **Fabric:** [Zero-Trust Agentic Fabric](/architecture/agentic-fabric) · **Local onboarding:** [Local inference](./local-inference.md)
 
 ## Already on OpenRouter?
 

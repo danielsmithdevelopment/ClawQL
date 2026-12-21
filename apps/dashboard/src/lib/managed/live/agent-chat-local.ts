@@ -1,9 +1,25 @@
 /**
  * Local-model provider for Cloud Agent Chat.
- * Talks to a loopback Ollama or OpenAI-compatible server.
- * Does not read credential files.
+ * Talks to a loopback Ollama / OpenAI-compatible server, or to the org's
+ * registered HTTPS clawql-inference endpoint. Does not read credential files.
  */
 import { Effect } from "effect";
+
+import {
+  assertAgentChatLocalModelUrl,
+  isLoopbackHostname,
+  normalizeLocalInferenceUrl,
+} from "@/lib/managed/local-inference-url";
+import {
+  diagnoseLocalChatFailure,
+  lastLocalModelVerifyAt,
+  rememberLocalModelVerifySuccess,
+  type LocalChatProbe,
+} from "@/lib/managed/live/agent-chat-local-sleep";
+import {
+  loadLocalInferenceEffect,
+  registeredLocalInferenceUrl,
+} from "@/lib/managed/live/local-inference-store";
 
 export type AgentChatCredentialSource = "org_vault" | "host_env" | "none";
 
@@ -17,8 +33,8 @@ export type AgentChatProvider = {
   /** ADR 0022 — where model API keys for this provider come from (never secret values). */
   readonly credentialSource?: AgentChatCredentialSource | null;
   /**
-   * Optional loopback OpenAI-compatible base URL for coding agents
-   * (`CLAWQL_AGENT_CHAT_LOCAL_BASE_URL`). Never a remote host.
+   * OpenAI-compatible base URL for a loopback server or the org registered
+   * HTTPS endpoint. Arbitrary remote http is refused.
    */
   readonly baseUrl?: string | null;
 };
@@ -31,36 +47,43 @@ export function localModelBaseUrl(env: NodeJS.ProcessEnv = process.env): string 
   return raw.replace(/\/$/, "");
 }
 
-export function assertLocalHttpUrl(base: string): URL {
-  const url = new URL(base);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("Local model URL must be http or https");
-  }
-  const host = url.hostname.toLowerCase();
-  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
-    throw new Error("Local model URL must stay on this machine");
-  }
-  return url;
+export function assertLocalHttpUrl(base: string, registeredHttpsUrl?: string | null): URL {
+  return assertAgentChatLocalModelUrl(base, registeredHttpsUrl);
 }
 
 /** Loopback base URL when configured and valid; otherwise null (do not invent). */
 export function resolvedLocalModelBaseUrl(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  registeredHttpsUrl?: string | null
 ): string | null {
   try {
-    const base = localModelBaseUrl(env);
-    assertLocalHttpUrl(base);
+    const registered = registeredHttpsUrl?.trim();
+    const base = registered ? normalizeLocalInferenceUrl(registered) : localModelBaseUrl(env);
+    assertLocalHttpUrl(base, registered ?? null);
     return base;
   } catch {
     return null;
   }
 }
 
-async function fetchJson(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<unknown> {
+export const resolveLocalChatBaseUrlEffect = (input: {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly orgId?: string | null;
+}): Effect.Effect<{ base: string; registeredHttpsUrl: string | null }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId?.trim() || null;
+    let registeredHttpsUrl: string | null = null;
+    if (orgId) {
+      const stored = yield* loadLocalInferenceEffect({ orgId, env });
+      registeredHttpsUrl = registeredLocalInferenceUrl(stored);
+    }
+    const base = registeredHttpsUrl ? registeredHttpsUrl : localModelBaseUrl(env);
+    assertLocalHttpUrl(base, registeredHttpsUrl);
+    return { base, registeredHttpsUrl };
+  });
+
+async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -70,6 +93,14 @@ async function fetchJson(
       throw new Error(`Local model request failed (${res.status})`);
     }
     return body;
+  } catch (cause) {
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error("Local model request timed out"), {
+        code: "ETIMEDOUT",
+        cause,
+      });
+    }
+    throw cause instanceof Error ? cause : new Error(String(cause));
   } finally {
     clearTimeout(timer);
   }
@@ -104,14 +135,30 @@ function openAiModels(body: unknown): string[] {
     .filter((id) => id.length > 0);
 }
 
+function unreachableReason(base: string, registeredHttpsUrl: string | null): string {
+  try {
+    const host = new URL(base).hostname;
+    if (registeredHttpsUrl && !isLoopbackHostname(host)) {
+      return "This console process could not reach the registered HTTPS endpoint. A hosted server cannot poll a private tailnet name; verify from a browser or phone joined to the mesh.";
+    }
+  } catch {
+    // Fall through to the loopback copy.
+  }
+  return "No local model server is running on this machine.";
+}
+
 export const probeLocalModelProviderEffect = (
   env: NodeJS.ProcessEnv = process.env,
+  orgId?: string | null
 ): Effect.Effect<AgentChatProvider> =>
   Effect.tryPromise({
     try: async () => {
-      const base = localModelBaseUrl(env);
+      let base: string;
+      let registeredHttpsUrl: string | null = null;
       try {
-        assertLocalHttpUrl(base);
+        const resolved = await Effect.runPromise(resolveLocalChatBaseUrlEffect({ env, orgId }));
+        base = resolved.base;
+        registeredHttpsUrl = resolved.registeredHttpsUrl;
       } catch (error) {
         return {
           id: "local",
@@ -127,6 +174,7 @@ export const probeLocalModelProviderEffect = (
         const tags = await fetchJson(`${base}/api/tags`, { method: "GET" }, PROBE_MS);
         const models = ollamaModels(tags);
         if (models.length > 0) {
+          rememberLocalModelVerifySuccess(base);
           return {
             id: "local",
             label: "Local model",
@@ -134,6 +182,7 @@ export const probeLocalModelProviderEffect = (
             available: true,
             models,
             reason: null,
+            baseUrl: base,
           };
         }
       } catch {
@@ -144,6 +193,7 @@ export const probeLocalModelProviderEffect = (
         const listed = await fetchJson(`${base}/v1/models`, { method: "GET" }, PROBE_MS);
         const models = openAiModels(listed);
         if (models.length > 0) {
+          rememberLocalModelVerifySuccess(base);
           return {
             id: "local",
             label: "Local model",
@@ -151,10 +201,28 @@ export const probeLocalModelProviderEffect = (
             available: true,
             models,
             reason: null,
+            baseUrl: base,
           };
         }
       } catch {
         // No local server answered.
+      }
+
+      if (registeredHttpsUrl && orgId) {
+        const stored = await Effect.runPromise(loadLocalInferenceEffect({ orgId, env }));
+        if (stored.phoneVerify?.status === "ok" || stored.lastVerify?.status === "ok") {
+          const model = stored.selectedModel?.trim() || "qwen4-35b-a3b";
+          return {
+            id: "local",
+            label: "Local model",
+            kind: "local" as const,
+            available: true,
+            models: [model],
+            reason:
+              "This hosted console cannot reach the private tailnet name. Turns complete from a browser or phone joined to the mesh.",
+            baseUrl: base,
+          };
+        }
       }
 
       return {
@@ -163,7 +231,8 @@ export const probeLocalModelProviderEffect = (
         kind: "local" as const,
         available: false,
         models: [],
-        reason: "No local model server is running on this machine.",
+        reason: unreachableReason(base, registeredHttpsUrl),
+        baseUrl: base,
       };
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -176,8 +245,8 @@ export const probeLocalModelProviderEffect = (
         available: false,
         models: [],
         reason: error.message,
-      }),
-    ),
+      })
+    )
   );
 
 function replyFromOllama(body: unknown): string | null {
@@ -203,11 +272,16 @@ export async function completeLocalChat(input: {
   readonly model: string;
   readonly messages: readonly { readonly role: "user" | "assistant"; readonly content: string }[];
   readonly env?: NodeJS.ProcessEnv;
+  readonly orgId?: string | null;
 }): Promise<string> {
   const env = input.env ?? process.env;
-  const base = localModelBaseUrl(env);
-  assertLocalHttpUrl(base);
+  const resolved = await Effect.runPromise(
+    resolveLocalChatBaseUrlEffect({ env, orgId: input.orgId })
+  );
+  const base = resolved.base;
+  assertLocalHttpUrl(base, resolved.registeredHttpsUrl);
 
+  let firstFailure: unknown = null;
   try {
     const body = await fetchJson(
       `${base}/api/chat`,
@@ -220,29 +294,72 @@ export async function completeLocalChat(input: {
           stream: false,
         }),
       },
-      TURN_MS,
+      TURN_MS
     );
     const reply = replyFromOllama(body);
-    if (reply) return reply;
-  } catch {
+    if (reply) {
+      rememberLocalModelVerifySuccess(base);
+      return reply;
+    }
+  } catch (cause) {
+    firstFailure = cause;
     // Fall through to the OpenAI-compatible path.
   }
 
-  const body = await fetchJson(
-    `${base}/v1/chat/completions`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: input.model,
-        messages: input.messages,
-      }),
-    },
-    TURN_MS,
-  );
-  const reply = replyFromOpenAi(body);
-  if (!reply) {
-    throw new Error("The local model returned no text");
+  try {
+    const body = await fetchJson(
+      `${base}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: input.model,
+          messages: input.messages,
+        }),
+      },
+      TURN_MS
+    );
+    const reply = replyFromOpenAi(body);
+    if (!reply) {
+      throw new Error("The local model returned no text");
+    }
+    rememberLocalModelVerifySuccess(base);
+    return reply;
+  } catch (cause) {
+    const probe = await probeLocalChatHealth(base);
+    throw new Error(
+      diagnoseLocalChatFailure({
+        error: firstFailure ?? cause,
+        base,
+        lastSuccessAt: lastLocalModelVerifyAt(base),
+        probe,
+      })
+    );
   }
-  return reply;
+}
+
+async function probeLocalChatHealth(base: string): Promise<LocalChatProbe> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROBE_MS);
+  try {
+    const res = await fetch(`${base}/healthz`, { method: "GET", signal: controller.signal });
+    return {
+      healthOk: res.ok,
+      healthStatus: res.status,
+      timedOut: false,
+      error: null,
+    };
+  } catch (cause) {
+    return {
+      healthOk: false,
+      healthStatus: null,
+      timedOut: controller.signal.aborted,
+      error:
+        cause instanceof Error
+          ? `${cause.message} ${cause.cause instanceof Error ? cause.cause.message : ""}`.trim()
+          : String(cause),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }

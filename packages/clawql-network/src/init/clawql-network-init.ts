@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 import { Effect } from "effect";
 
 import { bootstrapHeadscale } from "../headscale/bootstrap.js";
+import type { CertificateTier } from "../headscale/certificates.js";
 import { joinMesh } from "../headscale/node-registration.js";
 import { defaultNetworkState, loadNetworkState, saveNetworkState } from "../network-state.js";
 import {
@@ -29,6 +30,7 @@ export type InitNetworkingOptions = {
    */
   readonly startHeartbeat?: boolean;
   readonly heartbeatIntervalMs?: number;
+  readonly certificateTier?: CertificateTier;
 };
 
 export type InitNetworkingResult = {
@@ -74,6 +76,7 @@ export const initNetworking = (
       controlPlaneHost,
       namespace,
       loginServerUrl: options.loginServerUrl ?? existing?.loginServerUrl,
+      certificateTier: options.certificateTier,
     });
 
     const meshIdentity = yield* joinMesh(nodeId, {

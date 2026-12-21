@@ -13,6 +13,18 @@ export type SpawnResult = {
 export type SpawnOptions = {
   readonly timeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
+  /** Values stripped from command/stderr in thrown errors (auth keys, tokens). */
+  readonly redact?: readonly string[];
+};
+
+export const redactSecrets = (text: string, secrets: readonly string[]): string => {
+  let out = text;
+  for (const secret of secrets) {
+    const value = secret.trim();
+    if (!value) continue;
+    out = out.split(value).join("[redacted]");
+  }
+  return out;
 };
 
 export const spawnCollect = (
@@ -29,15 +41,17 @@ export const spawnCollect = (
         });
         let stdout = "";
         let stderr = "";
+        const secrets = options.redact ?? [];
+        const commandLabel = redactSecrets([command, ...args].join(" "), secrets);
         const timer =
           options.timeoutMs !== undefined
             ? setTimeout(() => {
                 child.kill("SIGKILL");
                 reject(
                   new NetworkCommandError({
-                    command: [command, ...args].join(" "),
+                    command: commandLabel,
                     exitCode: null,
-                    stderr,
+                    stderr: redactSecrets(stderr, secrets),
                     message: `command timed out after ${options.timeoutMs}ms`,
                   })
                 );
@@ -54,10 +68,10 @@ export const spawnCollect = (
           if (timer) clearTimeout(timer);
           reject(
             new NetworkCommandError({
-              command: [command, ...args].join(" "),
+              command: commandLabel,
               exitCode: null,
-              stderr: String(err),
-              message: err.message,
+              stderr: redactSecrets(String(err), secrets),
+              message: redactSecrets(err.message, secrets),
             })
           );
         });
@@ -65,12 +79,13 @@ export const spawnCollect = (
           if (timer) clearTimeout(timer);
           const exitCode = code ?? 1;
           if (exitCode !== 0) {
+            const safeStderr = redactSecrets(stderr, secrets);
             reject(
               new NetworkCommandError({
-                command: [command, ...args].join(" "),
+                command: commandLabel,
                 exitCode,
-                stderr,
-                message: stderr.trim() || `exit ${exitCode}`,
+                stderr: safeStderr,
+                message: safeStderr.trim() || `exit ${exitCode}`,
               })
             );
             return;
@@ -78,15 +93,23 @@ export const spawnCollect = (
           resolve({ stdout, stderr, exitCode });
         });
       }),
-    catch: (error) =>
-      error instanceof NetworkCommandError
-        ? error
-        : new NetworkCommandError({
-            command: [command, ...args].join(" "),
-            exitCode: null,
-            stderr: String(error),
-            message: error instanceof Error ? error.message : String(error),
-          }),
+    catch: (error) => {
+      const secrets = options.redact ?? [];
+      if (error instanceof NetworkCommandError) {
+        return new NetworkCommandError({
+          command: redactSecrets(error.command, secrets),
+          exitCode: error.exitCode,
+          stderr: redactSecrets(error.stderr, secrets),
+          message: redactSecrets(error.message, secrets),
+        });
+      }
+      return new NetworkCommandError({
+        command: redactSecrets([command, ...args].join(" "), secrets),
+        exitCode: null,
+        stderr: redactSecrets(String(error), secrets),
+        message: redactSecrets(error instanceof Error ? error.message : String(error), secrets),
+      });
+    },
   });
 
 export const commandAvailable = (command: string): Effect.Effect<boolean, never> =>

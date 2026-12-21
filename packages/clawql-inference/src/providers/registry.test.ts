@@ -31,6 +31,12 @@ describe("registerProviderPlugins", () => {
     expect(registry.has("mistral")).toBe(true);
     expect(registry.has("xai")).toBe(true);
     expect(registry.has("google")).toBe(true);
+    expect(registry.has("mlx")).toBe(true);
+    expect(registry.has("llamacpp")).toBe(true);
+    expect(registry.has("vllm")).toBe(true);
+    expect(registry.has("muse")).toBe(true);
+    expect(registry.has("hermes")).toBe(true);
+    expect(registry.has("openclaw")).toBe(true);
     // OpenRouter remains registered as an optional escape hatch
     expect(registry.has("openrouter")).toBe(true);
   });

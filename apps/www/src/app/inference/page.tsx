@@ -60,6 +60,10 @@ export default function Page() {
           and regulated profiles when configured.
         </li>
         <li>
+          Home inference onboarding registers one HTTPS <code>clawql-inference</code> URL. The hosted console does not
+          poll a private tailnet name. A browser or phone on the mesh runs the completion check.
+        </li>
+        <li>
           Under <code>CLAWQL_TIER=regulated</code>, inference is forced local-only unless an explicit allowlist is set.
         </li>
         <li>

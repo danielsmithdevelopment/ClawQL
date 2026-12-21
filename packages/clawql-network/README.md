@@ -13,7 +13,9 @@ clawql network status
 clawql network verify
 ```
 
-Mesh enrollment with Headscale may require `CLAWQL_HEADSCALE_AUTHKEY` for `tailscale up --login-server …`.
+Mesh enrollment with Headscale may require `CLAWQL_HEADSCALE_AUTHKEY` for `tailscale up --login-server …`, or `joinMeshWithOneTimeAuthKey`. The key is used for join only and is not written to network state.
+
+Default Headscale templates use MagicDNS `clawql.local` for **lab HTTP-on-mesh**. Node HTTPS uses certificate tiers in [`docs/deployment/headscale-tailnet.md`](../../docs/deployment/headscale-tailnet.md): own-domain Let's Encrypt, internal ACME, or airgap internal CA.
 
 ## Tailcat binaries
 

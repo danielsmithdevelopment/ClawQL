@@ -83,7 +83,10 @@ import {
   reattachAgentChatSessionEffect,
   reconcileBlockedAgentChatSessionsEffect,
   reconcileOrphanAgentChatSessionsEffect,
+  recordBrowserLocalFailureEffect,
+  recordBrowserLocalReplyEffect,
   sendAgentChatTurnEffect,
+  takeBrowserLocalComplete,
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
 import {
@@ -404,6 +407,8 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
     prompt?: string;
+    reply?: string;
+    reason?: string;
     sessionId?: string;
     providerId?: string;
     modelId?: string;
@@ -1327,6 +1332,48 @@ export async function POST(req: Request) {
     return NextResponse.json({ session: exit.value, source: "live" });
   }
 
+  if (body.action === "record_local_reply") {
+    if (!body.sessionId?.trim() || !body.reply?.trim()) {
+      return NextResponse.json({ error: "sessionId and reply are required" }, { status: 400 });
+    }
+    const recorded = await Effect.runPromiseExit(
+      recordBrowserLocalReplyEffect({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        reply: body.reply,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (recorded._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(recorded, "Could not record the local reply") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: recorded.value, source: "live" });
+  }
+
+  if (body.action === "record_local_failure") {
+    if (!body.sessionId?.trim() || !body.reason?.trim()) {
+      return NextResponse.json({ error: "sessionId and reason are required" }, { status: 400 });
+    }
+    const recorded = await Effect.runPromiseExit(
+      recordBrowserLocalFailureEffect({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        reason: body.reason,
+        actor: auth.session.email || auth.session.userId,
+      })
+    );
+    if (recorded._tag === "Failure") {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(recorded, "Could not record the local failure") },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({ session: recorded.value, source: "live" });
+  }
+
   const repository = normalizeRepositoryInput(
     body.repository?.fullName
       ? {
@@ -1358,5 +1405,9 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  return NextResponse.json({ session: exit.value, source: "live" });
+  return NextResponse.json({
+    session: exit.value,
+    source: "live",
+    browserComplete: takeBrowserLocalComplete(exit.value.id),
+  });
 }
