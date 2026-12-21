@@ -142,7 +142,8 @@ async function workerRequestFailures(
   debugPort: number,
   type: string,
   urlPart: string,
-  secretUrl: string
+  secretUrl: string,
+  onArmed?: () => void
 ): Promise<string[]> {
   const deadline = Date.now() + 5000;
   let workerWs = "";
@@ -212,6 +213,7 @@ async function workerRequestFailures(
     });
     socket.send(JSON.stringify({ id, method: "Network.enable", params: {} }));
   });
+  onArmed?.();
   const waitUntil = Date.now() + 5000;
   while (Date.now() < waitUntil) {
     if (failures.some((row) => row.includes(secretUrl))) break;
@@ -229,7 +231,8 @@ async function workerRequestFailures(
 async function dedicatedWorkerRequestFailures(
   debugPort: number,
   pageUrl: string,
-  secretUrl: string
+  secretUrl: string,
+  onArmed?: () => void
 ): Promise<string[]> {
   const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
     signal: AbortSignal.timeout(1000),
@@ -320,6 +323,7 @@ async function dedicatedWorkerRequestFailures(
   }
   if (!workerSession) throw new Error("The page did not start a dedicated worker.");
   await send("Network.enable", {}, workerSession);
+  onArmed?.();
   const waitUntil = Date.now() + 5000;
   while (Date.now() < waitUntil) {
     if (failures.some((row) => row.includes(secretUrl))) break;
@@ -614,56 +618,91 @@ describe("hosted browser session lifecycle", () => {
       }
       if (req.url === "/worker.js") {
         res.writeHead(200, { "content-type": "text/javascript" });
-        res.end(`setTimeout(() => {
+        res.end(`postMessage("ready");
+        onmessage = () => {
           Promise.all([
             fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
             fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
           ]).then((parts) => postMessage("worker:" + parts.join("|")));
-        }, 1500);`);
+        };`);
         return;
       }
       if (req.url === "/shared.js") {
         res.writeHead(200, { "content-type": "text/javascript" });
         res.end(`onconnect = (event) => {
           const port = event.ports[0];
-          setTimeout(() => {
+          port.onmessage = () => {
             Promise.all([
               fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
               fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
             ]).then((parts) => port.postMessage("shared:" + parts.join("|")));
-          }, 1500);
+          };
+          port.start();
+          port.postMessage("ready");
         };`);
         return;
       }
       if (req.url === "/sw.js") {
         res.writeHead(200, { "content-type": "text/javascript" });
         res.end(`
+          const announce = (client) => { if (client) client.postMessage("sw-ready"); };
           self.addEventListener("install", () => self.skipWaiting());
-          self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+          self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim().then(() => self.clients.matchAll()).then((clients) => {
+            for (const client of clients) announce(client);
+          })));
           self.addEventListener("message", (event) => {
-            event.waitUntil(new Promise((resolve) => setTimeout(resolve, 1500)).then(() => Promise.all([
+            if (event.data === "announce") {
+              announce(event.source);
+              return;
+            }
+            event.waitUntil(Promise.all([
               fetch("http://${lan}:" + self.location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
               fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
-            ])).then((parts) => event.source && event.source.postMessage("sw:" + parts.join("|"))));
+            ]).then((parts) => event.source && event.source.postMessage("sw:" + parts.join("|"))));
           });
         `);
         return;
       }
       res.writeHead(200, { "content-type": "text/html" });
       res.end(`<!doctype html><html><body style="margin:0">
+        <button id="go" style="position:absolute;left:20px;top:40px;width:160px;height:40px">go</button>
         <p id="out" style="position:absolute;left:8px;top:8px">pending</p>
         <script>
           const out = [];
+          const announced = new Set();
           const done = () => { document.getElementById("out").textContent = out.join(" "); };
-          new Worker("/worker.js").onmessage = (event) => { out.push(event.data); done(); };
+          const mark = (name) => {
+            announced.add(name);
+            if (announced.size === 3 && out.length === 0) document.getElementById("out").textContent = "ready";
+          };
+          const worker = new Worker("/worker.js");
+          worker.onmessage = (event) => {
+            if (event.data === "ready") mark("worker");
+            else { out.push(event.data); done(); }
+          };
           const shared = new SharedWorker("/shared.js");
-          shared.port.onmessage = (event) => { out.push(event.data); done(); };
+          shared.port.onmessage = (event) => {
+            if (event.data === "ready") mark("shared");
+            else { out.push(event.data); done(); }
+          };
           shared.port.start();
+          let registration;
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data === "sw-ready") mark("sw");
+            else { out.push(event.data); done(); }
+          });
           navigator.serviceWorker.register("/sw.js").then(async (reg) => {
             await navigator.serviceWorker.ready;
-            navigator.serviceWorker.addEventListener("message", (event) => { out.push(event.data); done(); });
-            (reg.active || navigator.serviceWorker.controller).postMessage("go");
+            registration = reg;
+            const active = reg.active || navigator.serviceWorker.controller;
+            if (active) active.postMessage("announce");
           }).catch((error) => { out.push("sw-error:" + error.message); done(); });
+          document.getElementById("go").onclick = () => {
+            worker.postMessage("go");
+            shared.port.postMessage("go");
+            const active = registration && (registration.active || navigator.serviceWorker.controller);
+            if (active) active.postMessage("go");
+          };
         </script>
       </body></html>`);
     });
@@ -678,19 +717,59 @@ describe("hosted browser session lifecycle", () => {
       await session.navigate(pageUrl);
       const debugPort = await debugPortForPage(pageUrl);
       const secretUrl = `http://${lan}:${address.port}/secret`;
-      const dedicatedFailures = dedicatedWorkerRequestFailures(debugPort, pageUrl, secretUrl);
+      // A worker can run only after the session enables Fetch and resumes it.
+      // Opening the observer while that enable is still in flight can leave the
+      // shared worker's later request unpaused.
+      const readyDeadline = Date.now() + 8000;
+      let readyText = "";
+      while (Date.now() < readyDeadline) {
+        const capture = await session.captureAt({
+          x: 20,
+          y: 16,
+          frameWidth: 1280,
+          frameHeight: 800,
+        });
+        readyText = capture.html;
+        if (readyText.includes(">ready<") || readyText.includes(">ready</")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(readyText).toContain("ready");
+      let armed = 0;
+      const markArmed = () => {
+        armed += 1;
+      };
+      const dedicatedFailures = dedicatedWorkerRequestFailures(
+        debugPort,
+        pageUrl,
+        secretUrl,
+        markArmed
+      );
       const sharedFailures = workerRequestFailures(
         debugPort,
         "shared_worker",
         "/shared.js",
-        secretUrl
+        secretUrl,
+        markArmed
       );
       const serviceFailures = workerRequestFailures(
         debugPort,
         "service_worker",
         "/sw.js",
-        secretUrl
+        secretUrl,
+        markArmed
       );
+      const armDeadline = Date.now() + 8000;
+      while (armed < 3 && Date.now() < armDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(armed).toBe(3);
+      await session.input({
+        kind: "click",
+        x: 40,
+        y: 60,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
       const deadline = Date.now() + 8000;
       let text = "";
       while (Date.now() < deadline) {
@@ -724,7 +803,8 @@ describe("hosted browser session lifecycle", () => {
         dedicated.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
       ).toBe(true);
       expect(
-        shared.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
+        shared.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT")),
+        shared.join(" | ")
       ).toBe(true);
       expect(
         service.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
