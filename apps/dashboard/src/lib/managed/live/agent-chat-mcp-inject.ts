@@ -16,6 +16,7 @@ import type { AcpMcpServerRef } from "clawql-agents";
 import { agentChatTurnTokenSigningConfigured, mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { managedGatewayBaseUrl } from "@/lib/managed/prod-shaped-route";
 import type { AgentChatPolicyDecision } from "@/lib/managed/live/agent-session-journal";
+import { OPENCLAW_MCP_SKIP_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 
 export type AgentChatMcpInjection = {
   readonly servers: readonly AcpMcpServerRef[];
@@ -171,7 +172,7 @@ export function mcpInjectionForCodingAgent(
   return {
     servers: [],
     attached: false,
-    note: "ClawQL MCP not attached — OpenClaw ACP rejects per-session MCP servers. Configure MCP on the OpenClaw Gateway instead.",
+    note: OPENCLAW_MCP_SKIP_NOTE,
   };
 }
 
