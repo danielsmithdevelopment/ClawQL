@@ -15,7 +15,10 @@ import {
   policyDecisionForAcpActivity,
   taintLabelsForActivity,
 } from "@/lib/managed/live/agent-chat-governance";
-import { createAgentChatSession, appendAgentChatActivity } from "@/lib/managed/live/agent-session-journal";
+import {
+  createAgentChatSession,
+  appendAgentChatActivity,
+} from "@/lib/managed/live/agent-session-journal";
 
 describe("agent chat governance honesty", () => {
   it("does not invent an allowed decision for ACP tool or thought rows", () => {
@@ -95,5 +98,26 @@ describe("agent chat governance honesty", () => {
     });
     expect(policyBadgeLabel(session.activity[0]?.policyDecision)).toBeNull();
     expect(policyBadgeLabel(session.activity[2]?.policyDecision)).toBe("Allowed");
+  });
+
+  it("counts blocked only from sealed activity rows", () => {
+    const bare = {
+      ...createAgentChatSession({
+        title: "old blocked",
+        codingAgent: "Local model",
+        providerId: "local",
+        providerLabel: "Local model",
+        modelId: "qwen4-35b-a3b",
+      }),
+      status: "blocked" as const,
+      activity: [],
+    };
+    expect(governanceSummaryFromSession(bare).blocked).toBe(0);
+
+    const sealed = appendAgentChatActivity(bare, "status", "Local turn failed", "certificate", {
+      policyDecision: { outcome: "blocked", ruleId: "agent-chat.local.turn-failed" },
+      wormEntryId: "aud_blocked",
+    });
+    expect(governanceSummaryFromSession(sealed).blocked).toBe(1);
   });
 });

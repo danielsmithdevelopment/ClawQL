@@ -2191,7 +2191,7 @@ function GovernanceSummary({ session }: { session: ManagedAgentChatSession }) {
   const summary = governanceSummaryFromSession(session);
   const total =
     summary.parked + summary.blocked + summary.flagged + summary.allowed + summary.outsideGateway;
-  if (total === 0 && !session.pendingPermission) return null;
+  if (total === 0 && !session.pendingPermission && session.status !== "blocked") return null;
   return (
     <div className="border-b px-4 py-2" data-testid="agent-chat-governance-summary">
       <div className="flex flex-wrap gap-2">

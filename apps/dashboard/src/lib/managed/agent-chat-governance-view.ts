@@ -4,6 +4,7 @@
  *
  * Honesty: only label outcomes that something decided. Null policyDecision on
  * a tool row means Outside gateway — never invent "Allowed".
+ * Blocked counts sealed activity rows only. Thread status is a separate signal.
  */
 import type { ManagedAgentChatActivity, ManagedAgentChatSession } from "@/lib/managed/client";
 
@@ -18,7 +19,7 @@ export type AgentChatGovernanceSummary = {
 };
 
 export function governanceSummaryFromSession(
-  session: Pick<ManagedAgentChatSession, "activity" | "pendingPermission" | "status">
+  session: Pick<ManagedAgentChatSession, "activity" | "pendingPermission">
 ): AgentChatGovernanceSummary {
   let parked = 0;
   let blocked = 0;
@@ -33,7 +34,6 @@ export function governanceSummaryFromSession(
     if ((row.taintLabels?.length ?? 0) > 0) flagged += 1;
   }
   if (session.pendingPermission) parked += 1;
-  if (session.status === "blocked" && blocked === 0) blocked += 1;
   return { parked, blocked, flagged, allowed, outsideGateway };
 }
 
@@ -57,9 +57,7 @@ export function policyBadgeLabel(
 }
 
 /** True when labels came from the path-scrape heuristic, not gateway taint. */
-export function taintLabelsAreHeuristic(
-  labels: readonly string[] | null | undefined
-): boolean {
+export function taintLabelsAreHeuristic(labels: readonly string[] | null | undefined): boolean {
   if (!labels || labels.length === 0) return false;
   return labels.some((label) => label.startsWith("heuristic:"));
 }
@@ -67,7 +65,7 @@ export function taintLabelsAreHeuristic(
 export function taintSourceLabel(labels: readonly string[] | null | undefined): string | null {
   if (!labels || labels.length === 0) return null;
   const source = labels.find((label) => label.startsWith("source:"));
-  return source ? source.slice("source:".length) : labels[0] ?? null;
+  return source ? source.slice("source:".length) : (labels[0] ?? null);
 }
 
 export function taintAlertCopy(labels: readonly string[] | null | undefined): string | null {
