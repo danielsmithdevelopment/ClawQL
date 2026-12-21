@@ -56,7 +56,7 @@ Default **`all-providers`** document vendors: **`coneshare`**, **`docling`**, **
 }
 ```
 
-The archive namespaces every object and idempotency key under the authenticated org (`orgId` or `tenantId` from gateway claims, otherwise `CLAWQL_ORG_ID` / `CLAWQL_MANAGED_ORG_ID`, otherwise `local` on self-hosted single-tenant). A JSON `org` field is ignored. The response includes `archive.document_path` (for example `local/inbox/doc_…-w2.pdf`). Submitted paths must begin with that org segment. **`POST /idp/pipeline/run`** accepts that `document_path` or a seed `pdf_base64`. Auth uses `CLAWQL_IDP_PIPELINE_RUN_TOKEN` when set.
+The archive namespaces every object and idempotency key under the authenticated org (`orgId` or `tenantId` from gateway claims). A missing org is refused. Single-tenant deployments opt in with `CLAWQL_ORG_ID` (for example `CLAWQL_ORG_ID=local`) or `CLAWQL_IDP_ARCHIVE_SINGLE_TENANT=1`. Hosted multi-tenant processes (`CLAWQL_MANAGED_MULTI_TENANT=1`) require claims and do not fall back to a process org. A JSON `org` field is ignored. The response includes `archive.document_path` (for example `local/inbox/doc_…-w2.pdf`). Submitted paths must begin with that org segment. **`POST /idp/pipeline/run`** accepts that `document_path` or a seed `pdf_base64`. Auth uses `CLAWQL_IDP_PIPELINE_RUN_TOKEN` when set.
 
 MCP **`run_idp_pipeline`** reads the same archive-relative `document_path`.
 
@@ -93,4 +93,4 @@ idpCollaboration:
     enabled: false
 ```
 
-Set `CLAWQL_IDP_ARCHIVE_ROOT` on the MCP workload (default `$CLAWQL_HOME/idp-archive`). Enable chart `persistence` so the archive survives pod restart.
+Set `CLAWQL_IDP_ARCHIVE_ROOT` on the MCP workload (default `$CLAWQL_HOME/idp-archive`). Single-tenant installs also set `CLAWQL_ORG_ID=local` or `CLAWQL_IDP_ARCHIVE_SINGLE_TENANT=1`. Enable chart `persistence` so the archive survives pod restart.

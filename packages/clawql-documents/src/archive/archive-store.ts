@@ -82,8 +82,9 @@ export function sanitizeArchiveOrgId(orgId: string | null | undefined): string {
 
 /**
  * Resolve the archive org from an authenticated source.
- * Order: explicit caller org, MCP request claims, process org, then `local`
- * for self-hosted single-tenant. Multi-tenant processes fail closed.
+ * Missing org is always an error. Single-tenant deployments opt in with
+ * `CLAWQL_ORG_ID` / `CLAWQL_MANAGED_ORG_ID`, or `CLAWQL_IDP_ARCHIVE_SINGLE_TENANT=1`
+ * (which selects `local`). Multi-tenant processes require request claims.
  */
 export function resolveAuthenticatedArchiveOrgId(
   explicit?: string | null,
@@ -93,16 +94,24 @@ export function resolveAuthenticatedArchiveOrgId(
   const fromRequest = explicit?.trim() || ctx?.orgId?.trim() || ctx?.tenantId?.trim() || "";
   if (fromRequest) return sanitizeArchiveOrgId(fromRequest);
 
-  const fromEnv = env.CLAWQL_ORG_ID?.trim() || env.CLAWQL_MANAGED_ORG_ID?.trim() || "";
-  if (fromEnv) return sanitizeArchiveOrgId(fromEnv);
-
   if (envFlagOn(env.CLAWQL_MANAGED_MULTI_TENANT)) {
     throw new ArchiveError(
       "org_required",
       "archive orgId must come from the authenticated request"
     );
   }
-  return "local";
+
+  const fromEnv = env.CLAWQL_ORG_ID?.trim() || env.CLAWQL_MANAGED_ORG_ID?.trim() || "";
+  if (fromEnv) return sanitizeArchiveOrgId(fromEnv);
+
+  if (envFlagOn(env.CLAWQL_IDP_ARCHIVE_SINGLE_TENANT)) {
+    return "local";
+  }
+
+  throw new ArchiveError(
+    "org_required",
+    "archive orgId is required. Set CLAWQL_ORG_ID (for example CLAWQL_ORG_ID=local) or CLAWQL_IDP_ARCHIVE_SINGLE_TENANT=1 for a single-tenant deployment."
+  );
 }
 
 function assertInsideRoot(root: string, candidate: string): string {

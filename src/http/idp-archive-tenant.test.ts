@@ -44,6 +44,7 @@ describe("IDP archive tenant boundary", () => {
     token: process.env.CLAWQL_IDP_PIPELINE_RUN_TOKEN,
     root: process.env.CLAWQL_IDP_ARCHIVE_ROOT,
     multi: process.env.CLAWQL_MANAGED_MULTI_TENANT,
+    org: process.env.CLAWQL_ORG_ID,
   };
 
   afterEach(() => {
@@ -53,6 +54,8 @@ describe("IDP archive tenant boundary", () => {
     else process.env.CLAWQL_IDP_ARCHIVE_ROOT = prev.root;
     if (prev.multi === undefined) delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
     else process.env.CLAWQL_MANAGED_MULTI_TENANT = prev.multi;
+    if (prev.org === undefined) delete process.env.CLAWQL_ORG_ID;
+    else process.env.CLAWQL_ORG_ID = prev.org;
   });
 
   it("stores under the authenticated org and ignores body.org", async () => {
@@ -144,5 +147,26 @@ describe("IDP archive tenant boundary", () => {
     );
     expect(denied.statusCode).toBe(400);
     expect(JSON.stringify(denied.body)).toMatch(/caller org segment/);
+  });
+
+  it("refuses an upload when no org is configured", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-idp-http-"));
+    process.env.CLAWQL_IDP_PIPELINE_RUN_TOKEN = "test-idp-token";
+    process.env.CLAWQL_IDP_ARCHIVE_ROOT = root;
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+    delete process.env.CLAWQL_ORG_ID;
+    delete process.env.CLAWQL_MANAGED_ORG_ID;
+    delete process.env.CLAWQL_IDP_ARCHIVE_SINGLE_TENANT;
+
+    const res = mockResponse();
+    await handleIdpArchiveUploadRequest(
+      mockRequest({
+        filename: "w2.pdf",
+        content_base64: Buffer.from("bytes").toString("base64"),
+      }),
+      res
+    );
+    expect(res.statusCode).toBe(403);
+    expect(JSON.stringify(res.body)).toMatch(/CLAWQL_ORG_ID/);
   });
 });

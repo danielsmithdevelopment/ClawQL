@@ -23,13 +23,24 @@ describe("native IDP archive", () => {
     expect(() => sanitizeArchiveRelativePath("/abs")).toThrow(/relative/);
   });
 
-  it("fails closed when a multi-tenant process has no authenticated org", () => {
+  it("fails closed when no authenticated org is resolvable", () => {
+    expect(() => resolveAuthenticatedArchiveOrgId(undefined, {})).toThrow(/CLAWQL_ORG_ID/);
     expect(() =>
       resolveAuthenticatedArchiveOrgId(undefined, { CLAWQL_MANAGED_MULTI_TENANT: "1" })
     ).toThrow(/authenticated request/);
     expect(resolveAuthenticatedArchiveOrgId("org-a", { CLAWQL_MANAGED_MULTI_TENANT: "1" })).toBe(
       "org-a"
     );
+    expect(resolveAuthenticatedArchiveOrgId(undefined, { CLAWQL_ORG_ID: "local" })).toBe("local");
+    expect(
+      resolveAuthenticatedArchiveOrgId(undefined, { CLAWQL_IDP_ARCHIVE_SINGLE_TENANT: "1" })
+    ).toBe("local");
+    expect(() =>
+      resolveAuthenticatedArchiveOrgId(undefined, {
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_ORG_ID: "local",
+      })
+    ).toThrow(/authenticated request/);
   });
 
   it("requires a submitted path to begin with the caller org segment", () => {
