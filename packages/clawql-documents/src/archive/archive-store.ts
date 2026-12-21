@@ -10,7 +10,8 @@
  *   idempotency/<key>.json
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { documentContentSha256Hex } from "./archive-content-digest.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { Effect } from "effect";
@@ -83,12 +84,6 @@ export function sanitizeArchiveFilename(raw: string): string {
   const base = basename(raw.trim() || "document.bin");
   const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^\.+/, "");
   return cleaned || "document.bin";
-}
-
-/** Content digest for archive integrity, not a password hash. */
-function documentContentSha256Hex(bytes: Uint8Array): string {
-  // codeql[js/insufficient-password-hash]
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function newArchiveId(): string {
