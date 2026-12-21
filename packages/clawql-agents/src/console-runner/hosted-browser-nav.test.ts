@@ -9,11 +9,11 @@ import { describe, expect, it } from "vitest";
 import {
   CHROMIUM_UNAVAILABLE_SKIP,
   confineHostedBrowserUrl,
-  probeHostedChromiumLaunch,
+  resolveHostedChromiumPath,
 } from "./hosted-browser.js";
-
-const chromiumLaunch = await probeHostedChromiumLaunch(process.env);
 import { createConsoleRunnerServer } from "./http-server.js";
+
+const chromiumBinary = await resolveHostedChromiumPath(process.env);
 
 const RUNNER_SECRET = "runner-browser-secret";
 const SIGNING_ENV = {
@@ -40,8 +40,8 @@ describe("hosted browser navigation confinement", () => {
   });
 
   it("opens a discovered loopback URL and refuses an undiscovered or external URL", async (ctx) => {
-    if (!chromiumLaunch.ok) {
-      ctx.skip(`${CHROMIUM_UNAVAILABLE_SKIP}: ${chromiumLaunch.reason}`);
+    if (!chromiumBinary) {
+      ctx.skip(CHROMIUM_UNAVAILABLE_SKIP);
     }
     const home = await mkdtemp(join(tmpdir(), "clawql-browser-nav-"));
     const workspace = join(

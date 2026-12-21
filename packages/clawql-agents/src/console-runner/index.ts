@@ -68,7 +68,6 @@ export {
   getOrStartHostedBrowser,
   hostedBrowserRegistry,
   CHROMIUM_UNAVAILABLE_SKIP,
-  probeHostedChromiumLaunch,
   resolveHostedChromiumPath,
 } from "./hosted-browser.js";
 export type {

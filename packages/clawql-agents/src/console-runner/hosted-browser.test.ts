@@ -1,6 +1,7 @@
+import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -10,16 +11,14 @@ import {
   HostedBrowserSession,
   hostedBrowserRequestAllowed,
   hostedBrowserTargetNeedsFetch,
-  probeHostedChromiumLaunch,
+  resolveHostedChromiumPath,
 } from "./hosted-browser.js";
 
-const chromiumLaunch = await probeHostedChromiumLaunch(process.env);
-const chromiumReady = chromiumLaunch.ok;
+const chromiumBinary = await resolveHostedChromiumPath(process.env);
 
 function skipWithoutChromium(ctx: { skip: (note?: string) => void }): void {
-  if (chromiumReady) return;
-  const detail = chromiumLaunch.ok ? "" : `: ${chromiumLaunch.reason}`;
-  ctx.skip(`${CHROMIUM_UNAVAILABLE_SKIP}${detail}`);
+  if (chromiumBinary) return;
+  ctx.skip(CHROMIUM_UNAVAILABLE_SKIP);
 }
 
 /** Debug port of the hosted Chromium that currently has this page open. */
@@ -356,13 +355,31 @@ describe("hosted browser session lifecycle", () => {
     ).toBe(false);
   });
 
-  it("reports a missing Chromium binary as unavailable to launch", async () => {
-    const probe = await probeHostedChromiumLaunch({
+  it("treats only a missing Chromium binary as absence", async () => {
+    await expect(
+      resolveHostedChromiumPath({
+        ...process.env,
+        CLAWQL_AGENT_CHAT_CHROMIUM: "/no/such/clawql-chromium",
+      })
+    ).resolves.toBeNull();
+  });
+
+  it("reports a resolved binary that cannot launch as unavailable, not absent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-broken-chrome-"));
+    const binary = join(dir, "chromium");
+    await writeFile(binary, "#!/bin/sh\nexit 1\n");
+    await chmod(binary, 0o755);
+    await expect(
+      resolveHostedChromiumPath({ ...process.env, CLAWQL_AGENT_CHAT_CHROMIUM: binary })
+    ).resolves.toBe(binary);
+    const session = new HostedBrowserSession("acs_broken_chrome");
+    const status = await session.start({
       ...process.env,
-      CLAWQL_AGENT_CHAT_CHROMIUM: "/no/such/clawql-chromium",
+      CLAWQL_AGENT_CHAT_CHROMIUM: binary,
     });
-    expect(probe.ok).toBe(false);
-    if (!probe.ok) expect(probe.reason).toMatch(/no Chromium binary/);
+    expect(status.available).toBe(false);
+    expect(status.running).toBe(false);
+    await session.close();
   });
 
   it("reports the browser unavailable when Chromium cannot start", async () => {

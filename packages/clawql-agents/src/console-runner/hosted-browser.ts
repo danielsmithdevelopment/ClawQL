@@ -274,54 +274,8 @@ export async function resolveHostedChromiumPath(
   return null;
 }
 
-/** Suite skip reason when the runner cannot launch Chromium. */
+/** Suite skip reason when no Chromium binary resolves. Launch failure is not absence. */
 export const CHROMIUM_UNAVAILABLE_SKIP = "skipped: no Chromium available";
-
-export type HostedChromiumLaunchProbe =
-  { readonly ok: true; readonly binary: string } | { readonly ok: false; readonly reason: string };
-
-/**
- * Launch Chromium the same way a hosted session does and wait for DevTools.
- * A missing or unlaunchable binary is reported as unavailable, not as a test failure.
- */
-export async function probeHostedChromiumLaunch(
-  env: NodeJS.ProcessEnv = process.env
-): Promise<HostedChromiumLaunchProbe> {
-  const binary = await resolveHostedChromiumPath(env);
-  if (!binary) {
-    return { ok: false, reason: "no Chromium binary on PATH" };
-  }
-  const profileDir = await mkdtemp(join(tmpdir(), "clawql-hosted-browser-probe-"));
-  const child = spawn(
-    binary,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-sandbox",
-      "--disable-dev-shm-usage",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--user-data-dir=" + profileDir,
-      "--remote-debugging-port=0",
-      "--remote-debugging-address=127.0.0.1",
-      "about:blank",
-    ],
-    {
-      stdio: ["ignore", "ignore", "pipe"],
-      env: hostedBrowserChildEnv({ ...process.env, ...env }),
-    }
-  );
-  try {
-    await waitForDebuggerUrl(child);
-    return { ok: true, binary };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    return { ok: false, reason: detail };
-  } finally {
-    if (child.exitCode === null) child.kill("SIGKILL");
-    await rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
-  }
-}
 
 function continueOrBlockPausedRequest(cdp: CdpClient, params: CdpResult, sessionId?: string): void {
   const requestId = typeof params.requestId === "string" ? params.requestId : "";
