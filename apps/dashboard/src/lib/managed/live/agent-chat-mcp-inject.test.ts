@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   gatewayTaintLabelsFromText,
+  mcpInjectionForCodingAgent,
   parseNativeToolGateBlockFromText,
   parseNativeToolSuccessFromText,
   policyDecisionForAcpToolActivity,
@@ -172,6 +173,21 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
         })
       )
     ).toEqual(["source:untrusted-web"]);
+  });
+
+  it("drops attached MCP servers for OpenClaw and leaves other agents unchanged", () => {
+    const attached = {
+      servers: [{ name: "clawql", url: "https://gw.example.test/mcp" }],
+      attached: true,
+      note: "ClawQL MCP attached",
+    };
+    expect(mcpInjectionForCodingAgent("opencode", attached)).toEqual(attached);
+    const skipped = mcpInjectionForCodingAgent("openclaw", attached);
+    expect(skipped.attached).toBe(false);
+    expect(skipped.servers).toEqual([]);
+    expect(skipped.note).toMatch(/not attached per turn/);
+    expect(skipped.note).toMatch(/OpenClaw ACP rejects per-session MCP servers/);
+    expect(skipped.note).toMatch(/cannot verify that configuration/);
   });
 
   it("stays Outside gateway when MCP was not attached even if detail looks like a gate deny", () => {

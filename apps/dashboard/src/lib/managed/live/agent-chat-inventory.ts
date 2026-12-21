@@ -24,7 +24,9 @@ export type OfficialCodingAgentId =
   | "qwen"
   | "muse"
   | "fx"
-  | "droid";
+  | "droid"
+  | "hermes"
+  | "openclaw";
 
 export type OfficialCodingAgent = {
   readonly id: OfficialCodingAgentId;
@@ -158,6 +160,20 @@ const OFFICIAL: readonly CatalogRow[] = [
     args: ["exec", "--output-format", "acp"],
     npxPackage: null,
   },
+  {
+    id: "hermes",
+    label: "Hermes",
+    binaries: ["hermes-acp", "hermes"],
+    args: ["acp"],
+    npxPackage: null,
+  },
+  {
+    id: "openclaw",
+    label: "OpenClaw",
+    binaries: ["openclaw"],
+    args: ["acp"],
+    npxPackage: null,
+  },
 ];
 
 async function findExecutable(names: readonly string[], pathEnv: string): Promise<string | null> {
@@ -183,6 +199,25 @@ async function resolveLaunch(
   if (row.id === "pi") {
     const pi = await findExecutable(["pi"], pathEnv);
     if (!pi) return { present: false, resolvedPath: null, launch: null };
+  }
+  if (row.id === "hermes") {
+    const hermesAcp = await findExecutable(["hermes-acp"], pathEnv);
+    if (hermesAcp) {
+      return {
+        present: true,
+        resolvedPath: hermesAcp,
+        launch: { command: hermesAcp, args: [] },
+      };
+    }
+    const hermes = await findExecutable(["hermes"], pathEnv);
+    if (hermes) {
+      return {
+        present: true,
+        resolvedPath: hermes,
+        launch: { command: hermes, args: ["acp"] },
+      };
+    }
+    return { present: false, resolvedPath: null, launch: null };
   }
   const resolvedPath = await findExecutable(row.binaries, pathEnv);
   if (resolvedPath) {

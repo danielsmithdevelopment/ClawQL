@@ -38,6 +38,8 @@ const AGENTS = {
   muse: { binaries: ["muse"], args: ["acp"], npx: null },
   fx: { binaries: ["fx"], args: ["acp"], npx: null },
   droid: { binaries: ["droid"], args: ["exec", "--output-format", "acp"], npx: null },
+  hermes: { binaries: ["hermes-acp", "hermes"], args: ["acp"], npx: null },
+  openclaw: { binaries: ["openclaw"], args: ["acp"], npx: null },
 };
 
 async function findExecutable(names) {
@@ -99,6 +101,13 @@ async function resolveLaunch(codingAgent, orgId) {
   const row = codingAgent ? AGENTS[codingAgent] : null;
   if (row) {
     if (codingAgent === "pi" && !(await findExecutable(["pi"]))) return null;
+    if (codingAgent === "hermes") {
+      const hermesAcp = await findExecutable(["hermes-acp"]);
+      if (hermesAcp) return { command: hermesAcp, args: [] };
+      const hermes = await findExecutable(["hermes"]);
+      if (hermes) return { command: hermes, args: ["acp"] };
+      return null;
+    }
     const resolved = await findExecutable(row.binaries);
     if (resolved) return { command: resolved, args: row.args };
     if (!row.npx) return null;

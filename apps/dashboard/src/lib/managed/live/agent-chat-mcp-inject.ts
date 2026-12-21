@@ -16,6 +16,7 @@ import type { AcpMcpServerRef } from "clawql-agents";
 import { agentChatTurnTokenSigningConfigured, mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { managedGatewayBaseUrl } from "@/lib/managed/prod-shaped-route";
 import type { AgentChatPolicyDecision } from "@/lib/managed/live/agent-session-journal";
+import { OPENCLAW_MCP_SKIP_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 
 export type AgentChatMcpInjection = {
   readonly servers: readonly AcpMcpServerRef[];
@@ -156,6 +157,23 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
 /** Strip secrets from injection notes/servers before journaling. */
 export function publicMcpInjectionNote(injection: AgentChatMcpInjection): string {
   return injection.note;
+}
+
+/**
+ * OpenClaw `openclaw acp` is a Gateway bridge. It rejects per-session
+ * `mcpServers`, so the console must not attach ClawQL or project servers
+ * and must not journal an attach that did not happen.
+ */
+export function mcpInjectionForCodingAgent(
+  providerId: string,
+  injection: AgentChatMcpInjection
+): AgentChatMcpInjection {
+  if (providerId !== "openclaw") return injection;
+  return {
+    servers: [],
+    attached: false,
+    note: OPENCLAW_MCP_SKIP_NOTE,
+  };
 }
 
 /**
