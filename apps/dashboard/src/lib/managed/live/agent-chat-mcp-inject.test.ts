@@ -185,8 +185,9 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     const skipped = mcpInjectionForCodingAgent("openclaw", attached);
     expect(skipped.attached).toBe(false);
     expect(skipped.servers).toEqual([]);
+    expect(skipped.note).toMatch(/not attached per turn/);
     expect(skipped.note).toMatch(/OpenClaw ACP rejects per-session MCP servers/);
-    expect(skipped.note).toMatch(/OpenClaw Gateway/);
+    expect(skipped.note).toMatch(/cannot verify that configuration/);
   });
 
   it("stays Outside gateway when MCP was not attached even if detail looks like a gate deny", () => {

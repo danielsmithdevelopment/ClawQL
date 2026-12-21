@@ -8,12 +8,13 @@ import { OPENCLAW_MCP_SELECTION_NOTE, OPENCLAW_MCP_SKIP_NOTE } from "./agent-cha
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("OpenClaw MCP selection note", () => {
-  it("tells the composer that ClawQL MCP cannot attach and Gateway MCP is required", () => {
+  it("tells the composer that per-turn ClawQL MCP cannot attach and Gateway MCP is unverified", () => {
     expect(OPENCLAW_MCP_SELECTION_NOTE).toBe(
-      "ClawQL MCP cannot attach to OpenClaw. Configure MCP on the OpenClaw Gateway."
+      "ClawQL MCP cannot be attached per turn to OpenClaw. Configure it on your OpenClaw Gateway. This console cannot verify that it was."
     );
+    expect(OPENCLAW_MCP_SKIP_NOTE).toMatch(/not attached per turn/);
     expect(OPENCLAW_MCP_SKIP_NOTE).toMatch(/OpenClaw ACP rejects per-session MCP servers/);
-    expect(OPENCLAW_MCP_SKIP_NOTE).toMatch(/OpenClaw Gateway/);
+    expect(OPENCLAW_MCP_SKIP_NOTE).toMatch(/cannot verify that configuration/);
   });
 
   it("renders the selection note on the Agent Chat composer when OpenClaw is picked", () => {

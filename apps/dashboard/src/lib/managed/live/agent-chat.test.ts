@@ -703,7 +703,9 @@ describe("cloud agent chat journal", () => {
     expect(session.status).toBe("idle");
     expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
     const skipped = session.activity?.find((row) => row.title === "ClawQL MCP skipped");
+    expect(skipped?.detail).toMatch(/not attached per turn/);
     expect(skipped?.detail).toMatch(/OpenClaw ACP rejects per-session MCP servers/);
+    expect(skipped?.detail).toMatch(/cannot verify that configuration/);
     const captured = JSON.parse(await readFile(capturePath, "utf8")) as {
       mcpServers?: unknown;
     };
