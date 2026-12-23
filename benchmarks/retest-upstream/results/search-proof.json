@@ -1,0 +1,102 @@
+{
+  "docs": [
+    {
+      "id": "proof-irs-standard-deduction",
+      "passed": true,
+      "hit_count": 8,
+      "error": null,
+      "top_path": "Memory/irs-p17-2025.md",
+      "top_section": "Contents"
+    },
+    {
+      "id": "proof-nist-ac2",
+      "passed": true,
+      "hit_count": 8,
+      "error": null,
+      "top_path": "Memory/nist-sp-800-53r5.md",
+      "top_section": "Keywords"
+    },
+    {
+      "id": "proof-p100-purpose",
+      "passed": true,
+      "hit_count": 8,
+      "error": null,
+      "top_path": "Memory/gsa-p100-2024.md",
+      "top_section": "Table Of Contents"
+    },
+    {
+      "id": "proof-far-bid-guarantee",
+      "passed": true,
+      "hit_count": 8,
+      "error": null,
+      "top_path": "Memory/far.md",
+      "top_section": "3.204 Treatment of violations."
+    },
+    {
+      "id": "proof-ufc-runway",
+      "passed": true,
+      "hit_count": 8,
+      "error": null,
+      "top_path": "Memory/ufc-3-260-01.md",
+      "top_section": "UFC 3-260-01 AIRFIELD AND HELIPORT PLANNING AND DESIGN"
+    }
+  ],
+  "docs_passed": 5,
+  "docs_total": 5,
+  "code": {
+    "ok": true,
+    "rows": [
+      {
+        "id": "proof-clawql-rg",
+        "passed": true,
+        "result": {
+          "ok": true,
+          "error": null,
+          "matches": [
+            "/agent/repos/ClawQL/packages/clawql-memory/src/recall/recall.ts:227:export function executeMemoryRecallEffect(",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/recall/recall.ts:236:/** Promise fa\u00e7ade \u2014 prefer {@link executeMemoryRecallEffect} for Effect callers. */",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/recall/recall.ts:238:  return Effect.runPromise(executeMemoryRecallEffect(input));",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/plugin/index.ts:45:  executeMemoryRecallEffect,",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/effect/memory-recall-service.ts:3:import { executeMemoryRecallEffect, type MemoryRecallServices } from \"./memory-recall-effect.js\";",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/effect/memory-recall-service.ts:21:      recall: executeMemoryRecallEffect,",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/effect/memory-recall-effect.ts:732:export function executeMemoryRecallEffect(",
+            "/agent/repos/ClawQL/packages/clawql-memory/src/effect/index.ts:18:  executeMemoryRecallEffect,"
+          ],
+          "match_count": 8
+        }
+      },
+      {
+        "id": "proof-postgres-rg",
+        "passed": true,
+        "result": {
+          "ok": true,
+          "error": null,
+          "matches": [
+            "/tmp/retest/postgres/src/backend/bootstrap/bootstrap.c:671: * Otherwise, an OID will be assigned (if necessary) by heap_insert.",
+            "/tmp/retest/postgres/src/backend/bootstrap/bootstrap.c:687:\tsimple_heap_insert(boot_reldesc, tuple);",
+            "/tmp/retest/postgres/src/backend/catalog/indexing.c:241:\tsimple_heap_insert(heapRel, tup);",
+            "/tmp/retest/postgres/src/backend/catalog/indexing.c:261:\tsimple_heap_insert(heapRel, tup);",
+            "/tmp/retest/postgres/src/backend/utils/activity/pgstat_relation.c:431:pgstat_count_heap_insert(Relation rel, PgStat_Counter n)",
+            "/tmp/retest/postgres/src/backend/replication/logical/decode.c:943:\txl_heap_insert *xlrec;",
+            "/tmp/retest/postgres/src/backend/replication/logical/decode.c:947:\txlrec = (xl_heap_insert *) XLogRecGetData(r);",
+            "/tmp/retest/postgres/src/backend/replication/logical/decode.c:951:\t * raw_heap_insert marks the TOAST record as HEAP_INSERT_NO_LOGICAL).",
+            "/tmp/retest/postgres/src/backend/replication/logical/decode.c:1326: * Read a HeapTuple as WAL logged by heap_insert, heap_update and heap_delete",
+            "/tmp/retest/postgres/src/backend/utils/cache/syscache.c:60:\tFinally, any place your relation gets heap_insert() or",
+            "/tmp/retest/postgres/src/backend/replication/logical/conflict.c:1409:\t * heap_insert() directly instead of creating a TupleTableSlot for",
+            "/tmp/retest/postgres/src/backend/replication/logical/conflict.c:1413:\t * table would be. heap_insert() passes HEAP_INSERT_NO_LOGICAL on to the",
+            "/tmp/retest/postgres/src/backend/replication/logical/conflict.c:1418:\theap_insert(conflictlogrel, tuple,",
+            "/tmp/retest/postgres/src/backend/commands/matview.c:364:\t\t\tpgstat_count_heap_insert(matviewRel, processed);",
+            "/tmp/retest/postgres/src/backend/commands/sequence.c:374:\t * For heap_insert() that'd be done by heap_prepare_insert(), we don't use",
+            "/tmp/retest/postgres/src/backend/access/rmgrdesc/heapdesc.c:193:\t\txl_heap_insert *xlrec = (xl_heap_insert *) rec;",
+            "/tmp/retest/postgres/src/backend/access/common/toast_internals.c:187: * options: options to be passed to heap_insert() for toast rows",
+            "/tmp/retest/postgres/src/backend/access/common/toast_internals.c:360:\t\theap_insert(toastrel, toasttup, mycid, options, NULL);",
+            "/tmp/retest/postgres/src/backend/utils/sort/tuplesort.c:464:static void tuplesort_heap_insert(Tuplesortstate *state, SortTuple *tuple);",
+            "/tmp/retest/postgres/src/backend/utils/sort/tuplesort.c:2184:\t\t\ttuplesort_heap_insert(state, &tup);"
+          ],
+          "match_count": 64
+        }
+      }
+    ]
+  },
+  "ok": true
+}

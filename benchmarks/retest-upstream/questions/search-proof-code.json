@@ -1,0 +1,16 @@
+[
+  {
+    "id": "proof-clawql-rg",
+    "root": "/agent/repos/ClawQL",
+    "pattern": "executeMemoryRecallEffect",
+    "glob": "*.ts",
+    "expect_match": true
+  },
+  {
+    "id": "proof-postgres-rg",
+    "root": "/tmp/retest/postgres",
+    "pattern": "heap_insert",
+    "glob": "*.c",
+    "expect_match": true
+  }
+]

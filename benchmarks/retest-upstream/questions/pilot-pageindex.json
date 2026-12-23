@@ -1,0 +1,83 @@
+[
+  {
+    "id": "pi-01",
+    "doc": "irs-p17-2025",
+    "type": "one-place",
+    "question": "If I file as single for tax year 2025 and nobody can claim me as a dependent, what standard deduction amount does the IRS booklet list for most people?",
+    "must_include": ["15,750"],
+    "gold_section_any": ["Standard Deduction", "Chapter 10"]
+  },
+  {
+    "id": "pi-02",
+    "doc": "irs-p17-2025",
+    "type": "one-place",
+    "question": "What calendar date does the 2025 IRS individual tax booklet give as the usual due date for Form 1040?",
+    "must_include": ["April 15, 2026"],
+    "gold_section_any": ["Due date", "Filing Information", "When Do I Have To File"]
+  },
+  {
+    "id": "pi-03",
+    "doc": "irs-p17-2025",
+    "type": "two-section",
+    "question": "The booklet says people born before 1961 should not use the ordinary standard-deduction chart. Which later chart should they use, and what extra senior deduction amount does the same chapter mention for 2025?",
+    "must_include": ["10-2", "6,000"],
+    "gold_section_any": ["Standard Deduction", "Table 10-2"]
+  },
+  {
+    "id": "pi-04",
+    "doc": "nist-sp-800-53r5",
+    "type": "one-place",
+    "question": "In the NIST security-control catalog, what does the account-management control require an organization to do about people who manage accounts?",
+    "must_include": ["account manager"],
+    "gold_section_any": ["AC-2", "ACCOUNT MANAGEMENT"]
+  },
+  {
+    "id": "pi-05",
+    "doc": "nist-sp-800-53r5",
+    "type": "two-section",
+    "question": "Name two other controls that the account-management control lists as related.",
+    "must_include": ["AC-3"],
+    "gold_section_any": ["AC-2", "Related Controls"]
+  },
+  {
+    "id": "pi-06",
+    "doc": "gsa-p100-2024",
+    "type": "one-place",
+    "question": "Does GSA describe its facilities standard as optional advice, or as a mandatory standard?",
+    "must_include": ["mandatory"],
+    "gold_section_any": ["PURPOSE", "1.1"]
+  },
+  {
+    "id": "pi-07",
+    "doc": "far",
+    "type": "one-place",
+    "question": "In a sealed bid, what generally happens to the bid if the bidder does not meet a required bid-guarantee rule?",
+    "must_include": ["reject"],
+    "gold_section_any": ["28.101-4", "Noncompliance"]
+  },
+  {
+    "id": "pi-08",
+    "doc": "ufc-3-260-01",
+    "type": "one-place",
+    "question": "Where in the airfield planning manual are runway ends discussed as their own numbered subsection?",
+    "must_include": ["3-9.1"],
+    "gold_section_any": ["Runway Ends", "3-9.1"]
+  },
+  {
+    "id": "pi-09",
+    "doc": "irs-p17-2025",
+    "type": "not-in-document",
+    "question": "What standard deduction amount does this 2025 booklet set for tax year 2027?",
+    "not_found": true,
+    "must_include": [],
+    "gold_section_any": []
+  },
+  {
+    "id": "pi-10",
+    "doc": "irs-p17-2025-scan",
+    "type": "scan",
+    "question": "Using the scanned copy of the 2025 IRS booklet, what standard deduction does it list for a head of household who uses the chart for most people?",
+    "must_include": ["23,625"],
+    "gold_section_any": ["Standard Deduction", "head of household"]
+  }
+]

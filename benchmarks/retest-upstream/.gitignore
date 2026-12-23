@@ -1,0 +1,7 @@
+corpus/*.pdf
+work/
+results/*.jsonl
+results/raw/
+scripts/__pycache__/
+# CodeGraph indexes created during the retest stay local.
+**/.codegraph/

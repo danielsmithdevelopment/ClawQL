@@ -1,0 +1,26 @@
+{
+  "stale_index": {
+    "setup": "CODEGRAPH_NO_DAEMON=1, edit mod.js so alpha returns 9 instead of 1, query immediately",
+    "result": "pass",
+    "evidence": "explore returned current on-disk source `return 9` and warned the file changed since last index sync"
+  },
+  "wrong_links": {
+    "query": "callers palloc",
+    "result": "reported 2 distinct definitions and asked to narrow with --file",
+    "note": "palloc is heavily reused; CodeGraph did not silently merge the definitions"
+  },
+  "access": {
+    "clawql_index": "/agent/repos/ClawQL/.codegraph/codegraph.db",
+    "postgres_index": "/tmp/retest/postgres/.codegraph/codegraph.db",
+    "note": "Indexes are per project directory. Workspace deletion was not exercised in this pilot."
+  },
+  "telemetry": {
+    "default": "on in the release build, per TELEMETRY.md and the upstream study",
+    "pilot_setting": "DO_NOT_TRACK=1 and CODEGRAPH_TELEMETRY=0",
+    "status": "Telemetry: disabled (DO_NOT_TRACK environment variable)"
+  },
+  "index_build": {
+    "clawql": {"files": 4343, "nodes": 61980, "edges": 160112, "seconds": 49.8, "db": "203.14 MB"},
+    "postgres": {"files": 2589, "nodes": 67000, "edges": 272598, "seconds": 64, "db": "214.29 MB"}
+  }
+}
