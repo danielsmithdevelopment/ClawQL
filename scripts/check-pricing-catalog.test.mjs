@@ -3,13 +3,13 @@
  * BILL-11 fixture: one paid plan in the price file, and planted monthly
  * price phrases that must fail until they appear in the price file.
  */
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-import { collectPricingViolations } from "./check-pricing-catalog.mjs";
+import { collectPricingViolations, pricingScanFiles } from "./check-pricing-catalog.mjs";
 
 const checker = fileURLToPath(new URL("./check-pricing-catalog.mjs", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "clawql-pricing-catalog-"));
@@ -26,6 +26,11 @@ const PLANTED_PHRASES = [
   "price: '$49',\n  period: '/mo',",
   "Cloudflare edge tier $49/mo for managed hosting.",
   "free trial for hosted",
+  "≤$799/mo Dedicated + Security Pack",
+  "Developer $29/mo, Teams $99/mo",
+  "Starter $299/mo, Business $599/mo, Professional $1,200/mo",
+  "Enterprise from $3,500/mo",
+  "Security Pack +$200/mo",
 ];
 
 writeFileSync(
@@ -57,8 +62,42 @@ function assertPlantedPhrase(phrase) {
 }
 
 try {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const scanned = pricingScanFiles();
+  if (!scanned.includes(join(root, "apps/www/README.md"))) {
+    throw new Error("BILL-11 must scan apps/www/README.md");
+  }
+  const readme = readFileSync(join(root, "apps/www/README.md"), "utf8");
+  const readmeHits = collectPricingViolations(readme);
+  if (readmeHits.amounts.length) {
+    throw new Error(
+      `apps/www/README.md still lists hosted prices: ${readmeHits.amounts.join(", ")}`
+    );
+  }
+
   for (const phrase of PLANTED_PHRASES) {
     assertPlantedPhrase(phrase);
+  }
+
+  writeFileSync(
+    plantedFile,
+    [
+      "Developer $29/mo, Teams $99/mo",
+      "Starter $299/mo, Business $599/mo, Professional $1,200/mo",
+      "Enterprise from $3,500/mo",
+      "Security Pack +$200/mo",
+      "≤$799/mo Dedicated + Security Pack",
+    ].join("\n")
+  );
+  const oldCatalog = run(plantedFile);
+  if (oldCatalog.status === 0) {
+    throw new Error("expected the old hosted catalog prices to fail BILL-11");
+  }
+  for (const amount of ["$29", "$99", "$299", "$599", "$1200", "$3500", "$200", "$799"]) {
+    if (!`${oldCatalog.stderr}`.includes(`plan price ${amount} which is not in the price file`)) {
+      console.error(oldCatalog.stderr);
+      throw new Error(`expected BILL-11 to fail on old hosted price ${amount}`);
+    }
   }
 
   writeFileSync(plantedFile, "Hosted list price is not announced.\n");

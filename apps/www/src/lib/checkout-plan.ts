@@ -13,9 +13,7 @@ const MARKETING_TO_CHECKOUT: Record<string, SelfServeCheckoutPlan> = {
   team: 'team',
 }
 
-export function resolveSelfServeCheckoutPlan(
-  raw: string | null | undefined,
-): SelfServeCheckoutPlan | null {
+export function resolveSelfServeCheckoutPlan(raw: string | null | undefined): SelfServeCheckoutPlan | null {
   if (!raw) return null
   const key = raw.trim().toLowerCase()
   return MARKETING_TO_CHECKOUT[key] ?? null
@@ -25,11 +23,9 @@ export function resolveSelfServeCheckoutPlan(
  * Resolve `?plan=` for self-serve Checkout.
  * - Missing / blank → Developer (`pro`) default
  * - Known gateway aliases → mapped plan
- * - Anything else (Starter/Business/Professional/unknown) → `null` (contact sales; never silent pro)
+ * - Anything else (unknown plan) → `null` (request access; never silent pro)
  */
-export function selfServeCheckoutPlanOrDefault(
-  raw: string | null | undefined,
-): SelfServeCheckoutPlan | null {
+export function selfServeCheckoutPlanOrDefault(raw: string | null | undefined): SelfServeCheckoutPlan | null {
   if (raw == null || raw.trim() === '') return 'pro'
   return resolveSelfServeCheckoutPlan(raw)
 }

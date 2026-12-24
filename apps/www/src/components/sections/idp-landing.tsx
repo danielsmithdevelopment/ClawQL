@@ -417,8 +417,8 @@ export function IdpLanding() {
         headline="Built for Examiners"
         subheadline={
           <p>
-            Sovereignty and auditability are product defaults for IDP tiers — not a separate “enterprise pack” you
-            negotiate after the pilot.
+            Sovereignty and auditability are product defaults for hosted IDP — not a separate add-on you negotiate after
+            the pilot.
           </p>
         }
       >

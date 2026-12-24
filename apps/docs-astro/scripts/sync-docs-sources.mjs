@@ -172,7 +172,25 @@ function unpublishedVisionPricing(sourceRel, markdown) {
 | Enterprise      | from $3,500/mo | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |`,
       "| Hosted          | Not announced  | Hosted pricing is not announced yet. Request access.                                                                                                                       |"
     )
-    .replace("| Optional add-on | +$200/mo       |", "| Optional add-on | Not announced  |")
+    .replace(
+      "| Optional add-on | +$200/mo       | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |\n",
+      ""
+    )
+    .replace(
+      `### Full Stack Replacement Value
+
+Representative: 25 users, 25k docs/mo, VDR + compliance.
+
+| Component       | Incumbent vs ClawQL Dedicated                                     |
+| --------------- | ----------------------------------------------------------------- |
+| IDP             | Hyperscience / ABBYY five–six figures → **included**              |
+| VDR             | Intralinks/Datasite/Ansarada → **included**                       |
+| Semantic search | Algolia/Coveo/Glean → **included**                                |
+| Merkle audit    | Custom build → **included**                                       |
+| Sovereign LLM   | Not available elsewhere → **included on Dedicated**               |
+| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |`,
+      "### Hosted pricing\n\nHosted pricing is not announced yet. Request access."
+    )
     .replace(
       "| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |",
       "| **Total**       | Hosted pricing is not announced yet. |"
@@ -192,6 +210,10 @@ function unpublishedVisionPricing(sourceRel, markdown) {
     .replace(
       "Hosted Dedicated/Enterprise run a sovereign fleet inside the tenant boundary.",
       "Hosted deployments run a sovereign fleet inside the tenant boundary."
+    )
+    .replace(
+      "> Indicative GTM numbers — validate against infrastructure cost modeling before launch. See also `docs/gtm/` (internal) for unpublished ladder variants and corrected bootstrap burn / shared-tenancy economics.",
+      "> Hosted pricing is not announced yet. Request access."
     );
 }
 

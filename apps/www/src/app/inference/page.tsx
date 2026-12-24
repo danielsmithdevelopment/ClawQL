@@ -24,8 +24,7 @@ export default function Page() {
       }
     >
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Related:{' '}
-        <Link href={`${site.urls.docs}/getting-started/inference`}>docs getting started</Link>
+        Related: <Link href={`${site.urls.docs}/getting-started/inference`}>docs getting started</Link>
         {' · '}
         <Link href={site.urls.integrations}>/integrations</Link>
         {' · '}
@@ -37,7 +36,10 @@ export default function Page() {
       <h2>What you get</h2>
       <ul>
         <li>
-          <strong>Drop-in <code>/v1</code></strong> for OpenAI SDKs, coding agents, and curl.
+          <strong>
+            Drop-in <code>/v1</code>
+          </strong>{' '}
+          for OpenAI SDKs, coding agents, and curl.
         </li>
         <li>
           <strong>OpenRouter day-one</strong> with the aggregator key you already have, then direct BYOK when you want
@@ -75,10 +77,8 @@ export default function Page() {
       <h2>Start</h2>
       <p>
         Follow{' '}
-        <Link href={`${site.urls.docs}/getting-started/inference`}>
-          docs.clawql.com/getting-started/inference
-        </Link>
-        . For pricing of managed tiers see <Link href={site.urls.pricing}>/pricing</Link>.
+        <Link href={`${site.urls.docs}/getting-started/inference`}>docs.clawql.com/getting-started/inference</Link>.
+        Hosted pricing is not announced yet. See <Link href={site.urls.pricing}>/pricing</Link>.
       </p>
     </DocumentCentered>
   )

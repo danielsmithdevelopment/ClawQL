@@ -180,6 +180,11 @@ function selfTest() {
     "Cloudflare Workers tier at $49/mo for hosted gateway.",
     "We offer a free trial for hosted accounts this quarter.",
     "Planted hosted plan price: $49/mo",
+    "| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** Dedicated + Security Pack |",
+    "2. **Gateway + memory** — Developer $29/mo, Teams $99/mo (unlimited MCP executions + vault + Onyx; no IDP)",
+    "3. **IDP plugin bundle** — Starter $299/mo, Business $599/mo, Professional $1,200/mo (document processing + VDR)",
+    "4. **Enterprise** — from $3,500/mo (dedicated node, custom fine-tune, Sovereign Security Pack included)",
+    "**Sovereign Security Pack** (+$200/mo on any paid tier) bundles Kata isolation, WORM Merkle audit, Panguard ATR.",
   ];
   for (const fixture of mustFail) {
     const { amounts, hostedFreeTrial } = collectPricingViolations(fixture);
@@ -204,12 +209,16 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
-const files = [
-  ...walk(join(root, "apps/www/src")),
-  join(root, "apps/www/README.md"),
-  ...walk(join(root, "apps/docs-astro/src/content/docs")),
-  ...extraScanFiles(),
-].filter((file) => existsSync(file));
+export function pricingScanFiles() {
+  return [
+    ...walk(join(root, "apps/www/src")),
+    join(root, "apps/www/README.md"),
+    ...walk(join(root, "apps/docs-astro/src/content/docs")),
+    ...extraScanFiles(),
+  ].filter((file) => existsSync(file));
+}
+
+const files = pricingScanFiles();
 const allowed = allowedPrices();
 const failures = [];
 
