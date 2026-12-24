@@ -113,8 +113,9 @@ function publishClawqlMcp(bundleWorkspace) {
 
 let bundleWorkspace = forceBundle;
 
-// Own-cadence packages first (e.g. mcp-grpc-transport@1.0.0) when OIDC/token allows.
+// Optional own-cadence extras first when OIDC/token allows.
 // localPackExtras are for pack-smoke + optional publish — never abort the clawql-mcp release.
+// mcp-grpc-transport is in packages[] because clawql-mcp depends on it.
 if (!bundleWorkspace) {
   for (const name of extras) {
     console.log(`Publishing ${name} (localPackExtras)…`);

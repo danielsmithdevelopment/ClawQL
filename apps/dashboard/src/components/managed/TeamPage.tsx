@@ -510,14 +510,6 @@ export function TeamPage() {
                   policies.
                 </p>
               </div>
-              <DisabledAction
-                variant="outline"
-                size="sm"
-                reason="Edit approver areas under Review → Approval policies"
-                data-testid="team-edit-approvers"
-              >
-                Edit approvers
-              </DisabledAction>
             </div>
             {approvers.length === 0 ? (
               <p className="mt-4 text-sm text-slate-500" data-testid="team-approvers-empty">
