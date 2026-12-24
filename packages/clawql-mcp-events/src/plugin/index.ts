@@ -7,5 +7,8 @@ export {
   McpEventsServiceLive,
   makeMcpEventsService,
   runMcpEventsEffect,
+  setMcpEventsDefaultEventStreamPublisher,
+  getMcpEventsDefaultEventStreamPublisher,
+  resetMcpEventsServiceLiveForTests,
 } from "../service.js";
 export type { McpEventsConfig } from "../service.js";
