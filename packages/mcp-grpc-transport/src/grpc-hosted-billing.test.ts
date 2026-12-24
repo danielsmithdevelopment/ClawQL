@@ -10,7 +10,21 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { createOrg, resetOrgCreditsForTests } from "../../clawql-payments/src/credits/org.js";
 import { maybeStartGrpcMcpServer } from "./server.js";
+import { setHostedGrpcBillingCheck } from "./hosted-billing-gate.js";
 import { callToolServerStreamingGrpc } from "./grpc-call-tool-client.js";
+
+async function hostedPaymentsAllow(
+  auth: { orgId?: string; tenantId?: string },
+  env: NodeJS.ProcessEnv
+): Promise<boolean> {
+  const { Effect } = await import("effect");
+  const { billingRulesEnabled, loadOrgBillingAccess } = await import("clawql-payments");
+  if (!Effect.runSync(billingRulesEnabled(env))) return true;
+  const orgId = auth.orgId?.trim() || auth.tenantId?.trim() || "";
+  if (!orgId) return false;
+  const access = await loadOrgBillingAccess(orgId, env);
+  return !(access.refused || access.readOnly);
+}
 
 describe("gRPC hosted billing gate", () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -31,6 +45,7 @@ describe("gRPC hosted billing gate", () => {
       const c = cleanups.pop();
       if (c) await c();
     }
+    setHostedGrpcBillingCheck(undefined);
     restore();
   });
 
@@ -64,6 +79,7 @@ describe("gRPC hosted billing gate", () => {
 
     await resetOrgCreditsForTests(process.env);
     await createOrg({ orgId: "noplan-grpc", billingAdminTenantId: "admin" }, process.env);
+    setHostedGrpcBillingCheck(hostedPaymentsAllow);
 
     const started = await maybeStartGrpcMcpServer({
       createMcpServer: () => {
@@ -118,6 +134,7 @@ describe("gRPC hosted billing gate", () => {
     process.env.GRPC_BIND = "127.0.0.1";
     process.env.GRPC_PORT = "0";
     process.env.CLAWQL_HOSTED_MODE = "1";
+    setHostedGrpcBillingCheck(hostedPaymentsAllow);
 
     const started = await maybeStartGrpcMcpServer({
       createMcpServer: () =>

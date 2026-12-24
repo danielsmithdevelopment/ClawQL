@@ -1,5 +1,6 @@
 /**
- * Hosted-mode billing gate for gRPC MCP (same rules as HTTP gateway billing).
+ * Hosted-mode billing gate for gRPC MCP.
+ * The host supplies the check so this package does not depend on clawql-payments.
  */
 
 export type HostedGrpcBillingAuth = {
@@ -7,19 +8,25 @@ export type HostedGrpcBillingAuth = {
   readonly tenantId?: string;
 };
 
+export type HostedGrpcBillingCheck = (
+  auth: HostedGrpcBillingAuth,
+  env: NodeJS.ProcessEnv
+) => Promise<boolean>;
+
+let hostedGrpcBillingCheck: HostedGrpcBillingCheck | undefined;
+
+/** Host installs the payments check. Unset means the transport does not add a billing refusal. */
+export function setHostedGrpcBillingCheck(check: HostedGrpcBillingCheck | undefined): void {
+  hostedGrpcBillingCheck = check;
+}
+
 export async function hostedGrpcBillingAllows(
   auth: HostedGrpcBillingAuth,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<boolean> {
+  if (!hostedGrpcBillingCheck) return true;
   try {
-    const { Effect } = await import("effect");
-    const { billingRulesEnabled, loadOrgBillingAccess } = await import("clawql-payments");
-    if (!Effect.runSync(billingRulesEnabled(env))) return true;
-    const orgId = auth.orgId?.trim() || auth.tenantId?.trim() || "";
-    if (!orgId) return false;
-    const access = await loadOrgBillingAccess(orgId, env);
-    if (access.refused || access.readOnly) return false;
-    return true;
+    return await hostedGrpcBillingCheck(auth, env);
   } catch {
     return false;
   }

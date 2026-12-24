@@ -22,6 +22,8 @@ export type {
   McpMessageContextHook,
   StartedGrpcServer,
 } from "./server.js";
+export { setHostedGrpcBillingCheck } from "./hosted-billing-gate.js";
+export type { HostedGrpcBillingAuth, HostedGrpcBillingCheck } from "./hosted-billing-gate.js";
 export {
   callToolServerStreamingGrpc,
   lastNonEmptyCallToolText,

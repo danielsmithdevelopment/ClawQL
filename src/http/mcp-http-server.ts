@@ -1259,7 +1259,15 @@ export async function startMcpHttpServer(): Promise<void> {
   const app = await createMcpHttpApp({ host: listenHost });
   const { logStartupSummary } = await import("../host/startup-summary.js");
   await logStartupSummary();
-  const { maybeStartGrpcMcpServer } = await import("mcp-grpc-transport");
+  const { maybeStartGrpcMcpServer, setHostedGrpcBillingCheck } = await import("mcp-grpc-transport");
+  setHostedGrpcBillingCheck(async (auth, env) => {
+    const { billingRulesEnabled, loadOrgBillingAccess } = await import("clawql-payments");
+    if (!Effect.runSync(billingRulesEnabled(env))) return true;
+    const orgId = auth.orgId?.trim() || auth.tenantId?.trim() || "";
+    if (!orgId) return false;
+    const access = await loadOrgBillingAccess(orgId, env);
+    return !(access.refused || access.readOnly);
+  });
   // Same composition as HTTP (virtual keys + MCP OAuth), not bare loadGatewayAuthConfig.
   const grpcAuthConfig = lastHttpGatewayAuthConfig ?? buildGatewayAuthConfig(process.env);
   const grpcPromise = maybeStartGrpcMcpServer({

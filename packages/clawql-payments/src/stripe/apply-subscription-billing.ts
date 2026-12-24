@@ -140,7 +140,7 @@ export async function applyStripeSubscriptionBilling(input: {
   const orgIdHint =
     input.orgIdHint?.trim().toLowerCase() || orgIdFromMetadata(input.metadata) || undefined;
 
-  let org =
+  const org =
     (subscriptionId ? await findOrgByStripeSubscriptionId(subscriptionId, env) : undefined) ??
     (customerId ? await findOrgByStripeCustomerId(customerId, env) : undefined) ??
     (orgIdHint ? await getOrg(orgIdHint, env) : undefined);
