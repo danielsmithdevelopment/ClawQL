@@ -12,12 +12,12 @@
  * - `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
  * - optional `OTEL_SERVICE_NAME` / `CLAWQL_OTEL_SERVICE_NAME` (default `clawql-dashboard`)
  */
-import { Effect } from "effect";
 import {
   decideReleaseForText,
   destinationFromAiProvider,
   LOCAL_ONLY_DOCUMENT_POLICY,
-} from "clawql-core";
+} from "../../../../../packages/clawql-core/src/data-policy/index";
+import { Effect } from "effect";
 
 function envTruthy(v: string | undefined): boolean {
   if (v === undefined) return false;
