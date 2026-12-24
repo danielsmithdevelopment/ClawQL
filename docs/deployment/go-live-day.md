@@ -23,7 +23,7 @@ Type `LIVE` when asked. Copy printed price ids into the price file or production
 ## After cancel or failed payment
 
 - `past_due`: warn; Stripe retries; console stays writable.
-- When retries end, the subscription is cancelled. Access lasts until the paid period ends.
+- When retries end, Stripe must cancel the subscription (Dashboard → Settings → Billing → Subscriptions and emails → Manage failed payments → cancel the subscription). The same 90 days start.
 - Then the organization is read-only for 90 days. Export stays available. Reminder emails go on day 1, day 60 and day 83.
 - Paying again restores everything.
 - Deletion uses T35's list. Do not turn deletion on until T35 is merged. If the day 83 reminder could not be sent, do not delete; alert Daniel.

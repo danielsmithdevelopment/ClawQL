@@ -4,6 +4,12 @@
  */
 import { readFileSync } from "node:fs";
 
+type StripeJson = {
+  id?: string;
+  status?: string;
+  error?: { message?: string };
+};
+
 export async function runStripeTestClockLifecycle(input: {
   readonly secretKey: string;
   readonly priceFile: string;
@@ -14,7 +20,8 @@ export async function runStripeTestClockLifecycle(input: {
   const catalog = JSON.parse(readFileSync(input.priceFile, "utf8")) as {
     plans: Array<{ id: string; monthlyAmountCents: number }>;
   };
-  if (!catalog.plans.length) {
+  const plan = catalog.plans[0];
+  if (!plan) {
     return { ok: false, detail: "test price file has no made-up plans" };
   }
 
@@ -27,7 +34,7 @@ export async function runStripeTestClockLifecycle(input: {
       },
       body: body ? new URLSearchParams(body).toString() : undefined,
     });
-    const json = (await res.json()) as { id?: string; error?: { message?: string } };
+    const json = (await res.json()) as StripeJson;
     if (!res.ok) throw new Error(json.error?.message || `Stripe ${method} ${path} failed`);
     return json;
   };
@@ -37,15 +44,35 @@ export async function runStripeTestClockLifecycle(input: {
     frozen_time: String(frozen),
     name: "ontologiql-t33",
   });
+  const product = await stripe("POST", "products", {
+    name: `t33-${plan.id}`,
+  });
+  const price = await stripe("POST", "prices", {
+    product: product.id ?? "",
+    currency: "usd",
+    unit_amount: String(plan.monthlyAmountCents),
+    "recurring[interval]": "month",
+  });
   const customer = await stripe("POST", "customers", {
     email: "clock@example.test",
     test_clock: clock.id ?? "",
-    "invoice_settings[default_payment_method]": "",
+    payment_method: "pm_card_visa",
+    "invoice_settings[default_payment_method]": "pm_card_visa",
   });
-  void customer;
-  // Advance through a billing period so the clock itself is exercised.
+  const subscription = await stripe("POST", "subscriptions", {
+    customer: customer.id ?? "",
+    "items[0][price]": price.id ?? "",
+    default_payment_method: "pm_card_visa",
+  });
+  if (!subscription.id) {
+    return { ok: false, detail: "Stripe did not create a subscription" };
+  }
   await stripe("POST", `test_helpers/test_clocks/${clock.id}/advance`, {
     frozen_time: String(frozen + 32 * 86400),
   });
-  return { ok: true, detail: `advanced test clock ${clock.id}` };
+  await stripe("DELETE", `subscriptions/${subscription.id}`);
+  return {
+    ok: true,
+    detail: `subscription ${subscription.id} on test clock ${clock.id}`,
+  };
 }

@@ -33,7 +33,7 @@ async function seedBillingOrg(
     {
       orgId,
       billingAdminTenantId,
-      planId: "team",
+      planId: "internal",
     },
     next
   );
@@ -357,6 +357,31 @@ describe("memory console upload", () => {
     expect(erased.ok).toBe(true);
     expect(erased.certificateReady).toBe(true);
   }, 60_000);
+
+  it("uploads on self-hosted when there is no org billing record", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-mem-upload-self-"));
+    const env = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_HOSTED_MODE: "0",
+      CLAWQL_MANAGED_MULTI_TENANT: "",
+      CLAWQL_MANAGED_ORG_ID: "",
+      CLAWQL_MANAGED_HOSTING: "",
+      CLAWQL_GATEWAY_MANAGED: "",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MEMORY_DB: "0",
+    };
+    const uploaded = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: mockSession({ orgId: "org_self_hosted" }),
+        filename: "self-hosted.md",
+        bytes: new TextEncoder().encode("# Self hosted\n\nno org record.\n"),
+        contentType: "text/markdown",
+        env,
+      })
+    );
+    expect(uploaded.ok).toBe(true);
+  });
 
   it("refuses oversize uploads", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-mem-upload-big-"));

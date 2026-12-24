@@ -13,7 +13,7 @@ import {
   entitlementsFromPlan,
   inferenceCreditCostCents,
   isCreditsInferenceEnforcementActive,
-  isManagedHosting,
+  billingRulesEnabled,
 } from "clawql-payments";
 import type { InferenceRequest, InferenceResponse } from "../../gateway.js";
 import { InferenceGatewayService } from "../../fallback/effect/inference-gateway-service.js";
@@ -63,7 +63,7 @@ export function entitlementEnforcementLiveLayer(
 
           if (
             isInferenceEntitlementEnforcementActive(env) &&
-            Effect.runSync(isManagedHosting(env))
+            Effect.runSync(billingRulesEnabled(env))
           ) {
             const config = yield* configService.load();
             const entitlements = entitlementsFromPlan(config.plan, env);

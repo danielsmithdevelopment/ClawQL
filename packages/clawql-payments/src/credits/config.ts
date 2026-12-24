@@ -35,6 +35,27 @@ export const isManagedHosting = (env: NodeJS.ProcessEnv = process.env): Effect.E
   );
 
 /**
+ * Hosted billing rules. Ontologiql Cloud turns these on for managed hosting
+ * flags **or** hosted mode (`CLAWQL_MANAGED_MULTI_TENANT` / `CLAWQL_MANAGED_ORG_ID`).
+ * Ontologiql Local (`CLAWQL_LOCAL_ONLY`) never applies billing rules.
+ */
+export const billingRulesEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
+  Effect.sync(() => {
+    if (truthy(env.CLAWQL_LOCAL_ONLY)) return false;
+    if (
+      truthy(env.CLAWQL_MANAGED_HOSTING) ||
+      truthy(env.CLAWQL_HOSTED_MODE) ||
+      truthy(env.CLAWQL_GATEWAY_MANAGED)
+    ) {
+      return true;
+    }
+    if (truthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return true;
+    const orgId =
+      env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() || "";
+    return orgId.length > 0;
+  });
+
+/**
  * Cross-tenant Venmo-like P2P. Default off; forced off on managed hosting.
  */
 export const isCreditsP2pEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>

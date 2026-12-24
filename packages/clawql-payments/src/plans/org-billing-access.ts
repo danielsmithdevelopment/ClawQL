@@ -6,12 +6,14 @@
  */
 import { Effect } from "effect";
 import { getOrg, type OrgRecord } from "../credits/org.js";
-import { isManagedHosting } from "../credits/config.js";
+import { billingRulesEnabled } from "../credits/config.js";
 import { isCatalogPlanId, loadStripePrices } from "./stripe-prices.js";
 
 export const READ_ONLY_RETENTION_DAYS = 90;
 /** T35 is not merged. Keep the deletion step off. */
 export const CANCELLED_ORG_DELETION_ENABLED = false;
+
+const FULL_ACCESS_STATUSES = new Set(["active", "past_due"]);
 
 export type OrgBillingAccess = {
   readonly orgId: string;
@@ -31,13 +33,14 @@ export type BillingAccessInput = {
   readonly stripeSubscriptionStatus?: string | null;
   readonly cancelAtPeriodEnd?: boolean;
   readonly stripeCurrentPeriodEnd?: number | null;
+  readonly readOnlySinceUnix?: number | null;
   readonly nowUnix?: number;
   readonly hosted: boolean;
   readonly env?: NodeJS.ProcessEnv;
 };
 
 function hostedNow(env: NodeJS.ProcessEnv): boolean {
-  return Effect.runSync(isManagedHosting(env));
+  return Effect.runSync(billingRulesEnabled(env));
 }
 
 function nowUnixFrom(env: NodeJS.ProcessEnv, fallback?: number): number {
@@ -48,6 +51,29 @@ function nowUnixFrom(env: NodeJS.ProcessEnv, fallback?: number): number {
     if (Number.isFinite(n)) return n;
   }
   return Math.floor(Date.now() / 1000);
+}
+
+function readOnlyWindow(input: {
+  orgId: string;
+  status: string | null;
+  periodEnd: number | null;
+  readOnlySinceUnix?: number | null;
+  now: number;
+  reason: string;
+}): OrgBillingAccess {
+  const start = input.periodEnd ?? input.readOnlySinceUnix ?? null;
+  const deletionAt = start != null ? start + READ_ONLY_RETENTION_DAYS * 86400 : null;
+  return {
+    orgId: input.orgId,
+    status: input.status,
+    readOnly: true,
+    refused: false,
+    warn: true,
+    allowExport: true,
+    reason: input.reason,
+    deletionAtUnix: deletionAt,
+    readOnlySinceUnix: start,
+  };
 }
 
 export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAccess {
@@ -104,38 +130,43 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
   const ended = status === "canceled" || status === "cancelled" || status === "incomplete_expired";
   const unpaid = status === "unpaid";
   const periodStillOpen = periodEnd != null && now < periodEnd;
+  const customerCancelStillPaid = Boolean(input.cancelAtPeriodEnd) && periodStillOpen;
 
-  if ((ended || unpaid) && periodStillOpen && !unpaid) {
+  if (ended && customerCancelStillPaid) {
     return {
       orgId: input.orgId,
       status,
       readOnly: false,
       refused: false,
-      warn: Boolean(input.cancelAtPeriodEnd),
+      warn: true,
       allowExport: true,
-      reason: input.cancelAtPeriodEnd
-        ? "The subscription is set to cancel at the end of the paid period."
-        : null,
+      reason: "The subscription is set to cancel at the end of the paid period.",
       deletionAtUnix: null,
       readOnlySinceUnix: null,
     };
   }
 
   if (ended || unpaid || (input.cancelAtPeriodEnd && periodEnd != null && now >= periodEnd)) {
-    const start = periodEnd ?? now;
-    const deletionAt = start + READ_ONLY_RETENTION_DAYS * 86400;
-    return {
+    return readOnlyWindow({
       orgId: input.orgId,
       status,
-      readOnly: true,
-      refused: false,
-      warn: true,
-      allowExport: true,
+      periodEnd,
+      readOnlySinceUnix: input.readOnlySinceUnix,
+      now,
       reason:
         "Paid access has ended. The organization is read-only for 90 days. Export stays available.",
-      deletionAtUnix: deletionAt,
-      readOnlySinceUnix: start,
-    };
+    });
+  }
+
+  if (status && !FULL_ACCESS_STATUSES.has(status)) {
+    return readOnlyWindow({
+      orgId: input.orgId,
+      status,
+      periodEnd,
+      readOnlySinceUnix: input.readOnlySinceUnix,
+      now,
+      reason: "This subscription status does not allow full access. Export stays available.",
+    });
   }
 
   return {
@@ -295,4 +326,37 @@ export function isMcpWriteAllowedWhenReadOnly(input: {
     return op === "list" || op === "verify" || op === "clear";
   }
   return MCP_READ_TOOLS.has(tool) || MCP_ALWAYS_ALLOWED_WRITES.has(tool);
+}
+
+type McpJsonRpcItem = {
+  readonly method?: string;
+  readonly params?: { name?: string; arguments?: { operation?: string } };
+};
+
+function mcpItemAllowedWhenReadOnly(item: unknown): boolean {
+  if (!item || typeof item !== "object") return false;
+  const body = item as McpJsonRpcItem;
+  return isMcpWriteAllowedWhenReadOnly({
+    method: body.method,
+    toolName: body.params?.name,
+    cacheOperation: body.params?.arguments?.operation,
+    auditOperation: body.params?.arguments?.operation,
+  });
+}
+
+/** Billing gate for one JSON-RPC object or a batch array. */
+export function mcpBillingAllowsBody(body: unknown, access: OrgBillingAccess): boolean {
+  if (access.refused) {
+    const items = Array.isArray(body) ? body : [body];
+    if (items.length === 0) return false;
+    return items.every((item) => {
+      if (!item || typeof item !== "object") return false;
+      const method = String((item as McpJsonRpcItem).method ?? "").trim();
+      return method === "initialize" || method === "notifications/initialized" || method === "ping";
+    });
+  }
+  if (!access.readOnly) return true;
+  const items = Array.isArray(body) ? body : [body];
+  if (items.length === 0) return false;
+  return items.every(mcpItemAllowedWhenReadOnly);
 }

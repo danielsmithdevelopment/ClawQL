@@ -1,7 +1,7 @@
 import {
   buildEntitlementLimitReachedEntry,
   entitlementsFromPlan,
-  isManagedHosting,
+  billingRulesEnabled,
   isStripeMeterReportingActive,
 } from "clawql-payments";
 import {
@@ -46,7 +46,7 @@ export function assertInferenceEntitlementEffect(
 ): Effect.Effect<void, unknown, PaymentsServices> {
   return Effect.gen(function* () {
     const env = process.env;
-    if (!Effect.runSync(isManagedHosting(env))) return;
+    if (!Effect.runSync(billingRulesEnabled(env))) return;
     const configService = yield* PaymentsConfigService;
     const config = yield* configService.load();
     const entitlements = entitlementsFromPlan(config.plan, env);

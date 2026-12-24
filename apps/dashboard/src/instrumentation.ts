@@ -15,13 +15,18 @@ export async function register(): Promise<void> {
   } catch {
     // fail-open — tracing must never block boot
   }
+  try {
+    const { startCancelledOrgRetentionDailyJob } = await import("clawql-payments");
+    startCancelledOrgRetentionDailyJob();
+  } catch {
+    // fail-open — retention must never block boot
+  }
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {
   try {
-    const { captureManagedServerError, safeHeadersForCapture } = await import(
-      "@/lib/managed/error-capture"
-    );
+    const { captureManagedServerError, safeHeadersForCapture } =
+      await import("@/lib/managed/error-capture");
     captureManagedServerError(err, {
       route: request.path,
       method: request.method,

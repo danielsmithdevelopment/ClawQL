@@ -13,6 +13,7 @@ export {
   isCreditsTransferTotpRequired,
   isDeductionNatsPublishEnabled,
   isManagedHosting,
+  billingRulesEnabled,
   inferenceCreditCostCents,
   creditsReturnUrl,
   natsPaymentsSubjectRoot,

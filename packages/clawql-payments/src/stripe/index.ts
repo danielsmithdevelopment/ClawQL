@@ -99,3 +99,8 @@ export {
   type PaymentIntentMetadataLookup,
 } from "./stripe-idempotency.js";
 export { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";
+export {
+  sendCancelledOrgRetentionEmail,
+  startCancelledOrgRetentionDailyJob,
+} from "./cancelled-org-retention-job.js";
+export { runCancelledOrgRetention } from "./cancelled-org-retention.js";

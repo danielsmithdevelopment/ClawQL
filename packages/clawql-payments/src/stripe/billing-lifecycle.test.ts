@@ -306,6 +306,150 @@ describe("billing lifecycle (test clock model)", () => {
     ).toBe(false);
   });
 
+  it("clears reminder state when the org pays again so a later cancel sends all three emails", async () => {
+    const periodEnd = clock.frozenTime;
+    const cancel = async (id: string, at: number) => {
+      await processStripeWebhookEvent(
+        event(
+          id,
+          "customer.subscription.deleted",
+          at,
+          subscriptionObject({
+            status: "canceled",
+            priceId: "price_clock_small",
+            periodEnd: at,
+          })
+        ),
+        { env }
+      );
+    };
+    const sendDue = async (nowUnix: number, sent: number[]) => {
+      await runCancelledOrgRetention({
+        env,
+        nowUnix,
+        sendEmail: async (input) => {
+          sent.push(input.day);
+          return { ok: true };
+        },
+      });
+    };
+
+    await cancel("evt_cancel_1", periodEnd);
+    const first: number[] = [];
+    await sendDue(periodEnd + 1 * 86400, first);
+    await sendDue(periodEnd + 60 * 86400, first);
+    await sendDue(periodEnd + 83 * 86400, first);
+    expect(first).toEqual([1, 60, 83]);
+
+    const paidAt = periodEnd + 89 * 86400;
+    await processStripeWebhookEvent(
+      event(
+        "evt_pay_again",
+        "customer.subscription.created",
+        paidAt,
+        subscriptionObject({
+          status: "active",
+          priceId: "price_clock_small",
+          periodEnd: paidAt + 30 * 86400,
+        })
+      ),
+      { env }
+    );
+    expect((await getOrg("acme", env))?.reminderDaysSent ?? []).toEqual([]);
+    expect((await getOrg("acme", env))?.reminder83Failed).toBeFalsy();
+
+    const secondCancel = paidAt + 40 * 86400;
+    await cancel("evt_cancel_2", secondCancel);
+    const second: number[] = [];
+    await sendDue(secondCancel + 1 * 86400, second);
+    await sendDue(secondCancel + 60 * 86400, second);
+    await sendDue(secondCancel + 83 * 86400, second);
+    expect(second).toEqual([1, 60, 83]);
+  });
+
+  it("reads current_period_end from the subscription item when the subscription field is missing", async () => {
+    const periodEnd = clock.frozenTime + 30 * 86400;
+    await processStripeWebhookEvent(
+      event("evt_item_period", "customer.subscription.created", clock.frozenTime, {
+        id: "sub_acme",
+        object: "subscription",
+        customer: "cus_acme",
+        status: "active",
+        cancel_at_period_end: false,
+        items: {
+          data: [{ price: { id: "price_clock_small" }, current_period_end: periodEnd }],
+        },
+      }),
+      { env }
+    );
+    expect((await getOrg("acme", env))?.stripeCurrentPeriodEnd).toBe(periodEnd);
+  });
+
+  it("saves the date read-only began when Stripe omits current_period_end", async () => {
+    const began = clock.frozenTime;
+    await processStripeWebhookEvent(
+      event("evt_no_period", "customer.subscription.updated", began, {
+        id: "sub_acme",
+        object: "subscription",
+        customer: "cus_acme",
+        status: "canceled",
+        items: { data: [{ price: { id: "price_clock_small" } }] },
+      }),
+      { env }
+    );
+    const org = await getOrg("acme", env);
+    expect(org?.stripeCurrentPeriodEnd).toBe(began);
+    const later = billingAccessFromOrg({
+      orgId: "acme",
+      planId: org?.planId ?? null,
+      stripeSubscriptionStatus: org?.stripeSubscriptionStatus,
+      stripeCurrentPeriodEnd: org?.stripeCurrentPeriodEnd,
+      nowUnix: began + 91 * 86400,
+      hosted: true,
+    });
+    expect(later.deletionAtUnix).toBe(began + 90 * 86400);
+  });
+
+  it("starts the 90-day window when failed-payment retries end and the subscription is cancelled", async () => {
+    const periodEnd = clock.frozenTime;
+    await processStripeWebhookEvent(
+      event(
+        "evt_retry_due",
+        "customer.subscription.updated",
+        periodEnd - 10,
+        subscriptionObject({
+          status: "past_due",
+          priceId: "price_clock_small",
+          periodEnd,
+        })
+      ),
+      { env }
+    );
+    await processStripeWebhookEvent(
+      event(
+        "evt_retries_ended",
+        "customer.subscription.deleted",
+        periodEnd,
+        subscriptionObject({
+          status: "canceled",
+          priceId: "price_clock_small",
+          periodEnd,
+        })
+      ),
+      { env }
+    );
+    const access = billingAccessFromOrg({
+      orgId: "acme",
+      planId: (await getOrg("acme", env))?.planId ?? null,
+      stripeSubscriptionStatus: (await getOrg("acme", env))?.stripeSubscriptionStatus,
+      stripeCurrentPeriodEnd: (await getOrg("acme", env))?.stripeCurrentPeriodEnd,
+      nowUnix: periodEnd + 10,
+      hosted: true,
+    });
+    expect(access.readOnly).toBe(true);
+    expect(access.deletionAtUnix).toBe(periodEnd + 90 * 86400);
+  });
+
   it("sends day 1, 60 and 83 reminders and does not delete before T35", async () => {
     const periodEnd = clock.frozenTime;
     await processStripeWebhookEvent(
@@ -450,6 +594,7 @@ describe("Stripe test clocks", () => {
         priceFile: TEST_PRICE_FILE,
       });
       expect(result.ok).toBe(true);
+      expect(result.detail).toMatch(/subscription/i);
     },
     180_000
   );

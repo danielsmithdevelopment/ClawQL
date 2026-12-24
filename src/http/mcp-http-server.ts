@@ -64,11 +64,7 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
-import {
-  isManagedHosting,
-  isMcpWriteAllowedWhenReadOnly,
-  loadOrgBillingAccess,
-} from "clawql-payments";
+import { billingRulesEnabled, mcpBillingAllowsBody, loadOrgBillingAccess } from "clawql-payments";
 
 /** Inbound MCP OAuth / ID-JAG runtime — loaded only when env enables AS routes. */
 type McpOAuthRuntime = import("clawql-auth").McpOAuthRuntime;
@@ -847,7 +843,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 
-    if (Effect.runSync(isManagedHosting(process.env))) {
+    if (Effect.runSync(billingRulesEnabled(process.env))) {
       const claims = (
         req as import("express").Request & {
           clawqlClaims?: { tenantId?: string; orgId?: string };
@@ -856,34 +852,18 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       const orgId = claims?.orgId?.trim() || claims?.tenantId?.trim() || "";
       if (orgId) {
         const access = await loadOrgBillingAccess(orgId);
-        const body = (req.body ?? {}) as {
-          method?: string;
-          params?: { name?: string; arguments?: { operation?: string } };
-        };
-        if (access.refused) {
-          res.status(402).json({
-            jsonrpc: "2.0",
-            error: { code: -32000, message: access.reason ?? "Organization has no plan" },
-            id: (req.body as { id?: unknown })?.id ?? null,
-          });
-          return;
-        }
-        if (
-          access.readOnly &&
-          !isMcpWriteAllowedWhenReadOnly({
-            method: body.method,
-            toolName: body.params?.name,
-            cacheOperation: body.params?.arguments?.operation,
-            auditOperation: body.params?.arguments?.operation,
-          })
-        ) {
+        if (!mcpBillingAllowsBody(req.body, access)) {
           res.status(402).json({
             jsonrpc: "2.0",
             error: {
               code: -32000,
-              message: access.reason ?? "Organization is read-only. Export stays available.",
+              message:
+                access.reason ??
+                (access.refused
+                  ? "Organization has no plan"
+                  : "Organization is read-only. Export stays available."),
             },
-            id: (req.body as { id?: unknown })?.id ?? null,
+            id: Array.isArray(req.body) ? null : ((req.body as { id?: unknown })?.id ?? null),
           });
           return;
         }

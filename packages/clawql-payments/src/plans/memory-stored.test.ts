@@ -50,6 +50,18 @@ describe("hosted memory counts what the org stores", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("skips recording plan usage on self-hosted when the org record is missing", async () => {
+    const selfHosted = { ...env, CLAWQL_HOSTED_MODE: "0" };
+    await expect(
+      recordOrgPlanUsage({
+        orgId: "no-such-org",
+        resource: "documents",
+        amount: 1,
+        env: selfHosted,
+      })
+    ).resolves.toBeUndefined();
+  });
+
   it("skips plan limits on self-hosted installs", async () => {
     const selfHosted = { ...env, CLAWQL_HOSTED_MODE: "0" };
     await recordOrgPlanUsage({ orgId: "acme", resource: "memory_mb", amount: 40, env: selfHosted });

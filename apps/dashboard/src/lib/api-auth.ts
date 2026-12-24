@@ -324,19 +324,7 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
   const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
   if (auth.session.orgId) {
     const access = await loadOrgBillingAccess(auth.session.orgId);
-    if (access.refused) {
-      return {
-        ok: false,
-        response: jsonResponse(
-          {
-            error: access.reason ?? "Organization has no plan",
-            code: "billing_no_plan",
-          },
-          { status: 402 }
-        ),
-      };
-    }
-    if (mutating && access.readOnly) {
+    if (access.refused || (mutating && access.readOnly)) {
       const path = new URL(req.url).pathname;
       let action: string | undefined;
       let decision: string | undefined;
@@ -356,8 +344,12 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
           ok: false,
           response: jsonResponse(
             {
-              error: access.reason ?? "Organization is read-only until payment is recovered",
-              code: "billing_unpaid",
+              error:
+                access.reason ??
+                (access.refused
+                  ? "Organization has no plan"
+                  : "Organization is read-only until payment is recovered"),
+              code: access.refused ? "billing_no_plan" : "billing_unpaid",
               export: "/org/export",
             },
             { status: 402 }

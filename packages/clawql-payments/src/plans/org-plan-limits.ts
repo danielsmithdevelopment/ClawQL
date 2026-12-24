@@ -5,14 +5,14 @@
  */
 import { Effect } from "effect";
 import { getOrg } from "../credits/org.js";
-import { isManagedHosting } from "../credits/config.js";
+import { billingRulesEnabled } from "../credits/config.js";
 import { checkEntitlementLimit } from "./limits.js";
 import { entitlementsFromPlan } from "./entitlements.js";
 import { createUsageStore } from "./usage.js";
 import { isClawqlPlanId } from "./tiers.js";
 
 function hosted(env: NodeJS.ProcessEnv): boolean {
-  return Effect.runSync(isManagedHosting(env));
+  return Effect.runSync(billingRulesEnabled(env));
 }
 
 export async function enforceOrgPlanResource(input: {
@@ -50,9 +50,7 @@ export async function recordOrgPlanUsage(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   const env = input.env ?? process.env;
-  if (!hosted(env) && input.resource === "documents") {
-    // Still record on self-hosted for operator visibility, without enforcing.
-  }
+  if (!hosted(env)) return;
   const org = await getOrg(input.orgId.trim(), env);
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
   const rawPlan = org.planId ?? "";
@@ -71,6 +69,7 @@ export async function releaseOrgMemory(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   const env = input.env ?? process.env;
+  if (!hosted(env)) return;
   const org = await getOrg(input.orgId.trim(), env);
   if (!org) throw new Error(`Unknown org: ${input.orgId}`);
   await createUsageStore(env).decrementMemory(org.poolTenantId, input.amountMb);

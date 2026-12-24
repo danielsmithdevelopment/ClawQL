@@ -38,7 +38,7 @@ Classifier fields on failed invoices (in WORM `payload`):
 
 1. **Smart Retries / Revenue recovery** — enabled in live mode.
 2. **Failed payment emails** — Stripe-customer emails on; support BCC optional.
-3. **Subscription status after failed payment** — keep Stripe default path to `past_due` then `unpaid` / cancel per your policy (document the chosen cancel-after days in the evidence binder).
+3. **Subscription status after failed payment** — when retries end, **cancel the subscription**. In Stripe Dashboard: Settings → Billing → Subscriptions and emails → Manage failed payments → if all retries fail, cancel the subscription. Do not leave the subscription `unpaid` or `incomplete`. After cancel, Ontologiql starts the same 90-day read-only window.
 4. **Customer Portal** — allow payment-method update + invoice history.
 5. **Webhook endpoints** — must include at least:
    - `invoice.paid`

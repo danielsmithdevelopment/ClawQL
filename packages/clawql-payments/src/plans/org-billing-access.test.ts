@@ -68,6 +68,107 @@ describe("hosted org billing access", () => {
     expect(access.deletionAtUnix).toBe(periodEnd + 90 * 86400);
   });
 
+  it("turns billing rules on when only CLAWQL_MANAGED_MULTI_TENANT is set", async () => {
+    const hosted = {
+      CLAWQL_HOME: env.CLAWQL_HOME,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_PRICE_FILE: env.CLAWQL_PRICE_FILE,
+    };
+    await createOrg({ orgId: "multi", billingAdminTenantId: "admin" }, hosted);
+    const access = await loadOrgBillingAccess("multi", hosted);
+    expect(access.refused).toBe(true);
+    expect(access.readOnly).toBe(true);
+  });
+
+  it("does not turn billing rules on for Ontologiql Local", async () => {
+    const local = {
+      CLAWQL_HOME: env.CLAWQL_HOME,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_ORG_ID: "local-org",
+      CLAWQL_LOCAL_ONLY: "1",
+      CLAWQL_PRICE_FILE: env.CLAWQL_PRICE_FILE,
+    };
+    await createOrg({ orgId: "local-org", billingAdminTenantId: "admin" }, local);
+    const access = await loadOrgBillingAccess("local-org", local);
+    expect(access.refused).toBe(false);
+    expect(access.readOnly).toBe(false);
+  });
+
+  it("does not restart the 90-day window from now when current_period_end is missing", () => {
+    const began = 1_700_000_000;
+    const laterNow = began + 91 * 86400;
+    const later = billingAccessFromOrg({
+      orgId: "acme",
+      planId: "clock-small",
+      stripeSubscriptionStatus: "canceled",
+      stripeCurrentPeriodEnd: null,
+      readOnlySinceUnix: began,
+      nowUnix: laterNow,
+      hosted: true,
+    });
+    expect(later.deletionAtUnix).toBe(began + 90 * 86400);
+    expect(later.deletionAtUnix).toBeLessThanOrEqual(laterNow);
+  });
+
+  it("allows access only for known good subscription statuses", () => {
+    for (const status of ["incomplete", "paused", "unknown_status"]) {
+      const access = billingAccessFromOrg({
+        orgId: "acme",
+        planId: "clock-small",
+        stripeSubscriptionStatus: status,
+        hosted: true,
+      });
+      expect(access.readOnly || access.refused).toBe(true);
+    }
+    const active = billingAccessFromOrg({
+      orgId: "acme",
+      planId: "clock-small",
+      stripeSubscriptionStatus: "active",
+      hosted: true,
+    });
+    expect(active.readOnly).toBe(false);
+    expect(active.refused).toBe(false);
+  });
+
+  it("starts the same 90 days when card retries end", () => {
+    const periodEnd = 1_700_000_000;
+    const unpaid = billingAccessFromOrg({
+      orgId: "acme",
+      planId: "clock-small",
+      stripeSubscriptionStatus: "unpaid",
+      stripeCurrentPeriodEnd: periodEnd,
+      nowUnix: periodEnd + 10,
+      hosted: true,
+    });
+    expect(unpaid.readOnly).toBe(true);
+    expect(unpaid.deletionAtUnix).toBe(periodEnd + 90 * 86400);
+  });
+
+  it("checks every JSON-RPC batch item instead of allowing an array with no method", async () => {
+    const { mcpBillingAllowsBody } = await import("./org-billing-access.js");
+    const access = billingAccessFromOrg({
+      orgId: "acme",
+      planId: "clock-small",
+      stripeSubscriptionStatus: "canceled",
+      stripeCurrentPeriodEnd: 1,
+      nowUnix: 2,
+      hosted: true,
+    });
+    expect(access.readOnly).toBe(true);
+    expect(
+      mcpBillingAllowsBody(
+        [
+          { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "memory_ingest" } },
+          { jsonrpc: "2.0", id: 2, method: "ping" },
+        ],
+        access
+      )
+    ).toBe(false);
+    expect(mcpBillingAllowsBody([{ jsonrpc: "2.0", id: 1, method: "ping" }], access)).toBe(true);
+  });
+
   it("allows stop, reject, end session, revoke key, disconnect, remove member, delete org, billing and export while read-only", () => {
     expect(isReadOnlyWriteAllowed({ path: "/api/managed/agent-chat", action: "stop_turn" })).toBe(
       true

@@ -23,10 +23,38 @@ function customerIdOf(value: unknown): string | undefined {
   return undefined;
 }
 
+function finiteUnix(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
 export function periodEndFromSubscription(subscription: unknown): number | null {
   if (!subscription || typeof subscription !== "object") return null;
-  const value = (subscription as { current_period_end?: unknown }).current_period_end;
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  const record = subscription as {
+    current_period_end?: unknown;
+    items?: { data?: ReadonlyArray<{ current_period_end?: unknown }> };
+  };
+  const fromSubscription = finiteUnix(record.current_period_end);
+  if (fromSubscription != null) return fromSubscription;
+  for (const item of record.items?.data ?? []) {
+    const fromItem = finiteUnix(item?.current_period_end);
+    if (fromItem != null) return fromItem;
+  }
+  return null;
+}
+
+function subscriptionEnded(status: string): boolean {
+  const normalized = status.trim().toLowerCase();
+  return (
+    normalized === "canceled" ||
+    normalized === "cancelled" ||
+    normalized === "unpaid" ||
+    normalized === "incomplete_expired"
+  );
+}
+
+function subscriptionPaidAgain(status: string): boolean {
+  const normalized = status.trim().toLowerCase();
+  return normalized === "active" || normalized === "trialing";
 }
 
 export function priceIdFromSubscription(subscription: {
@@ -69,6 +97,11 @@ export async function applyStripeSubscriptionBilling(input: {
 
   const priceId = input.priceId?.trim() || "";
   const mappedPlan = priceId ? planIdFromStripePriceId(priceId, env) : undefined;
+  const ended = subscriptionEnded(input.status);
+  const periodEnd =
+    input.currentPeriodEnd ??
+    (ended ? (org.stripeCurrentPeriodEnd ?? input.eventCreatedUnix) : null);
+  const paidAgain = subscriptionPaidAgain(input.status);
 
   await patchOrgBilling(
     {
@@ -78,8 +111,9 @@ export async function applyStripeSubscriptionBilling(input: {
       ...(customerId ? { stripeCustomerId: customerId } : {}),
       ...(mappedPlan ? { planId: mappedPlan } : {}),
       ...(priceId ? { stripePriceId: priceId } : {}),
-      ...(input.currentPeriodEnd != null ? { stripeCurrentPeriodEnd: input.currentPeriodEnd } : {}),
+      ...(periodEnd != null ? { stripeCurrentPeriodEnd: periodEnd } : {}),
       ...(input.cancelAtPeriodEnd != null ? { cancelAtPeriodEnd: input.cancelAtPeriodEnd } : {}),
+      ...(paidAgain ? { reminderDaysSent: null, reminder83Failed: null } : {}),
     },
     env
   );

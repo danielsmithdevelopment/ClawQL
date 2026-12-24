@@ -35,6 +35,7 @@ export {
   billingAccessFromOrg,
   billingAccessFromStatus,
   isMcpWriteAllowedWhenReadOnly,
+  mcpBillingAllowsBody,
   isReadOnlyWriteAllowed,
   loadOrgBillingAccess,
   orgIsReadOnly,
