@@ -141,7 +141,7 @@ describe("attachProvisioningRoutes", () => {
       });
       expect(res.status).toBe(201);
       const body = (await res.json()) as { orgId: string };
-      expect(body.orgId).toBe("checkoutco");
+      expect(body.orgId).toMatch(/^org_[0-9a-f]{32}$/);
     });
   });
 

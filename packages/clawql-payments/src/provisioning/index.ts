@@ -8,6 +8,7 @@ export type {
 export {
   apiKeyScopesForPlan,
   defaultAllowedEmailDomains,
+  generateRandomOrgId,
   ownerTenantIdForOrg,
   slugifyOrgId,
 } from "./helpers.js";

@@ -63,7 +63,6 @@ describe("provisionOrgInputFromCheckoutSession", () => {
       metadata: {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
-        clawql_org_id: "acme",
         clawql_plan: "team",
         clawql_billing_mode: "hybrid",
       },
@@ -72,7 +71,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
     });
     expect(handoff.ok).toBe(true);
     if (handoff.ok) {
-      expect(handoff.input.orgId).toBe("acme");
+      expect(handoff.input.orgId).toBeUndefined();
       expect(handoff.input.planId).toBe("team");
       expect(handoff.input.billingMode).toBe("hybrid");
       expect(handoff.input.stripeCustomerId).toBe("cus_1");
@@ -211,6 +210,50 @@ describe("ProvisionOrgService", () => {
     }
   });
 
+  it("does not let a stranger reuse another org's slug display name", async () => {
+    await runPaymentsEffect(
+      Effect.gen(function* () {
+        const svc = yield* ProvisionOrgService;
+        return yield* svc.provisionOrg({
+          orgName: "Acme",
+          orgId: "acme",
+          ownerEmail: "owner@acme.com",
+          planId: "team",
+          createdVia: "enterprise_sales",
+          billingMode: "stripe_invoice",
+          stripeCustomerId: "cus_real_acme",
+          stripeSubscriptionId: "sub_real_acme",
+        });
+      })
+    );
+
+    const stranger = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const svc = yield* ProvisionOrgService;
+        return yield* svc.provisionOrg({
+          orgName: "Acme",
+          ownerEmail: "stranger@evil.com",
+          planId: "pro",
+          createdVia: "self_serve",
+          billingMode: "stripe_checkout",
+          stripeCheckoutSessionId: "cs_stranger_acme",
+          stripeCustomerId: "cus_stranger",
+          stripeSubscriptionId: "sub_stranger",
+        });
+      })
+    );
+
+    expect(stranger.orgId).not.toBe("acme");
+    expect(stranger.orgId).toMatch(/^org_[0-9a-f]{32}$/);
+
+    const real = await getOrg("acme", process.env);
+    expect(real?.planId).toBe("team");
+    expect(real?.stripeCustomerId).toBe("cus_real_acme");
+    expect(real?.stripeSubscriptionId).toBe("sub_real_acme");
+    expect(real?.members).toHaveLength(1);
+    expect(real?.members[0]?.email).toBe("owner@acme.com");
+  });
+
   it("replays the same checkout session without a second org or API key", async () => {
     const first = await runPaymentsEffect(
       Effect.gen(function* () {
@@ -285,7 +328,7 @@ describe("provisionOrgLiveLayer composition", () => {
           });
         }).pipe(Effect.provide(layer))
       );
-      expect(result.orgId).toBe("layer-co");
+      expect(result.orgId).toMatch(/^org_[0-9a-f]{32}$/);
       expect(result.apiKey).toBeTruthy();
     } finally {
       await rm(home, { recursive: true, force: true });
