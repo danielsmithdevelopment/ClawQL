@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createOrg, getOrg, resetOrgCreditsForTests } from "../credits/org.js";
 import { billingAccessFromOrg, loadOrgBillingAccess } from "../plans/org-billing-access.js";
-import { paidCheckoutPlans, STRIPE_PRICES } from "../plans/stripe-prices.js";
+import { paidCheckoutPlans } from "../plans/stripe-prices.js";
 import { processStripeWebhookEvent } from "./webhook.js";
 import { resetPaymentsEffectRuntimeForTests } from "../runtime/payments-effect-runtime.js";
 import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
