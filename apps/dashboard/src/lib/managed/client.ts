@@ -325,11 +325,20 @@ export async function fetchManagedSessions(): Promise<{
   return getJson("/api/managed/sessions");
 }
 
+export type ManagedAgentChatTurnSource = {
+  readonly n: number;
+  readonly notePath: string;
+  readonly title: string;
+  readonly page: number | null;
+  readonly snippet: string;
+};
+
 export type ManagedAgentChatMessage = {
   readonly id: string;
   readonly role: "operator" | "agent" | "system";
   readonly text: string;
   readonly at: string;
+  readonly sources?: readonly ManagedAgentChatTurnSource[];
 };
 
 export type ManagedAgentChatActivity = {

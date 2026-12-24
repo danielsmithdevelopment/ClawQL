@@ -342,6 +342,8 @@ export function serializeOkfMemoryFrontmatter(fm: OkfMemoryFrontmatter): string 
   lines.push(`clawql_ingest_created: ${yamlScalar(fm.clawql_ingest_created)}`);
   lines.push("clawql_okf: true");
   lines.push(`okf_version: ${yamlScalar(fm.okf_version ?? OKF_FORMAT_VERSION)}`);
+  if (fm.ownerUserId) lines.push(`ownerUserId: ${yamlScalar(fm.ownerUserId)}`);
+  if (fm.visibility) lines.push(`visibility: ${yamlScalar(fm.visibility)}`);
   lines.push("---");
   lines.push("");
   return lines.join("\n");
