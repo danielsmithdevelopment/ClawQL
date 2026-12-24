@@ -10,9 +10,10 @@ import {
   enableConnectionProviderEffect,
   removeConnectionAccountEffect,
 } from "@/lib/managed/live/connection-accounts";
-import { listConnectionCatalog } from "@/lib/managed/live/connection-catalog";
+import { listConnectionCatalogForConsole } from "@/lib/managed/live/connection-catalog";
 import { startConnectionOAuthEffect } from "@/lib/managed/live/connection-oauth";
 import { listManagedConnectionsEffect } from "@/lib/managed/live/connections";
+import { hostedGoogleConnectHidden } from "@/lib/managed/live/hosted-google-connect";
 import { resolveTrustedOrgIdEffect } from "@/lib/managed/org-scope";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
@@ -47,13 +48,17 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   if (url.searchParams.get("view") === "catalog") {
-    return NextResponse.json({ catalog: listConnectionCatalog() });
+    return NextResponse.json({ catalog: listConnectionCatalogForConsole() });
   }
 
   const result = await Effect.runPromise(
     listManagedConnectionsEffect({ orgId: auth.session.orgId }),
   );
-  return NextResponse.json(result);
+  if (!hostedGoogleConnectHidden()) return NextResponse.json(result);
+  return NextResponse.json({
+    ...result,
+    connections: result.connections.filter((connection) => connection.id !== "google"),
+  });
 }
 
 export async function POST(req: Request) {

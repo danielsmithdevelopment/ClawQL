@@ -23,9 +23,10 @@ describe("audit-export coming soon", () => {
   });
 
   it("uses honest customer copy without engineering jargon", () => {
-    expect(AUDIT_EXPORT_DISABLED_REASON).toMatch(/^Coming soon/);
+    expect(AUDIT_EXPORT_DISABLED_REASON.toLowerCase()).not.toMatch(/coming soon/);
     expect(AUDIT_EXPORT_DISABLED_REASON.toLowerCase()).not.toMatch(/\bwired\b|bff|go-live|harness/);
     expect(AUDIT_EXPORT_COMING_SOON_DETAIL.toLowerCase()).not.toMatch(/\bwired\b|bff|go-live/);
+    expect(AUDIT_EXPORT_COMING_SOON_DETAIL.toLowerCase()).not.toMatch(/coming soon/);
     expect(AUDIT_EXPORT_COMING_SOON_DETAIL).toMatch(/hash and previous hash/i);
   });
 

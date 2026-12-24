@@ -114,14 +114,7 @@ export function ConnectionsPage() {
             <Button type="button" onClick={() => setCreateOpen(true)}>
               Create a key
             </Button>
-          ) : tab === "groups" ? (
-            <DisabledAction
-              reason="Coming soon"
-              data-testid="connections-new-key-group"
-            >
-              New key group
-            </DisabledAction>
-          ) : (
+          ) : tab === "groups" ? undefined : (
             <Button
               type="button"
               onClick={() => setAddConnectionOpen(true)}
@@ -329,14 +322,6 @@ export function ConnectionsPage() {
                   <div className="mt-6">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-slate-900">What agents can do</h3>
-                      <DisabledAction
-                        asLink
-                        reason="Coming soon"
-                        className="text-xs text-sky-400"
-                        data-testid="connections-override-op"
-                      >
-                        Override an operation
-                      </DisabledAction>
                     </div>
                     <div className="mt-3 grid gap-2 sm:grid-cols-3">
                       <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
@@ -396,17 +381,9 @@ export function ConnectionsPage() {
               {keys.some((k) => k.expiresHighlight) ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-950">
                   <p>
-                    <strong>experiments</strong> expires in 28 days. Rotate it before Nov 2 so
-                    whatever uses it doesn&apos;t stop mid-task.
+                    <strong>experiments</strong> expires in 28 days. Create a replacement key
+                    before Nov 2 so whatever uses it doesn&apos;t stop mid-task.
                   </p>
-                  <DisabledAction
-                    size="sm"
-                    variant="outline"
-                    reason="Coming soon — revoke this key and create a new one to rotate"
-                    data-testid="connections-rotate-key"
-                  >
-                    Rotate now
-                  </DisabledAction>
                 </div>
               ) : null}
               <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/5">
@@ -419,7 +396,6 @@ export function ConnectionsPage() {
                       <th className="px-4 py-3 font-medium">Daily cap</th>
                       <th className="px-4 py-3 font-medium">Last used</th>
                       <th className="px-4 py-3 font-medium">Expires</th>
-                      <th className="px-4 py-3 font-medium" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -449,16 +425,6 @@ export function ConnectionsPage() {
                           )}
                         >
                           {key.expiresLabel}
-                        </td>
-                        <td className="px-4 py-3">
-                          <DisabledAction
-                            asLink
-                            reason="Coming soon — revoke and create a new key to change scope or caps"
-                            className="text-sky-400"
-                            data-testid={`connections-edit-key-${key.id}`}
-                          >
-                            Edit
-                          </DisabledAction>
                         </td>
                       </tr>
                     ))}
@@ -587,13 +553,7 @@ function KeyGroupsMatrix({
               <th className="px-4 py-3 font-medium">Reaches</th>
               {columns.map((col) => (
                 <th key={col.id} className="px-4 py-3 font-medium">
-                  <DisabledAction
-                    asLink
-                    reason="Coming soon"
-                    className="text-left text-sky-400 underline-offset-2"
-                  >
-                    {col.name}
-                  </DisabledAction>
+                  {col.name}
                   <span className="mt-0.5 block font-normal normal-case text-slate-400">
                     {col.keys} keys
                   </span>
