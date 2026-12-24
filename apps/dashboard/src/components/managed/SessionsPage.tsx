@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
@@ -133,14 +132,6 @@ export function SessionsPage() {
                   <p className="mt-1 text-sm text-slate-600">{selected.meta}</p>
                 </div>
                 <div className="flex gap-2">
-                  <DisabledAction
-                    variant="outline"
-                    size="sm"
-                    reason="Coming soon"
-                    data-testid="sessions-end"
-                  >
-                    End session
-                  </DisabledAction>
                   <Link
                     href="/agent-chat"
                     className="inline-flex h-7 items-center rounded-lg bg-slate-900 px-2.5 text-[0.8rem] font-medium text-white hover:bg-slate-800"

@@ -16,7 +16,6 @@ import {
 } from "@/lib/managed/client";
 import { AUDIT_INCIDENT } from "@/lib/managed/fixtures-ops";
 import { auditChainStatusCopy } from "@/lib/managed/home-model";
-import { AUDIT_EXPORT_DISABLED_REASON } from "@/lib/managed/live/audit-export-copy";
 import { cn } from "@/lib/utils";
 
 type View = "log" | "incident";
@@ -117,13 +116,6 @@ export function AuditPage() {
                 <p className="mt-1 text-sm text-rose-900">{AUDIT_INCIDENT.summary}</p>
               </div>
             </div>
-            <DisabledAction
-              reason={AUDIT_EXPORT_DISABLED_REASON}
-              className="bg-rose-900 hover:bg-rose-800 text-white"
-              data-testid="audit-export-evidence-disabled"
-            >
-              Download evidence bundle
-            </DisabledAction>
           </div>
           <p className="mt-3 text-sm text-rose-950/90">{AUDIT_INCIDENT.explanation}</p>
         </div>
@@ -196,56 +188,11 @@ export function AuditPage() {
         <section className="mt-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <h3 className="text-sm font-semibold text-slate-900">What to do next</h3>
           <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
-            <li>
-              Keep the evidence. Ask about the bundle.{" "}
-              <DisabledAction
-                asLink
-                reason={AUDIT_EXPORT_DISABLED_REASON}
-                className="font-medium text-sky-700/50"
-                data-testid="audit-export-incident-download-disabled"
-              >
-                Download
-              </DisabledAction>
-            </li>
-            <li>
-              Find who had write access to log storage.{" "}
-              <button
-                type="button"
-                className="font-medium text-sky-700 hover:underline"
-                disabled
-                title="Coming soon"
-              >
-                Storage access log
-              </button>
-            </li>
-            <li>
-              Rotate the storage credentials.{" "}
-              <button
-                type="button"
-                className="font-medium text-sky-700 hover:underline"
-                disabled
-                title="Coming soon"
-              >
-                Rotate
-              </button>
-            </li>
-            <li className="flex flex-wrap items-center gap-2">
-              Restore the entry from offsite proof. Needs two admins with security keys.
-              <Button type="button" size="sm" disabled title="Coming soon">
-                Start restore
-              </Button>
-            </li>
-            <li>
-              Tell your auditors. Mention the incident report.{" "}
-              <button
-                type="button"
-                className="font-medium text-sky-700 hover:underline"
-                disabled
-                title="Coming soon"
-              >
-                Incident report
-              </button>
-            </li>
+            <li>Keep the evidence from this incident view.</li>
+            <li>Find who had write access to log storage.</li>
+            <li>Rotate the storage credentials with your storage provider.</li>
+            <li>Restore needs two admins with security keys.</li>
+            <li>Tell your auditors about this incident.</li>
           </ol>
         </section>
       </PageChrome>
@@ -292,9 +239,6 @@ export function AuditPage() {
               Open incident
             </Button>
           ) : null}
-          <DisabledAction reason={AUDIT_EXPORT_DISABLED_REASON} data-testid="audit-export-disabled">
-            Export
-          </DisabledAction>
           {source === "fixture" ? (
             <DisabledAction
               reason="Demo fixture entries are not a verified hash chain."
@@ -458,14 +402,6 @@ export function AuditPage() {
                 <span className="font-mono text-sm font-normal text-sky-700">{selected.id}</span>
               </h2>
               <p className="mt-1 text-sm text-slate-500">Today {selected.time}</p>
-            </div>
-            <div className="flex gap-2">
-              <Button type="button" variant="outline" size="sm" disabled title="Coming soon">
-                Copy as OCSF
-              </Button>
-              <Button type="button" size="sm" disabled title="Coming soon">
-                Verify this entry
-              </Button>
             </div>
           </div>
           <div className="mt-5 grid gap-6 sm:grid-cols-2">

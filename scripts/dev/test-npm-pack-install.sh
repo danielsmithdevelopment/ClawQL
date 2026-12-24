@@ -41,7 +41,7 @@ npm init -y >/dev/null 2>&1
 
 # Install in topological order so each tarball's clawql-* deps resolve from
 # already-installed local packages (unpublished packages 404 on the registry).
-# localPackExtras (e.g. mcp-grpc-transport) install first for clawql-mcp peers.
+# mcp-grpc-transport is in packages[] and installs before clawql-mcp.
 for name in "${PUBLISH_ORDER[@]}"; do
   tarball="$(find "${PACK_DIR}" -maxdepth 1 -name "${name}-*.tgz" -print -quit)"
   if [[ -z "${tarball}" || ! -f "${tarball}" ]]; then
