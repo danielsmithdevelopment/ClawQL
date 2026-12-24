@@ -4,20 +4,35 @@
  */
 
 import {
+  createLruCacheStore,
   decodeCacheInput,
   getClawqlCacheMaxEntries,
   getClawqlCacheMaxValueBytes,
   resetDefaultLruCacheStoreForTests,
   runCacheOperation,
+  type LruCacheStore,
 } from "clawql-core";
 import { Effect } from "effect";
+import { isMemoryMultiTenantMode, resolveMemoryRequestOrgId } from "clawql-memory/vault/config";
 import { logMcpToolShape } from "./mcp-tool-log.js";
 
-export {
-  getClawqlCacheMaxEntries,
-  getClawqlCacheMaxValueBytes,
-  resetDefaultLruCacheStoreForTests as resetClawqlCacheForTests,
-};
+export { getClawqlCacheMaxEntries, getClawqlCacheMaxValueBytes };
+
+const orgCacheStores = new Map<string, LruCacheStore>();
+
+function orgCacheStore(orgId: string): LruCacheStore {
+  let store = orgCacheStores.get(orgId);
+  if (!store) {
+    store = createLruCacheStore();
+    orgCacheStores.set(orgId, store);
+  }
+  return store;
+}
+
+export function resetClawqlCacheForTests(): void {
+  resetDefaultLruCacheStoreForTests();
+  orgCacheStores.clear();
+}
 
 function jsonResponse(obj: unknown): { content: { type: "text"; text: string }[] } {
   return {
@@ -37,5 +52,12 @@ export async function handleCacheToolInput(
     queryLen: parsed.operation === "search" ? parsed.query.length : undefined,
     limit: "limit" in parsed ? parsed.limit : undefined,
   });
+  if (isMemoryMultiTenantMode()) {
+    const orgId = resolveMemoryRequestOrgId();
+    if (!orgId) {
+      return jsonResponse({ ok: false, error: "org_required" });
+    }
+    return jsonResponse(orgCacheStore(orgId).execute(parsed));
+  }
   return jsonResponse(await runCacheOperation(parsed));
 }

@@ -33,7 +33,7 @@ export type EventStreamPublishInput = {
 };
 
 /** Publisher wired by the host when JetStream is enabled (required for managed). */
-export type EventStreamPublisher = (input: EventStreamPublishInput) => Effect.Effect<void>;
+export type EventStreamPublisher = (input: EventStreamPublishInput) => Effect.Effect<void, Error>;
 
 /**
  * Sensitive: publish to JetStream / event stream. Demands PayloadRedacted about
@@ -44,7 +44,7 @@ export function publishEventStreamEffect<E>(
   _proof: PayloadRedacted<E>,
   publisher: EventStreamPublisher,
   input: EventStreamPublishInput
-): Effect.Effect<void> {
+): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
     if (event.value !== input.event.eventId.trim()) {
       // Proof was minted for a different id — refuse silently at the stream edge.

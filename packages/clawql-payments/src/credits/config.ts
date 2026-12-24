@@ -35,6 +35,28 @@ export const isManagedHosting = (env: NodeJS.ProcessEnv = process.env): Effect.E
   );
 
 /**
+ * Hosted billing rules. ClawQL Cloud turns these on for managed hosting
+ * flags, `CLAWQL_MANAGED_MULTI_TENANT`, or `CLAWQL_HOSTED_BILLING`.
+ * `CLAWQL_MANAGED_ORG_ID` alone does not enable billing rules: a self-hosted
+ * console can set that org id. ClawQL Local (`CLAWQL_LOCAL_ONLY`) never
+ * applies billing rules.
+ */
+export const billingRulesEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
+  Effect.sync(() => {
+    if (truthy(env.CLAWQL_LOCAL_ONLY)) return false;
+    /** Primary hosted-billing switch (ClawQL Cloud). Legacy flags below still enable rules. */
+    if (truthy(env.CLAWQL_HOSTED_BILLING)) return true;
+    if (
+      truthy(env.CLAWQL_MANAGED_HOSTING) ||
+      truthy(env.CLAWQL_HOSTED_MODE) ||
+      truthy(env.CLAWQL_GATEWAY_MANAGED)
+    ) {
+      return true;
+    }
+    return truthy(env.CLAWQL_MANAGED_MULTI_TENANT);
+  });
+
+/**
  * Cross-tenant Venmo-like P2P. Default off; forced off on managed hosting.
  */
 export const isCreditsP2pEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>

@@ -11,6 +11,7 @@ import { runPostgresHybridMemoryMigrationsEffect } from "../db/postgres-migratio
 import { aggregateScoresToDocumentBest, type VectorRankedRow } from "../embedding/embedding.js";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
+import { isMemoryMultiTenantMode } from "../vault/config.js";
 
 let pool: pg.Pool | null = null;
 let shutdownHooksRegistered = false;
@@ -84,7 +85,7 @@ export function loadPostgresChunkVectorsByPathsEffect(
   return memoryFromPromise(async () => {
     const out = new Map<string, { model: string; vector: Float32Array }>();
     const p = getPostgresVectorPool();
-    if (!p || paths.length === 0) return out;
+    if (!p || paths.length === 0 || isMemoryMultiTenantMode()) return out;
 
     const client = await p.connect();
     try {
@@ -130,7 +131,7 @@ export function upsertPostgresChunkVectorsEffect(
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
     const p = getPostgresVectorPool();
-    if (!p) return;
+    if (!p || isMemoryMultiTenantMode()) return;
 
     const paths = [...new Set(planned.map((x) => x.path))];
     const client = await p.connect();
@@ -178,7 +179,7 @@ export function deletePostgresChunkVectorsByPathsEffect(
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
     const p = getPostgresVectorPool();
-    if (!p || paths.length === 0) return;
+    if (!p || paths.length === 0 || isMemoryMultiTenantMode()) return;
     const client = await p.connect();
     try {
       await ensurePgVectorSchema(client);
@@ -211,7 +212,9 @@ export function queryPostgresVectorKnnEffect(
 ): Effect.Effect<{ path: string; score: number; chunkId: string }[], MemoryError> {
   return memoryFromPromise(async () => {
     const p = getPostgresVectorPool();
-    if (!p || documentPaths.length === 0 || queryVec.length === 0) return [];
+    if (!p || documentPaths.length === 0 || queryVec.length === 0 || isMemoryMultiTenantMode()) {
+      return [];
+    }
 
     const client = await p.connect();
     try {

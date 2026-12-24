@@ -3,6 +3,7 @@
  */
 import { Effect } from "effect";
 
+import { isManagedConsole } from "@/lib/console-surface";
 import {
   assertRegisterableLocalInferenceUrl,
   isLocalInferenceCertTier,
@@ -76,8 +77,8 @@ export const detectLocalInferenceHardwareEffect = (input: {
         ? browserReportedHardware(input.browserReport)
         : yield* Effect.fail(
             new Error(
-              "Detect machine: this hosted console cannot see visitor hardware. The page must report a browser probe (navigator and optional WebGPU).",
-            ),
+              "Detect machine: this hosted console cannot see visitor hardware. The page must report a browser probe (navigator and optional WebGPU)."
+            )
           );
     const next = withCompletedStep({ ...stored, detect }, "detect");
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
@@ -95,7 +96,9 @@ export const saveLocalInferenceInstallEffect = (input: {
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
     if (!stored.detect) {
       return yield* Effect.fail(
-        new Error("Show install command: detect the machine first so the command matches this hardware."),
+        new Error(
+          "Show install command: detect the machine first so the command matches this hardware."
+        )
       );
     }
     const plan = planLocalInferenceInstall({
@@ -111,7 +114,7 @@ export const saveLocalInferenceInstallEffect = (input: {
         selectedModel: plan.model,
         memoryFloorGb: plan.memoryFloorGb,
       },
-      "install",
+      "install"
     );
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "install", env });
@@ -132,7 +135,7 @@ export const consumeLocalInferenceMeshEffect = (input: {
     const controlPlane = meshControlPlane(input.controlPlane);
     if (!isLocalInferenceCertTier(input.certTier)) {
       return yield* Effect.fail(
-        new Error("Mesh and certificate: choose own-domain, internal-acme, or airgap."),
+        new Error("Mesh and certificate: choose own-domain, internal-acme, or airgap.")
       );
     }
     const certTier: LocalInferenceCertTier = input.certTier;
@@ -147,11 +150,10 @@ export const consumeLocalInferenceMeshEffect = (input: {
       {
         ...stored,
         meshControlPlane: controlPlane,
-        meshLoginServer:
-          controlPlane === "headscale" ? input.loginServer?.trim() || null : null,
+        meshLoginServer: controlPlane === "headscale" ? input.loginServer?.trim() || null : null,
         certTier,
       },
-      "mesh",
+      "mesh"
     );
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "mesh", env });
@@ -175,10 +177,9 @@ export const registerLocalInferenceEndpointEffect = (input: {
         httpsUrl: normalizeLocalInferenceUrl(url.toString()),
         nodeName: input.nodeName?.trim() || host,
         registeredAt: new Date().toISOString(),
+        removedAt: null,
         lastVerify:
-          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
-            ? stored.lastVerify
-            : null,
+          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString()) ? stored.lastVerify : null,
         phoneVerify:
           stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
             ? stored.phoneVerify
@@ -188,10 +189,50 @@ export const registerLocalInferenceEndpointEffect = (input: {
             ? stored.pairingIssued
             : [],
       },
-      "register",
+      "register"
     );
     const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "register", env });
+    return saved;
+  });
+
+export const removeLocalInferenceEndpointEffect = (input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId.trim();
+    if (!orgId) {
+      return yield* Effect.fail(new Error("Remove endpoint: organization is required."));
+    }
+    const stored = yield* loadLocalInferenceEffect({ orgId, env });
+    if (!stored.httpsUrl) {
+      return yield* Effect.fail(
+        new Error("Remove endpoint: no registered local inference endpoint.")
+      );
+    }
+    const next: StoredLocalInference = {
+      ...stored,
+      httpsUrl: null,
+      pairingIssued: [],
+      removedAt: isManagedConsole(env) ? new Date().toISOString() : null,
+    };
+    const saved = yield* saveLocalInferenceEffect({ orgId, next, env });
+    const { appendManagedAuditRuntimeEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/impersonation")
+    );
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId,
+        actor: input.actor,
+        action: "local_inference.remove",
+        outcome: "Removed the local inference endpoint",
+        tone: "ok",
+      },
+      env
+    );
     return saved;
   });
 
@@ -204,14 +245,14 @@ export const markLocalInferencePwaEffect = (input: {
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
     if (!stored.httpsUrl) {
       return yield* Effect.fail(
-        new Error("PWA: register the node HTTPS endpoint first so the phone needs no second setup."),
+        new Error("PWA: register the node HTTPS endpoint first so the phone needs no second setup.")
       );
     }
     if (stored.phoneVerify?.status !== "ok") {
       return yield* Effect.fail(
         new Error(
-          "PWA: the phone must report a successful completion first. The desktop check is provisional.",
-        ),
+          "PWA: the phone must report a successful completion first. The desktop check is provisional."
+        )
       );
     }
     const next = withCompletedStep(stored, "pwa");
@@ -220,7 +261,4 @@ export const markLocalInferencePwaEffect = (input: {
     return saved;
   });
 
-export {
-  applyLocalInferenceVerifyReportEffect,
-  parseVerifyReport,
-};
+export { applyLocalInferenceVerifyReportEffect, parseVerifyReport };

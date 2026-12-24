@@ -11,6 +11,7 @@ export default defineConfig({
     "discovery/index": "src/discovery/index.ts",
     "mpp/index": "src/mpp/index.ts",
     "plugin/index": "src/plugin/index.ts",
+    "retention/index": "src/retention/index.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

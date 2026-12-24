@@ -44,7 +44,7 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
   };
 }
@@ -65,7 +65,7 @@ describe("Agent Chat turn revert (C3)", () => {
     session = appendAgentChatMessage(session, "agent", "done");
     const tipMessage = session.messages[session.messages.length - 1]!;
 
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
     const before = await snapshotWorkspace(workspace);
@@ -147,7 +147,7 @@ describe("Agent Chat turn revert (C3)", () => {
     expect(reverted.activity.some((row) => row.title === "Reverted text changes")).toBe(true);
     expect(reverted.activity.some((row) => row.wormEntryId)).toBe(true);
     const chainRaw = await readFile(
-      join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl"),
+      join(home, "Dashboard", "audit-chain.jsonl"),
       "utf8"
     );
     const revertEntries = chainRaw
@@ -176,7 +176,7 @@ describe("Agent Chat turn revert (C3)", () => {
     });
     session = appendAgentChatMessage(session, "operator", "many adds");
     const tipMessage = session.messages[session.messages.length - 1]!;
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "a.txt"), "a\n", "utf8");
     const before = await snapshotWorkspace(workspace);
@@ -246,7 +246,7 @@ describe("Agent Chat turn revert (C3)", () => {
     });
     session = appendAgentChatMessage(session, "operator", "edit");
     const tipMessage = session.messages[session.messages.length - 1]!;
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "a.txt"), "a\n", "utf8");
     const before = await snapshotWorkspace(workspace);
@@ -311,7 +311,7 @@ describe("Agent Chat turn revert (C3)", () => {
     session = appendAgentChatMessage(session, "operator", "edit");
     session = appendAgentChatMessage(session, "agent", "done");
     const tipMessage = session.messages[session.messages.length - 1]!;
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
     const before = await snapshotWorkspace(workspace);
@@ -396,7 +396,7 @@ describe("Agent Chat turn revert (C3)", () => {
     });
     session = appendAgentChatMessage(session, "operator", "x");
     const tipMessage = session.messages[session.messages.length - 1]!;
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
     const before = await snapshotWorkspace(workspace);
@@ -440,7 +440,7 @@ describe("Agent Chat turn revert (C3)", () => {
     );
 
     // Make the durable chain path a directory so appendFile fails — seal must refuse.
-    await mkdir(join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl"), {
+    await mkdir(join(home, "Dashboard", "audit-chain.jsonl"), {
       recursive: true,
     });
 
@@ -473,7 +473,7 @@ describe("Agent Chat turn revert (C3)", () => {
     session = appendAgentChatMessage(session, "agent", "done");
     const tipMessage = session.messages[session.messages.length - 1]!;
 
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     // Seed enough tracked files that a 200-file walk would be incomplete if we relied on it alone.
     for (let i = 0; i < 12; i += 1) {
@@ -582,7 +582,7 @@ describe("Agent Chat turn revert (C3)", () => {
     });
     session = appendAgentChatMessage(session, "operator", "delete early");
     const tipMessage = session.messages[session.messages.length - 1]!;
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     for (let i = 0; i < 8; i += 1) {
       await writeFile(join(workspace, `f${String(i).padStart(3, "0")}.txt`), `v${i}\n`, "utf8");
@@ -666,7 +666,7 @@ describe("Agent Chat turn revert (C3)", () => {
     });
     session = appendAgentChatMessage(session, "operator", "edit");
     const tipMessage = session.messages[session.messages.length - 1]!;
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
     const beforeSnap = await snapshotWorkspace(workspace);
@@ -748,7 +748,7 @@ describe("Agent Chat turn revert (C3)", () => {
     session = appendAgentChatMessage(session, "agent", "done");
     const tipMessage = session.messages[session.messages.length - 1]!;
 
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "keep.txt"), "before\n", "utf8");
     gitInitCommit(workspace);

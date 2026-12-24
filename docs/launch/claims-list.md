@@ -1,0 +1,175 @@
+# Launch claims list
+
+**Status:** Inventory of current public copy. Do not publish this file. Website pages stay unchanged until T41b. Unproven claims stay listed here and are removed in the later T37 page pass.
+
+Scan date: 2026-12-23, `main` at `1e6c3716`.
+
+Statuses:
+
+- **proven** — a test, measurement, or shipped file in this repo backs the claim.
+- **accurate-limit** — the page states a limit or a negative (for example no FedRAMP). Keep.
+- **unproven-hold** — the claim has no matching test or measurement. Hold for the later page pass. Do not treat it as launch copy.
+- **not-published** — the honest current wording is that the value is not published.
+
+Security claims C1–C21 live in [`docs/security/claims-ledger.md`](../security/claims-ledger.md). This list points at those rows instead of copying the ledger.
+
+## Surfaces covered
+
+Every website `page.tsx`, the root README, and getting-started docs are listed. A page with no extra claim still appears so the checker can see it was inventoried.
+
+| Surface                                                                   | Inventory note                     |
+| ------------------------------------------------------------------------- | ---------------------------------- |
+| `README.md`                                                               | Root product claims                |
+| `apps/www/src/app/page.tsx`                                               | Home                               |
+| `apps/www/src/app/about/page.tsx`                                         | About                              |
+| `apps/www/src/app/agents/page.tsx`                                        | Agents                             |
+| `apps/www/src/app/audit/page.tsx`                                         | Audit                              |
+| `apps/www/src/app/auth/page.tsx`                                          | Auth                               |
+| `apps/www/src/app/benchmarks/page.tsx`                                    | Benchmarks; video placeholder      |
+| `apps/www/src/app/cloud/page.tsx`                                         | Cloud                              |
+| `apps/www/src/app/contact/page.tsx`                                       | Contact; no dedicated support page |
+| `apps/www/src/app/data-handling/page.tsx`                                 | Data handling                      |
+| `apps/www/src/app/demo/cost-plus-drugs/page.tsx`                          | Demo                               |
+| `apps/www/src/app/durability/page.tsx`                                    | Durability                         |
+| `apps/www/src/app/enterprise/page.tsx`                                    | Enterprise                         |
+| `apps/www/src/app/enterprise/gtm/page.tsx`                                | Enterprise GTM                     |
+| `apps/www/src/app/governance/page.tsx`                                    | Governance                         |
+| `apps/www/src/app/idp/page.tsx`                                           | IDP                                |
+| `apps/www/src/app/idp/gtm/page.tsx`                                       | IDP GTM                            |
+| `apps/www/src/app/industries/page.tsx`                                    | Industries index                   |
+| `apps/www/src/app/industries/education/page.tsx`                          | Education                          |
+| `apps/www/src/app/industries/government/page.tsx`                         | Government                         |
+| `apps/www/src/app/industries/healthcare/page.tsx`                         | Healthcare                         |
+| `apps/www/src/app/industries/insurance/page.tsx`                          | Insurance                          |
+| `apps/www/src/app/industries/legal/page.tsx`                              | Legal industry                     |
+| `apps/www/src/app/industries/lending/page.tsx`                            | Lending                            |
+| `apps/www/src/app/industries/real-estate/page.tsx`                        | Real estate                        |
+| `apps/www/src/app/industries/surveillance/page.tsx`                       | Surveillance                       |
+| `apps/www/src/app/inference/page.tsx`                                     | Inference                          |
+| `apps/www/src/app/inference/gtm/page.tsx`                                 | Inference GTM                      |
+| `apps/www/src/app/integrations/page.tsx`                                  | Integrations                       |
+| `apps/www/src/app/ontology/page.tsx`                                      | Ontology                           |
+| `apps/www/src/app/pricing/page.tsx`                                       | Pricing and SLA wording            |
+| `apps/www/src/app/privacy/page.tsx`                                       | Privacy alias                      |
+| `apps/www/src/app/privacy-policy/page.tsx`                                | Privacy policy                     |
+| `apps/www/src/app/security/page.tsx`                                      | Security                           |
+| `apps/www/src/app/signup/page.tsx`                                        | Sign-up                            |
+| `apps/www/src/app/signup/thanks/page.tsx`                                 | Sign-up thanks                     |
+| `apps/www/src/app/status/page.tsx`                                        | Status probe                       |
+| `apps/www/src/app/streams/page.tsx`                                       | Streams                            |
+| `apps/www/src/app/404/page.tsx`                                           | Not found                          |
+| `docs/getting-started/agent-setup-prompt.md`                              | Getting started                    |
+| `docs/getting-started/agent-setup.md`                                     | Getting started                    |
+| `docs/getting-started/clawql-init-walkthrough-spec.md`                    | Getting started                    |
+| `docs/getting-started/clawql-release-mvp.md`                              | Getting started                    |
+| `docs/getting-started/cloud-agent-e2e-r2-memory.md`                       | Getting started                    |
+| `docs/getting-started/cloud.md`                                           | Getting started                    |
+| `docs/getting-started/custom-sources.md`                                  | Getting started                    |
+| `docs/getting-started/getting-started-for-teams.md`                       | Getting started                    |
+| `docs/getting-started/immutable-releases.md`                              | Getting started                    |
+| `docs/getting-started/inference.md`                                       | Getting started                    |
+| `docs/getting-started/local-inference.md`                                 | Getting started                    |
+| `docs/getting-started/local-provider-vault.md`                            | Getting started                    |
+| `docs/getting-started/migrate-to-8.0.md`                                  | Getting started                    |
+| `docs/getting-started/team-vault-sync.md`                                 | Getting started                    |
+| `apps/docs-astro/src/content/docs/getting-started/cloud.mdx`              | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/custom-sources.mdx`     | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/for-teams.mdx`          | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/immutable-releases.mdx` | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/inference.mdx`          | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/local-inference.mdx`    | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/migrate-to-8.0.mdx`     | Published getting started          |
+
+## Uptime
+
+No public page, getting-started doc, README, legal draft, or launch draft publishes an uptime percentage. The pricing page stays **None published** or **Order Form only**.
+
+| ID  | Surface                                | Claim                                                                  | Status         | Proof                                  | Later                                                                         |
+| --- | -------------------------------------- | ---------------------------------------------------------------------- | -------------- | -------------------------------------- | ----------------------------------------------------------------------------- |
+| U1  | `apps/www/src/app/pricing/page.tsx`    | SLA is None published; availability terms, if any, are Order Form only | not-published  | `apps/www/src/app/pricing/page.tsx`    | Keep. Publish no percentage                                                   |
+| U2  | `docs/legal/DRAFT-service-level.md`    | No numerical Monthly Uptime Percentage is committed                    | not-published  | `docs/legal/DRAFT-service-level.md`    | Keep in the draft. Do not publish until Daniel turns legal pages on           |
+| U3  | `docs/legal/DRAFT-terms-of-service.md` | Terms incorporate no uptime percentage                                 | not-published  | `docs/legal/DRAFT-terms-of-service.md` | Keep                                                                          |
+| U4  | `apps/www/src/app/status/page.tsx`     | Status page is a live probe, not an SLA calculator                     | accurate-limit | `apps/www/src/app/status/page.tsx`     | Keep                                                                          |
+| U5  | `apps/www/src/lib/pricing.ts`          | Email support (72 hr / 48 hr / 24 hr)                                  | unproven-hold  | none — no measured support clock       | Hold. Daniel confirms response time (Part E 12) before any support page ships |
+
+## README and home
+
+| ID  | Surface                           | Claim                                                                        | Status         | Proof                                                      | Later                                                |
+| --- | --------------------------------- | ---------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
+| R1  | `README.md`                       | Hash-chained WORM audit; local trail on by default                           | proven         | `docs/security/claims-ledger.md`                           | Keep; cite C1                                        |
+| R2  | `README.md`                       | Remote durable copies default on Cloud paid tiers and the regulated profile  | proven         | `docs/security/claims-ledger.md`                           | Keep; cite C2 limits                                 |
+| R3  | `README.md`                       | Self-hosted ClawQL is designed to send no product telemetry                  | proven         | `scripts/security/no-telemetry-wire.e2e.test.ts`           | Keep; cite C15 wording                               |
+| R4  | `README.md`                       | Optional hardware attestation (clawql-tee)                                   | accurate-limit | `docs/security/claims-ledger.md`                           | Keep optional; C16 is untested on real hardware      |
+| R5  | `README.md`                       | A person confirms scope before destructive or high-risk writes               | proven         | `docs/security/claims-ledger.md`                           | Keep; cite C3                                        |
+| R6  | `README.md`                       | Untrusted content stays labeled                                              | proven         | `scripts/security/taint-policy-wire.e2e.test.ts`           | Keep; cite C18                                       |
+| R7  | `README.md`                       | Agents cannot rewrite those rules                                            | proven         | `scripts/security/taint-policy-wire.e2e.test.ts`           | Keep; cite C19                                       |
+| R8  | `README.md`                       | audit is the agent's view over WORM; clear empties only that view            | proven         | `docs/mcp/enterprise-mcp-tools.md`                         | Keep                                                 |
+| R9  | `README.md`                       | Panguard fail-closed enforcement is opt-in                                   | proven         | `docs/security/secure-defaults.md`                         | Keep                                                 |
+| R10 | `apps/www/src/app/page.tsx`       | WORM audit trail on every action                                             | proven         | `docs/security/claims-ledger.md`                           | Keep with C1 limit: every action through the gateway |
+| R11 | `apps/www/src/lib/site.ts`        | Optional hardware attestation; software-simulated today                      | accurate-limit | `docs/security/claims-ledger.md`                           | Keep                                                 |
+| R12 | `apps/www/src/app/about/page.tsx` | Regional Hubs, Dedicated Virtual Gateways, and Edge swarm as current product | unproven-hold  | none — Cloud page still labels dedicated isolation planned | Hold for the later page pass                         |
+
+## Data, privacy, Cloud, certifications
+
+| ID  | Surface                                    | Claim                                                                                                 | Status         | Proof                                                | Later                                                               |
+| --- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------- | ------------------------------------------------------------------- |
+| D1  | `apps/www/src/app/data-handling/page.tsx`  | Self-host sends nothing by default; no phone-home usage reporter                                      | proven         | `scripts/security/no-telemetry-wire.e2e.test.ts`     | Keep                                                                |
+| D2  | `apps/www/src/app/data-handling/page.tsx`  | Managed GA region(s) are not published                                                                | not-published  | `apps/www/src/app/data-handling/page.tsx`            | Fill only after Daniel confirms the production region               |
+| D3  | `apps/www/src/app/data-handling/page.tsx`  | Audit retention window is not published as an SLA                                                     | not-published  | `apps/www/src/app/data-handling/page.tsx`            | Fill only after Daniel confirms retention                           |
+| D4  | `apps/www/src/app/data-handling/page.tsx`  | Cards are handled by Stripe, never stored by us                                                       | proven         | `docs/legal/DRAFT-subprocessors.md`                  | Keep                                                                |
+| D5  | `apps/www/src/app/data-handling/page.tsx`  | We do not train models on customer content                                                            | accurate-limit | `apps/www/src/app/data-handling/page.tsx`            | Keep unless a future opt-in program exists                          |
+| D6  | `apps/www/src/app/data-handling/page.tsx`  | Credentials encrypted in the vault; never shown to the agent                                          | proven         | `scripts/security/secret-echo-wire.e2e.test.ts`      | Keep; cite C17                                                      |
+| D7  | `apps/www/src/app/data-handling/page.tsx`  | Paid tiers store data under the tenant key                                                            | unproven-hold  | none as a single repo-wide proof for every paid path | Hold; match T29/T30 evidence before restating                       |
+| D8  | `apps/www/src/app/data-handling/page.tsx`  | Resend sends managed team invite email when live delivery is enabled; dry-run by default              | proven         | `docs/legal/DRAFT-subprocessors.md`                  | Keep; production email provider still pending Daniel                |
+| D9  | `apps/www/src/app/data-handling/page.tsx`  | 5 business days acknowledgment target is pending Human confirmation                                   | unproven-hold  | none                                                 | Hold; do not turn into an SLA                                       |
+| D10 | `apps/www/src/app/privacy-policy/page.tsx` | Self-hosted product is designed for no product telemetry                                              | proven         | `scripts/security/no-telemetry-wire.e2e.test.ts`     | Keep                                                                |
+| D11 | `apps/www/src/app/privacy-policy/page.tsx` | Waitlist retention until delete or 24 months after last contact                                       | unproven-hold  | none — no retention job measurement in this pass     | Hold until Daniel confirms retention                                |
+| D12 | `apps/www/src/app/privacy-policy/page.tsx` | Pageview aggregates retained up to 13 months                                                          | unproven-hold  | none                                                 | Hold until Daniel confirms retention                                |
+| D13 | `apps/www/src/app/privacy-policy/page.tsx` | No third-party marketing pixels by default; analytics only after consent; ids are pseudonymous        | proven         | `apps/www/src/app/privacy-policy/page.tsx`           | Keep; later quality pass checks trackers against this page          |
+| D14 | `apps/www/src/app/cloud/page.tsx`          | Dedicated / BYOC / hardware TEE isolation is planned; no FedRAMP; no production multi-tenant GA claim | accurate-limit | `apps/www/src/app/cloud/page.tsx`                    | Keep                                                                |
+| D15 | `apps/www/src/app/cloud/page.tsx`          | Bring your own model keys                                                                             | proven         | `apps/www/src/app/cloud/page.tsx`                    | Keep; launch still uses customer keys                               |
+| D16 | `apps/www/src/app/enterprise/page.tsx`     | No FedRAMP authorization today; no SOC 2 Type II report today                                         | accurate-limit | `docs/security/claims-ledger.md`                     | Keep; cite C21                                                      |
+| D17 | `apps/www/src/app/governance/page.tsx`     | No FedRAMP or SOC 2 Type II report today                                                              | accurate-limit | `docs/security/claims-ledger.md`                     | Keep                                                                |
+| D18 | `apps/www/src/app/security/page.tsx`       | Defense-in-depth controls as listed on the security landing                                           | proven         | `docs/security/claims-ledger.md`                     | Later page pass re-checks each security sentence against the ledger |
+| D19 | `apps/www/src/app/inference/page.tsx`      | No FedRAMP authorization                                                                              | accurate-limit | `apps/www/src/app/inference/page.tsx`                | Keep                                                                |
+
+## Pricing, support, benchmarks, industries
+
+| ID  | Surface                                             | Claim                                                                                       | Status         | Proof                                                                    | Later                                                             |
+| --- | --------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| P1  | `apps/www/src/app/pricing/page.tsx`                 | Hosted tiers include unlimited MCP executions                                               | proven         | `docs/legal/DRAFT-service-level.md`                                      | Keep as a pricing rule, not an availability SLA                   |
+| P2  | `apps/www/src/app/contact/page.tsx`                 | Contact is email-first at hello@clawql.com                                                  | proven         | `apps/www/src/app/contact/page.tsx`                                      | Support page waits for Daniel's contact and T41b                  |
+| P3  | `apps/www/src/app/benchmarks/page.tsx`              | Benchmarks page exists; walkthrough video is a placeholder                                  | accurate-limit | `apps/www/src/lib/gateway-benchmarks.ts`                                 | After T41b, remove the placeholder unless Daniel supplies a video |
+| P4  | `apps/www/src/lib/gateway-benchmarks.ts`            | BENCHMARK_VIDEO_SRC is null                                                                 | proven         | `apps/www/src/lib/gateway-benchmarks.ts`                                 | Keep unpublished                                                  |
+| P5  | `apps/www/src/app/durability/page.tsx`              | Crash durability figures cite lab boards                                                    | proven         | `apps/www/src/lib/durability-benchmarks.ts`                              | Later pass: quarantined boards stay off current claims            |
+| P6  | `apps/www/src/app/industries/healthcare/page.tsx`   | PHI never enters vault notes without Stirling redaction                                     | unproven-hold  | none in this pass                                                        | Hold                                                              |
+| P7  | `apps/www/src/app/industries/surveillance/page.tsx` | Footage independently authenticated under FRE 901; chain of custody survives court scrutiny | unproven-hold  | none                                                                     | Hold                                                              |
+| P8  | `apps/www/src/app/industries/government/page.tsx`   | Arweave permanence today anchors release artifacts; program-outcome roots are planned       | accurate-limit | `docs/security/claims-ledger.md`                                         | Keep; cite C20                                                    |
+| P9  | `apps/www/src/app/industries/insurance/page.tsx`    | 32-module security curriculum for SOC 2 evidence collection                                 | accurate-limit | `apps/www/src/app/enterprise/page.tsx`                                   | Keep only as evidence collection, not a SOC 2 report              |
+| P10 | `apps/www/src/app/agents/page.tsx`                  | Unsigned images never run; GPU confidential computing never exposes weights                 | unproven-hold  | C11 covers signed ClawQL images at admission; GPU claim has no test here | Hold the GPU sentence; keep C11 with its limits                   |
+| P11 | `apps/www/src/app/signup/page.tsx`                  | Sign-up is early access / waitlist unless self-serve checkout is configured                 | proven         | `apps/www/src/app/signup/page.tsx`                                       | Keep until T34                                                    |
+| P12 | `apps/www/src/app/audit/page.tsx`                   | Audit narrative page                                                                        | proven         | `docs/security/claims-ledger.md`                                         | Later pass maps sentences to C1                                   |
+| P13 | `apps/www/src/app/auth/page.tsx`                    | Auth narrative page                                                                         | proven         | `docs/security/claims-ledger.md`                                         | Later pass maps sentences to C6/C13                               |
+| P14 | `apps/www/src/app/idp/page.tsx`                     | IDP (intelligent document processing) landing                                               | proven         | `docs/providers/idp-pipeline.md`                                         | Keep IDP meaning                                                  |
+| P15 | `apps/www/src/app/demo/cost-plus-drugs/page.tsx`    | Demo is labeled mock                                                                        | accurate-limit | `apps/www/src/components/sections/cost-plus-drugs-demo-landing.tsx`      | Keep mock labels                                                  |
+
+## Getting-started docs
+
+| ID  | Surface                                                      | Claim                                                                        | Status         | Proof                                     | Later                                            |
+| --- | ------------------------------------------------------------ | ---------------------------------------------------------------------------- | -------------- | ----------------------------------------- | ------------------------------------------------ |
+| G1  | `docs/getting-started/cloud.md`                              | Cloud path uses cloud.clawql.com; page does not claim every hostname is live | accurate-limit | `docs/getting-started/cloud.md`           | After T41, addresses become ontologiql.com hosts |
+| G2  | `docs/getting-started/cloud.md`                              | ClawQL is not an identity provider; agents use API keys                      | proven         | `docs/getting-started/cloud.md`           | Keep; spell identity provider                    |
+| G3  | `apps/docs-astro/src/content/docs/getting-started/cloud.mdx` | Same Cloud getting-started claims as the docs source                         | proven         | `docs/getting-started/cloud.md`           | Keep in sync with docs/ sources                  |
+| G4  | `docs/getting-started/custom-sources.md`                     | sources_approve is not an MCP tool; the proposing agent cannot approve       | proven         | `docs/getting-started/custom-sources.md`  | Keep                                             |
+| G5  | `docs/getting-started/migrate-to-8.0.md`                     | Catalog empty by default in 8.0                                              | proven         | `docs/release/RELEASE_NOTES_v8.0.0.md`    | Keep                                             |
+| G6  | `docs/getting-started/local-inference.md`                    | Hosted console never invents a GPU model                                     | proven         | `docs/getting-started/local-inference.md` | Keep                                             |
+
+## Launch features (not claimed as available)
+
+These Stage 1, 2, and 3 capabilities are **not** described as available on the current website. Drafts in this folder keep that rule.
+
+| ID  | Surface                            | Claim                                                                                                     | Status        | Proof                              | Later                                          |
+| --- | ---------------------------------- | --------------------------------------------------------------------------------------------------------- | ------------- | ---------------------------------- | ---------------------------------------------- |
+| L1  | `docs/launch/stage-pages-draft.md` | Agent Chat, runner, phone, documents, visibility, and data policy are launch work still landing           | not-published | `docs/launch/stage-pages-draft.md` | Publish pages only after the features and T41b |
+| L2  | `docs/launch/stage-pages-draft.md` | Stage 2 local models, Headscale, Tailscale, custom MCP servers, tool groups, and Google are not available | not-published | `docs/launch/stage-pages-draft.md` | Add pages when Stage 2 ships                   |
+| L3  | `docs/launch/stage-pages-draft.md` | Stage 3 sharing a computer and Ontologiql Local are not available                                         | not-published | `docs/launch/stage-pages-draft.md` | Add pages when Stage 3 ships                   |

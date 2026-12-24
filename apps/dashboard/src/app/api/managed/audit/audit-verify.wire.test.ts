@@ -8,6 +8,8 @@ import {
   makeClawqlHome,
   managedRequest,
   mintAccessTokenJwt,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -48,6 +50,7 @@ describe("POST /api/managed/audit verify_chain wire", () => {
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     delete process.env.CLAWQL_E2E_HARNESS;
+    await provisionInternalWireOrg(ORG);
     process.env.CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_VERIFY_PER_MIN = "2";
     process.env.CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_VERIFY_IP_PER_MIN = "2";
   });
@@ -60,19 +63,26 @@ describe("POST /api/managed/audit verify_chain wire", () => {
     }
   });
 
-  function registerUser(
+  async function registerUser(
     token: string,
     input: { userId?: string; role?: string; orgId?: string } = {},
-  ): void {
+  ): Promise<void> {
+    const userId = input.userId ?? "user-audit-verify";
+    const orgId = input.orgId ?? ORG;
     stub.users.set(token, {
-      id: input.userId ?? "user-audit-verify",
+      id: userId,
       email: "member@example.com",
       app_metadata: {
         role: input.role ?? "Member",
-        org_id: input.orgId ?? ORG,
+        org_id: orgId,
         org_name: "Audit Verify Wire Org",
       },
       user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId,
+      userId,
+      email: "member@example.com",
     });
   }
 
@@ -93,7 +103,7 @@ describe("POST /api/managed/audit verify_chain wire", () => {
       sub: "user-audit-verify",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token);
+    await registerUser(token);
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -111,7 +121,7 @@ describe("POST /api/managed/audit verify_chain wire", () => {
       sub: "user-audit-verify",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token);
+    await registerUser(token);
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -136,7 +146,7 @@ describe("POST /api/managed/audit verify_chain wire", () => {
       sub: "user-audit-verify-rate",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token, { userId: "user-audit-verify-rate" });
+    await registerUser(token, { userId: "user-audit-verify-rate" });
     const { POST } = await import("./route");
     const statuses: number[] = [];
     for (let i = 0; i < 4; i += 1) {

@@ -8,7 +8,13 @@
  * shells, or approve from a separate device/session.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { bindOrgMemberUserId, getOrg, memberHasNoStableUserId } from "clawql-payments";
+import {
+  bindOrgMemberUserId,
+  getOrg,
+  isReadOnlyWriteAllowed,
+  loadOrgBillingAccess,
+  memberHasNoStableUserId,
+} from "clawql-payments";
 import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
@@ -312,6 +318,45 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
         { status: 401 }
       ),
     };
+  }
+
+  const method = req.method.toUpperCase();
+  const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  if (auth.session.orgId) {
+    const access = await loadOrgBillingAccess(auth.session.orgId);
+    if (access.refused || (mutating && access.readOnly)) {
+      const path = new URL(req.url).pathname;
+      let action: string | undefined;
+      let decision: string | undefined;
+      try {
+        const cloned = req.clone();
+        const body = (await cloned.json().catch(() => ({}))) as {
+          action?: string;
+          decision?: string;
+        };
+        action = body.action;
+        decision = body.decision;
+      } catch {
+        action = undefined;
+      }
+      if (!isReadOnlyWriteAllowed({ path, action, decision })) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              error:
+                access.reason ??
+                (access.refused
+                  ? "Organization has no plan"
+                  : "Organization is read-only until payment is recovered"),
+              code: access.refused ? "billing_no_plan" : "billing_unpaid",
+              export: "/org/export",
+            },
+            { status: 402 }
+          ),
+        };
+      }
+    }
   }
 
   return membership;

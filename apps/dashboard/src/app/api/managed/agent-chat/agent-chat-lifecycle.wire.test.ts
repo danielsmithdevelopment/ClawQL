@@ -12,6 +12,8 @@ import {
 import {
   applyManagedEnv,
   makeClawqlHome,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -55,6 +57,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
       },
     });
+    await provisionInternalWireOrg(ORG);
   });
 
   afterEach(async () => {
@@ -65,12 +68,17 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
     }
   });
 
-  function register(token: string): void {
+  async function register(token: string): Promise<void> {
     stub.users.set(token, {
       id: "user-s1",
       email: "ops@example.com",
       app_metadata: { role: "Approver", org_id: ORG, org_name: "S1" },
       user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: "user-s1",
+      email: "ops@example.com",
     });
   }
 
@@ -115,7 +123,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
 
   it("renames a session and returns the updated title", async () => {
     const token = "tok-s1-rename";
-    register(token);
+    await register(token);
     const sessionId = await seedSession("Before");
     const { POST } = await import("./route");
     const res = await POST(
@@ -135,7 +143,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
 
   it("archives and soft-deletes; list excludes deleted and archived by default", async () => {
     const token = "tok-s1-list";
-    register(token);
+    await register(token);
     const activeId = await seedSession("Active");
     const archiveId = await seedSession("To archive");
     const deleteId = await seedSession("To delete");
@@ -183,7 +191,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
 
   it("starts a child thread from the parent", async () => {
     const token = "tok-s1-delegate";
-    register(token);
+    await register(token);
     const sessionId = await seedSession("Parent", {
       owner: "acme",
       name: "widgets",
@@ -223,7 +231,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
 
   it("forks a session into a new idle thread", async () => {
     const token = "tok-s1-fork";
-    register(token);
+    await register(token);
     const sessionId = await seedSession("Fork me");
     const { POST } = await import("./route");
     const res = await POST(
@@ -257,6 +265,8 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
       app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
       user_metadata: {},
     });
+    await ensureInternalWireMember({ orgId: ORG, userId: "user-owner", email: "owner@example.com" });
+    await ensureInternalWireMember({ orgId: ORG, userId: "user-other", email: "other@example.com" });
     const sessionId = await Effect.runPromise(
       mutateAgentChatJournalEffect({
         orgId: ORG,
@@ -303,6 +313,11 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
       app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
       user_metadata: {},
     });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: "user-member",
+      email: "member@example.com",
+    });
     const { POST } = await import("./route");
     const res = await POST(
       agentChatRequest(token, {
@@ -325,6 +340,11 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
       app_metadata: { role: "Member", org_id: ORG, org_name: "S1" },
       user_metadata: {},
     });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: "user-member",
+      email: "member@example.com",
+    });
     const { POST } = await import("./route");
     const res = await POST(
       agentChatRequest(token, {
@@ -337,7 +357,7 @@ describe("Agent Chat session lifecycle wire (S1)", () => {
 
   it("refuses rename without a title", async () => {
     const token = "tok-s1-bad-title";
-    register(token);
+    await register(token);
     const sessionId = await seedSession("Needs title");
     const { POST } = await import("./route");
     const res = await POST(

@@ -31,6 +31,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { isManagedMultiTenantModeEffect, sanitizeManagedOrgIdEffect } from "@/lib/managed/org-home";
+import { isHostedExecutionBlockedError } from "@/lib/managed/live/hosted-execution-guard";
 
 const FAIL_CONCLUSIONS = new Set([
   "failure",
@@ -546,7 +547,13 @@ const applyFollowThroughEffect = (input: {
         actor: "github-webhook",
         env: input.env,
         detach: true,
-      }).pipe(Effect.catch(() => Effect.succeed(cleared)));
+      }).pipe(
+        Effect.catch((error) =>
+          isHostedExecutionBlockedError(error)
+            ? Effect.fail(error)
+            : Effect.succeed(cleared)
+        )
+      );
     }
 
     return recorded;
@@ -558,7 +565,7 @@ const applyFollowThroughEffect = (input: {
  */
 export const receiveAgentChatGithubWebhookEffect = (
   input: AgentChatGithubWebhookInput
-): Effect.Effect<AgentChatGithubWebhookResult, AgentChatGithubWebhookError> =>
+): Effect.Effect<AgentChatGithubWebhookResult, AgentChatGithubWebhookError | Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const secret = agentChatGithubWebhookSecret(env);
@@ -659,12 +666,13 @@ export const receiveAgentChatGithubWebhookEffect = (
           env,
           wakeThread,
         }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new AgentChatGithubWebhookError({
-                reason: cause.message || "Could not journal the GitHub event",
-                status: 500,
-              })
+          Effect.mapError((cause) =>
+            isHostedExecutionBlockedError(cause)
+              ? cause
+              : new AgentChatGithubWebhookError({
+                  reason: cause.message || "Could not journal the GitHub event",
+                  status: 500,
+                })
           )
         );
       }

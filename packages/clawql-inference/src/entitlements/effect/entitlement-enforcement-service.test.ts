@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resetPaymentsEffectRuntimeForTests } from "clawql-payments/plugin";
@@ -52,11 +53,15 @@ describe("EntitlementEnforcementService", () => {
       ...process.env,
       CLAWQL_HOME: home,
       CLAWQL_PAYMENTS_ENFORCE_INFERENCE: "1",
+      CLAWQL_HOSTED_MODE: "1",
+      CLAWQL_PRICE_FILE: fileURLToPath(
+        new URL("../../../../clawql-payments/src/plans/stripe-prices.test.json", import.meta.url)
+      ),
     };
     await mkdir(join(home, "Payments"), { recursive: true });
     await writeFile(
       join(home, "Payments", "payments.json"),
-      `${JSON.stringify({ plan: "free", tenantId: "default" }, null, 2)}\n`
+      `${JSON.stringify({ plan: "clock-small", tenantId: "default" }, null, 2)}\n`
     );
   });
 
@@ -94,8 +99,8 @@ describe("EntitlementEnforcementService", () => {
     { timeout: 15_000 },
     async () => {
       const usageStore = createUsageStore(env);
-      for (let i = 0; i < 100; i++) {
-        await usageStore.increment("default", "inference_calls", 1, "free");
+      for (let i = 0; i < 5; i++) {
+        await usageStore.increment("default", "inference_calls", 1, "clock-small");
       }
 
       const inner = new StubGateway();

@@ -18,9 +18,12 @@ describe("OpenClaw MCP selection note", () => {
   });
 
   it("renders the selection note on the Agent Chat composer when OpenClaw is picked", () => {
-    const page = readFileSync(join(root, "components/managed/AgentChatPage.tsx"), "utf8");
-    expect(page).toContain("OPENCLAW_MCP_SELECTION_NOTE");
-    expect(page).toContain('data-testid="agent-chat-openclaw-mcp-note"');
-    expect(page).toContain('selectedProvider?.id === "openclaw"');
+    const composer = readFileSync(
+      join(root, "components/managed/agent-chat/AgentChatComposer.tsx"),
+      "utf8"
+    );
+    expect(composer).toContain("OPENCLAW_MCP_SELECTION_NOTE");
+    expect(composer).toContain('data-testid="agent-chat-openclaw-mcp-note"');
+    expect(composer).toContain('selectedProvider?.id === "openclaw"');
   });
 });

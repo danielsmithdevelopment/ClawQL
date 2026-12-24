@@ -93,6 +93,7 @@ let chatgptExtensionsMod: ChatgptExtMod | null = null;
 let memorySyncMod: MemorySyncMod | null = null;
 let sourcesMod: SourcesMod | null = null;
 let programMod: ProgramMod | null = null;
+let sourcesProposeFetchForTests: typeof fetch | undefined;
 
 async function loadSourcesMod(): Promise<SourcesMod> {
   if (!sourcesMod) sourcesMod = await import("clawql-api/sources");
@@ -182,6 +183,12 @@ export function resetOptionalToolDepsForTests(): void {
   memorySyncMod = null;
   sourcesMod = null;
   programMod = null;
+  sourcesProposeFetchForTests = undefined;
+}
+
+/** Test hook — inject a fetch double for `sources_propose` without skipping SSRF in production. */
+export function setSourcesProposeFetchForTests(fn: typeof fetch | undefined): void {
+  sourcesProposeFetchForTests = fn;
 }
 
 export { executeOutputFields, projectRestByFields } from "clawql-api";
@@ -298,8 +305,9 @@ export async function handleSourcesProposeToolInput(
       const proposedBy = yield* sources.agentPrincipalFromSessionIdEffect(
         typeof o.sessionId === "string" ? o.sessionId : undefined
       );
-      const tenantId = getMcpRequestContext()?.tenantId;
-      const home = resolveOrgConnectionHome(tenantId) ?? undefined;
+      const ctx = getMcpRequestContext();
+      const orgKey = ctx?.orgId?.trim() || ctx?.tenantId?.trim();
+      const home = resolveOrgConnectionHome(orgKey) ?? undefined;
       if (!home) {
         return {
           content: [
@@ -324,6 +332,9 @@ export async function handleSourcesProposeToolInput(
         dryRun: o.dryRun !== false,
         proposedBy,
         home,
+        ...(sourcesProposeFetchForTests
+          ? { unsafeFetchForTests: sourcesProposeFetchForTests }
+          : {}),
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(preview, null, 2) }] };
     })

@@ -25,7 +25,7 @@ function liveEnv(home: string, bins: { git?: string; gh?: string }): NodeJS.Proc
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     NODE_ENV: "test",
     CLAWQL_E2E_HARNESS: "1",
@@ -86,7 +86,7 @@ describe("Agent Chat open pull request (C4)", () => {
 
   it("parks push for approval, then opens a PR after allow", async () => {
     const home = await tempHome();
-    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await mkdir(join(home, "Dashboard"), { recursive: true });
     const bin = join(home, "bin");
     await mkdir(bin, { recursive: true });
     const gh = join(bin, "gh");
@@ -119,7 +119,7 @@ exit 1
       modelId: "Agent default",
     });
     const env = liveEnv(home, { gh });
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
     execFileSync("git", ["remote", "add", "origin", bare], { cwd: workspace, stdio: "ignore" });
@@ -186,7 +186,7 @@ exit 1
 
   it("treats open_pull_request as high-tier and refuses allow without verify", async () => {
     const home = await tempHome();
-    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await mkdir(join(home, "Dashboard"), { recursive: true });
     const bare = join(home, "remote.git");
     execFileSync("git", ["init", "--bare", bare], { stdio: "ignore" });
     const session = createAgentChatSession({
@@ -201,7 +201,7 @@ exit 1
       CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: undefined,
     };
     delete env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY;
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
     execFileSync("git", ["remote", "add", "origin", bare], { cwd: workspace, stdio: "ignore" });
@@ -240,7 +240,7 @@ exit 1
 
   it("refuses to park when origin is missing", async () => {
     const home = await tempHome();
-    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await mkdir(join(home, "Dashboard"), { recursive: true });
     const session = createAgentChatSession({
       title: "No remote",
       codingAgent: "Cursor",
@@ -249,7 +249,7 @@ exit 1
       modelId: "Agent default",
     });
     const env = liveEnv(home, {});
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
     await Effect.runPromise(

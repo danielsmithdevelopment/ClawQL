@@ -1,0 +1,199 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { createIssuedApiKeyStore } from "clawql-auth";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { getClawqlGatewayAuth, resetClawqlGatewayAuthForTests } from "./gateway-auth.js";
+
+const ISSUE_SCOPE = ["execute", "search", "memory"] as const;
+
+const orgFolderListing = vi.hoisted(() => ({
+  orgsRoot: "",
+  count: 0,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readdirSync: ((path: unknown, options?: unknown) => {
+      if (orgFolderListing.orgsRoot && String(path) === orgFolderListing.orgsRoot) {
+        orgFolderListing.count += 1;
+      }
+      return actual.readdirSync(path as never, options as never);
+    }) as typeof actual.readdirSync,
+  };
+});
+
+describe("gateway auth issued keys for new orgs", () => {
+  const dirs: string[] = [];
+  const envKeys = [
+    "CLAWQL_HOME",
+    "CLAWQL_AUTH_MODE",
+    "CLAWQL_MANAGED_MULTI_TENANT",
+    "CLAWQL_MANAGED_ORG_ID",
+    "CLAWQL_AUTH_API_KEY_STORE_PATH",
+    "CLAWQL_API_KEYS_PATH",
+    "CLAWQL_AUTH_ISSUED_API_KEYS",
+    "CLAWQL_API_KEY",
+  ] as const;
+  const savedEnv = new Map<string, string | undefined>();
+
+  afterEach(() => {
+    vi.useRealTimers();
+    orgFolderListing.orgsRoot = "";
+    orgFolderListing.count = 0;
+    resetClawqlGatewayAuthForTests();
+    for (const key of envKeys) {
+      const previous = savedEnv.get(key);
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+    savedEnv.clear();
+    for (const dir of dirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function rememberEnv(): void {
+    for (const key of envKeys) {
+      if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
+    }
+  }
+
+  function setupHome(): string {
+    rememberEnv();
+    resetClawqlGatewayAuthForTests();
+    process.env.CLAWQL_AUTH_MODE = "apiKey";
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    delete process.env.CLAWQL_MANAGED_ORG_ID;
+    delete process.env.CLAWQL_AUTH_API_KEY_STORE_PATH;
+    delete process.env.CLAWQL_API_KEYS_PATH;
+    delete process.env.CLAWQL_AUTH_ISSUED_API_KEYS;
+    delete process.env.CLAWQL_API_KEY;
+    const home = mkdtempSync(join(tmpdir(), "clawql-new-org-keys-"));
+    dirs.push(home);
+    process.env.CLAWQL_HOME = home;
+    return home;
+  }
+
+  async function issueOrgKey(
+    home: string,
+    orgId: string
+  ): Promise<{ secret: string; keyId: string; path: string }> {
+    const authDir = join(home, "orgs", orgId, "Auth");
+    mkdirSync(authDir, { recursive: true });
+    const path = join(authDir, "api-keys.json");
+    const store = createIssuedApiKeyStore({ path });
+    const issued = await Effect.runPromise(
+      store.issue({
+        subjectId: `user-${orgId}`,
+        orgId,
+        role: "operator",
+        scope: [...ISSUE_SCOPE],
+        label: "t03",
+      })
+    );
+    return { secret: issued.secret, keyId: issued.record.id, path };
+  }
+
+  function resolveBearer(secret: string) {
+    return getClawqlGatewayAuth().resolveClaims({ authorization: `Bearer ${secret}` });
+  }
+
+  it("accepts org B's key created after the first request and returns org B claims", async () => {
+    const home = setupHome();
+    const orgA = await issueOrgKey(home, "org-a");
+
+    const first = resolveBearer(orgA.secret);
+    expect(first.ok).toBe(true);
+    if (first.ok) {
+      expect(first.claims.orgId).toBe("org-a");
+      expect(first.claims.tenantId).toBe("org-a");
+    }
+
+    const orgB = await issueOrgKey(home, "org-b");
+    const second = resolveBearer(orgB.secret);
+    expect(second.ok).toBe(true);
+    if (second.ok) {
+      expect(second.claims.orgId).toBe("org-b");
+      expect(second.claims.tenantId).toBe("org-b");
+      expect(second.claims.sub).toBe("user-org-b");
+    }
+  });
+
+  it("accepts the first org key when auth started with no orgs", async () => {
+    const home = setupHome();
+    getClawqlGatewayAuth();
+
+    const orgA = await issueOrgKey(home, "org-a");
+    const claims = resolveBearer(orgA.secret);
+    expect(claims.ok).toBe(true);
+    if (claims.ok) {
+      expect(claims.claims.orgId).toBe("org-a");
+      expect(claims.claims.tenantId).toBe("org-a");
+    }
+  });
+
+  it("refuses org B's key on the next request after revoke", async () => {
+    const home = setupHome();
+    const orgA = await issueOrgKey(home, "org-a");
+    expect(resolveBearer(orgA.secret).ok).toBe(true);
+
+    const orgB = await issueOrgKey(home, "org-b");
+    const accepted = resolveBearer(orgB.secret);
+    expect(accepted.ok).toBe(true);
+
+    const store = createIssuedApiKeyStore({ path: orgB.path });
+    await Effect.runPromise(store.revoke(orgB.keyId));
+
+    const refused = resolveBearer(orgB.secret);
+    expect(refused.ok).toBe(false);
+  });
+
+  it("refuses org B's key after org B's folder is deleted", async () => {
+    const home = setupHome();
+    const orgA = await issueOrgKey(home, "org-a");
+    expect(resolveBearer(orgA.secret).ok).toBe(true);
+
+    const orgB = await issueOrgKey(home, "org-b");
+    expect(resolveBearer(orgB.secret).ok).toBe(true);
+
+    rmSync(join(home, "orgs", "org-b"), { recursive: true, force: true });
+
+    const refused = resolveBearer(orgB.secret);
+    expect(refused.ok).toBe(false);
+  });
+
+  it("lists org key folders at most twice for 1000 bad keys within one second", async () => {
+    const home = setupHome();
+    await issueOrgKey(home, "org-a");
+
+    orgFolderListing.orgsRoot = join(home, "orgs");
+    orgFolderListing.count = 0;
+
+    vi.useFakeTimers();
+    getClawqlGatewayAuth();
+
+    for (let i = 0; i < 1000; i += 1) {
+      const presented = `cqk_${i.toString(16).padStart(16, "0")}_badsecretvalue`;
+      const result = resolveBearer(presented);
+      expect(result.ok).toBe(false);
+    }
+
+    expect(orgFolderListing.count).toBeLessThanOrEqual(2);
+  });
+
+  it("returns the same error as before for a wrong key", async () => {
+    const home = setupHome();
+    const orgA = await issueOrgKey(home, "org-a");
+    expect(resolveBearer(orgA.secret).ok).toBe(true);
+
+    const wrongIssued = resolveBearer("cqk_aaaaaaaaaaaaaaaa_notarealsecret");
+    expect(wrongIssued).toEqual({ ok: false, error: "Issued API key rejected" });
+
+    const wrongPlain = resolveBearer("not-a-key");
+    expect(wrongPlain).toEqual({ ok: false, error: "Invalid or missing API key" });
+  });
+});

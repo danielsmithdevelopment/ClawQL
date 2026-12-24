@@ -14,6 +14,8 @@ import {
   applyManagedEnv,
   makeClawqlHome,
   managedRequest,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -60,6 +62,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
         CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: undefined,
       },
     });
+    await provisionInternalWireOrg(ORG);
   });
 
   afterEach(async () => {
@@ -70,20 +73,24 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     }
   });
 
-  function register(
+  async function register(
     token: string,
     user: {
       id: string;
       email: string;
       app_metadata?: Record<string, unknown>;
     }
-  ): void {
+  ): Promise<void> {
     stub.users.set(token, {
       id: user.id,
       email: user.email,
       app_metadata: user.app_metadata ?? {},
       user_metadata: {},
     });
+    const orgId = typeof user.app_metadata?.org_id === "string" ? user.app_metadata.org_id : "";
+    if (orgId) {
+      await ensureInternalWireMember({ orgId, userId: user.id, email: user.email });
+    }
   }
 
   async function parkHighTierPermission(permissionId: string): Promise<string> {
@@ -134,7 +141,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
 
   it("refuses high-tier allow without a passkey", async () => {
     const token = "tok-b3-noproof";
-    register(token, {
+    await register(token, {
       id: "user-b3-noproof",
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG, org_name: "B3" },
@@ -159,7 +166,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
   it("allows high-tier after a verified passkey bound to argumentDigest", async () => {
     const token = "tok-b3-ok";
     const userId = "user-b3-ok";
-    register(token, {
+    await register(token, {
       id: userId,
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG, org_name: "B3" },
@@ -226,7 +233,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
   it("refuses a corrupted assertion and leaves the permission parked", async () => {
     const token = "tok-b3-bad";
     const userId = "user-b3-bad";
-    register(token, {
+    await register(token, {
       id: userId,
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG, org_name: "B3" },

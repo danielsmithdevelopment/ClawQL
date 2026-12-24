@@ -64,6 +64,14 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
+import {
+  grpcBillingClaimsFromAuthContext,
+  hostedGrpcMetadataBillingAllows,
+  hostedGrpcSessionJsonRpcAllows,
+  hostedGrpcToolCallBillingAllows,
+  refuseHostedOrgWriteBilling,
+  refuseMcpBilling,
+} from "./mcp-http-billing-gate.js";
 
 /** Inbound MCP OAuth / ID-JAG runtime — loaded only when env enables AS routes. */
 type McpOAuthRuntime = import("clawql-auth").McpOAuthRuntime;
@@ -98,8 +106,12 @@ async function maybeConfigureMcpEventsProcessEmitter(): Promise<void> {
   if (!mcpEventsEnvEnabled()) return;
   try {
     const { configureMcpEventsProcessEmitter } = await import("../mcp/mcp-events-host.js");
-    configureMcpEventsProcessEmitter();
-  } catch {
+    await configureMcpEventsProcessEmitter();
+  } catch (err) {
+    const { eventsJetStreamRequiredEffect } = await import("clawql-mcp-events");
+    if (Effect.runSync(eventsJetStreamRequiredEffect())) {
+      throw err;
+    }
     /* mcp-events optional in slim test hosts */
   }
 }
@@ -519,7 +531,21 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   const enableGraphql = await Effect.runPromise(httpGraphqlEnabledEffect(process.env));
   if (!options.skipGraphqlAttach && enableGraphql) {
     const { attachGraphqlHttpToMcpApp } = await import("./graphql-http-attach.js");
-    await attachGraphqlHttpToMcpApp(app, { auth: applyGatewayAuth });
+    await attachGraphqlHttpToMcpApp(app, {
+      auth: (req, res, next) => {
+        applyGatewayAuth(req, res, () => {
+          void (async () => {
+            const claims = (
+              req as import("express").Request & {
+                clawqlClaims?: { tenantId?: string; orgId?: string };
+              }
+            ).clawqlClaims;
+            if (await refuseHostedOrgWriteBilling(res, claims)) return;
+            next();
+          })();
+        });
+      },
+    });
   }
 
   // Y1: outbound approve uses dedicated operator key / OIDC — not MCP gateway auth.
@@ -761,6 +787,12 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   // WebMCP draft bound execute — browser publish scripts POST here (§6).
   // Audit 2.03: never accept caller-supplied bindings (SSRF via formAction).
   app.post("/webmcp-draft/bound-execute", applyGatewayAuth, async (req, res) => {
+    const claims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; orgId?: string };
+      }
+    ).clawqlClaims;
+    if (await refuseHostedOrgWriteBilling(res, claims)) return;
     try {
       const body = (req.body ?? {}) as {
         toolName?: string;
@@ -842,6 +874,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 
+    const billingClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; orgId?: string };
+      }
+    ).clawqlClaims;
+    if (await refuseMcpBilling(req, res, billingClaims)) return;
+
     // MCP 2026-07-28 capability discovery — no session required.
     if (isDiscoverJsonRpc(req.body)) {
       const body = req.body as {
@@ -900,13 +939,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       // Audit W3: tenant for events must come from verified claims, not filter args.
       const claimsTenant = claims?.tenantId?.trim() || undefined;
       try {
-        const { handleMcpEventsJsonRpc, McpEventsServiceLive } = await import("clawql-mcp-events");
+        const { handleMcpEventsJsonRpc } = await import("clawql-mcp-events");
+        const { hostMcpEventsServiceLayer } = await import("../mcp/mcp-events-host.js");
         const rpc = await Effect.runPromise(
           handleMcpEventsJsonRpc(
             { jsonrpc: "2.0", id: body.id, method: body.method, params: body.params },
             principal,
             { claimsTenant }
-          ).pipe(Effect.provide(McpEventsServiceLive))
+          ).pipe(Effect.provide(hostMcpEventsServiceLayer()))
         );
         res.status(200).json(rpc);
       } catch (err: unknown) {
@@ -1258,8 +1298,25 @@ export async function startMcpHttpServer(): Promise<void> {
           })),
           Effect.catch(() => Effect.succeed(false as const))
         )
-      );
+      ).then(async (result) => {
+        if (result === false) return false;
+        const billingOk = await hostedGrpcMetadataBillingAllows(
+          { orgId: result.orgId, tenantId: result.tenantId },
+          process.env
+        );
+        if (!billingOk) return false;
+        return result;
+      });
     },
+    authorizeToolCall: async (ctx, { toolName, arguments: toolArguments }) =>
+      hostedGrpcToolCallBillingAllows(
+        grpcBillingClaimsFromAuthContext(ctx),
+        toolName,
+        toolArguments,
+        process.env
+      ),
+    authorizeSessionJsonRpc: async (ctx, body) =>
+      hostedGrpcSessionJsonRpcAllows(grpcBillingClaimsFromAuthContext(ctx), body, process.env),
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });
 

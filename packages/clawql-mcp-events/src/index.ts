@@ -11,10 +11,7 @@ export {
   verifyCallbackChallenge,
   MAX_EVENT_BODY_BYTES,
 } from "./delivery.js";
-export {
-  defaultMcpEventsAccessCheck,
-  mcpEventsOpenAccessEnabled,
-} from "./access-check.js";
+export { defaultMcpEventsAccessCheck, mcpEventsOpenAccessEnabled } from "./access-check.js";
 export { isMcpEventsEnabled, isMcpEventsEnabledSync } from "./enabled.js";
 export {
   assertCallbackAllowlisted,
@@ -77,6 +74,9 @@ export {
   McpEventsServiceLive,
   makeMcpEventsService,
   runMcpEventsEffect,
+  setMcpEventsDefaultEventStreamPublisher,
+  getMcpEventsDefaultEventStreamPublisher,
+  resetMcpEventsServiceLiveForTests,
 } from "./service.js";
 export type { McpEventsConfig } from "./service.js";
 export {

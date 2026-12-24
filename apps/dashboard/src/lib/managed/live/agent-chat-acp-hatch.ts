@@ -14,6 +14,10 @@ import { Effect } from "effect";
 import type { AgentLaunch } from "@/lib/managed/live/agent-chat-inventory";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 export const AGENT_CHAT_ACP_HATCH_VERSION = 1 as const;
 export const REGISTERED_ACP_AGENT_ID_RE = /^acp_[a-f0-9]{12}$/;
@@ -201,6 +205,15 @@ export const listAgentChatRegisteredAcpAgentsEffect = (input: {
       try: () => readHatch(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    if (isHostedExecutionBlocked(env)) {
+      return file.agents.map((row) => ({
+        ...row,
+        present: false,
+        resolvedPath: null,
+        launch: null,
+        reason: "Connect your computer to use coding agents.",
+      }));
+    }
     const pathEnv = env.PATH ?? "";
     const rows: ResolvedRegisteredAcpAgent[] = [];
     for (const row of file.agents) {
@@ -218,10 +231,11 @@ export const registerAgentChatAcpAgentEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatRegisteredAcpAgent, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    assertHostExecutionAllowed("registerAgentChatAcpAgent", env);
     if (!input.isAdmin) {
       return yield* Effect.fail(new Error("Org admin role required to register an ACP agent."));
     }
-    const env = input.env ?? process.env;
     let name: string;
     let parsed: ReturnType<typeof parseAcpLaunchCommand>;
     try {

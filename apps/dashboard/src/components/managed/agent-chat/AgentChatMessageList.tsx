@@ -1,0 +1,476 @@
+"use client";
+
+import Link from "next/link";
+import { ShieldIcon } from "lucide-react";
+
+import { threadDisplayTitle, threadPromptText } from "@/lib/managed/agent-chat-thread-title";
+import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
+import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item";
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
+import {
+  createManagedAgentChatGuestLink,
+  fetchManagedAgentChatGuestLinks,
+  revokeManagedAgentChatGuestLink,
+} from "@/lib/managed/client";
+
+import { useAgentChatPageModel } from "./model";
+import {
+  ChangeTree,
+  GovernanceSummary,
+  QueueTrace,
+  ThreadMessage,
+  WorkLog,
+  relativeThreadTime,
+  sessionLabel,
+  statusLabel,
+} from "./widgets";
+
+export function AgentChatMessageList() {
+  const {
+    managedSession,
+    canRunShell,
+    sessions,
+    setSessions,
+    providers,
+    providerId,
+    setProviderId,
+    modelId,
+    setModelId,
+    repoFullName,
+    setRepoFullName,
+    repoRef,
+    setRepoRef,
+    repoId,
+    setRepoId,
+    repoChoices,
+    setRepoChoices,
+    addingRepo,
+    setAddingRepo,
+    changeAgent,
+    setChangeAgent,
+    selectedId,
+    setSelectedId,
+    draft,
+    setDraft,
+    busy,
+    setBusy,
+    error,
+    setError,
+    loading,
+    setLoading,
+    composingNew,
+    setComposingNew,
+    openChange,
+    setOpenChange,
+    checkpointView,
+    setCheckpointView,
+    diffScope,
+    setDiffScope,
+    diffLayout,
+    setDiffLayout,
+    hideWhitespace,
+    setHideWhitespace,
+    personOnly,
+    setPersonOnly,
+    scopedChanges,
+    changesTruncated,
+    changesFallbackNote,
+    includeArchived,
+    setIncludeArchived,
+    guestLinks,
+    setGuestLinks,
+    guestTtlHours,
+    setGuestTtlHours,
+    guestShareUrl,
+    setGuestShareUrl,
+    renamingId,
+    setRenamingId,
+    renameDraft,
+    setRenameDraft,
+    sessionQuery,
+    setSessionQuery,
+    pendingConfirm,
+    setPendingConfirm,
+    diffComments,
+    setDiffComments,
+    rerunPrompt,
+    setRerunPrompt,
+    pane,
+    setPane,
+    visualReplyPng,
+    setVisualReplyPng,
+    boardOpen,
+    setBoardOpen,
+    phoneThreadOpen,
+    setPhoneThreadOpen,
+    phoneSurface,
+    setPhoneSurface,
+    selected,
+    selectedRunning,
+    selectedHostBadge,
+    anyRunning,
+    anyProviderAvailable,
+    selectedProvider,
+    boundModelId,
+    canSend,
+    activity,
+    queued,
+    turnCheckpoints,
+    changes,
+    openDiff,
+    providerName,
+    modelName,
+    onRenameSession,
+    onArchiveSession,
+    onDeleteSession,
+    onForkSession,
+    onDelegateSession,
+    onRevertTurn,
+    onSend,
+    onStop,
+    onDecide,
+    modelChoices,
+    codingAgentSelected,
+    needsRepository,
+    repositoryReady,
+    threadLocked,
+    onRequestPullRequest,
+  } = useAgentChatPageModel();
+  return (
+    <>
+      <div
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+        data-testid="agent-chat-transcript"
+      >
+        {!selected ? (
+          <Empty className="flex-1 border-0" data-testid="agent-chat-start">
+            <EmptyHeader>
+              <EmptyTitle>
+                {anyProviderAvailable ? "Start a thread" : "No agent available"}
+              </EmptyTitle>
+              <EmptyDescription>
+                {anyProviderAvailable
+                  ? "Choose a repository, provider, and model, then send. Coding agents clone a real checkout into the session workspace."
+                  : "Install an official coding-agent CLI on this server, or run a local model on loopback. Sending with an unavailable agent records a blocked thread with the reason — it does not invent a reply."}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : (
+          <>
+            <div className="flex items-start justify-between gap-3 border-b px-4 py-2.5">
+              <div className="min-w-0">
+                <p
+                  className="truncate text-sm font-medium"
+                  data-testid="agent-chat-thread-title"
+                  title={threadPromptText(selected)}
+                >
+                  {threadDisplayTitle(selected)}
+                </p>
+                <p
+                  className="mt-0.5 truncate text-xs text-muted-foreground"
+                  data-testid="agent-chat-thread-label"
+                >
+                  {sessionLabel(selected)}
+                  {selected.updatedAt ? ` · ${relativeThreadTime(selected.updatedAt)}` : ""}
+                </p>
+              </div>
+              <Badge variant="outline">{statusLabel(selected.status)}</Badge>
+            </div>
+            {selected.repository ||
+            selected.workspaceLabel ||
+            selectedHostBadge ||
+            selected.parentSessionId ||
+            sessions.some((row) => row.parentSessionId === selected.id) ? (
+              <div className="flex flex-wrap gap-x-3 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground">
+                {selected.repository ? (
+                  <p data-testid="agent-chat-repository">
+                    {selected.repository.fullName}@{selected.repository.ref}
+                    {selected.repository.headSha
+                      ? ` · ${selected.repository.headSha.slice(0, 7)}`
+                      : ""}
+                    {selected.repository.materialization
+                      ? ` · ${selected.repository.materialization}`
+                      : ""}
+                    {selected.repository.refreshNote ? ` · ${selected.repository.refreshNote}` : ""}
+                    {selected.repository.teardownNote
+                      ? ` · ${selected.repository.teardownNote}`
+                      : ""}
+                  </p>
+                ) : selected.workspaceLabel ? (
+                  <p data-testid="agent-chat-workspace">Workspace {selected.workspaceLabel}</p>
+                ) : null}
+                {selectedHostBadge ? (
+                  <p data-testid="agent-chat-host">{selectedHostBadge}</p>
+                ) : null}
+                {selected.parentSessionId ? (
+                  <p data-testid="agent-chat-parent-link">
+                    Child of {selected.parentSessionId}. Repository stays{" "}
+                    {selected.repository?.fullName ?? "unbound"}. Approval remains required.
+                  </p>
+                ) : null}
+                {sessions.filter((row) => row.parentSessionId === selected.id).length > 0 ? (
+                  <p data-testid="agent-chat-child-list">
+                    Child threads:{" "}
+                    {sessions
+                      .filter((row) => row.parentSessionId === selected.id)
+                      .map((row) => row.id)
+                      .join(", ")}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            <p
+              className="border-b px-4 py-1.5 text-xs text-muted-foreground"
+              data-testid="agent-chat-child-limits"
+            >
+              A person or the parent agent can start a child. Copy for another agent does not send
+              the work to another agent. A child cannot start another child, and one parent can have
+              at most 8 live children.
+            </p>
+            <GovernanceSummary session={selected} />
+            <details className="border-b px-4 py-1.5" data-testid="agent-chat-guest-links">
+              <summary className="cursor-pointer text-xs text-muted-foreground">Guest link</summary>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  Expiry
+                  <select
+                    className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
+                    value={guestTtlHours}
+                    onChange={(event) => setGuestTtlHours(event.target.value)}
+                    data-testid="agent-chat-guest-ttl"
+                  >
+                    <option value="1">1 hour</option>
+                    <option value="24">24 hours</option>
+                    <option value="168">7 days</option>
+                  </select>
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  data-testid="agent-chat-guest-create"
+                  onClick={() => {
+                    void (async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        const created = await createManagedAgentChatGuestLink({
+                          sessionId: selected.id,
+                          ttlHours: Number(guestTtlHours) || 24,
+                        });
+                        const url = `${window.location.origin}${created.path}`;
+                        setGuestShareUrl(url);
+                        const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                        setGuestLinks(listed.links ?? []);
+                        try {
+                          await navigator.clipboard.writeText(url);
+                        } catch {
+                          // Clipboard can be unavailable; the URL stays visible.
+                        }
+                      } catch (err) {
+                        setError(
+                          err instanceof Error ? err.message : "Could not create a guest link"
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    })();
+                  }}
+                >
+                  Create read-only link
+                </Button>
+                {guestLinks
+                  .filter((link) => link.status === "active")
+                  .map((link) => (
+                    <Button
+                      key={link.linkId}
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      data-testid={`agent-chat-guest-revoke-${link.linkId}`}
+                      onClick={() => {
+                        void (async () => {
+                          setBusy(true);
+                          setError(null);
+                          try {
+                            await revokeManagedAgentChatGuestLink({
+                              sessionId: selected.id,
+                              linkId: link.linkId,
+                            });
+                            const listed = await fetchManagedAgentChatGuestLinks(selected.id);
+                            setGuestLinks(listed.links ?? []);
+                            setGuestShareUrl(null);
+                          } catch (err) {
+                            setError(
+                              err instanceof Error ? err.message : "Could not revoke the guest link"
+                            );
+                          } finally {
+                            setBusy(false);
+                          }
+                        })();
+                      }}
+                    >
+                      Revoke {link.linkId.slice(-6)}
+                    </Button>
+                  ))}
+                {guestShareUrl ? (
+                  <p
+                    className="w-full truncate text-xs text-muted-foreground"
+                    data-testid="agent-chat-guest-url"
+                  >
+                    {guestShareUrl}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Scoped, expiring, read-only. Cannot send or decide.
+                  </p>
+                )}
+              </div>
+            </details>
+            <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+              <MessageScroller className="h-auto min-h-0 flex-1">
+                <MessageScrollerViewport className="px-4 py-5">
+                  <MessageScrollerContent className="gap-5">
+                    {selected.messages.map((message) => (
+                      <MessageScrollerItem
+                        key={message.id}
+                        messageId={message.id}
+                        scrollAnchor={message.role === "operator"}
+                      >
+                        <ThreadMessage message={message} agentLabel={sessionLabel(selected)} />
+                      </MessageScrollerItem>
+                    ))}
+                    {activity.length > 0 || selectedRunning ? (
+                      <MessageScrollerItem messageId={`${selected.id}-work-log`}>
+                        <WorkLog activity={activity} running={selectedRunning} />
+                      </MessageScrollerItem>
+                    ) : null}
+                    {queued.length > 0 ? (
+                      <MessageScrollerItem messageId={`${selected.id}-queue`}>
+                        <QueueTrace queued={queued} />
+                      </MessageScrollerItem>
+                    ) : null}
+                  </MessageScrollerContent>
+                </MessageScrollerViewport>
+                <MessageScrollerButton className="bottom-3" />
+              </MessageScroller>
+            </MessageScrollerProvider>
+          </>
+        )}
+      </div>
+
+      {selected
+        ? sessions
+            .filter((row) => row.parentSessionId === selected.id && row.pendingPermission)
+            .map((child) => (
+              <Item
+                key={child.id}
+                variant="outline"
+                className="mx-3 mb-2"
+                data-testid={`agent-chat-child-permission-${child.id}`}
+              >
+                <ItemMedia>
+                  <ShieldIcon />
+                </ItemMedia>
+                <ItemContent>
+                  <ItemTitle>Child permission requested</ItemTitle>
+                  <ItemDescription>
+                    {child.pendingPermission?.prompt} · parent {selected.id} · child {child.id}
+                  </ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void onDecide("allow-once", child)}
+                  >
+                    Allow once
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void onDecide("reject-once", child)}
+                  >
+                    Reject
+                  </Button>
+                </ItemActions>
+              </Item>
+            ))
+        : null}
+
+      {selected?.pendingPermission ? (
+        <Item
+          variant="outline"
+          className="mx-3 mb-2 border-amber-300 bg-amber-50"
+          data-testid="agent-chat-permission"
+        >
+          <ItemMedia>
+            <ShieldIcon />
+          </ItemMedia>
+          <ItemContent>
+            <ItemTitle>Permission requested</ItemTitle>
+            <ItemDescription>{selected.pendingPermission.prompt}</ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              data-testid="agent-chat-allow-once"
+              onClick={() => void onDecide("allow-once")}
+            >
+              {isHighTierAgentChatPermission({
+                prompt: selected.pendingPermission.prompt,
+                argumentsJson: selected.pendingPermission.argumentsJson,
+              })
+                ? "Allow once with passkey"
+                : "Allow once"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              data-testid="agent-chat-reject"
+              onClick={() => void onDecide("reject-once")}
+            >
+              Reject
+            </Button>
+            <Link href="/review" className="text-sm text-sky-700 hover:underline">
+              Open Review
+            </Link>
+          </ItemActions>
+        </Item>
+      ) : null}
+
+      {error ? (
+        <p className="px-4 pb-2 text-sm text-destructive" data-testid="agent-chat-error">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}

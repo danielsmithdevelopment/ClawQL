@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Create WORM + pending tables for the launch journey Postgres.
+# Owner creates indexes/triggers so the DML-only app roles can boot.
+set -euo pipefail
+
+for _ in $(seq 1 60); do
+  if docker exec clawql-journey-postgres pg_isready -U clawql_owner -d clawql_journey >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+docker exec -i clawql-journey-postgres \
+  psql -U clawql_owner -d clawql_journey -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE IF NOT EXISTS worm_entries (
+  id text PRIMARY KEY,
+  chain_index bigint UNIQUE NOT NULL,
+  hash text UNIQUE NOT NULL,
+  prev_hash text NOT NULL,
+  written_at timestamptz NOT NULL,
+  entry_json jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS worm_outbox (
+  id text PRIMARY KEY,
+  entry_json jsonb NOT NULL,
+  enqueued_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS worm_merkle_roots (
+  root_hex text NOT NULL,
+  from_chain_index bigint NOT NULL,
+  to_chain_index bigint NOT NULL,
+  entry_count integer NOT NULL,
+  computed_at timestamptz NOT NULL,
+  PRIMARY KEY (from_chain_index, to_chain_index)
+);
+CREATE INDEX IF NOT EXISTS idx_worm_session ON worm_entries ((entry_json->>'sessionId'));
+CREATE INDEX IF NOT EXISTS idx_worm_type ON worm_entries ((entry_json->>'type'));
+CREATE INDEX IF NOT EXISTS idx_worm_timestamp ON worm_entries ((entry_json->>'timestamp'));
+CREATE OR REPLACE FUNCTION worm_entries_append_only()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'worm_entries is append-only';
+END;
+$$;
+CREATE OR REPLACE TRIGGER worm_entries_abort_update
+  BEFORE UPDATE ON worm_entries
+  FOR EACH ROW
+  EXECUTE FUNCTION worm_entries_append_only();
+CREATE OR REPLACE TRIGGER worm_entries_abort_delete
+  BEFORE DELETE ON worm_entries
+  FOR EACH ROW
+  EXECUTE FUNCTION worm_entries_append_only();
+-- Journey Postgres is ephemeral. Recreate the pending table to match the
+-- least-privilege store schema (CREATE on public is revoked from the app role).
+DROP TABLE IF EXISTS pending_executions;
+CREATE TABLE pending_executions (
+  execution_id text PRIMARY KEY,
+  payload_json jsonb NOT NULL,
+  status text NOT NULL,
+  args_hash text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz,
+  consumed_by text,
+  last_error text,
+  updated_at timestamptz NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_pending_exec_status ON pending_executions(status);
+GRANT SELECT, INSERT ON worm_entries TO clawql_worm_app;
+GRANT SELECT, INSERT, DELETE ON worm_outbox TO clawql_worm_app;
+GRANT SELECT, INSERT, UPDATE ON worm_merkle_roots TO clawql_worm_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON pending_executions TO clawql_pending_app;
+SQL
+
+echo "journey-postgres-grants-ok"

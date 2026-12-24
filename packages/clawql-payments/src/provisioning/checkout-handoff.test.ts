@@ -14,7 +14,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
         clawql_owner_email: "owner@acme.com",
-        clawql_plan: "pro",
+        clawql_plan: "internal",
         clawql_user_id: "usr_abcdef0123456789",
         clawql_supabase_user_id: "user-abc",
       },
@@ -40,7 +40,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
         clawql_owner_email: "owner@acme.com",
-        clawql_plan: "pro",
+        clawql_plan: "internal",
         clawql_supabase_user_id: "user-abc",
       },
     });
@@ -49,5 +49,28 @@ describe("provisionOrgInputFromCheckoutSession", () => {
     expect(handoff.input.ownerMemberTenantId).toBeUndefined();
     expect(handoff.input.clawqlUserId).toBeUndefined();
     expect(handoff.input.supabaseSubject).toBe("user-abc");
+  });
+
+  it("forwards clawql_org_id so a returning customer can pay on the existing org", () => {
+    const handoff = provisionOrgInputFromCheckoutSession({
+      id: "cs_repay",
+      customer: "cus_1",
+      subscription: "sub_2",
+      mode: "subscription",
+      customer_email: null,
+      customer_details: null,
+      metadata: {
+        clawql_provision_org: "1",
+        clawql_org_name: "Acme",
+        clawql_org_id: "acme",
+        clawql_owner_email: "owner@acme.com",
+        clawql_plan: "internal",
+        clawql_user_id: "usr_abcdef0123456789",
+      },
+    });
+    expect(handoff.ok).toBe(true);
+    if (!handoff.ok) return;
+    expect(handoff.input.orgId).toBe("acme");
+    expect(handoff.input.clawqlUserId).toBe("usr_abcdef0123456789");
   });
 });

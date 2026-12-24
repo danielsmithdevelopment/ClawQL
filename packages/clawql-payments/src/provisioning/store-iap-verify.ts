@@ -74,8 +74,8 @@ function toEntitlements(
   store: StoreIapPlatform | undefined,
   originalTransactionId: string | undefined
 ): BillingEntitlements {
-  const planId = (org.planId ?? product?.planId ?? "free") as ClawqlPlanId;
-  const seats = org.seatLimit ?? CLAWQL_PLANS[planId].seats;
+  const planId = (org.planId ?? product?.planId ?? "") as ClawqlPlanId;
+  const seats = org.seatLimit ?? CLAWQL_PLANS[planId]?.seats ?? Number.POSITIVE_INFINITY;
   const billingMode: OrgBillingMode = org.billingMode ?? "credits_only";
   return {
     orgId: org.orgId,

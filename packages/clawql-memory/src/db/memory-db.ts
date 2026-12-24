@@ -13,7 +13,7 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
-import { getObsidianVaultPath } from "../vault/config.js";
+import { getObsidianVaultPath, isMemoryMultiTenantMode } from "../vault/config.js";
 import { listCatalogMarkdownRelsForErase } from "../vault/recall-scan-root.js";
 import { resolveVaultPath, readVaultTextFile } from "../vault/utils.js";
 import { slugifyTitle } from "../ingest/slug.js";
@@ -66,10 +66,13 @@ async function loadSqlJs(): Promise<ReturnType<typeof initSqlJs>> {
 /** When unset or relative, DB lives under the vault (default `memory.db`). */
 export function resolveMemoryDatabasePath(vaultRoot: string): string {
   const raw = process.env.CLAWQL_MEMORY_DB_PATH?.trim();
-  if (raw && isAbsolute(raw)) {
+  // One shared index path would mix orgs on a hosted gateway.
+  if (!isMemoryMultiTenantMode() && raw && isAbsolute(raw)) {
     return raw;
   }
-  const rel = (raw || "memory.db").replace(/\\/g, "/").replace(/^\/+/, "");
+  const source =
+    isMemoryMultiTenantMode() && raw && isAbsolute(raw) ? "memory.db" : raw || "memory.db";
+  const rel = source.replace(/\\/g, "/").replace(/^\/+/, "");
   return resolveVaultPath(vaultRoot, rel);
 }
 

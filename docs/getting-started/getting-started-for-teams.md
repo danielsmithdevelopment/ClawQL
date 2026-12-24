@@ -332,7 +332,7 @@ Security constraints (credentials never baked; SHA-256 verify of pulled vault fi
 | Sync credentials            | Never baked            | Injected (Vault, instance role, secrets manager) |
 | Team `Memory/` notes        | —                      | `clawql sync pull`                               |
 | Health gate                 | `clawql doctor` (bake) | `clawql doctor --smoke` (boot)                   |
-| Managed Edge Gateway        | —                      | Dedicated/enterprise: `/mcp` + `/v1` after vault |
+| Managed Edge Gateway        | —                      | `/mcp` + `/v1` after vault                       |
 
 ### Quick start (operators)
 
@@ -362,7 +362,7 @@ pulumi config set clawql:goldenImageId ami-xxxxxxxx   # Packer output
 pulumi preview   # or pulumi up — requires cloud credentials
 ```
 
-Dedicated / enterprise tiers default **`startManagedGateway=true`**: user-data runs vault sync, then `/usr/local/bin/bootstrap-dedicated-gateway.sh` (Managed Edge Gateway on `:8080`). Override with `pulumi config set clawql:startManagedGateway false` for vault-only hosts.
+Hosted deployments default **`startManagedGateway=true`**: user-data runs vault sync, then `/usr/local/bin/bootstrap-dedicated-gateway.sh` (Managed Edge Gateway on `:8080`). Override with `pulumi config set clawql:startManagedGateway false` for vault-only hosts.
 
 See [`infra/pulumi/README.md`](../../infra/pulumi/README.md) and [ADR 0007](../adr/0007-pulumi-provisioning-managed-tiers.md). State lives on **self-hosted R2 or S3** — not Pulumi Cloud.
 
@@ -406,11 +406,13 @@ Alpha scope: vault sync + Managed Edge Gateway (`/mcp` + `/v1` + memory). **Not 
 
 ### Tier seeding
 
-| Tier           | Configuration                                        |
-| -------------- | ---------------------------------------------------- |
-| **Shared**     | `CLAWQL_SYNC_PREFIX=shared/`                         |
-| **Dedicated**  | `CLAWQL_SYNC_PREFIX=tenant/<tenant-id>/`             |
-| **Enterprise** | Customer-owned bucket; same image, their credentials |
+| Sync layout     | Configuration                                        |
+| --------------- | ---------------------------------------------------- |
+| Shared prefix   | `CLAWQL_SYNC_PREFIX=shared/`                         |
+| Tenant prefix   | `CLAWQL_SYNC_PREFIX=tenant/<tenant-id>/`             |
+| Customer bucket | Customer-owned bucket; same image, their credentials |
+
+Hosted pricing is not announced yet. Request access.
 
 ### Cloudflare managed tier
 

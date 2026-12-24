@@ -22,7 +22,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | ----------------- | -------------------------------------------------------------------- |
 | `/`               | Homepage — MCP tool tiers, IDP pipeline, case studies, FAQs, pricing |
 | `/signup`         | Managed waitlist, or Stripe Checkout when self-serve env is set      |
-| `/pricing`        | Full pricing tiers and comparison table                              |
+| `/pricing`        | Self-hosting is free; hosted pricing is not announced yet            |
 | `/about`          | Mission and ecosystem overview                                       |
 | `/privacy-policy` | Privacy policy                                                       |
 | `/data-handling`  | Practical data-handling narrative                                    |
@@ -40,14 +40,7 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Content model
 
-The site promotes plugin-bundle hosting models:
-
-1. **Self-hosted (free)** — Open-source `clawql-mcp`; enable plugins via `CLAWQL_ENABLE_*`
-2. **Gateway + memory** — Developer $29/mo, Teams $99/mo (unlimited MCP executions + vault + Onyx; no IDP)
-3. **IDP plugin bundle** — Starter $299/mo, Business $599/mo, Professional $1,200/mo (document processing + VDR)
-4. **Enterprise** — from $3,500/mo (dedicated node, custom fine-tune, Sovereign Security Pack included)
-
-**Sovereign Security Pack** (+$200/mo on any paid tier) bundles Kata isolation, WORM Merkle audit, Panguard ATR.
+Self-hosting the open source code is free. Hosted pricing is not announced yet. Request access at `/signup`.
 
 Signup forms point to the waitlist flow (`/signup`). Wire `WaitlistSignupForm` to your backend when ready.
 
@@ -60,7 +53,7 @@ npm run build
 
 Next.js **static export** (`output: 'export'`). Production output is `apps/www/out/`.
 
-Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Self-serve Stripe Checkout (`NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT=1` + `NEXT_PUBLIC_CLAWQL_CHECKOUT_API`) creates a session for the `?plan=` from `/pricing` (`developer`→`pro`, `teams`→`team`; IDP / unknown tiers route to contact sales) and sets `success_url` to the console login handoff (`NEXT_PUBLIC_CLAWQL_CONSOLE_URL`, default `https://cloud.clawql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
+Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Hosted pricing is not announced yet, so Checkout stays off. Request access at `/signup`. The console login handoff is `NEXT_PUBLIC_CLAWQL_CONSOLE_URL` (default `https://cloud.clawql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
 
 ### Deploy on merge to `main`
 

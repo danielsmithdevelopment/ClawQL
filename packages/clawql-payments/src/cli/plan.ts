@@ -75,7 +75,7 @@ async function runPaymentsPlanUpgradeImpl(
   options: PaymentsPlanUpgradeOptions = {}
 ): Promise<number> {
   if (!options.tier?.trim() || !isClawqlPlanId(options.tier)) {
-    console.error("Usage: clawql payments plan upgrade --tier free|pro|team|enterprise");
+    console.error("Usage: clawql payments plan upgrade --tier <plan-id-from-price-file>");
     return 1;
   }
 
@@ -91,9 +91,7 @@ async function runPaymentsPlanUpgradeImpl(
       tenantId,
       fromPlan: current.plan,
       toPlan,
-      upgraded:
-        ["free", "pro", "team", "enterprise"].indexOf(toPlan) >
-        ["free", "pro", "team", "enterprise"].indexOf(current.plan),
+      upgraded: toPlan !== current.plan,
     })
   );
 

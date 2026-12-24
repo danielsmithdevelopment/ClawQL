@@ -28,7 +28,7 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
   };
 }
@@ -114,7 +114,11 @@ describe("agent chat child delegation", () => {
     expect(reloadedParent?.activity.some((row) => row.detail.includes(child.id))).toBe(true);
 
     const otherOrg = await Effect.runPromise(
-      getAgentChatSessionEffect({ id: child.id, orgId: "org_other", env })
+      getAgentChatSessionEffect({
+        id: child.id,
+        orgId: "org_other",
+        env: { ...env, CLAWQL_MANAGED_MULTI_TENANT: "1" },
+      })
     );
     expect(otherOrg).toBeNull();
   });

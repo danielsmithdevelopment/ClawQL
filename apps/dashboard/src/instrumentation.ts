@@ -15,13 +15,20 @@ export async function register(): Promise<void> {
   } catch {
     // fail-open — tracing must never block boot
   }
+  try {
+    const { startCancelledOrgRetentionDailyJob } = await import(
+      /* webpackIgnore: true */ "clawql-payments/retention"
+    );
+    startCancelledOrgRetentionDailyJob();
+  } catch (err) {
+    console.error("[dashboard] cancelled-org retention job failed to start:", err);
+  }
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {
   try {
-    const { captureManagedServerError, safeHeadersForCapture } = await import(
-      "@/lib/managed/error-capture"
-    );
+    const { captureManagedServerError, safeHeadersForCapture } =
+      await import("@/lib/managed/error-capture");
     captureManagedServerError(err, {
       route: request.path,
       method: request.method,

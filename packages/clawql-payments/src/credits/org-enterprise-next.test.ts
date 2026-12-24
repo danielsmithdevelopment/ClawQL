@@ -45,12 +45,12 @@ describe("enterprise next slices: seats, manager, waterfall, idp router", () => 
       {
         orgId: "acme",
         billingAdminTenantId: "cfo",
-        planId: "free",
+        seatLimit: 1,
         allowedEmailDomains: ["acme.com"],
       },
       process.env
     );
-    // free plan = 1 seat (cfo already occupies it)
+    // seatLimit 1 (cfo already occupies it)
     await expect(
       inviteOrgMember(
         {

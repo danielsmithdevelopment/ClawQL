@@ -10,6 +10,8 @@ import { delimiter, join } from "node:path";
 
 import { Effect } from "effect";
 
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+
 import { localModelBaseUrl, type AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
@@ -40,6 +42,7 @@ export function piListsOwnModels(output: string): boolean {
 }
 
 function listPiModels(piPath: string, env: NodeJS.ProcessEnv): Promise<string> {
+  assertHostExecutionAllowed("listPiModels", env);
   return new Promise((resolve) => {
     const child: ChildProcess = spawn(piPath, ["--list-models"], {
       env: {

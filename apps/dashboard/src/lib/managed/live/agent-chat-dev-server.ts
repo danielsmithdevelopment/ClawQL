@@ -11,6 +11,10 @@ import { Effect } from "effect";
 
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
+import {
   resolveAgentChatRunnerBaseUrl,
   resolveAgentChatRunnerHostEffect,
 } from "@/lib/managed/live/agent-chat-runner-host";
@@ -67,6 +71,7 @@ async function resolveRunnerDevServerTarget(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ baseUrl: string; workspaceRoot: string; headers: Record<string, string> }> {
   const env = input.env ?? process.env;
+  assertHostExecutionAllowed("devServerRunner", env);
   await ensureDefaultAgentChatRunner(env);
   const host = await Effect.runPromise(resolveAgentChatRunnerHostEffect({ env }));
   const baseUrl = host.runnerBaseUrl ?? resolveAgentChatRunnerBaseUrl(env);
@@ -99,6 +104,7 @@ export async function postRunnerDevServer(input: {
   readonly body: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly status: number; readonly body: Record<string, unknown> }> {
+  assertHostExecutionAllowed("postRunnerDevServer", input.env ?? process.env);
   const target = await resolveRunnerDevServerTarget(input);
   const res = await fetch(`${target.baseUrl}/v1/dev-server`, {
     method: "POST",
@@ -121,6 +127,7 @@ export async function resolveStoredDevServerStartCommand(input: {
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly session: AgentChatSession; readonly command: string }> {
+  assertHostExecutionAllowed("resolveStoredDevServerStartCommand", input.env ?? process.env);
   const session = await Effect.runPromise(
     getAgentChatSessionEffect({ id: input.sessionId, orgId: input.orgId, env: input.env })
   );
@@ -205,6 +212,7 @@ export async function startAgentChatDevServer(input: {
   readonly ports: readonly AgentChatDevServerPort[];
   readonly pid: number | null;
 }> {
+  assertHostExecutionAllowed("startAgentChatDevServer", input.env ?? process.env);
   if (typeof input.url === "string" && input.url.trim()) {
     throw Object.assign(new Error("A typed URL does not start a managed dev server."), {
       code: DEV_SERVER_URL_REFUSED,
@@ -272,6 +280,7 @@ export async function stopAgentChatDevServers(input: {
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<void> {
+  if (isHostedExecutionBlocked(input.env ?? process.env)) return;
   try {
     await postRunnerDevServer({
       orgId: input.orgId,

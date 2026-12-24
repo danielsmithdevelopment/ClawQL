@@ -2,8 +2,14 @@
  * CPC helpers — org id slugs, owner tenant ids, plan → API key scopes.
  */
 
+import { randomBytes } from "node:crypto";
 import type { ClawqlPlanId } from "../plans/tiers.js";
 import { emailDomainOf } from "../credits/org.js";
+
+/** Opaque org id for new sign-ups (display names may collide). */
+export function generateRandomOrgId(): string {
+  return `org_${randomBytes(16).toString("hex")}`;
+}
 
 /** Slugify a display name into a stable org id. */
 export function slugifyOrgId(name: string): string {
@@ -27,19 +33,9 @@ export function ownerTenantIdForOrg(orgId: string, email: string): string {
   return `${orgId.trim().toLowerCase()}:${localSlug}`;
 }
 
-/** Default API key scopes derived from plan tier. */
-export function apiKeyScopesForPlan(planId: ClawqlPlanId): string[] {
-  switch (planId) {
-    case "free":
-      return ["search", "memory"];
-    case "pro":
-      return ["execute", "search", "memory"];
-    case "team":
-    case "enterprise":
-      return ["execute", "search", "memory", "audit"];
-    default:
-      return ["execute", "search", "memory"];
-  }
+/** Default API key scopes. Plan ids come from the price file. */
+export function apiKeyScopesForPlan(_planId: ClawqlPlanId): string[] {
+  return ["execute", "search", "memory", "audit"];
 }
 
 /** Seed SSO domains from owner email when caller did not pass domains. */

@@ -1,0 +1,37 @@
+{
+  "currency": "usd",
+  "company": "Pragmatic Vectors LLC",
+  "product": "Ontologiql",
+  "statementDescriptor": "ONTOLOGIQL",
+  "chargeModelUsage": false,
+  "plans": [
+    {
+      "id": "clock-small",
+      "name": "Clock Small",
+      "monthlyAmountCents": 111,
+      "checkout": true,
+      "stripePriceId": "price_clock_small",
+      "seats": 2,
+      "documentsPerMonth": 3,
+      "memoryMb": 4,
+      "inferenceCallsPerMonth": 5
+    },
+    {
+      "id": "clock-large",
+      "name": "Clock Large",
+      "monthlyAmountCents": 222,
+      "checkout": true,
+      "stripePriceId": "price_clock_large",
+      "seats": 4,
+      "documentsPerMonth": 8,
+      "memoryMb": 9,
+      "inferenceCallsPerMonth": 12
+    }
+  ],
+  "internalPlan": {
+    "id": "internal",
+    "checkout": false,
+    "customerVisible": false
+  },
+  "topUps": []
+}

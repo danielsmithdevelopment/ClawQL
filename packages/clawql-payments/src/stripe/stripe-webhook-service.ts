@@ -9,6 +9,7 @@ import {
   buildPayoutPaidEntry,
   buildStripeInvoicePaidEntry,
   buildStripePaymentFailedEntry,
+  buildStripeRefundEntry,
   buildStripeSubscriptionDunningEntry,
 } from "../audit/events.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
@@ -25,6 +26,13 @@ import {
   toClassifyFailedInvoiceInput,
 } from "./dunning.js";
 import { StripeSignatureError } from "./stripe-errors.js";
+import {
+  applyStripeSubscriptionBilling,
+  periodEndFromSubscription,
+  priceIdFromSubscription,
+} from "./apply-subscription-billing.js";
+import { applyBillingFromCheckoutSession } from "./checkout-session-apply.js";
+import { hasProcessedStripeEvent, markStripeEventProcessed } from "./webhook-event-store.js";
 
 export type StripeWebhookVerifyResult =
   { ok: true; event: Stripe.Event } | { ok: false; reason: string };
@@ -122,6 +130,11 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
         Effect.gen(function* () {
           const config = yield* configService.load();
           const tenantId = options.tenantId ?? config.tenantId ?? "default";
+          const runEnv = options.env ?? process.env;
+          const already = yield* Effect.promise(() => hasProcessedStripeEvent(event.id, runEnv));
+          if (already) {
+            return { handled: true, eventType: event.type, eventId: event.id };
+          }
 
           switch (event.type) {
             case "invoice.paid": {
@@ -142,6 +155,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   subscriptionId: paidSignal.subscriptionId ?? undefined,
                 })
               );
+              // Status comes only from subscription events. Invoice paid is audit-only.
               break;
             }
             case "invoice.payment_failed": {
@@ -164,6 +178,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   hostedInvoiceUrl: signal.hostedInvoiceUrl,
                 })
               );
+              // Do not overwrite subscription status from invoices (unpaid must stay unpaid).
               break;
             }
             case "customer.subscription.updated": {
@@ -188,12 +203,48 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   })
                 );
               }
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: subscription.id,
+                  customerId: subscription.customer,
+                  status: String(subscription.status ?? ""),
+                  priceId: priceIdFromSubscription(subscription),
+                  currentPeriodEnd: periodEndFromSubscription(subscription),
+                  cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+                  eventCreatedUnix: event.created,
+                  orgIdHint: subscription.metadata?.clawql_org_id,
+                  metadata: subscription.metadata ?? undefined,
+                  env: runEnv,
+                })
+              );
               break;
             }
-            case "checkout.session.completed": {
+            case "customer.subscription.deleted": {
+              const subscription = event.data.object as Stripe.Subscription;
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: subscription.id,
+                  customerId: subscription.customer,
+                  status: String(subscription.status ?? "canceled"),
+                  priceId: priceIdFromSubscription(subscription),
+                  currentPeriodEnd: periodEndFromSubscription(subscription) ?? event.created,
+                  cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+                  eventCreatedUnix: event.created,
+                  orgIdHint: subscription.metadata?.clawql_org_id,
+                  metadata: subscription.metadata ?? undefined,
+                  env: runEnv,
+                })
+              );
+              break;
+            }
+            case "checkout.session.completed":
+            case "checkout.session.async_payment_succeeded": {
               // Converge with CF gateway: shared provisionOrg when CPC metadata present.
               // Gateway still owns D1 tenant upsert; Node owns org-credits + API key.
               const session = event.data.object as Stripe.Checkout.Session;
+              if (session.mode === "subscription" && session.payment_status === "unpaid") {
+                break;
+              }
               const handoff = provisionOrgInputFromCheckoutSession(session, {
                 correlationId: options.correlationId ?? event.id,
                 env: options.env,
@@ -212,6 +263,11 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     },
                   })
                 );
+                if (session.mode === "subscription") {
+                  yield* Effect.promise(() =>
+                    applyBillingFromCheckoutSession(session, event.created, runEnv)
+                  );
+                }
                 break;
               }
               const provisioned = yield* provisioning
@@ -230,6 +286,10 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                       })
                   )
                 );
+              yield* Effect.promise(() =>
+                applyBillingFromCheckoutSession(session, event.created, runEnv)
+              );
+              yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
               return {
                 handled: true,
                 eventType: event.type,
@@ -237,10 +297,41 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                 provisionedOrgId: provisioned.orgId,
               };
             }
+            case "checkout.session.async_payment_failed": {
+              const session = event.data.object as Stripe.Checkout.Session;
+              yield* audit.appendEntry(
+                buildPaymentWormEntry({
+                  eventKind: "STRIPE_PAYMENT_FAILED",
+                  summary: `checkout.session.async_payment_failed ${session.id}`,
+                  correlationId: options.correlationId ?? event.id,
+                  payload: {
+                    provider: "stripe",
+                    tenant_id: tenantFromEvent(event, tenantId),
+                    plan: config.plan,
+                    resource: session.id,
+                  },
+                })
+              );
+              break;
+            }
             case "customer.subscription.created": {
               // Hosted edge tenants are provisioned by infra/cloudflare/gateway
               // POST /webhooks/stripe → D1. This path keeps WORM audit for Node/CLI.
               const subscription = event.data.object as Stripe.Subscription;
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: subscription.id,
+                  customerId: subscription.customer,
+                  status: String(subscription.status ?? "active"),
+                  priceId: priceIdFromSubscription(subscription),
+                  currentPeriodEnd: periodEndFromSubscription(subscription),
+                  cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+                  eventCreatedUnix: event.created,
+                  orgIdHint: subscription.metadata?.clawql_org_id,
+                  metadata: subscription.metadata ?? undefined,
+                  env: runEnv,
+                })
+              );
               yield* audit.appendEntry(
                 buildPaymentWormEntry({
                   eventKind: "STRIPE_SUBSCRIPTION_CREATED",
@@ -407,7 +498,21 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               );
               break;
             }
+            case "charge.refunded": {
+              const charge = event.data.object as Stripe.Charge;
+              yield* audit.appendEntry(
+                buildStripeRefundEntry({
+                  tenantId: tenantFromEvent(event, tenantId),
+                  amountUsd: (charge.amount_refunded ?? 0) / 100,
+                  plan: config.plan,
+                  correlationId: options.correlationId ?? event.id,
+                  resource: charge.id,
+                })
+              );
+              break;
+            }
             default:
+              yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
               return {
                 handled: false,
                 eventType: event.type,
@@ -415,6 +520,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               };
           }
 
+          yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
           return {
             handled: true,
             eventType: event.type,

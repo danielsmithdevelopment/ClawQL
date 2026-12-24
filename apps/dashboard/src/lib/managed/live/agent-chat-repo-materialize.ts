@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+
 import {
   deriveHttpsCloneUrl,
   isAllowedHttpsCloneUrl,
@@ -89,6 +91,7 @@ async function runGit(
   env: NodeJS.ProcessEnv,
   extraEnv: Record<string, string | undefined> = {}
 ): Promise<{ stdout: string; stderr: string }> {
+  assertHostExecutionAllowed("materializeAgentChatGit", env);
   const bin = gitBin(env);
   const token = githubToken(env);
   return new Promise((resolve, reject) => {
@@ -163,6 +166,7 @@ async function dirLooksEmpty(path: string): Promise<boolean> {
 const cowProbeCache = new Map<string, boolean>();
 
 export async function probeCowSupport(dir: string): Promise<boolean> {
+  assertHostExecutionAllowed("probeCowSupport", process.env);
   const cached = cowProbeCache.get(dir);
   if (cached !== undefined) return cached;
   const probeRoot = await mkdtemp(join(dir, ".cow-probe-"));
@@ -262,6 +266,7 @@ async function ensureBaseCheckout(input: {
 }
 
 async function materializeCow(baseDir: string, workspace: string): Promise<void> {
+  assertHostExecutionAllowed("materializeCow", process.env);
   const empty = await dirLooksEmpty(workspace);
   if (!empty) {
     throw new Error("Session workspace is not empty; cannot CoW-materialize.");

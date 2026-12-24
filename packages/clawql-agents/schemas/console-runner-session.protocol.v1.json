@@ -147,6 +147,9 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "projectId": {
+                    "type": "string"
                   }
                 },
                 "required": ["type", "orgId", "workspaceRoot", "codingAgent", "modelId"],
@@ -492,6 +495,23 @@
                 "properties": {
                   "type": {
                     "type": "string",
+                    "enum": ["message.delta"]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "textDelta": {
+                    "type": "string"
+                  }
+                },
+                "required": ["type", "id", "textDelta"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
                     "enum": ["change.upsert"]
                   },
                   "path": {
@@ -540,6 +560,12 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "argumentsJson": {
+                    "type": "string"
                   }
                 },
                 "required": ["type", "permissionId", "prompt", "argumentDigest", "wormEntryId"],

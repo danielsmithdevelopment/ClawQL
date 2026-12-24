@@ -1,4 +1,11 @@
-export type ClawqlPlanId = "free" | "pro" | "team" | "enterprise";
+import {
+  isCatalogPlanId,
+  loadStripePrices,
+  stripePricePlan,
+  type StripePricePlan,
+} from "./stripe-prices.js";
+
+export type ClawqlPlanId = string;
 
 export type ClawqlPlanDefinition = {
   /**
@@ -15,49 +22,68 @@ export type ClawqlPlanDefinition = {
   mcp_executions_unlimited: true;
 };
 
-export const CLAWQL_PLANS: Record<ClawqlPlanId, ClawqlPlanDefinition> = {
-  free: {
-    inference_calls_per_month: 100,
-    documents_per_month: 10,
-    memory_mb: 100,
-    seats: 1,
-    x402_enabled: false,
-    stripe_price_id: null,
-    mcp_executions_unlimited: true,
-  },
-  pro: {
-    inference_calls_per_month: 10_000,
-    documents_per_month: 500,
-    memory_mb: 5_000,
-    seats: 1,
-    x402_enabled: true,
-    stripe_price_id: process.env.STRIPE_PRO_PRICE_ID ?? null,
-    mcp_executions_unlimited: true,
-  },
-  team: {
-    inference_calls_per_month: 100_000,
-    documents_per_month: 5_000,
-    memory_mb: 50_000,
-    seats: 20,
-    x402_enabled: true,
-    stripe_price_id: process.env.STRIPE_TEAM_PRICE_ID ?? null,
-    mcp_executions_unlimited: true,
-  },
-  enterprise: {
-    inference_calls_per_month: Infinity,
-    documents_per_month: Infinity,
-    memory_mb: Infinity,
-    seats: Infinity,
-    x402_enabled: true,
-    stripe_price_id: null,
-    mcp_executions_unlimited: true,
-  },
-} as const;
-
-export function getPlanDefinition(planId: ClawqlPlanId): ClawqlPlanDefinition {
-  return CLAWQL_PLANS[planId];
+function finiteOrUnlimited(value: number | null | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : Number.POSITIVE_INFINITY;
 }
 
-export function isClawqlPlanId(value: string): value is ClawqlPlanId {
-  return value in CLAWQL_PLANS;
+function definitionFromPricePlan(plan: StripePricePlan): ClawqlPlanDefinition {
+  return {
+    inference_calls_per_month: finiteOrUnlimited(plan.inferenceCallsPerMonth),
+    documents_per_month: finiteOrUnlimited(plan.documentsPerMonth),
+    memory_mb: finiteOrUnlimited(plan.memoryMb),
+    seats: finiteOrUnlimited(plan.seats),
+    x402_enabled: plan.checkout === true,
+    stripe_price_id: plan.stripePriceId ?? null,
+    mcp_executions_unlimited: true,
+  };
+}
+
+export function clawqlPlans(
+  env: NodeJS.ProcessEnv = process.env
+): Record<string, ClawqlPlanDefinition> {
+  const catalog = loadStripePrices(env);
+  const out: Record<string, ClawqlPlanDefinition> = {};
+  for (const plan of catalog.plans) {
+    out[plan.id] = definitionFromPricePlan(plan);
+  }
+  out[catalog.internalPlan.id] = definitionFromPricePlan({
+    id: catalog.internalPlan.id,
+    checkout: false,
+    customerVisible: false,
+  });
+  return out;
+}
+
+/** Live view of the price file. Prefer {@link clawqlPlans} when env is not process.env. */
+export const CLAWQL_PLANS: Record<string, ClawqlPlanDefinition> = new Proxy(
+  {} as Record<string, ClawqlPlanDefinition>,
+  {
+    get(_target, prop) {
+      if (typeof prop !== "string") return undefined;
+      return clawqlPlans()[prop];
+    },
+    ownKeys() {
+      return Object.keys(clawqlPlans());
+    },
+    getOwnPropertyDescriptor(_target, prop) {
+      if (typeof prop !== "string") return undefined;
+      const value = clawqlPlans()[prop];
+      if (!value) return undefined;
+      return { configurable: true, enumerable: true, value };
+    },
+    has(_target, prop) {
+      return typeof prop === "string" && prop in clawqlPlans();
+    },
+  }
+);
+
+export function getPlanDefinition(
+  planId: ClawqlPlanId,
+  env: NodeJS.ProcessEnv = process.env
+): ClawqlPlanDefinition {
+  return definitionFromPricePlan(stripePricePlan(planId, env));
+}
+
+export function isClawqlPlanId(value: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return isCatalogPlanId(value, env);
 }

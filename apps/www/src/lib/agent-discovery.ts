@@ -329,7 +329,7 @@ MCP docs: [${docs}/mcp/mcp-tools](${docs}/mcp/mcp-tools) · Getting started: [${
 
 ## Agent registration
 
-Hosted ClawQL accounts: request early access at [${origin}/signup/](${origin}/signup/) (managed waitlist). Self-hosted operators run \`npx clawql-mcp\` (or a local install) and configure MCP in Cursor, Claude, or other MCP clients — see [${docs}/getting-started](${docs}/getting-started).
+Hosted ClawQL accounts: Hosted pricing is not announced yet. Request access at [${origin}/signup/](${origin}/signup/). Self-hosted operators run \`npx clawql-mcp\` (or a local install) and configure MCP in Cursor, Claude, or other MCP clients — see [${docs}/getting-started](${docs}/getting-started).
 
 \`\`\`json
 {
@@ -413,7 +413,7 @@ export function getAgentMarkdownMap(origin = getSiteOriginString()): Record<stri
     '/privacy-policy': `# Privacy Policy\n\nSee ${origin}/privacy-policy/ for the full policy.`,
 
     '/industries': `# Industries\n\nVertical workflows for lending, real estate, surveillance, government, healthcare, legal, insurance, and education.\n\n${origin}/industries/`,
-    '/idp': `# Intelligent Document Processing\n\nClawQL IDP — full document lifecycle (ingest → VDR), flat Starter pricing vs ABBYY / Hyperscience / Intralinks, Helm deploy or request early access.\n\nSee ${origin}/idp/.`,
+    '/idp': `# Intelligent Document Processing\n\nClawQL IDP — full document lifecycle (ingest → VDR). Hosted pricing is not announced yet. Request access. Helm deploy or request early access.\n\nSee ${origin}/idp/.`,
     '/agents': `# Agentic Platform\n\nClawQL agents decide when to act, enumerate institutional knowledge exactly, scaffold their own browser interfaces via /mcp-ui, and prove everything on a WORM trail. Streams + ontology structured recall + clawql-tee.\n\nSee ${origin}/agents/.\n\nSpecs: ${docs}/streams/clawql-streams · ${docs}/mcp/mcp-ui · ${docs}/streams/clawql-tee`,
     '/streams': `# ClawQL Streams\n\nEvent-driven autonomous agents with WORM audit and Protocol Fabric (Core + mcp-api-adapter) — Durable Object / K8s scale. Fabric section: ${origin}/streams/#fabric\n\nSee ${origin}/streams/.\n\nSpecs: ${docs}/streams/clawql-streams · ${docs}/streams/clawql-durable-objects · ${docs}/mcp/protocol-fabric`,
     '/security': `# ClawQL Security\n\nDefense-in-depth stack: supply chain, model weights, identity, tool-call gate (Panguard/ATR), information-flow, containment, redaction, detect & respond, WORM audit, optional hardware TEE.\n\nSee ${origin}/security/.\n\nDocs: ${docs}/security`,

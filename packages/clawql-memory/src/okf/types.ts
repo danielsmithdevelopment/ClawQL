@@ -108,6 +108,10 @@ export type OkfMemoryFrontmatter = {
   clawql_okf: true;
   /** ClawQL marker for OKF format version (`0.2`). */
   okf_version?: string;
+  /** T43: console user who owns the note. Missing means company-visible later. */
+  ownerUserId?: string;
+  /** T43: who can see the note. Missing means `org`. */
+  visibility?: "org" | "private";
 };
 
 export type BuildOkfFrontmatterInput = {

@@ -17,6 +17,7 @@ export CLAWQL_API_KEY="${CLAWQL_API_KEY:-staging-gateway-root-key}"
 export VAULT_ADDR=http://127.0.0.1:18200
 export VAULT_TOKEN=behavioral-staging-root
 export NATS_URL=nats://127.0.0.1:15422
+export CLAWQL_NATS_ALLOW_INSECURE=1
 export CLAWQL_WORM_ENABLED=1
 export CLAWQL_WORM_POSTGRES_URL=postgresql://clawql_worm_app:clawql_worm_app_pw@127.0.0.1:15432/clawql_staging
 export CLAWQL_PENDING_DATABASE_URL=postgresql://clawql_pending_app:clawql_pending_app_pw@127.0.0.1:15432/clawql_staging

@@ -325,11 +325,20 @@ export async function fetchManagedSessions(): Promise<{
   return getJson("/api/managed/sessions");
 }
 
+export type ManagedAgentChatTurnSource = {
+  readonly n: number;
+  readonly notePath: string;
+  readonly title: string;
+  readonly page: number | null;
+  readonly snippet: string;
+};
+
 export type ManagedAgentChatMessage = {
   readonly id: string;
   readonly role: "operator" | "agent" | "system";
   readonly text: string;
   readonly at: string;
+  readonly sources?: readonly ManagedAgentChatTurnSource[];
 };
 
 export type ManagedAgentChatActivity = {
@@ -504,6 +513,7 @@ export async function fetchManagedAgentChat(
   sessions?: ManagedAgentChatSession[];
   session?: ManagedAgentChatSession;
   providers: ManagedAgentChatProvider[];
+  hostExecution?: boolean;
   source: "live";
 }> {
   const qs = new URLSearchParams();
@@ -1861,6 +1871,7 @@ export type ManagedLocalInferenceState = {
   nodeName: string | null;
   certTier: "own-domain" | "internal-acme" | "airgap" | null;
   registeredAt: string | null;
+  removedAt?: string | null;
   lastVerify: {
     status: "ok" | "failed";
     at: string;
@@ -1964,6 +1975,10 @@ export async function registerManagedLocalInference(input: {
   nodeName?: string;
 }): Promise<ManagedLocalInferenceState> {
   return postLocalInference({ action: "register", ...input });
+}
+
+export async function removeManagedLocalInference(): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "remove" });
 }
 
 export async function verifyManagedLocalInference(report: {
