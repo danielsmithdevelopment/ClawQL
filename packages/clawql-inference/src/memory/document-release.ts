@@ -13,7 +13,7 @@ import {
   isDocumentNote,
   labelsFromNoteText,
   loadDocumentDataPolicyEffect,
-} from "clawql-core/data-policy";
+} from "clawql-core";
 import { Effect } from "effect";
 import type {
   MemoryRecallResult,

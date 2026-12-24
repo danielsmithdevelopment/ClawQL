@@ -29,9 +29,9 @@
       "require": "./dist/product-identity.cjs"
     },
     "./data-policy": {
-      "types": "./dist/data-policy/public.d.ts",
-      "import": "./dist/data-policy/public.js",
-      "require": "./dist/data-policy/public.cjs"
+      "types": "./dist/data-policy/index.d.ts",
+      "import": "./dist/data-policy/index.js",
+      "require": "./dist/data-policy/index.cjs"
     },
     "./package.json": "./package.json"
   },

@@ -3,7 +3,7 @@
  */
 
 import express, { type Response } from "express";
-import { runWithMcpRequestContext } from "clawql-core/data-policy";
+import { runWithMcpRequestContext } from "clawql-core";
 import type { MemoryIngestInput } from "clawql-memory/ingest/ingest";
 import type { MemoryRecallInput } from "clawql-memory/recall/recall";
 import type { VirtualKeyRequest } from "../api/auth.js";
