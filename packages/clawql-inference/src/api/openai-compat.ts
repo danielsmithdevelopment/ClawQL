@@ -389,18 +389,37 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       : gatewayModelId;
 
     const { isLocalInferenceModelId } = await import("../policy/local-only.js");
-    const { decideReleaseForText, destinationFromAiProvider, loadDocumentDataPolicyEffect } =
-      await import("clawql-core");
+    const {
+      decideDocumentRelease,
+      decideReleaseForText,
+      destinationFromAiProvider,
+      labelsFromNoteText,
+      loadDocumentDataPolicyEffect,
+      runWithMcpRequestContext,
+    } = await import("clawql-core");
     const { Effect } = await import("effect");
     const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
-    const destination = isLocalInferenceModelId(gatewayCompleteModel)
+    const localModel = isLocalInferenceModelId(gatewayCompleteModel);
+    const resolvedProvider = localModel
+      ? "local"
+      : resolved?.provider?.trim() || keyContext?.aiProvider?.trim() || null;
+    const destination = localModel
       ? ({ kind: "org-computer" } as const)
-      : destinationFromAiProvider(resolved?.provider ?? null);
-    const blocked = messages.some((message) => {
-      const text = typeof message.content === "string" ? message.content : "";
-      return !decideReleaseForText({ text, policy, destination }).release;
-    });
-    if (blocked) {
+      : destinationFromAiProvider(resolvedProvider);
+    const messagesRefuseDocuments = (rows: ChatMessage[]): boolean =>
+      rows.some((message) => {
+        const text = typeof message.content === "string" ? message.content : "";
+        if (!decideReleaseForText({ text, policy, destination }).release) return true;
+        const pathMatch = text.match(/Memory\/uploads\/[^\s"'`]+/i);
+        if (!pathMatch) return false;
+        return !decideDocumentRelease({
+          policy,
+          labels: labelsFromNoteText(text),
+          isDocument: true,
+          destination,
+        }).release;
+      });
+    if (messagesRefuseDocuments(messages)) {
       sendOpenAiError(
         res,
         403,
@@ -427,18 +446,31 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
     };
 
     try {
-      const enrich = await maybeEnrichMessages({
-        messages,
-        req,
-        env,
-        virtualKey: keyContext,
-        correlationId,
-      });
+      const enrich = await runWithMcpRequestContext(
+        { aiProvider: resolvedProvider ?? undefined },
+        () =>
+          maybeEnrichMessages({
+            messages,
+            req,
+            env,
+            virtualKey: keyContext,
+            correlationId,
+          })
+      );
       if (enrich.kind === "fail_closed") {
         sendOpenAiError(res, 502, enrich.error, "server_error");
         return;
       }
       const effectiveMessages = enrich.kind === "inject" ? enrich.messages : messages;
+      if (messagesRefuseDocuments(effectiveMessages)) {
+        sendOpenAiError(
+          res,
+          403,
+          "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
+          "invalid_request_error"
+        );
+        return;
+      }
       const memoryIds = enrich.kind === "inject" ? enrich.memoryIds : undefined;
       if (memoryIds?.length) {
         res.setHeader("x-clawql-memory-ids", memoryIds.join(","));

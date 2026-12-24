@@ -52,6 +52,8 @@ export type ExtractDocumentResult = {
     jsonl_path?: string;
     html_path?: string;
   };
+  /** Provenance labels for document-tool output (T24 step 4). */
+  ifcLabels?: string[];
   error?: string;
 };
 
@@ -473,8 +475,9 @@ export function parseLangextractHttpResponse(
 /** Promise façade — prefer {@link executeExtractDocumentEffect} for Effect callers. */
 async function extractDocumentImpl(input: ExtractDocumentInput): Promise<ExtractDocumentResult> {
   const baseUrl = langextractBaseUrl();
+  const { stampDocumentToolResult } = await import("../document-tool-labels.js");
   if (!baseUrl) {
-    return heuristicExtract(input);
+    return stampDocumentToolResult(heuristicExtract(input), input.text);
   }
   const backend = resolveLangextractBackend(input.backend);
   try {
@@ -493,7 +496,7 @@ async function extractDocumentImpl(input: ExtractDocumentInput): Promise<Extract
     };
   }
   const response = await postLangextractHttp(input, baseUrl);
-  return parseLangextractHttpResponse(response);
+  return stampDocumentToolResult(parseLangextractHttpResponse(response), input.text);
 }
 
 export function extractDocumentEffect(

@@ -13,7 +13,7 @@ export default defineConfig({
     "src/streams-slim.ts",
     "src/classifier/index.ts",
     "src/product-identity.ts",
-    "src/data-policy/index.ts",
+    "src/data-policy/public.ts",
   ],
   format: ["esm", "cjs"],
   dts: true,

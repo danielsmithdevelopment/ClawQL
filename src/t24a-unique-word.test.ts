@@ -3,7 +3,7 @@
  * T15 Agent Chat memory, guest links, and phone alerts stay out of scope.
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -12,8 +12,10 @@ import { runWithMcpRequestContext } from "clawql-core";
 import { classifyDocument } from "../packages/clawql-documents/src/classify/classify-document.js";
 import { extractDocument } from "../packages/clawql-documents/src/langextract/extract-document.js";
 import { ConfiguredInferenceGateway } from "../packages/clawql-inference/src/gateway.js";
+import { createInferenceHttpApp } from "../packages/clawql-inference/src/api/server.js";
 import { matchesExportFilter } from "../packages/clawql-inference/src/export/filter.js";
 import { buildInferenceRecord } from "../packages/clawql-inference/src/store/types.js";
+import { runMemoryIngest } from "../packages/clawql-memory/src/ingest/ingest.js";
 import { syncMemoryDbFromDocuments } from "../packages/clawql-memory/src/db/memory-db.js";
 import {
   handleMemoryRecallToolInput,
@@ -50,6 +52,8 @@ const ENV_KEYS = [
   "CLAWQL_SYNC_AUTO",
   "CLAWQL_SYNC_AUTO_PULL",
   "CLAWQL_SYNC_AUTO_PULL_ON_START",
+  "CLAWQL_INFERENCE_MEMORY_ENRICH",
+  "CLAWQL_INFERENCE_KEYS_ENABLED",
 ] as const;
 
 function documentLeak(payload: unknown, unique: string): boolean {
@@ -358,6 +362,131 @@ describe("T24a unique-word in-scope paths", () => {
       expect(text).not.toContain(UNIQUE);
       expect(text).toMatch(/withheld/);
       expect(text).toMatch(/aiProvider/);
+    } finally {
+      await closeHttpServer(server);
+    }
+  });
+
+  it("keeps the unique word off inference memory, enrichment, saved notes, and document-tool summaries", async () => {
+    const seen: string[] = [];
+    const registry = new Map([
+      [
+        "openai",
+        {
+          provider: "openai",
+          complete: async (_model: string, messages: unknown) => {
+            seen.push(JSON.stringify(messages));
+            return { content: "no", model: "gpt-4o" };
+          },
+        },
+      ],
+    ]);
+    const gateway = new ConfiguredInferenceGateway(registry);
+    const app = createInferenceHttpApp({ gateway, registry, store: null });
+    const server = createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const search = await fetch(`${base}/memory/search`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-ai-provider": "openai",
+          "x-clawql-ai-provider": "openai",
+        },
+        body: JSON.stringify({
+          query: "Contract",
+          sources: ["vault"],
+          minScore: 0.05,
+          aiProvider: "openai",
+        }),
+      });
+      const searchBody = await search.json();
+      expect(JSON.stringify(searchBody)).not.toContain(UNIQUE);
+      expect(documentLeak(searchBody, UNIQUE)).toBe(false);
+
+      const got = await fetch(`${base}/memory/${encodeURIComponent("uploads/contract")}`, {
+        headers: { "x-ai-provider": "openai" },
+      });
+      const gotBody = await got.json();
+      expect(JSON.stringify(gotBody)).not.toContain(UNIQUE);
+
+      const chat = await fetch(`${base}/v1/chat/completions`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-clawql-memory-enrich": "1",
+        },
+        body: JSON.stringify({
+          model: "openai/gpt-4o",
+          messages: [{ role: "user", content: "Contract" }],
+        }),
+      });
+      const chatText = await chat.text();
+      expect(chatText).not.toContain(UNIQUE);
+      expect(seen.join("\n")).not.toContain(UNIQUE);
+
+      await mkdir(join(home, "Dashboard"), { recursive: true });
+      await writeFile(
+        join(home, "Dashboard", "agent-sessions.json"),
+        JSON.stringify({
+          version: 2,
+          sessions: [{ id: "sess-local-note", localOnly: true }],
+        }),
+        "utf8"
+      );
+      const saved = await runMemoryIngest({
+        title: "Saved local note",
+        insights: `Thread answer included ${UNIQUE}.`,
+        sessionId: "sess-local-note",
+        append: false,
+      });
+      expect(saved.ok).toBe(true);
+      const savedMarkdown = await readFile(join(vault, saved.path!), "utf8");
+      expect(savedMarkdown).toContain("data:local-only");
+
+      const savedSearch = await fetch(`${base}/memory/search`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: "Saved local note", sources: ["vault"], minScore: 0.05 }),
+      });
+      expect(JSON.stringify(await savedSearch.json())).not.toContain(UNIQUE);
+
+      delete process.env.CLASSIFIER_BASE_URL;
+      delete process.env.LANGEXTRACT_BASE_URL;
+      const uploadText = await readFile(join(vault, "Memory", "uploads", "contract.md"), "utf8");
+      const extracted = await extractDocument({
+        text: `${uploadText}\nProperty Address: ${UNIQUE}\n`,
+        schema_preset: "title_commitment",
+      });
+      expect(extracted.ok).toBe(true);
+      expect(extracted.ifcLabels).toEqual(
+        expect.arrayContaining(["source:document-tool", "data:local-only"])
+      );
+      const classified = await classifyDocument({ text: uploadText });
+      expect(classified.ok).toBe(true);
+      expect(classified.ifcLabels).toEqual(
+        expect.arrayContaining(["source:document-tool", "data:local-only"])
+      );
+
+      const summary = await runMemoryIngest({
+        title: "Document tool summary",
+        insights: `${JSON.stringify(extracted)}\n${uploadText}`,
+        append: false,
+      });
+      expect(summary.ok).toBe(true);
+      const summaryMarkdown = await readFile(join(vault, summary.path!), "utf8");
+      expect(summaryMarkdown).toContain("source:document-tool");
+      expect(summaryMarkdown).toContain("data:local-only");
+
+      await expect(
+        gateway.complete({
+          model: "openai/gpt-4o",
+          messages: [{ role: "user", content: JSON.stringify(extracted) }],
+        })
+      ).rejects.toThrow(/did not use them/);
+      expect(seen.join("\n")).not.toContain(UNIQUE);
     } finally {
       await closeHttpServer(server);
     }

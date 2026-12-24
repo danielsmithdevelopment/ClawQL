@@ -26,6 +26,8 @@ export type ClassifyDocumentResult = {
   model_version?: string;
   needs_hitl?: boolean;
   min_confidence?: number;
+  /** Provenance labels for document-tool output (T24 step 4). */
+  ifcLabels?: string[];
   error?: string;
 };
 
@@ -156,8 +158,12 @@ function classifierUrlIsLocal(baseUrl: string): boolean {
 
 async function classifyDocumentImpl(input: ClassifyDocumentInput): Promise<ClassifyDocumentResult> {
   const baseUrl = classifierBaseUrl();
+  const { stampDocumentToolResult } = await import("../document-tool-labels.js");
+  const sourceText = [input.docling_md, input.text, JSON.stringify(input.docling_json ?? {})]
+    .filter(Boolean)
+    .join("\n");
   if (!baseUrl) {
-    return heuristicClassify(input);
+    return stampDocumentToolResult(heuristicClassify(input), sourceText);
   }
   const local = classifierUrlIsLocal(baseUrl);
   const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
@@ -175,7 +181,7 @@ async function classifyDocumentImpl(input: ClassifyDocumentInput): Promise<Class
     };
   }
   const response = await postClassifierHttp(input, baseUrl);
-  return parseClassifierHttpResponse(input, response);
+  return stampDocumentToolResult(parseClassifierHttpResponse(input, response), sourceText);
 }
 
 export function classifyDocumentEffect(

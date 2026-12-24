@@ -78,6 +78,7 @@ export function validateVirtualKey(
       budgetUsd: key.budgetUsd,
       memoryEnrichment: key.memoryEnrichment === true,
       memoryScope: key.memoryScope?.trim() || key.team,
+      ...(key.aiProvider?.trim() ? { aiProvider: key.aiProvider.trim() } : {}),
     },
   };
 }
