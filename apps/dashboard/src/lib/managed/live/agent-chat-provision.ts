@@ -24,7 +24,7 @@ import {
   githubApiBase,
   githubGetJson,
   type GithubFetch,
-} from "@/lib/managed/live/agent-chat-pr-watch";
+} from "@/lib/managed/live/agent-chat-github-api";
 import {
   assertHostExecutionAllowed,
   isHostedExecutionBlocked,

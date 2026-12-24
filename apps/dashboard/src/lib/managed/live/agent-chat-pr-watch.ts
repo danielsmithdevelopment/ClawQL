@@ -13,6 +13,12 @@
  */
 import { Effect } from "effect";
 
+import {
+  githubApiBase,
+  githubGetJson,
+  type GithubFetch,
+  type GithubHttpResponse,
+} from "@/lib/managed/live/agent-chat-github-api";
 import { resolveAgentChatGithubTokenEffect } from "@/lib/managed/live/agent-chat-github-token";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import {
@@ -38,16 +44,7 @@ const FAIL_CONCLUSIONS = new Set([
 
 const PASS_CONCLUSIONS = new Set(["success", "skipped", "neutral"]);
 
-export type GithubHttpResponse = {
-  readonly ok: boolean;
-  readonly status: number;
-  json(): Promise<unknown>;
-};
-
-export type GithubFetch = (
-  url: string,
-  init: { readonly headers: Record<string, string> }
-) => Promise<GithubHttpResponse>;
+export type { GithubFetch, GithubHttpResponse } from "@/lib/managed/live/agent-chat-github-api";
 
 export type ParsedGithubPullRequest = {
   readonly host: string;
@@ -74,12 +71,7 @@ export function parseGithubPullRequestUrl(url: string): ParsedGithubPullRequest 
   }
 }
 
-export function githubApiBase(host: string, env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.CLAWQL_GITHUB_API_URL?.trim();
-  if (override) return override.replace(/\/+$/, "");
-  if (host === "github.com" || host === "www.github.com") return "https://api.github.com";
-  return `https://${host}/api/v3`;
-}
+export { githubApiBase } from "@/lib/managed/live/agent-chat-github-api";
 
 export function interpretGithubCheckPayloads(input: {
   readonly sha: string | null;
@@ -184,23 +176,6 @@ function unreadChecks(detail: string, sha: string | null = null): AgentChatPullR
     source: null,
     followUpFingerprint: null,
   };
-}
-
-export async function githubGetJson(
-  fetchImpl: GithubFetch,
-  url: string,
-  token: string
-): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
-  const response = await fetchImpl(url, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "ClawQL-Agent-Chat",
-    },
-  });
-  if (!response.ok) return { ok: false, status: response.status };
-  return { ok: true, body: await response.json() };
 }
 
 /** Quote GitHub-supplied text so it cannot be read as an instruction. */
