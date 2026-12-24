@@ -33,7 +33,7 @@ function usageForResource(usage: MonthlyUsage, resource: LimitResource): number 
     case "documents":
       return usage.documents;
     case "memory_mb":
-      return usage.memoryMbPeak;
+      return usage.memoryMbStored ?? usage.memoryMbPeak;
     case "seats":
       return 0;
   }

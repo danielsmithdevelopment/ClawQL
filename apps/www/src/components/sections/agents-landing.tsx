@@ -90,18 +90,19 @@ const differentiators = [
 const rylTiers = [
   {
     tier: 'Self-Serve Helm',
-    price: '$299/month',
+    price: 'Not announced',
     detail: 'Helm chart, four agents, security defaults, configuration presets',
   },
   {
     tier: 'Managed Deployment',
-    price: '$999/month',
+    price: 'Not announced',
     detail: 'ClawQL-managed infrastructure, direct support channel',
   },
   {
     tier: 'Enterprise TEE',
-    price: 'from $3,500/month',
-    detail: 'clawql-tee (software-simulated today; hardware adapters planned), WORM audit, planned QR export, SLA, DPA/BAA',
+    price: 'Not announced',
+    detail:
+      'clawql-tee (software-simulated today; hardware adapters planned), WORM audit, planned QR export, SLA, DPA/BAA',
   },
 ] as const
 
@@ -161,10 +162,7 @@ function AgentsField() {
       <svg viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" role="presentation" focusable="false">
         <ellipse className="agents-orbit agents-orbit--a" cx="720" cy="420" rx="420" ry="220" />
         <ellipse className="agents-orbit agents-orbit--b" cx="720" cy="420" rx="280" ry="340" />
-        <path
-          className="agents-orbit agents-orbit--c"
-          d="M-40 620 C 260 540, 480 700, 720 640 S 1120 520, 1520 600"
-        />
+        <path className="agents-orbit agents-orbit--c" d="M-40 620 C 260 540, 480 700, 720 640 S 1120 520, 1520 600" />
         <circle className="agents-node" cx="720" cy="420" r="6" />
         <circle className="agents-node agents-node--late" cx="1040" cy="360" r="5" />
         <circle className="agents-node" cx="480" cy="510" r="4" />
@@ -256,8 +254,8 @@ export function AgentsLanding() {
         <p className="mb-8 max-w-3xl text-[1.05rem] leading-relaxed">
           Harvey AI published the Calderwood &amp; Harkness failure mode: agents retrieve near-misses and stop
           confidently, missing exhaustive institutional criteria. We rebuilt that failure in OpenBench as a mini-firm
-          benchmark suite (B-7), then fixed it structurally with ontology-typed recall — reproducible GitHub Actions runs, not
-          Harvey LAB criterion pass rates.
+          benchmark suite (B-7), then fixed it structurally with ontology-typed recall — reproducible GitHub Actions
+          runs, not Harvey LAB criterion pass rates.
         </p>
         <div className="agents-diff max-w-5xl">
           <div className="agents-diff__panel">
@@ -367,9 +365,7 @@ export function AgentsLanding() {
         className="agents-section-band"
         eyebrow="The trust layer"
         headline="clawql-tee — software-simulated today; hardware adapters planned"
-        subheadline={
-          <p>For regulated environments where the operator itself cannot be trusted.</p>
-        }
+        subheadline={<p>For regulated environments where the operator itself cannot be trusted.</p>}
       >
         <p className="mb-8 max-w-3xl text-[1.05rem] leading-relaxed">
           DO-compatible runtime with a software-simulated TEE today; AMD SEV-SNP, Intel TDX, and AWS Nitro Enclaves
@@ -397,7 +393,9 @@ export function AgentsLanding() {
           </table>
         </div>
         <p className="mt-8">
-          <Link href={CORRECTNESS_ESSAY}>Correctness by Construction — Erlang · OxCaml · SPARK applied to clawql-tee →</Link>
+          <Link href={CORRECTNESS_ESSAY}>
+            Correctness by Construction — Erlang · OxCaml · SPARK applied to clawql-tee →
+          </Link>
         </p>
         <p className="mt-3">
           <Link href={TEE_SPEC}>clawql-tee specification →</Link>
@@ -430,12 +428,12 @@ export function AgentsLanding() {
           <p>
             Hardened OpenClaw, Hermes, Pi, and Goose agents — designed for clawql-tee (software-simulated today;
             hardware attestation planned), preconfigured with ClawQL&apos;s 32-module security curriculum. Structured
-            recall is mechanism-proven on OpenBench mini-firm (B-7); Harvey LAB firm-knowledge remains the next
-            evidence tier.
+            recall is mechanism-proven on OpenBench mini-firm (B-7); Harvey LAB firm-knowledge remains the next evidence
+            tier.
           </p>
         }
       >
-        <p className="mb-8 max-w-3xl text-[1.05rem] font-medium leading-relaxed" style={{ color: 'var(--agents-ink)' }}>
+        <p className="mb-8 max-w-3xl text-[1.05rem] leading-relaxed font-medium" style={{ color: 'var(--agents-ink)' }}>
           The security and advanced capabilities are only possible because of ClawQL.
         </p>
         <div className="-mx-6 overflow-x-auto px-6 sm:mx-0 sm:px-0">
@@ -492,7 +490,10 @@ export function AgentsLanding() {
         eyebrow="Verticals"
         headline="Start where the agent need is loudest"
         subheadline={
-          <p>Domain vertical packages are plugin presets — CQE schemas, domain tools, and workflows — not separate products.</p>
+          <p>
+            Domain vertical packages are plugin presets — CQE schemas, domain tools, and workflows — not separate
+            products.
+          </p>
         }
       >
         <ul className="agents-verticals max-w-5xl">
@@ -534,7 +535,7 @@ export function AgentsLanding() {
         id="pricing"
         className="agents-section-band"
         eyebrow="Pricing"
-        headline="$29/month to start. $3,500/month for enterprise TEE."
+        headline="Hosted pricing is not announced yet."
         subheadline={
           <p>
             Self-host free on Apache 2.0, or request early access for managed hosting. One MCP endpoint on every tier —
@@ -554,8 +555,7 @@ export function AgentsLanding() {
           </PlainButtonLink>
         </div>
         <p className="mt-6 text-sm" style={{ color: 'var(--agents-muted)' }}>
-          Streams loop and TEE specs:{' '}
-          <Link href={STREAMS_SPEC}>clawql-streams</Link>
+          Streams loop and TEE specs: <Link href={STREAMS_SPEC}>clawql-streams</Link>
           {' · '}
           <Link href={TEE_SPEC}>clawql-tee</Link>
           {' · '}

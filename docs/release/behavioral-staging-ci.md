@@ -24,16 +24,16 @@ Workflow:
 
 ### What boots today
 
-| Component            | Status        | Detail                                                                                                                                                                                            |
-| -------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Postgres 16          | **Runnable**  | Port `15432`; roles `clawql_worm_app` / `clawql_pending_app`                                                                                                                                      |
-| NATS JetStream       | **Runnable**  | Client `15422`, monitor `18422` (same pattern as multi-gateway compose)                                                                                                                           |
-| Vault `-dev`         | **Runnable**  | Port `18200`; seed writes Org A/B connection paths + policies                                                                                                                                     |
-| Org seed artifacts   | **Stub**      | Ana (billing admin) + Max (member) on Org A; Bo on Org B — fingerprints in logs, secrets only in `orgs.secrets.json`                                                                              |
-| Smoke matrix dirs    | **Runnable**  | `AUTH-09`, `SEC-07`, `HOME-01`, `AUD-03` evidence under `evidence/<ID>/`                                                                                                                          |
-| Console (prod image) | **Optional**  | `workflow_dispatch` input `build_console` — `NODE_ENV=production`, `CLAWQL_CONSOLE_SURFACE=managed`, `CLAWQL_MANAGED_MULTI_TENANT=1`, `CLAWQL_CLIENT_IP_SOURCE=none`, **no** `CLAWQL_E2E_HARNESS` |
-| Gateway image        | **Follow-up** | Compose profile `gateway`                                                                                                                                                                         |
-| Supabase local       | **Follow-up** | Compose profile `supabase` (CLI-in-Docker) for full AUTH-*                                                                                                                                        |
+| Component            | Status        | Detail                                                                                                                                                                                                                       |
+| -------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres 16          | **Runnable**  | Port `15432`; roles `clawql_worm_app` / `clawql_pending_app`                                                                                                                                                                 |
+| NATS JetStream       | **Runnable**  | Client `15422`, monitor `18422` (same pattern as multi-gateway compose)                                                                                                                                                      |
+| Vault `-dev`         | **Runnable**  | Port `18200`; seed writes Org A/B connection paths + policies                                                                                                                                                                |
+| Org seed artifacts   | **Stub**      | Ana (billing admin) + Max (member) on Org A; Bo on Org B — fingerprints in logs, secrets only in `orgs.secrets.json`                                                                                                         |
+| Smoke matrix dirs    | **Runnable**  | `AUTH-09`, `SEC-07`, `HOME-01`, `AUD-03` evidence under `evidence/<ID>/`                                                                                                                                                     |
+| Console (prod image) | **Optional**  | `workflow_dispatch` input `build_console` — `NODE_ENV=production`, `CLAWQL_CONSOLE_SURFACE=managed`, `CLAWQL_MANAGED_MULTI_TENANT=1`, `CLAWQL_HOSTED_BILLING=1`, `CLAWQL_CLIENT_IP_SOURCE=none`, **no** `CLAWQL_E2E_HARNESS` |
+| Gateway image        | **Follow-up** | Compose profile `gateway`                                                                                                                                                                                                    |
+| Supabase local       | **Follow-up** | Compose profile `supabase` (CLI-in-Docker) for full AUTH-*                                                                                                                                                                   |
 
 ### Harness rule
 
@@ -101,6 +101,7 @@ Policies (seeded in `-dev`):
 | `NODE_ENV`                    | `production`                                         |
 | `CLAWQL_CONSOLE_SURFACE`      | `managed`                                            |
 | `CLAWQL_MANAGED_MULTI_TENANT` | `1`                                                  |
+| `CLAWQL_HOSTED_BILLING`       | `1`                                                  |
 | `CLAWQL_CONSOLE_ORIGIN`       | Workflow console URL (e.g. `http://127.0.0.1:13040`) |
 | `CLAWQL_CLIENT_IP_SOURCE`     | `none` (no Cloudflare in CI)                         |
 | `CLAWQL_E2E_HARNESS`          | **absent**                                           |

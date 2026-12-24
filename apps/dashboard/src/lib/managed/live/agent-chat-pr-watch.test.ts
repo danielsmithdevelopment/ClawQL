@@ -25,7 +25,7 @@ function liveEnv(home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     NODE_ENV: "test",
     CLAWQL_E2E_HARNESS: "1",
@@ -53,7 +53,7 @@ async function seedSession(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly status?: "done" | "working" | "idle";
 }): Promise<string> {
-  await mkdir(join(input.home, "orgs", "org_live", "Dashboard"), { recursive: true });
+  await mkdir(join(input.home, "Dashboard"), { recursive: true });
   const session = {
     ...createAgentChatSession({
       title: "Watch checks",
@@ -246,9 +246,9 @@ describe("Agent Chat pull request check watch", () => {
 
   it("reads the org vault GitHub token and does not treat a local check exit as a forge pass", async () => {
     const home = await tempHome();
-    await mkdir(join(home, "orgs", "org_live", "vault"), { recursive: true });
+    await mkdir(join(home, "vault"), { recursive: true });
     await writeFile(
-      join(home, "orgs", "org_live", "vault", "providers.json"),
+      join(home, "vault", "providers.json"),
       JSON.stringify({ githubToken: "ghs_org_vault" }),
       "utf8"
     );

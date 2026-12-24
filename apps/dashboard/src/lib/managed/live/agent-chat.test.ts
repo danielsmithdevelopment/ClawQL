@@ -37,7 +37,7 @@ function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     // Prefer fixture CLIs, but keep system git/gh for ADR 0021 provisioning.
     PATH: pathEnv ? `${pathEnv}${delimiter}${inherited}` : inherited,
@@ -453,7 +453,7 @@ describe("cloud agent chat journal", () => {
 
   it("records a usage-write failure on the finished local turn", async () => {
     const home = await tempHome();
-    const blocked = join(home, "orgs", "org_live", "Dashboard", "agent-chat-usage.json");
+    const blocked = join(home, "Dashboard", "agent-chat-usage.json");
     await mkdir(blocked, { recursive: true });
     const server = createServer((req, res) => {
       if (req.url === "/api/tags") {
@@ -507,7 +507,7 @@ describe("cloud agent chat journal", () => {
 
   it("lists a parked permission on Review and keeps orgs apart", async () => {
     const home = await tempHome();
-    const env = liveEnv(home, "");
+    const env = { ...liveEnv(home, ""), CLAWQL_MANAGED_MULTI_TENANT: "1" };
     await Effect.runPromise(
       mutateAgentChatJournalEffect({
         orgId: "org_live",

@@ -23,5 +23,13 @@ export function createUsageStore(env: NodeJS.ProcessEnv = process.env): UsageSto
         }),
         env
       ),
+    decrementMemory: (tenantId, amountMb) =>
+      runPaymentsEffect(
+        Effect.gen(function* () {
+          const usage = yield* UsageStoreService;
+          return yield* usage.decrementMemory(tenantId, amountMb);
+        }),
+        env
+      ),
   };
 }

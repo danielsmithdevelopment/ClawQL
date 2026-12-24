@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Cause, Context, Effect, Layer } from "effect";
 import { EventPayloadId, name } from "clawql-gdp";
 import { defaultMcpEventsAccessCheck } from "./access-check.js";
 import { BUILTIN_MCP_EVENT_CATALOG, findEventDefinition } from "./catalog.js";
@@ -452,22 +452,33 @@ export function makeMcpEventsService(
             const subject = yield* natsEventSubjectEffect(screened.name, tenant);
             const msgId = yield* natsMsgIdEffect(screened.eventId);
             const publisher = eventStreamPublisher;
-            yield* publishEventStreamEffect(namedEvent, prepared.proof, publisher, {
-              event: screened,
-              cloudEvent: streamRecord.cloudEvent,
-              tenant,
-              seq: streamRecord.seq,
-            }).pipe(
-              Effect.catch(() => Effect.void),
-              Effect.tap(() =>
-                audit("mcp_events.stream_publish", {
-                  eventId: screened.eventId,
-                  subject,
-                  msgId,
-                  seq: streamRecord.seq,
-                })
-              )
+            const published = yield* Effect.exit(
+              publishEventStreamEffect(namedEvent, prepared.proof, publisher, {
+                event: screened,
+                cloudEvent: streamRecord.cloudEvent,
+                tenant,
+                seq: streamRecord.seq,
+              })
             );
+            if (published._tag === "Failure") {
+              const squashed = Cause.squash(published.cause);
+              const reason =
+                squashed instanceof Error ? squashed.message : "JetStream publish failed";
+              yield* audit("mcp_events.stream_publish_failed", {
+                eventId: screened.eventId,
+                subject,
+                msgId,
+                seq: streamRecord.seq,
+                reason,
+              });
+            } else {
+              yield* audit("mcp_events.stream_publish", {
+                eventId: screened.eventId,
+                subject,
+                msgId,
+                seq: streamRecord.seq,
+              });
+            }
           }
           const all = yield* store.list();
           const matches: StoredSubscription[] = [];
@@ -611,12 +622,43 @@ export function makeMcpEventsService(
   });
 }
 
-export const McpEventsServiceLive = Layer.succeed(
-  McpEventsService,
-  makeMcpEventsService({
-    store: createFileSubscriptionStore(),
-  })
-);
+let defaultEventStreamPublisher: EventStreamPublisher | undefined;
+let liveService: Context.Service.Shape<typeof McpEventsService> | undefined;
+
+/**
+ * Host boot sets the JetStream publisher before the process-wide Live layer is
+ * first built. Managed / multi-replica construction still fail-closes when this
+ * is unset.
+ */
+export function setMcpEventsDefaultEventStreamPublisher(
+  publisher: EventStreamPublisher | undefined
+): void {
+  defaultEventStreamPublisher = publisher;
+  liveService = undefined;
+}
+
+export function getMcpEventsDefaultEventStreamPublisher(): EventStreamPublisher | undefined {
+  return defaultEventStreamPublisher;
+}
+
+function liveMcpEventsService(): Context.Service.Shape<typeof McpEventsService> {
+  if (!liveService) {
+    liveService = makeMcpEventsService({
+      store: createFileSubscriptionStore(),
+      eventStreamPublisher: defaultEventStreamPublisher,
+    });
+  }
+  return liveService;
+}
+
+/** Lazy so importing clawql-mcp-events does not construct the service (or fail managed boot) at module load. */
+export const McpEventsServiceLive = Layer.sync(McpEventsService, () => liveMcpEventsService());
+
+/** Test helper — drop the cached Live instance so the next build sees current env / publisher. */
+export function resetMcpEventsServiceLiveForTests(): void {
+  liveService = undefined;
+  defaultEventStreamPublisher = undefined;
+}
 
 export function McpEventsServiceLayer(config: McpEventsConfig = {}): Layer.Layer<McpEventsService> {
   return Layer.succeed(McpEventsService, makeMcpEventsService(config));

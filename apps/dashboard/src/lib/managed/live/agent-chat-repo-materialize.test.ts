@@ -320,7 +320,7 @@ describe("agent-chat-repo-materialize", () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
       NODE_ENV: "test",
       CLAWQL_E2E_HARNESS: "1",
@@ -365,7 +365,7 @@ describe("agent-chat-repo-materialize", () => {
         }),
       })
     );
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await Effect.runPromise(
       ensureAndMaterializeAgentChatRepositoryEffect({

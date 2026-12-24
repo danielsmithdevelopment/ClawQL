@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { InferenceGateway, InferenceRequest, InferenceResponse } from "../gateway.js";
 import { createOpenAiAdapter } from "../plugin/adapters/openai.js";
@@ -31,11 +32,15 @@ describe("EntitlementEnforcedGateway", () => {
       ...process.env,
       CLAWQL_HOME: home,
       CLAWQL_PAYMENTS_ENFORCE_INFERENCE: "1",
+      CLAWQL_HOSTED_MODE: "1",
+      CLAWQL_PRICE_FILE: fileURLToPath(
+        new URL("../../../clawql-payments/src/plans/stripe-prices.test.json", import.meta.url)
+      ),
     };
     await mkdir(join(home, "Payments"), { recursive: true });
     await writeFile(
       join(home, "Payments", "payments.json"),
-      `${JSON.stringify({ plan: "free", tenantId: "default" }, null, 2)}\n`
+      `${JSON.stringify({ plan: "clock-small", tenantId: "default" }, null, 2)}\n`
     );
   });
 
@@ -60,7 +65,7 @@ describe("EntitlementEnforcedGateway", () => {
     async () => {
       const usageStore = createUsageStore(env);
       for (let i = 0; i < 100; i++) {
-        await usageStore.increment("default", "inference_calls", 1, "free");
+        await usageStore.increment("default", "inference_calls", 1, "clock-small");
       }
 
       const inner = new StubGateway();
@@ -91,7 +96,7 @@ describe("EntitlementEnforcedGateway", () => {
     const disabledEnv = { ...env, CLAWQL_PAYMENTS_ENFORCE_INFERENCE: "0" };
     const usageStore = createUsageStore(disabledEnv);
     for (let i = 0; i < 100; i++) {
-      await usageStore.increment("default", "inference_calls", 1, "free");
+      await usageStore.increment("default", "inference_calls", 1, "clock-small");
     }
 
     const inner = new StubGateway();
@@ -111,7 +116,7 @@ describe("EntitlementEnforcedGateway", () => {
       const { createInferenceGateway } = await import("../gateway.js");
       const usageStore = createUsageStore(env);
       for (let i = 0; i < 100; i++) {
-        await usageStore.increment("default", "inference_calls", 1, "free");
+        await usageStore.increment("default", "inference_calls", 1, "clock-small");
       }
 
       const gateway = createInferenceGateway({

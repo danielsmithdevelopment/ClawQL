@@ -45,6 +45,7 @@ export {
   buildRampFundCreatedEntry,
   buildRampVirtualCardIssuedEntry,
   buildStripeInvoicePaidEntry,
+  buildStripeRefundEntry,
   buildStripePaymentFailedEntry,
   buildStripeSubscriptionDunningEntry,
   buildStripeMeterReportedEntry,

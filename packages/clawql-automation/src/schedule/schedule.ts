@@ -5,11 +5,17 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
-import { isPrivateOrLoopbackIp } from "clawql-core";
-import { Effect } from "effect";
+import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import {
+  getMcpRequestContext,
+  isPrivateOrLoopbackIp,
+  resolveContainedOrgHomeEffect,
+  runWithMcpRequestContext,
+} from "clawql-core";
+import { Effect, Exit } from "effect";
 import initSqlJs, { type Database } from "sql.js";
 import { z } from "zod";
 import { startScheduleWorkerFiberEffect } from "../effect/schedule-worker-effect.js";
@@ -139,7 +145,49 @@ function toMinuteKey(date: Date): string {
   return `${date.getUTCFullYear()}-${date.getUTCMonth() + 1}-${date.getUTCDate()}-${date.getUTCHours()}-${date.getUTCMinutes()}`;
 }
 
+export class ScheduleOrgIsolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScheduleOrgIsolationError";
+  }
+}
+
+function isHostedMultiTenantSchedule(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env.CLAWQL_MANAGED_MULTI_TENANT ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function resolveScheduleRequestOrgId(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const ctx = getMcpRequestContext();
+  const fromCtx = ctx?.orgId?.trim() || ctx?.tenantId?.trim();
+  if (fromCtx) return fromCtx;
+  if (isHostedMultiTenantSchedule(env)) return undefined;
+  const bound = env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim();
+  return bound || undefined;
+}
+
+function resolveMultiTenantScheduleDatabasePath(): string {
+  const home = process.env.CLAWQL_HOME?.trim();
+  const orgId = resolveScheduleRequestOrgId();
+  if (!home || !orgId) {
+    throw new ScheduleOrgIsolationError(
+      "schedule: organization context and CLAWQL_HOME are required in multi-tenant mode"
+    );
+  }
+  const exit = Effect.runSyncExit(resolveContainedOrgHomeEffect({ home, orgId }));
+  if (Exit.isFailure(exit)) {
+    throw new ScheduleOrgIsolationError("schedule: invalid organization id");
+  }
+  const orgHome = exit.value;
+  mkdirSync(orgHome, { recursive: true });
+  return join(orgHome, "schedule.db");
+}
+
 export function getScheduleDatabasePath(): string {
+  if (isHostedMultiTenantSchedule()) {
+    // A single absolute schedule.db shared across orgs is not allowed on the hosted gateway.
+    return resolveMultiTenantScheduleDatabasePath();
+  }
   const raw = process.env.CLAWQL_SCHEDULE_DB_PATH?.trim();
   if (!raw) return resolvePath(process.cwd(), ".clawql", "schedule.db");
   if (isAbsolute(raw)) return raw;
@@ -1279,7 +1327,62 @@ function getAllEnabledJobs(db: Database): ScheduleJobRow[] {
   return out;
 }
 
-export function runScheduleWorkerTickEffect(now = new Date()): Effect.Effect<number, Error> {
+function orgHasScheduleDatabaseEffect(orgHome: string): Effect.Effect<boolean, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      try {
+        const info = await stat(join(orgHome, "schedule.db"));
+        return info.isFile();
+      } catch {
+        return false;
+      }
+    },
+    catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+  });
+}
+
+/**
+ * Hosted org homes live at `$CLAWQL_HOME/orgs/<orgId>`.
+ * The background worker only visits orgs that already have `schedule.db`.
+ */
+function listHostedOrgIdsWithScheduleDatabaseEffect(): Effect.Effect<readonly string[], Error> {
+  return Effect.gen(function* () {
+    const home = process.env.CLAWQL_HOME?.trim();
+    if (!home) {
+      return yield* Effect.fail(
+        new ScheduleOrgIsolationError(
+          "schedule: organization context and CLAWQL_HOME are required in multi-tenant mode"
+        )
+      );
+    }
+    const orgsRoot = join(resolvePath(home), "orgs");
+    const entries = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await readdir(orgsRoot, { withFileTypes: true });
+        } catch (error: unknown) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw error;
+        }
+      },
+      catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+    });
+    const orgIds: string[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const orgHomeExit = yield* Effect.exit(
+        resolveContainedOrgHomeEffect({ home, orgId: entry.name })
+      );
+      if (Exit.isFailure(orgHomeExit)) continue;
+      const hasDb = yield* orgHasScheduleDatabaseEffect(orgHomeExit.value);
+      if (hasDb) orgIds.push(entry.name);
+    }
+    orgIds.sort();
+    return orgIds;
+  });
+}
+
+function runScheduleDatabaseWorkerTickEffect(now: Date): Effect.Effect<number, Error> {
   return Effect.gen(function* () {
     const absDbPath = getScheduleDatabasePath();
     const db = yield* openOrCreateDbEffect(absDbPath);
@@ -1334,6 +1437,39 @@ export function runScheduleWorkerTickEffect(now = new Date()): Effect.Effect<num
       Effect.sync(() => db.close())
     );
   });
+}
+
+function runHostedMultiTenantScheduleWorkerTickEffect(now: Date): Effect.Effect<number, Error> {
+  return Effect.gen(function* () {
+    const orgIds = yield* listHostedOrgIdsWithScheduleDatabaseEffect();
+    let fired = 0;
+    for (const orgId of orgIds) {
+      const orgFired = yield* Effect.tryPromise({
+        try: () =>
+          runWithMcpRequestContext({ orgId, tenantId: orgId }, () =>
+            Effect.runPromise(runScheduleDatabaseWorkerTickEffect(now))
+          ),
+        catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            const message = error instanceof Error ? error.message : String(error);
+            console.error(`[clawql-schedule] worker tick failed for org ${orgId}: ${message}`);
+            return 0;
+          })
+        )
+      );
+      fired += orgFired;
+    }
+    return fired;
+  });
+}
+
+export function runScheduleWorkerTickEffect(now = new Date()): Effect.Effect<number, Error> {
+  if (isHostedMultiTenantSchedule() && !resolveScheduleRequestOrgId()) {
+    return runHostedMultiTenantScheduleWorkerTickEffect(now);
+  }
+  return runScheduleDatabaseWorkerTickEffect(now);
 }
 
 /** Promise façade. */

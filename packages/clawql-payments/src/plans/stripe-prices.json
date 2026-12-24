@@ -1,0 +1,14 @@
+{
+  "currency": "usd",
+  "company": "Pragmatic Vectors LLC",
+  "product": "Ontologiql",
+  "statementDescriptor": "ONTOLOGIQL",
+  "chargeModelUsage": false,
+  "plans": [],
+  "internalPlan": {
+    "id": "internal",
+    "checkout": false,
+    "customerVisible": false
+  },
+  "topUps": []
+}

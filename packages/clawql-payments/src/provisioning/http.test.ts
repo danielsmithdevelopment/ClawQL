@@ -14,6 +14,8 @@ import {
 } from "../runtime/payments-effect-runtime.js";
 import { attachProvisioningRoutes } from "./http.js";
 
+const TEST_PRICE_FILE = new URL("../plans/stripe-prices.test.json", import.meta.url).pathname;
+
 async function withApp(
   env: NodeJS.ProcessEnv,
   run: (base: string) => Promise<void>
@@ -48,6 +50,7 @@ describe("attachProvisioningRoutes", () => {
       CLAWQL_CREDITS_ENABLED: "1",
       CLAWQL_MANAGED_HOSTING: "1",
       CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      CLAWQL_PRICE_FILE: TEST_PRICE_FILE,
       CLAWQL_CPC_PROVISION_TOKEN: "test-cpc-token",
     };
     process.env.CLAWQL_HOME = home;
@@ -100,7 +103,7 @@ describe("attachProvisioningRoutes", () => {
           orgName: "Http Co",
           orgId: "httpco",
           ownerEmail: "owner@http.co",
-          planId: "team",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
         }),
@@ -132,7 +135,7 @@ describe("attachProvisioningRoutes", () => {
               clawql_provision_org: "1",
               clawql_org_name: "Checkout Co",
               clawql_org_id: "checkoutco",
-              clawql_plan: "pro",
+              clawql_plan: "internal",
             },
             customer_email: "o@checkout.co",
             customer_details: null,
@@ -151,7 +154,7 @@ describe("attachProvisioningRoutes", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          plan: "pro",
+          plan: "clock-small",
           orgName: "Acme",
           ownerEmail: "a@acme.com",
           successUrl: "https://example.com/ok",
@@ -170,7 +173,7 @@ describe("attachProvisioningRoutes", () => {
       const res = await fetch(`${base}/payments/checkout/session`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ plan: "pro" }),
+        body: JSON.stringify({ plan: "clock-small" }),
       });
       expect(res.status).toBe(400);
       const body = (await res.json()) as { error: string };
@@ -199,7 +202,7 @@ describe("attachProvisioningRoutes", () => {
       const body = (await verify.json()) as {
         entitlements: { orgId: string; planId: string; billingMode: string };
       };
-      expect(body.entitlements.planId).toBe("pro");
+      expect(body.entitlements.planId).toBe("internal");
       expect(body.entitlements.billingMode).toBe("store_iap");
 
       const ent = await fetch(
@@ -210,7 +213,7 @@ describe("attachProvisioningRoutes", () => {
       const entBody = (await ent.json()) as {
         entitlements: { planId: string; productId?: string };
       };
-      expect(entBody.entitlements.planId).toBe("pro");
+      expect(entBody.entitlements.planId).toBe("internal");
       expect(entBody.entitlements.productId).toBe("clawql_pro_monthly");
     });
   });
@@ -229,7 +232,7 @@ describe("attachProvisioningRoutes", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          plan: "pro",
+          plan: "clock-small",
           orgName: "Acme",
           ownerEmail: "a@acme.com",
           successUrl: "https://example.com/ok",

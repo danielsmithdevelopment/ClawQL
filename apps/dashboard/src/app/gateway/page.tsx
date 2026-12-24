@@ -1,7 +1,7 @@
-import { GatewayPage } from '@/components/managed/GatewayPage'
-import { requireManagedConsole } from '@/lib/managed/require-managed'
+import { UnavailableLaunchPage } from "@/components/managed/UnavailableLaunchPage";
+import { requireManagedConsole } from "@/lib/managed/require-managed";
 
 export default function GatewayPageRoute() {
-  requireManagedConsole()
-  return <GatewayPage />
+  requireManagedConsole();
+  return <UnavailableLaunchPage title="Gateway" />;
 }

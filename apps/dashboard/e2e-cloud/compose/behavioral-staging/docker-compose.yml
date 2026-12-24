@@ -100,12 +100,14 @@ services:
       NODE_ENV: production
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_CONSOLE_ORIGIN:-http://127.0.0.1:13040}
       CLAWQL_CLIENT_IP_SOURCE: none
       # Explicitly absent: CLAWQL_E2E_HARNESS must never be set here.
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_staging
       CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_staging
       NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: behavioral-staging-root
       CLAWQL_CREDITS_ENABLED: "1"
@@ -139,8 +141,10 @@ services:
       MCP_PATH: /mcp
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
       NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: behavioral-staging-root
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_staging

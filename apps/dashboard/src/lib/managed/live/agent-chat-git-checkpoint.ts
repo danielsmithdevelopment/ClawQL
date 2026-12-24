@@ -20,6 +20,8 @@ import { promisify } from "node:util";
 
 import { Effect } from "effect";
 
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+
 import {
   diffWorkspaceSnapshots,
   isSafeWorkspaceRelativePath,
@@ -46,6 +48,7 @@ async function runGit(
   cwd: string,
   args: readonly string[]
 ): Promise<{ stdout: string; stderr: string }> {
+  assertHostExecutionAllowed("agentChatGit", env ?? process.env);
   const bin = gitBin(env);
   try {
     return await execFileAsync(bin, [...args], {

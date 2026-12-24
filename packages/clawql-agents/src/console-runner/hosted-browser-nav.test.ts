@@ -6,8 +6,14 @@ import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { confineHostedBrowserUrl } from "./hosted-browser.js";
+import {
+  CHROMIUM_UNAVAILABLE_SKIP,
+  confineHostedBrowserUrl,
+  resolveHostedChromiumPath,
+} from "./hosted-browser.js";
 import { createConsoleRunnerServer } from "./http-server.js";
+
+const chromiumBinary = await resolveHostedChromiumPath(process.env);
 
 const RUNNER_SECRET = "runner-browser-secret";
 const SIGNING_ENV = {
@@ -33,7 +39,10 @@ describe("hosted browser navigation confinement", () => {
     }
   });
 
-  it("opens a discovered loopback URL and refuses an undiscovered or external URL", async () => {
+  it("opens a discovered loopback URL and refuses an undiscovered or external URL", async (ctx) => {
+    if (!chromiumBinary) {
+      ctx.skip(CHROMIUM_UNAVAILABLE_SKIP);
+    }
     const home = await mkdtemp(join(tmpdir(), "clawql-browser-nav-"));
     const workspace = join(
       home,

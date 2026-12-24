@@ -162,8 +162,17 @@ jobs:
       - name: Agent claims (banned product phrases)
         run: npm run check:agent-claims
 
+      - name: Launch claims list and unpublished drafts
+        run: npm run check:launch-claims
+
       - name: Customer-facing wording (banned engineering tokens)
         run: npm run check:customer-facing-wording
+
+      - name: Plan prices on the website and published docs match the price file (BILL-11)
+        run: npm run check:pricing-catalog
+
+      - name: Unfinished console controls
+        run: npm run check:unfinished-console-controls
 
       - name: Skills mirror (skills/product ↔ docs-astro)
         run: npm run check:skills-mirror
@@ -654,6 +663,11 @@ jobs:
             fi
           done
           docker rm -f clawql-dashboard-e2e-gate
+
+      - name: Production image runs as non-root and accepts an upload
+        env:
+          CLAWQL_DASHBOARD_IMAGE: clawql-dashboard:ci-smoke
+        run: bash apps/dashboard/scripts/docker-nonroot-smoke.sh
 
   distribution-npm-pack-smoke:
     name: npm pack install smoke

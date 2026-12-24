@@ -25,7 +25,7 @@ function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     PATH: pathEnv ? `${pathEnv}${delimiter}${inherited}` : inherited,
     NODE_ENV: process.env.NODE_ENV === "production" ? "test" : process.env.NODE_ENV || "test",
@@ -118,7 +118,7 @@ describe("agent chat ACP hatch", () => {
     expect(listed[0]?.id).toBe(created.id);
 
     const audit = await readFile(
-      join(home, "orgs", "org_live", "Dashboard", "audit-chain.jsonl"),
+      join(home, "Dashboard", "audit-chain.jsonl"),
       "utf8"
     );
     expect(audit).toMatch(/agent_chat\.acp_agent\.register/);

@@ -7,6 +7,10 @@ import {
   AgentChatGithubWebhookError,
   receiveAgentChatGithubWebhookEffect,
 } from "@/lib/managed/live/agent-chat-pr-webhook";
+import {
+  hostedExecutionBlockedBody,
+  isHostedExecutionBlockedError,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,6 +40,9 @@ export async function POST(req: Request) {
     const tagged = firstEffectFailureError(exit.cause);
     if (tagged instanceof AgentChatGithubWebhookError) {
       return NextResponse.json({ error: tagged.reason }, { status: tagged.status });
+    }
+    if (isHostedExecutionBlockedError(tagged)) {
+      return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
     }
     return NextResponse.json({ error: "GitHub webhook refused" }, { status: 400 });
   }

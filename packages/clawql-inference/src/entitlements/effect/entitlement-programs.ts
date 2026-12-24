@@ -1,6 +1,7 @@
 import {
   buildEntitlementLimitReachedEntry,
   entitlementsFromPlan,
+  billingRulesEnabled,
   isStripeMeterReportingActive,
 } from "clawql-payments";
 import {
@@ -44,9 +45,11 @@ export function assertInferenceEntitlementEffect(
   input: AssertInferenceEntitlementInput
 ): Effect.Effect<void, unknown, PaymentsServices> {
   return Effect.gen(function* () {
+    const env = process.env;
+    if (!Effect.runSync(billingRulesEnabled(env))) return;
     const configService = yield* PaymentsConfigService;
     const config = yield* configService.load();
-    const entitlements = entitlementsFromPlan(config.plan);
+    const entitlements = entitlementsFromPlan(config.plan, env);
     const usageStore = yield* UsageStoreService;
     const usage = yield* usageStore.getUsage(input.tenantId);
     const entitlement = yield* EntitlementService;

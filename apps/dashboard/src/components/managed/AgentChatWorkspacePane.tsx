@@ -29,6 +29,7 @@ export function AgentChatWorkspacePane({
   onVisualReply,
   changes,
   canRunShell,
+  hostExecution = true,
 }: {
   readonly session: ManagedAgentChatSession | null;
   readonly pane: Pane;
@@ -37,6 +38,7 @@ export function AgentChatWorkspacePane({
   readonly onVisualReply?: (draft: string, pngBase64: string) => void;
   readonly changes: ReactNode;
   readonly canRunShell: boolean;
+  readonly hostExecution?: boolean;
 }) {
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -53,7 +55,7 @@ export function AgentChatWorkspacePane({
   const frameRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
-    if (!session || pane !== "files") return;
+    if (!hostExecution || !session || pane !== "files") return;
     let cancelled = false;
     void fetchManagedAgentChatWorkspaceFiles(session.id)
       .then((listed) => {
@@ -67,10 +69,10 @@ export function AgentChatWorkspacePane({
     return () => {
       cancelled = true;
     };
-  }, [pane, session]);
+  }, [hostExecution, pane, session]);
 
   useEffect(() => {
-    if (!session || pane !== "terminal" || !canRunShell) return;
+    if (!hostExecution || !session || pane !== "terminal" || !canRunShell) return;
     let cancelled = false;
     void fetchManagedAgentChatTerminal(session.id)
       .then((status) => {
@@ -93,10 +95,10 @@ export function AgentChatWorkspacePane({
     return () => {
       cancelled = true;
     };
-  }, [canRunShell, pane, session]);
+  }, [canRunShell, hostExecution, pane, session]);
 
   useEffect(() => {
-    if (!session || pane !== "preview") return;
+    if (!hostExecution || !session || pane !== "preview") return;
     let cancelled = false;
     const refresh = () => {
       void fetchManagedAgentChatBrowserStatus(session.id)
@@ -120,14 +122,18 @@ export function AgentChatWorkspacePane({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [pane, session]);
+  }, [hostExecution, pane, session]);
 
   const result = session?.lastCommandResult ?? null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap gap-1 border-b px-2 py-2 max-md:hidden">
-        {(["changes", "files", "terminal", "preview"] as const).map((item) => (
+        {(
+          hostExecution
+            ? (["changes", "files", "terminal", "preview"] as const)
+            : (["changes"] as const)
+        ).map((item) => (
           <Button
             key={item}
             type="button"
@@ -149,7 +155,7 @@ export function AgentChatWorkspacePane({
       {pane === "changes" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{changes}</div>
       ) : null}
-      {pane === "files" ? (
+      {hostExecution && pane === "files" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-files">
           {!session ? (
             <p className="text-sm text-muted-foreground">Open a thread to edit its files.</p>
@@ -205,7 +211,7 @@ export function AgentChatWorkspacePane({
           ) : null}
         </div>
       ) : null}
-      {pane === "terminal" ? (
+      {hostExecution && pane === "terminal" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-limits">
             Interactive terminal on the console runner. The working directory is this session
@@ -339,7 +345,7 @@ export function AgentChatWorkspacePane({
           ) : null}
         </div>
       ) : null}
-      {pane === "preview" ? (
+      {hostExecution && pane === "preview" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
             Headless Chromium runs on the console runner. This pane streams that page and forwards

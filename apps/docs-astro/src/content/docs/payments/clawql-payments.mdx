@@ -15,13 +15,13 @@ description: clawql-payments is ClawQL's unified payments layer for human fiat a
 
 **Positioning:** ClawQL speaks **Stripe**, **[x402](https://www.x402.org/)**, **[MPP](https://docs.stripe.com/mcp)**, **[AP2](https://ap2-protocol.org/)**, and **[ACP](https://developers.openai.com/commerce/specs/checkout)** — plus **PayPal Orders** and **Adyen Checkout** — with a **WORM-audited** payment event trail. On **managed hosting**, those rails collect **platform fees** and support **closed-loop company credits** (role budgets / within-org transfers — [org-credits](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/org-credits.md)); they are **not** a consumer P2P network. Cross-tenant peer payments and agent compensation ship for **self-hosted** operators — see [hosted vs self-hosted compliance](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/payments/hosted-vs-self-hosted-compliance.md).
 
-It powers ClawQL's own managed tiers (Developer / Teams / Shared / Dedicated / Enterprise) via **Stripe** and is available to self-hosted operators who want to bill their own customers.
+Hosted pricing is not announced yet. Self-hosting the open source code is free. The payments package is available to self-hosted operators who want to bill their own customers.
 
 ## What ships today
 
 | Capability                                                      | Status | Notes                                                                                                                                                                                         |
 | --------------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Managed plan tiers + entitlements                               | ✅     | Local `usage.json` counters; limit enforcement in inference                                                                                                                                   |
+| Hosted plans + entitlements                                     | ✅     | Hosted plan names, prices, and limits are not announced yet                                                                                                                                   |
 | Stripe customers, subscriptions, invoices                       | ✅     | Live SDK when `STRIPE_SECRET_KEY` is set                                                                                                                                                      |
 | Stripe webhook signature verification                           | ✅     | CLI verify/process; audit on `invoice.paid`                                                                                                                                                   |
 | Stripe Billing Meters (`meterEvents.create`)                    | ✅     | API + inference hook when `CLAWQL_PAYMENTS_REPORT_STRIPE_METER=1`                                                                                                                             |
@@ -131,11 +131,11 @@ flowchart TB
 
 ClawQL tracks usage in **three independent layers**. Each serves a different purpose:
 
-| Layer                    | Storage                                          | Purpose                                              | Env / toggle                          |
-| ------------------------ | ------------------------------------------------ | ---------------------------------------------------- | ------------------------------------- |
-| **Plan entitlements**    | `$CLAWQL_HOME/Payments/usage.json`               | Managed tier caps (inference calls/mo, docs, memory) | `CLAWQL_PAYMENTS_ENFORCE_INFERENCE=1` |
-| **Inference call store** | jsonl / postgres under `$CLAWQL_HOME/Inference/` | Token counts, latency, export/finetune flywheel      | `CLAWQL_INFERENCE_STORE`              |
-| **Virtual key budgets**  | `$CLAWQL_HOME/Inference/virtual-keys.json`       | Per-team USD budget + rate limits                    | `CLAWQL_INFERENCE_KEYS_ENABLED=1`     |
+| Layer                    | Storage                                          | Purpose                                         | Env / toggle                          |
+| ------------------------ | ------------------------------------------------ | ----------------------------------------------- | ------------------------------------- |
+| **Plan entitlements**    | `$CLAWQL_HOME/Payments/usage.json`               | Hosted plan limits are not announced yet        | `CLAWQL_PAYMENTS_ENFORCE_INFERENCE=1` |
+| **Inference call store** | jsonl / postgres under `$CLAWQL_HOME/Inference/` | Token counts, latency, export/finetune flywheel | `CLAWQL_INFERENCE_STORE`              |
+| **Virtual key budgets**  | `$CLAWQL_HOME/Inference/virtual-keys.json`       | Per-team USD budget + rate limits               | `CLAWQL_INFERENCE_KEYS_ENABLED=1`     |
 
 Plan usage drives **quota enforcement** and optional **Stripe Billing Meters**. The call store drives **observability and training data**. Virtual keys drive **per-team spend caps** at auth time.
 
@@ -161,7 +161,7 @@ Example `payments.json`:
 ```json
 {
   "tenantId": "acme-prod",
-  "plan": "team",
+  "plan": null,
   "stripe": {
     "accountId": "acct_xxx",
     "customerId": "cus_xxx",
@@ -180,20 +180,12 @@ File modes are `0600`. Never commit secrets or webhook signing keys.
 
 ---
 
-## Managed plan tiers
+## Hosted plans
 
-Defined in [`packages/clawql-payments/src/plans/tiers.ts`](../../packages/clawql-payments/src/plans/tiers.ts):
-
-| Plan       | Inference calls/mo | Documents/mo | Memory (MB) | Seats     | x402 |
-| ---------- | ------------------ | ------------ | ----------- | --------- | ---- |
-| free       | 100                | 10           | 100         | 1         | off  |
-| pro        | 10,000             | 500          | 5,000       | 1         | on   |
-| team       | 100,000            | 5,000        | 50,000      | 20        | on   |
-| enterprise | unlimited          | unlimited    | unlimited   | unlimited | on   |
+Hosted plan names, prices, and limits are not announced yet. Self-hosting the open source code is free. Request access rather than treating an unpublished catalog as current.
 
 ```bash
 clawql payments plan show
-clawql payments plan upgrade --tier team
 clawql payments usage report --month 2026-07
 ```
 
@@ -253,8 +245,7 @@ clawql payments stripe setup --webhook-secret whsec_...
 # 2. Create customer (persists customerId to payments.json)
 clawql payments stripe customer create --email billing@acme.com --name "Acme Inc"
 
-# 3. Create subscription for flat tier fee
-clawql payments stripe subscription create --customer cus_xxx --plan pro
+# 3. Hosted checkout stays off until hosted pricing is announced.
 
 # 4. Enable meter reporting on inference
 export CLAWQL_PAYMENTS_REPORT_STRIPE_METER=1
@@ -777,15 +768,14 @@ const evidence = await buildTaxEvidencePack({ taxYear: 2026 });
 
 ```bash
 # Plans
-clawql payments plan show | upgrade --tier team
+clawql payments plan show
 clawql payments usage report --month 2026-07
 
 # Stripe
 clawql payments stripe setup --webhook-secret whsec_...
 clawql payments stripe customer create --email user@acme.com
-clawql payments stripe subscription create --customer cus_xxx --plan pro
+# Hosted checkout stays off until hosted pricing is announced.
 clawql payments stripe invoice create --customer cus_xxx --amount 500
-clawql payments stripe checkout create --plan pro --org-name Acme --email user@acme.com --success-url https://example/ok --cancel-url https://example/cancel
 clawql payments stripe meter report --value 1 --customer cus_xxx
 clawql payments stripe webhook verify --payload ./event.json --signature "..." --process
 

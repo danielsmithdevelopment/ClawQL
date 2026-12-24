@@ -45,7 +45,7 @@ describe("Agent Chat park push (E2)", () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
       CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.clawql.com",
     };
@@ -123,7 +123,7 @@ describe("Agent Chat turn-complete push", () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
       CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.clawql.com",
     };
@@ -163,7 +163,7 @@ describe("Agent Chat turn-complete push", () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
     };
     await Effect.runPromise(

@@ -61,7 +61,7 @@ describe("buildPaymentsWellKnownDocument", () => {
     const stripe = doc.payment_methods.find((m) => m.type === "stripe");
     expect(stripe?.type).toBe("stripe");
     if (stripe?.type === "stripe") {
-      expect(stripe.plans).toContain("pro");
+      expect(stripe.plans).toContain("internal");
       expect(stripe.meter_event_name).toBe("clawql_inference_calls");
     }
   });

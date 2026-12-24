@@ -5,9 +5,9 @@ description: "1. Pick your posture — On managed ClawQL, Stripe platform fees a
 
 # Payments & entitlements
 
-**`clawql-payments`** is how ClawQL bills managed tiers, gates inference with **plan limits**, and optionally collects **Stripe**, **x402**, or **MPP** on the Agentic Gateway. This walkthrough gets you from a dry-run local setup to a verified WORM audit trail — without conflating the three different “usage” systems. 
+**`clawql-payments`** is how ClawQL records hosted billing, gates inference, and optionally collects **Stripe**, **x402**, or **MPP** on the Agentic Gateway. Hosted plan names, prices, and limits are not announced yet. This walkthrough gets you from a dry-run local setup to a verified WORM audit trail — without conflating the three different “usage” systems.
 
-**Deep reference:** [clawql-payments](/payments/clawql-payments) · **Plugin surface:** [Payments plugin](/plugins/payments) · **Compliance:** [Hosted vs self-hosted](/payments/clawql-payments#managed-plan-tiers) (see repo `hosted-vs-self-hosted-compliance.md`)
+**Deep reference:** [clawql-payments](/payments/clawql-payments) · **Plugin surface:** [Payments plugin](/plugins/payments) · **Compliance:** [Hosted vs self-hosted](/payments/clawql-payments#hosted-plans) (see repo `hosted-vs-self-hosted-compliance.md`)
 
 ## Before you start
 
@@ -24,15 +24,13 @@ description: "1. Pick your posture — On managed ClawQL, Stripe platform fees a
 
 ## Path A — Local plan limits (no Stripe)
 
-Best for homelab or CI: exercise tier caps and audit without live rails.
+Best for homelab or CI: inspect local entitlement counters and audit without live rails. Hosted plan limits are not announced yet.
 
 ```bash
 export CLAWQL_HOME="${CLAWQL_HOME:-$HOME/.clawql}"
 mkdir -p "$CLAWQL_HOME/Payments"
 
-# Dry-run tenant on the free tier
 clawql payments plan show
-clawql payments plan upgrade --tier team   # or edit payments.json
 
 export CLAWQL_PAYMENTS_ENFORCE_INFERENCE=1
 clawql inference serve --port 8080

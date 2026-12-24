@@ -12,7 +12,7 @@ export type ProvisionOrgInput = {
   planId: ClawqlPlanId;
   createdVia: OrgCreatedVia;
   billingMode: OrgBillingMode;
-  /** Explicit org id; defaults to slug of orgName. */
+  /** Explicit org id (enterprise / billing-admin attach). New self-serve sign-ups omit this. */
   orgId?: string;
   /** Explicit owner member tenant id; defaults to orgId:email-local-slug. */
   ownerMemberTenantId?: string;

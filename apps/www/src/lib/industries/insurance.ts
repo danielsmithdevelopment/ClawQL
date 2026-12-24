@@ -117,7 +117,7 @@ export const insuranceIndustry: Industry = {
   compliance: [
     'HIPAA and SOC2-oriented redaction paths in the IDP pipeline',
     'Merkle audit trails for claim-processing provenance (modularization v2.1)',
-    'Dedicated managed hosting for carrier workload isolation',
+    'Hosted pricing is not announced yet. Request access.',
     '32-module security curriculum for SOC 2 evidence collection',
     'Planned ATR scoping for claims adjuster vs SIU agent roles',
   ],

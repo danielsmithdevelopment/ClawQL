@@ -13,7 +13,13 @@ import {
 } from "./nats-subjects.js";
 import { handleMcpEventsJsonRpc } from "./jsonrpc.js";
 import { generateWhsecSecretSync } from "./secret.js";
-import { McpEventsService, McpEventsServiceLayer, makeMcpEventsService } from "./service.js";
+import {
+  McpEventsService,
+  McpEventsServiceLayer,
+  McpEventsServiceLive,
+  makeMcpEventsService,
+  resetMcpEventsServiceLiveForTests,
+} from "./service.js";
 import { createMemorySubscriptionStore } from "./store.js";
 import type { DeliverableEvent } from "./types.js";
 
@@ -349,6 +355,72 @@ describe("HTTP / MCP subscription store parity", () => {
     ]);
   });
 
+  it("still delivers webhooks when the stream publisher rejects", async () => {
+    process.env.CLAWQL_MCP_EVENTS_ALLOW_LOCALHOST = "1";
+    process.env.CLAWQL_MCP_EVENTS_OPEN_ACCESS = "1";
+    const { createServer } = await import("node:http");
+    const events: unknown[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+          type?: string;
+          challenge?: string;
+        };
+        if (parsed.type === "verification") {
+          res.statusCode = 200;
+          res.end(JSON.stringify({ challenge: parsed.challenge }));
+          return;
+        }
+        events.push(parsed);
+        res.statusCode = 200;
+        res.end("ok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const audits: string[] = [];
+    try {
+      const layer = McpEventsServiceLayer({
+        store: createMemorySubscriptionStore(),
+        eventStreamPublisher: () => Effect.fail(new Error("jetstream publish rejected")),
+        wormAppend: (entry) => {
+          audits.push(entry.type);
+        },
+      });
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const svc = yield* McpEventsService;
+          yield* svc.subscribe({
+            principal: "alice",
+            name: "budget.exhausted",
+            arguments: {},
+            delivery: {
+              mode: "webhook",
+              url: `http://127.0.0.1:${port}/hook`,
+              secret: generateWhsecSecretSync(),
+            },
+          });
+          return yield* svc.emit({
+            eventId: "evt_pub_fail_1",
+            name: "budget.exhausted",
+            timestamp: new Date().toISOString(),
+            data: { budget_id: "b1" },
+          });
+        }).pipe(Effect.provide(layer))
+      );
+      expect(events).toHaveLength(1);
+      expect(audits).toContain("mcp_events.stream_publish_failed");
+      expect(audits).not.toContain("mcp_events.stream_publish");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
   it("requires EventStreamPublisher for managed / CLAWQL_EVENTS_REQUIRE_JETSTREAM", async () => {
     expect(CLAWQL_EVENTS_WEBHOOK_QUEUE_GROUP).toBe("clawql-events-webhook");
     expect(
@@ -392,6 +464,26 @@ describe("HTTP / MCP subscription store parity", () => {
         })
       ).not.toThrow();
     } finally {
+      if (prev === undefined) delete process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM;
+      else process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM = prev;
+    }
+  });
+
+  it("does not construct Live at import; managed Live still requires a publisher", async () => {
+    resetMcpEventsServiceLiveForTests();
+    const prev = process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM;
+    process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM = "1";
+    try {
+      await expect(
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const svc = yield* McpEventsService;
+            return yield* svc.list({});
+          }).pipe(Effect.provide(McpEventsServiceLive))
+        )
+      ).rejects.toThrow(/EventStreamPublisher/);
+    } finally {
+      resetMcpEventsServiceLiveForTests();
       if (prev === undefined) delete process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM;
       else process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM = prev;
     }

@@ -8,6 +8,8 @@ import {
   makeClawqlHome,
   managedRequest,
   mintAccessTokenJwt,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -46,6 +48,7 @@ describe("POST /org/delete wire", () => {
     applyManagedEnv({ home, stub });
     process.env.CLAWQL_MANAGED_ORG_ID = ORG;
     delete process.env.CLAWQL_E2E_HARNESS;
+    await provisionInternalWireOrg(ORG);
   });
 
   afterEach(async () => {
@@ -56,7 +59,7 @@ describe("POST /org/delete wire", () => {
     }
   });
 
-  function registerAdmin(token: string, userId = "user-delete-admin"): void {
+  async function registerAdmin(token: string, userId = "user-delete-admin"): Promise<void> {
     stub.users.set(token, {
       id: userId,
       email: "admin@example.com",
@@ -67,6 +70,12 @@ describe("POST /org/delete wire", () => {
       },
       user_metadata: {},
     });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId,
+      email: "admin@example.com",
+      orgRole: "billing_admin",
+    });
   }
 
   it("refuses delete when only pinVerified is set (no WebAuthn)", async () => {
@@ -74,7 +83,7 @@ describe("POST /org/delete wire", () => {
       sub: "user-delete-admin",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerAdmin(token);
+    await registerAdmin(token);
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -92,7 +101,7 @@ describe("POST /org/delete wire", () => {
       sub: "user-delete-admin",
       auth_time: Math.floor(Date.now() / 1000) - 600,
     });
-    registerAdmin(token);
+    await registerAdmin(token);
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -111,7 +120,7 @@ describe("POST /org/delete wire", () => {
       sub: userId,
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerAdmin(token, userId);
+    await registerAdmin(token, userId);
     const soft = createSoftAuthenticator();
     await Effect.runPromise(
       enrollApproveCredentialEffect(

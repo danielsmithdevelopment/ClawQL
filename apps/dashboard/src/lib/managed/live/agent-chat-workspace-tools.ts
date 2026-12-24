@@ -2,11 +2,16 @@
  * Command, file editor, and typed-URL helpers for a session workspace.
  * Paths stay inside the asserted workspace leaf.
  */
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 
 import { randomBytes } from "node:crypto";
 
+import {
+  listContainedWorkspaceFiles,
+  readContainedUtf8File,
+  statContainedExistingPath,
+  writeContainedUtf8File,
+} from "clawql-agents";
 import { Effect } from "effect";
 
 import {
@@ -24,6 +29,7 @@ import {
   resolveAgentChatRepoBaseDirEffect,
 } from "@/lib/managed/live/agent-chat-repository-registry";
 import { assertSessionWorkspaceEffect } from "@/lib/managed/live/agent-chat-workspace-invariant";
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
 import {
   getAgentChatSessionEffect,
   mutateAgentChatJournalEffect,
@@ -166,22 +172,12 @@ export async function listAgentChatWorkspaceFiles(input: {
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<readonly string[]> {
+  assertHostExecutionAllowed("listAgentChatWorkspaceFiles", input.env ?? process.env);
   const { workspaceAbs } = await sessionWorkspace(input);
-  const found: string[] = [];
-  async function walk(dir: string): Promise<void> {
-    if (found.length >= FILE_CAP) return;
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (found.length >= FILE_CAP) return;
-      if (entry.name === ".git" || entry.name === "node_modules") continue;
-      const abs = join(dir, entry.name);
-      const rel = relative(workspaceAbs, abs).split(sep).join("/");
-      if (entry.isDirectory()) await walk(abs);
-      else if (entry.isFile()) found.push(rel);
-    }
-  }
-  await walk(workspaceAbs);
-  return found.sort();
+  return listContainedWorkspaceFiles(workspaceAbs, {
+    skipNames: [".git", "node_modules"],
+    limit: FILE_CAP,
+  });
 }
 
 export async function readAgentChatWorkspaceFile(input: {
@@ -190,12 +186,12 @@ export async function readAgentChatWorkspaceFile(input: {
   readonly path: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly path: string; readonly content: string }> {
+  assertHostExecutionAllowed("readAgentChatWorkspaceFile", input.env ?? process.env);
   const { workspaceAbs } = await sessionWorkspace(input);
-  const abs = resolveWorkspaceRelativePath(workspaceAbs, input.path);
-  const info = await stat(abs);
-  if (!info.isFile()) throw new Error("Not a file.");
+  const info = await statContainedExistingPath(workspaceAbs, input.path);
+  if (!info.isFile) throw new Error("Not a file.");
   if (info.size > TEXT_CAP) throw textCapError();
-  return { path: input.path, content: await readFile(abs, "utf8") };
+  return { path: input.path, content: await readContainedUtf8File(workspaceAbs, input.path) };
 }
 
 export async function writeAgentChatWorkspaceFile(input: {
@@ -205,11 +201,10 @@ export async function writeAgentChatWorkspaceFile(input: {
   readonly content: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly path: string }> {
+  assertHostExecutionAllowed("writeAgentChatWorkspaceFile", input.env ?? process.env);
   if (input.content.length > TEXT_CAP) throw textCapError();
   const { workspaceAbs } = await sessionWorkspace(input);
-  const abs = resolveWorkspaceRelativePath(workspaceAbs, input.path);
-  await mkdir(dirname(abs), { recursive: true });
-  await writeFile(abs, input.content, "utf8");
+  await writeContainedUtf8File(workspaceAbs, input.path, input.content);
   return { path: input.path };
 }
 
@@ -223,6 +218,7 @@ export async function runAgentChatWorkspaceCommand(input: {
   readonly isAdmin: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatSession> {
+  assertHostExecutionAllowed("runAgentChatWorkspaceCommand", input.env ?? process.env);
   const { session, workspaceAbs } = await sessionWorkspace(input);
   if (input.kind === "shell" && !input.isAdmin) {
     throw new AgentChatSessionForbiddenError("Org admin role required to run a shell command.");
@@ -271,6 +267,7 @@ export async function runAgentChatWorkspaceCommand(input: {
     command,
     sessionId: input.sessionId,
     orgId: input.orgId,
+    env: input.env,
   });
   return saveCommandResult(
     input.orgId,
@@ -288,6 +285,7 @@ export async function setAgentChatPreviewUrl(input: {
   readonly previewUrl: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatSession> {
+  assertHostExecutionAllowed("setAgentChatPreviewUrl", input.env ?? process.env);
   const previewUrl = normalizePreviewUrl(input.previewUrl);
   return Effect.runPromise(
     mutateAgentChatJournalEffect({
