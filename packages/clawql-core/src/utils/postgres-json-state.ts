@@ -80,8 +80,9 @@ export function isPathInsideHome(path: string, home: string): boolean {
 }
 
 /**
- * Vault JSON stays on disk. Connection secrets and provider keys must never
- * enter `clawql_state`, including helper reads and writes.
+ * Vault JSON stays on disk. Connection secrets, provider keys, and TOTP
+ * step-up secrets must never enter `clawql_state`, including helper reads
+ * and writes.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -89,7 +90,7 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!rel || rel.startsWith("..")) return false;
   const base = rel.split("/").pop() ?? "";
   if (!base.endsWith(".json")) return false;
-  if (base === "oauth-pending.json") return true;
+  if (base === "oauth-pending.json" || base === "step-up-totp.json") return true;
   return rel === `vault/${base}` || rel.includes("/vault/");
 }
 

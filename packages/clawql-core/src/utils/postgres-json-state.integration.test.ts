@@ -376,4 +376,44 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(rows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of step-up-totp.json stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const files = [
+        join(home, "Payments", "step-up-totp.json"),
+        join(home, "orgs", "org-a", "Payments", "step-up-totp.json"),
+      ];
+      const body = {
+        subjects: {
+          usr_inventory: {
+            subjectId: "usr_inventory",
+            secretBase32: "totp-not-real",
+            enrolledAt: "2026-01-01T00:00:00.000Z",
+          },
+        },
+      };
+      for (const file of files) {
+        await mkdir(join(file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(file, body);
+        expect(JSON.parse(await readFile(file, "utf8"))).toEqual(body);
+        expect(await readJsonObjectFile(file)).toEqual(body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const file of files) {
+        expect(migrated.stores.some((row) => row.skipped && row.path === file)).toBe(true);
+        expect(JSON.parse(await readFile(file, "utf8"))).toEqual(body);
+      }
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT path, body FROM clawql_state WHERE path LIKE '%step-up-totp.json' OR body::text LIKE '%totp-not-real%'",
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: "SELECT path, body FROM clawql_state WHERE path LIKE '%step-up-totp.json' OR body::text LIKE '%totp-not-real%'",
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });
