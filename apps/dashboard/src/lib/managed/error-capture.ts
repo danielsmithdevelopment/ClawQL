@@ -16,7 +16,7 @@ import {
   decideReleaseForText,
   destinationFromAiProvider,
   LOCAL_ONLY_DOCUMENT_POLICY,
-} from "../../../../../packages/clawql-core/src/data-policy/index";
+} from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 function envTruthy(v: string | undefined): boolean {
