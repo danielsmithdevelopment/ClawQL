@@ -17,7 +17,7 @@ Part 1 is not claimed as passing. Unrun steps stay `not_run`. Failed steps stay 
 
 - Pull requests run only the guards and the boot check.
 - Run the full journey by hand until Stage 1 is merged.
-- After Stage 1 is merged, the full journey runs nightly (`schedule`) and on `workflow_dispatch`.
+- This workflow has no `schedule` trigger until Stage 1 is merged.
 
 ## Steps not written yet
 

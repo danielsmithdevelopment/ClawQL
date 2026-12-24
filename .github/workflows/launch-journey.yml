@@ -1,7 +1,6 @@
 # T22 launch journey against production images. Never sets CLAWQL_E2E_HARNESS.
-# Pull requests run guards and the boot check only. The full journey runs on
-# the nightly schedule (and workflow_dispatch) after Stage 1; until then run it
-# by hand.
+# Pull requests run guards and the boot check only. The full journey is a
+# hand run. Do not add a schedule trigger until Stage 1 is merged.
 name: Launch journey
 
 on:
@@ -13,8 +12,6 @@ on:
       - "apps/dashboard/Dockerfile"
       - "docker/Dockerfile"
   workflow_dispatch:
-  schedule:
-    - cron: "41 8 * * *"
 
 permissions:
   contents: read
@@ -63,7 +60,7 @@ jobs:
 
   journey:
     name: Stage 1 production-image journey
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     needs: [guards]

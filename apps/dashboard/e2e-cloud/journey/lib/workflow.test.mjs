@@ -26,15 +26,16 @@ describe("launch journey CI split", () => {
     assert.match(boot, /if: github.event_name == 'pull_request'/);
     assert.match(boot, /boot\.sh/);
     assert.doesNotMatch(boot, /run\.mjs/);
-    assert.match(journey, /github.event_name == 'schedule'/);
+    assert.doesNotMatch(journey, /github.event_name == 'pull_request'/);
   });
 
-  it("runs the full journey on the nightly schedule, not on pull requests", async () => {
+  it("keeps the full journey off pull requests and has no schedule trigger until Stage 1", async () => {
     const yml = await readFile(workflowPath, "utf8");
-    assert.match(yml, /schedule:/);
+    assert.doesNotMatch(yml, /^  schedule:/m);
+    assert.doesNotMatch(yml, /cron:/);
     assert.match(yml, /name: Stage 1 production-image journey/);
     const journey = jobBlock(yml, "journey");
-    assert.match(journey, /github.event_name == 'schedule'/);
+    assert.match(journey, /github.event_name == 'workflow_dispatch'/);
     assert.match(journey, /run: node apps\/dashboard\/e2e-cloud\/journey\/run\.mjs/);
     const boot = jobBlock(yml, "boot");
     assert.doesNotMatch(boot, /run: node apps\/dashboard\/e2e-cloud\/journey\/run\.mjs/);

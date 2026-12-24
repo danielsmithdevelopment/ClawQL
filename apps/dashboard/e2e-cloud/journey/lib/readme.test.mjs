@@ -17,10 +17,11 @@ describe("launch journey README honesty", () => {
     assert.match(readme, /Part 1 is not claimed as passing/i);
   });
 
-  it("says pull requests run guards and boot, and the full journey is manual until Stage 1 then nightly", async () => {
+  it("says pull requests run guards and boot, and the full journey is a hand run with no schedule until Stage 1", async () => {
     const readme = await readFile(join(here, "../README.md"), "utf8");
     assert.match(readme, /pull requests run only the guards and the boot check/i);
     assert.match(readme, /by hand until Stage 1 is merged/i);
-    assert.match(readme, /nightly/i);
+    assert.match(readme, /no `schedule` trigger until Stage 1 is merged/i);
+    assert.doesNotMatch(readme, /runs nightly/i);
   });
 });
