@@ -342,14 +342,14 @@ Compare gateways only with **measured, equal-arm** results ([`/benchmarks`](http
 
 ### Hosted Plan Pricing (July 2026 — plugin bundles)
 
-| Tier                    | Price          | Notes                                                                                                                                                                      |
-| ----------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Self-hosted             | $0             | Full OSS; self-managed                                                                                                                                                     |
-| Planned                 | $29–99/mo      | Gateway + memory; no IDP/GPU                                                                                                                                               |
-| Shared                  | $299/mo        | Full IDP + Onyx + VDR + vault                                                                                                                                              |
-| Dedicated               | $599/mo        | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
-| Enterprise              | from $3,500/mo | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |
-| Optional add-on         | +$200/mo       | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |
+| Tier            | Price          | Notes                                                                                                                                                                      |
+| --------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Self-hosted     | $0             | Full OSS; self-managed                                                                                                                                                     |
+| Planned         | $29–99/mo      | Gateway + memory; no IDP/GPU                                                                                                                                               |
+| Shared          | $299/mo        | Full IDP + Onyx + VDR + vault                                                                                                                                              |
+| Dedicated       | $599/mo        | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
+| Enterprise      | from $3,500/mo | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |
+| Optional add-on | +$200/mo       | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |
 
 > Indicative GTM numbers — validate against infrastructure cost modeling before launch. See also `docs/gtm/` (internal) for unpublished ladder variants and corrected bootstrap burn / shared-tenancy economics.
 
@@ -357,13 +357,13 @@ Compare gateways only with **measured, equal-arm** results ([`/benchmarks`](http
 
 Representative: 25 users, 25k docs/mo, VDR + compliance.
 
-| Component       | Incumbent vs ClawQL Dedicated                                    |
-| --------------- | ---------------------------------------------------------------- |
-| IDP             | Hyperscience / ABBYY five–six figures → **included**             |
-| VDR             | Intralinks/Datasite/Ansarada → **included**                      |
-| Semantic search | Algolia/Coveo/Glean → **included**                               |
-| Merkle audit    | Custom build → **included**                                      |
-| Sovereign LLM   | Not available elsewhere → **included on Dedicated**              |
+| Component       | Incumbent vs ClawQL Dedicated                                     |
+| --------------- | ----------------------------------------------------------------- |
+| IDP             | Hyperscience / ABBYY five–six figures → **included**              |
+| VDR             | Intralinks/Datasite/Ansarada → **included**                       |
+| Semantic search | Algolia/Coveo/Glean → **included**                                |
+| Merkle audit    | Custom build → **included**                                       |
+| Sovereign LLM   | Not available elsewhere → **included on Dedicated**               |
 | **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |
 
 ### Verticals
