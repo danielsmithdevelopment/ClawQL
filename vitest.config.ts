@@ -57,6 +57,7 @@ export default defineConfig({
       "packages/clawql-inference/src/**/*.test.ts",
       "packages/openbench-dataset/src/**/*.test.ts",
       "packages/clawql-payments/src/**/*.test.ts",
+      "packages/clawql-providers/src/**/*.test.ts",
       "packages/clawql-release/src/**/*.test.ts",
       "packages/panguard-mcp-bridge/src/**/*.test.ts",
       "packages/clawql-harness/src/**/*.test.ts",

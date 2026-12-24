@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-06T04:55:36.734Z",
-  "treeSha256": "a8813e89b3435f4a4226660a172f15b77029e3481a8a48e05c6d4f0c2408135c",
-  "totalBytes": 96435980,
+  "generatedAt": "2026-12-24T00:10:39.242Z",
+  "treeSha256": "a339d9955371b19f19fd6992f30e5b743e6c7786a8558a469f18c19d6047a28e",
+  "totalBytes": 96435683,
   "files": {
     "atlassian/bitbucket/openapi.yaml": "7a9a7b2296362ffab3b3aa17bcf45726e8a620bab48854bed7c1a58920fda0e5",
     "atlassian/jira/openapi.yaml": "bea00cf77a5a12df16989db3d308cc6856ee7423391794049aff0b0e8e6a1e5c",
@@ -62,7 +62,7 @@
     "cloudflare/openapi.yaml": "9fd474fa235d919e23c380058e96d873aa6c3118303dc54eb2ed9776a147707e",
     "coneshare/openapi.yaml": "94bea24df4a1ba547b6d6fcc63d7d05aa0e89daa94db94f52852452363a99db4",
     "docling/openapi.yaml": "622e32823392f1c18e8c4d336d4ce343ae59c71ad1ce5a1d04200aa5b3dcf188",
-    "github/openapi.yaml": "527692054ed0fc137f8ca1b7d62b80bcdb8d8552ec500713b5d6690cda9549c2",
+    "github/openapi.yaml": "2523d953f1b7e8f0871552032b70ee2de486e14131df2b53ca39a4903bdd0907",
     "google/apis/aiplatform-v1/discovery.json": "b9d63d4591f1916607e511cf338bcfa273435f43f999acf4c4ec2357818a784a",
     "google/apis/artifactregistry-v1/discovery.json": "f97bc520c06671955daecc7633f68730cd7bb734aa8606285524d31141903066",
     "google/apis/bigquery-v2/discovery.json": "bd0be7fb2183a4d154bf64ad4ed0e473dce2762072aba818013d3a5b331ae3f4",
