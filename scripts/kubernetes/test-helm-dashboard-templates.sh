@@ -98,6 +98,7 @@ must_fail_managed() {
       2>&1
   )"; then
     echo "FAIL: expected managed dashboard render to fail (${desc})" >&2
+    echo "${out}" >&2
     exit 1
   fi
   echo "OK: managed render refused (${desc})"
