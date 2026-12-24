@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
-import { requireManagedOrgSession } from "@/lib/api-auth";
+import { requireManagedAdminSession, requireManagedOrgSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import QRCode from "qrcode";
 
@@ -13,6 +13,7 @@ import {
   markLocalInferencePwaEffect,
   parseVerifyReport,
   registerLocalInferenceEndpointEffect,
+  removeLocalInferenceEndpointEffect,
   saveLocalInferenceInstallEffect,
 } from "@/lib/managed/live/local-inference";
 import {
@@ -39,7 +40,7 @@ function fail(cause: unknown, status = 400): NextResponse {
     {
       error: cause instanceof Error ? cause.message : String(cause),
     },
-    { status },
+    { status }
   );
 }
 
@@ -53,7 +54,7 @@ export async function GET(req: Request) {
       getLocalInferenceStateEffect({
         orgId: auth.session.orgId,
         hostHeader: req.headers.get("host"),
-      }),
+      })
     );
     return NextResponse.json(state);
   } catch (cause) {
@@ -88,7 +89,7 @@ export async function POST(req: Request) {
                   webgpu?: boolean | null;
                 })
               : null,
-        }),
+        })
       );
       return NextResponse.json(stored);
     }
@@ -99,7 +100,7 @@ export async function POST(req: Request) {
         req.headers.get("origin") ||
         "";
       const stored = await Effect.runPromise(
-        saveLocalInferenceInstallEffect({ orgId, consoleOrigin: origin }),
+        saveLocalInferenceInstallEffect({ orgId, consoleOrigin: origin })
       );
       return NextResponse.json(stored);
     }
@@ -114,7 +115,7 @@ export async function POST(req: Request) {
           certTier: body.certTier,
           loginServer: typeof body.loginServer === "string" ? body.loginServer : null,
           hostHeader,
-        }),
+        })
       );
       return NextResponse.json({ ...result.stored, meshDetail: result.meshDetail });
     }
@@ -125,7 +126,19 @@ export async function POST(req: Request) {
           orgId,
           httpsUrl: typeof body.httpsUrl === "string" ? body.httpsUrl : "",
           nodeName: typeof body.nodeName === "string" ? body.nodeName : null,
-        }),
+        })
+      );
+      return NextResponse.json(stored);
+    }
+
+    if (action === "remove") {
+      const admin = await requireManagedAdminSession(req);
+      if (!admin.ok) return admin.response;
+      const stored = await Effect.runPromise(
+        removeLocalInferenceEndpointEffect({
+          orgId: admin.session.orgId,
+          actor: admin.session.email,
+        })
       );
       return NextResponse.json(stored);
     }
@@ -135,7 +148,7 @@ export async function POST(req: Request) {
         applyLocalInferenceVerifyReportEffect({
           orgId,
           report: parseVerifyReport(body),
-        }),
+        })
       );
       return NextResponse.json(outcome);
     }
@@ -155,11 +168,9 @@ export async function POST(req: Request) {
       }
       const channel = body.channel === "link" ? "link" : "qr";
       const issued = await Effect.runPromise(
-        issueLocalInferencePairingEffect({ orgId, consoleOrigin: origin, channel }),
+        issueLocalInferencePairingEffect({ orgId, consoleOrigin: origin, channel })
       );
-      await Effect.runPromise(
-        recordLocalInferenceFunnelEventEffect({ orgId, step: "pair" }),
-      );
+      await Effect.runPromise(recordLocalInferenceFunnelEventEffect({ orgId, step: "pair" }));
       if (channel === "link") {
         return NextResponse.json({
           ...issued.stored,
@@ -179,7 +190,7 @@ export async function POST(req: Request) {
     if (action === "consumePairing") {
       const token = typeof body.token === "string" ? body.token : "";
       const consumed = await Effect.runPromise(
-        consumeLocalInferencePairingEffect({ orgId, token }),
+        consumeLocalInferencePairingEffect({ orgId, token })
       );
       return NextResponse.json({
         ...consumed.stored,
@@ -195,7 +206,7 @@ export async function POST(req: Request) {
         reportLocalInferenceDeviceEffect({
           orgId,
           report: parseDeviceReport(body),
-        }),
+        })
       );
       return NextResponse.json(stored);
     }
@@ -203,9 +214,9 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         error:
-          "Unknown local-inference action. Use detect, install, mesh, register, verify, pwa, issuePairing, consumePairing, or reportDevice.",
+          "Unknown local-inference action. Use detect, install, mesh, register, remove, verify, pwa, issuePairing, consumePairing, or reportDevice.",
       },
-      { status: 400 },
+      { status: 400 }
     );
   } catch (cause) {
     return fail(cause);

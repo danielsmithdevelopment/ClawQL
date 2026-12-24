@@ -17,7 +17,9 @@ import {
   type LocalChatProbe,
 } from "@/lib/managed/live/agent-chat-local-sleep";
 import {
+  LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE,
   loadLocalInferenceEffect,
+  localInferenceEndpointWasRemoved,
   registeredLocalInferenceUrl,
 } from "@/lib/managed/live/local-inference-store";
 
@@ -76,6 +78,9 @@ export const resolveLocalChatBaseUrlEffect = (input: {
     let registeredHttpsUrl: string | null = null;
     if (orgId) {
       const stored = yield* loadLocalInferenceEffect({ orgId, env });
+      if (localInferenceEndpointWasRemoved(stored, env)) {
+        return yield* Effect.fail(new Error(LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE));
+      }
       registeredHttpsUrl = registeredLocalInferenceUrl(stored);
     }
     const base = registeredHttpsUrl ? registeredHttpsUrl : localModelBaseUrl(env);
