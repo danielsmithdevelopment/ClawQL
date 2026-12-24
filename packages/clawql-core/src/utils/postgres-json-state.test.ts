@@ -133,6 +133,12 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/density-bags/bag_00000001_abcd.json", env)
     ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/agent-sessions.json", env)).toBe(
+      false
+    );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/agent-sessions.json", env)
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });

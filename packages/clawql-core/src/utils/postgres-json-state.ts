@@ -84,8 +84,8 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * secrets, Stripe webhook secrets, push device tokens, Agent Chat webhook
  * tokens, MCP event webhook secrets, source env maps, pending-action
  * confirmation codes, parked execute args, WebAuthn challenges, checkpoint
- * workspace text, and density-bag tool arguments must never enter
- * `clawql_state`, including helper reads and writes.
+ * workspace text, density-bag tool arguments, and Agent Chat session journals
+ * must never enter `clawql_state`, including helper reads and writes.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -100,7 +100,8 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
     base === "push-devices.json" ||
     base === "agent-chat-automations.json" ||
     base === "sources.json" ||
-    base === "subscriptions.json"
+    base === "subscriptions.json" ||
+    base === "agent-sessions.json"
   ) {
     return true;
   }
