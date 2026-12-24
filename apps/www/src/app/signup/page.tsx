@@ -8,8 +8,8 @@ import { IdpStageCard, ToolCard } from '@/components/sections/clawql-marketing'
 import { Feature, FeaturesThreeColumn } from '@/components/sections/features-three-column'
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
 import { idpPipelineStages, mcpToolTiers } from '@/lib/marketing'
-import { hostedFreeTrial, pricing } from '@/lib/pricing'
-import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
+import { hostedFreeTrial } from '@/lib/pricing'
+import { isSignupStripeCheckoutActive } from '@/lib/self-serve-checkout'
 import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
 
@@ -22,7 +22,7 @@ export const metadata = pageMetadata({
 
 /** Static export (Lighthouse): plan query is read client-side in SignupCtaForm. */
 export default function Page() {
-  const selfServe = isSelfServeCheckoutConfigured()
+  const selfServe = isSignupStripeCheckoutActive()
   return (
     <>
       <HeroSimpleCentered
@@ -32,9 +32,7 @@ export default function Page() {
           <p>
             {selfServe ? (
               <>
-                {hostedFreeTrial.subheadline} Gateway from {pricing.developer.monthlyPrice}/mo, Teams{' '}
-                {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo. Real estate teams:
-                see the{' '}
+                {hostedFreeTrial.subheadline} Real estate teams: see the{' '}
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
                 </a>{' '}
@@ -49,10 +47,7 @@ export default function Page() {
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
                 </a>{' '}
-                to forward before your demo. Hosted evaluation targets the Developer experience (
-                {hostedFreeTrial.durationDays}
-                -day window once provisioned). Gateway from {pricing.developer.monthlyPrice}/mo, Teams{' '}
-                {pricing.teams.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo.
+                to forward before your demo. Hosted pricing is not announced yet. Request access.
               </>
             )}
           </p>
@@ -92,8 +87,8 @@ export default function Page() {
               headline="run_idp_pipeline"
               subheadline={
                 <p>
-                  Automated archive intake → Docling → archive store → Onyx → Coneshare — one tool
-                  call, retries and Merkle snapshots included.
+                  Automated archive intake → Docling → archive store → Onyx → Coneshare — one tool call, retries and
+                  Merkle snapshots included.
                 </p>
               }
             />
@@ -144,8 +139,7 @@ export default function Page() {
       <section className="pb-24">
         <div className="mx-auto flex max-w-xl flex-col items-center gap-4 px-6 text-center">
           <p className="text-sm/7 text-mist-700 dark:text-mist-400">
-            Enterprise: dedicated node, custom fine-tuning, EU multi-region — from {pricing.enterprise.priceFrom}
-            {pricing.enterprise.period}.{' '}
+            Hosted pricing is not announced yet. Request access.{' '}
             <a href={site.urls.contact} className="underline">
               Contact sales
             </a>{' '}

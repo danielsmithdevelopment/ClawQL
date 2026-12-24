@@ -1,18 +1,11 @@
 'use client'
 
+import { type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
+import { hostedPricingCopy } from '@/lib/pricing'
+import { selfServeCheckoutApiUrl, selfServeCheckoutRedirectUrls } from '@/lib/self-serve-checkout'
 import { clsx } from 'clsx/lite'
 import { useState, type ComponentProps, type FormEvent } from 'react'
 import { Button } from './button'
-import {
-  checkoutPlanLabel,
-  type SelfServeCheckoutPlan,
-} from '@/lib/checkout-plan'
-import { pricing } from '@/lib/pricing'
-import { selfServeCheckoutApiUrl, selfServeCheckoutRedirectUrls } from '@/lib/self-serve-checkout'
-
-function planPrice(plan: SelfServeCheckoutPlan): string {
-  return plan === 'team' ? pricing.teams.monthlyPrice : pricing.developer.monthlyPrice
-}
 
 /** Self-serve Checkout form — POSTs to CPC `POST …/checkout/session` and redirects to Stripe. */
 export function SelfServeCheckoutForm({
@@ -24,8 +17,6 @@ export function SelfServeCheckoutForm({
   const [email, setEmail] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
-  const planLabel = checkoutPlanLabel(checkoutPlan)
-  const price = planPrice(checkoutPlan)
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -73,9 +64,7 @@ export function SelfServeCheckoutForm({
       {...props}
     >
       <p className="text-sm/7 text-mist-700 dark:text-mist-300">
-        Start {planLabel} ({price}
-        {pricing.developer.period}) with Stripe Checkout. Org provisions after payment via webhook. After Checkout you
-        sign in on the managed console (httpOnly cookies are set there only).
+        {hostedPricingCopy.body} Checkout stays off until hosted pricing is announced.
       </p>
       <label className="flex flex-col gap-1.5 text-sm/7">
         <span className="font-medium text-mist-950 dark:text-white">
@@ -113,7 +102,7 @@ export function SelfServeCheckoutForm({
         </p>
       ) : null}
       <Button type="submit" color="dark/light" className="self-start" disabled={pending}>
-        {pending ? 'Redirecting…' : `Subscribe to ${planLabel} · ${price}/mo`}
+        {pending ? 'Redirecting…' : 'Checkout is off until hosted pricing is announced'}
       </Button>
     </form>
   )

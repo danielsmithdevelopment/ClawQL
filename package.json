@@ -168,6 +168,7 @@
     "check:agent-claims": "node scripts/check-agent-claims.mjs",
     "check:launch-claims": "node scripts/check-launch-claims.mjs",
     "check:customer-facing-wording": "node scripts/check-customer-facing-wording.mjs",
+    "check:pricing-catalog": "node scripts/check-pricing-catalog.mjs && node scripts/check-pricing-catalog.test.mjs",
     "check:skills-mirror": "node scripts/check-skills-mirror.mjs",
     "check:secure-defaults": "node scripts/check-secure-defaults.mjs",
     "check:unfinished-console-controls": "node scripts/check-unfinished-console-controls.mjs && node scripts/check-unfinished-console-controls.mjs --self-test",

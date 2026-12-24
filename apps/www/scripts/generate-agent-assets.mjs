@@ -267,13 +267,12 @@ function buildPricingMd() {
 ## Managed (early access)
 
 - Request access: ${origin}/signup/
-- Gateway tiers include vault memory; Teams adds Onyx
-- IDP tiers (Starter from $299/mo) activate document processing on a dedicated tenant
+- Hosted pricing is not announced yet. Request access.
 - Same MCP URL when you upgrade
 
 ## What agents should know
 
-- Plans, free tier, and limits are also on the HTML page: ${origin}/pricing/
+- Hosted pricing is not announced yet. Request access. HTML page: ${origin}/pricing/
 - Technical docs: ${docs}/getting-started
 - Full HTML pricing (authoritative for humans): ${origin}/pricing/
 

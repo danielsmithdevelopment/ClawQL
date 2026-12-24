@@ -27,7 +27,7 @@ This document is the source of truth for implementers. Decisions below are close
 | Construction         | `WORMAuditTrail.create()` only.                                                                                                                                                                    |
 | Event types          | Closed union + `VENDOR_EXTENSION` / `metadata.vendorType`.                                                                                                                                         |
 | QR                   | Keys from env/KMS. ECC **M**.                                                                                                                                                                      |
-| Pricing              | $99/mo GTM. Not encoded in `clawql-payments`.                                                                                                                                                      |
+| Pricing              | Standalone list price not announced. Not encoded in `clawql-payments` until published.                                                                                                             |
 
 **Locked DAG**
 
@@ -52,7 +52,7 @@ The standalone constraint is architectural. `clawql-audit` has zero dependencies
 
 **Sales motion:** a company deploying OpenHands or LangGraph searches for "AI agent audit trail", deploys `clawql-audit` in a day, and later buys retrieval, memory, and scope enforcement — already a ClawQL customer. Audit is the wedge.
 
-**Pricing:** $99/month standalone. Included in ClawQL Business and above. Enterprise TEE adds hardware-attested entries and QR air-gap export.
+**Pricing:** Standalone list price not announced. Bundled with ClawQL Business and above when those tiers ship. Enterprise TEE adds hardware-attested entries and QR air-gap export.
 
 ---
 

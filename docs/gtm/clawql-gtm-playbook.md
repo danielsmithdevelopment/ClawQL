@@ -1,5 +1,7 @@
 # ClawQL Go-To-Market Playbook
 
+> Old prices in this document are a **placeholder, not current**. Hosted pricing is not announced yet.
+
 **Zero to Shared Tenancy: A Realistic Bootstrap Path**
 
 | Field         | Value                                                                                                                                                                                                                                                                                                                                     |

@@ -68,8 +68,8 @@ export default function Page() {
             <p className="mt-2">
               Document-heavy teams of 20–200 people in legal, M&A diligence, healthcare operations, and lending — teams
               that already spend $500–2k/mo on SaaS and need agent memory plus document intelligence.
-              Gateway-only developers evaluating MCP infrastructure start on Developer or Teams; IDP activates when they
-              need classify/extract and VDR.
+              Gateway-only developers evaluating MCP infrastructure can self-host today; IDP activates when they need
+              classify/extract and VDR. Hosted pricing is not announced yet. Request access.
             </p>
           </div>
           <div className="rounded-xl bg-mist-950/2.5 p-6 dark:bg-white/5">

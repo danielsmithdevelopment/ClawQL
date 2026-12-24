@@ -49,8 +49,8 @@ export default function Page() {
           required, local-only inference defaults, and refuses common escape hatches.
         </li>
         <li>
-          <strong>Optional Sovereign Security Pack</strong> on paid tiers — Kata, weight integrity, fail-closed ATR,
-          posture reports (see <Link href={site.urls.pricing}>/pricing</Link>).
+          Optional Kata, weight integrity, fail-closed ATR, and posture reports. Hosted pricing is not announced yet.
+          Request access (see <Link href={site.urls.pricing}>/pricing</Link>).
         </li>
       </ul>
 

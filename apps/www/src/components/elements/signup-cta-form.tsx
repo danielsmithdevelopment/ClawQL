@@ -8,7 +8,7 @@ import { SelfServeCheckoutForm } from '@/components/elements/self-serve-checkout
 import { SupabaseSignupForm } from '@/components/elements/supabase-signup-form'
 import { WaitlistSignupForm } from '@/components/elements/waitlist-signup-form'
 import { selfServeCheckoutPlanOrDefault, type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
-import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
+import { isSelfServeCheckoutConfigured, isSignupStripeCheckoutActive } from '@/lib/self-serve-checkout'
 import { isSupabaseAuthConfigured } from '@/lib/supabase-auth'
 
 function SignupCtaFormBody({
@@ -22,6 +22,9 @@ function SignupCtaFormBody({
 }) {
   if (checkoutPlan == null) {
     return <ContactSalesCheckout className={className} requestedPlan={requestedPlan} />
+  }
+  if (!isSignupStripeCheckoutActive()) {
+    return <WaitlistSignupForm className={className} />
   }
   if (isSupabaseAuthConfigured()) {
     return <SupabaseSignupForm className={className} checkoutPlan={checkoutPlan} />
