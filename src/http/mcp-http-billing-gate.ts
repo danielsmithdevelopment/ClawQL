@@ -143,3 +143,16 @@ export async function hostedGrpcToolCallBillingAllows(
 export function grpcBillingClaimsFromAuthContext(ctx: GrpcAuthContext): GatewayBillingClaims {
   return { orgId: ctx.orgId, tenantId: ctx.tenantId };
 }
+
+/** Session JSON-RPC line gate (single message or batch array). */
+export async function hostedGrpcSessionJsonRpcAllows(
+  claims: GatewayBillingClaims | undefined,
+  body: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  if (!Effect.runSync(billingRulesEnabled(env))) return true;
+  const orgId = gatewayOrgIdFromClaims(claims);
+  if (!orgId) return false;
+  const access = await loadOrgBillingAccess(orgId, env);
+  return mcpBillingAllowsBody(body, access);
+}

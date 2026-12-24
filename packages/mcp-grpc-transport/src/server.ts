@@ -131,6 +131,11 @@ export type GrpcMcpServerOptions = {
     input: { toolName: string; arguments: Record<string, unknown> }
   ) => Promise<boolean> | boolean;
   /**
+   * Per-line JSON-RPC billing for **`Session`** (single object or batch array).
+   * Return false to reject before the MCP server handles the line.
+   */
+  authorizeSessionJsonRpc?: (ctx: GrpcAuthContext, body: unknown) => Promise<boolean> | boolean;
+  /**
    * Passed to `grpc.Server` (e.g. `interceptors` for OpenTelemetry / metadata, see
    * [Google Cloud gRPC + MCP](https://cloud.google.com/blog/products/networking/grpc-as-a-native-transport-for-mcp)).
    */
@@ -297,6 +302,57 @@ type LoadedGrpcPackage = {
 /**
  * MCP `Transport` backed by a gRPC duplex stream (`JsonRpcLine`).
  */
+const SESSION_BILLING_REFUSAL_ERROR = {
+  code: -32000,
+  message: "Organization is read-only. Export stays available.",
+} as const;
+
+function jsonRpcIdFromLineBody(item: unknown): unknown | undefined {
+  if (!item || typeof item !== "object" || !("id" in item)) return undefined;
+  const id = (item as { id?: unknown }).id;
+  return id === undefined ? undefined : id;
+}
+
+function writeSessionBillingRefusal(
+  call: grpc.ServerDuplexStream<JsonRpcLineMsg, JsonRpcLineMsg>,
+  parsed: unknown
+): void {
+  const emit = (id: unknown) => {
+    call.write({
+      line: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        error: SESSION_BILLING_REFUSAL_ERROR,
+      }),
+    });
+  };
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const id = jsonRpcIdFromLineBody(item);
+      if (id !== undefined) emit(id);
+    }
+    return;
+  }
+  const id = jsonRpcIdFromLineBody(parsed);
+  if (id !== undefined) emit(id);
+}
+
+function deliverParsedSessionLine(
+  onmessage: ((message: JSONRPCMessage, extra?: MessageExtraInfo) => void) | undefined,
+  parsed: unknown,
+  extra: MessageExtraInfo
+): void {
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const message = JSONRPCMessageSchema.parse(item);
+      onmessage?.(message, extra);
+    }
+    return;
+  }
+  const message = JSONRPCMessageSchema.parse(parsed);
+  onmessage?.(message, extra);
+}
+
 export class GrpcMcpSessionTransport implements Transport {
   sessionId?: string;
   onclose?: () => void;
@@ -307,6 +363,7 @@ export class GrpcMcpSessionTransport implements Transport {
   private readonly call: grpc.ServerDuplexStream<JsonRpcLineMsg, JsonRpcLineMsg>;
   /** Audit T1: bind ATR/tenant ALS around every Session message (not only connect). */
   private readonly runMessageWithAuth?: <T>(fn: () => Promise<T> | T) => Promise<T>;
+  private readonly authorizeInboundJsonRpc?: (body: unknown) => Promise<boolean> | boolean;
   private started = false;
   private closed = false;
 
@@ -314,10 +371,12 @@ export class GrpcMcpSessionTransport implements Transport {
     call: grpc.ServerDuplexStream<JsonRpcLineMsg, JsonRpcLineMsg>,
     opts?: {
       runMessageWithAuth?: <T>(fn: () => Promise<T> | T) => Promise<T>;
+      authorizeInboundJsonRpc?: (body: unknown) => Promise<boolean> | boolean;
     }
   ) {
     this.call = call;
     this.runMessageWithAuth = opts?.runMessageWithAuth;
+    this.authorizeInboundJsonRpc = opts?.authorizeInboundJsonRpc;
   }
 
   async start(): Promise<void> {
@@ -338,14 +397,20 @@ export class GrpcMcpSessionTransport implements Transport {
           return;
         }
         const parsed: unknown = JSON.parse(line);
-        const message = JSONRPCMessageSchema.parse(parsed);
         const extra = buildGrpcSessionMessageExtra(this.call, {
           related_request_id: msg.related_request_id ?? undefined,
           resumption_token: msg.resumption_token ?? undefined,
         });
         void (async () => {
           const deliver = async (): Promise<void> => {
-            this.onmessage?.(message, extra);
+            if (this.authorizeInboundJsonRpc) {
+              const allowed = await this.authorizeInboundJsonRpc(parsed);
+              if (!allowed) {
+                writeSessionBillingRefusal(this.call, parsed);
+                return;
+              }
+            }
+            deliverParsedSessionLine(this.onmessage, parsed, extra);
           };
           const withHooks = async (): Promise<void> => {
             if (mcpMessageContextHook) {
@@ -542,6 +607,7 @@ async function maybeStartGrpcMcpServerImpl(
   const authorize = options.authorizeMetadata;
   const runWithAuthContext = options.runWithAuthContext;
   const authorizeToolCall = options.authorizeToolCall;
+  const authorizeSessionJsonRpc = options.authorizeSessionJsonRpc;
 
   function toolNameFromCallToolRequest(request: unknown): string | undefined {
     if (!request || typeof request !== "object") return undefined;
@@ -721,7 +787,13 @@ async function maybeStartGrpcMcpServerImpl(
             ? <T>(fn: () => Promise<T> | T): Promise<T> =>
                 runWithAuthContext(authCtx!, async () => await fn())
             : undefined;
-        const transport = new GrpcMcpSessionTransport(call, { runMessageWithAuth });
+        const transport = new GrpcMcpSessionTransport(call, {
+          runMessageWithAuth,
+          authorizeInboundJsonRpc:
+            authCtx && authorizeSessionJsonRpc
+              ? (body) => authorizeSessionJsonRpc(authCtx, body)
+              : undefined,
+        });
         const started: Promise<McpServer> = createSessionMcp
           ? createSessionMcp()
           : Promise.resolve(createMcp());

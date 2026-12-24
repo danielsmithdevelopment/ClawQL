@@ -67,6 +67,7 @@ import { applySecurityHeadersMiddleware } from "./security-headers.js";
 import {
   grpcBillingClaimsFromAuthContext,
   hostedGrpcMetadataBillingAllows,
+  hostedGrpcSessionJsonRpcAllows,
   hostedGrpcToolCallBillingAllows,
   refuseHostedOrgWriteBilling,
   refuseMcpBilling,
@@ -1309,6 +1310,8 @@ export async function startMcpHttpServer(): Promise<void> {
         toolArguments,
         process.env
       ),
+    authorizeSessionJsonRpc: async (ctx, body) =>
+      hostedGrpcSessionJsonRpcAllows(grpcBillingClaimsFromAuthContext(ctx), body, process.env),
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });
 
