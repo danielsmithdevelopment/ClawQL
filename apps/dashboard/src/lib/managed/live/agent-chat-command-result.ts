@@ -6,6 +6,8 @@ import { spawn } from "node:child_process";
 
 import { buildNpmCacheDir, buildScratchHome, prepareBuildChildEnv } from "clawql-agents";
 
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+
 export type AgentChatCommandResult = {
   readonly command: string;
   readonly exitCode: number | null;
@@ -27,7 +29,9 @@ export async function runRecordedCommand(input: {
   readonly sessionId: string;
   readonly orgId: string;
   readonly timeoutMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatCommandResult> {
+  assertHostExecutionAllowed("runRecordedCommand", input.env ?? process.env);
   const command = input.command.trim();
   if (!command) {
     throw new Error("A command is required.");

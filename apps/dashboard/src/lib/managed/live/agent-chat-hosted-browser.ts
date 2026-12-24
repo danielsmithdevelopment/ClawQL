@@ -5,6 +5,7 @@
 import { Effect } from "effect";
 
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
 import {
   resolveAgentChatRunnerBaseUrl,
   resolveAgentChatRunnerHostEffect,
@@ -55,6 +56,7 @@ async function resolveRunnerBrowserTarget(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ baseUrl: string; workspaceRoot: string; headers: Record<string, string> }> {
   const env = input.env ?? process.env;
+  assertHostExecutionAllowed("hostedBrowserRunner", env);
   await ensureDefaultAgentChatRunner(env);
   const host = await Effect.runPromise(resolveAgentChatRunnerHostEffect({ env }));
   const baseUrl = host.runnerBaseUrl ?? resolveAgentChatRunnerBaseUrl(env);
@@ -121,6 +123,7 @@ export async function readHostedBrowserStatus(input: {
   readonly reason: string | null;
   readonly ports: readonly HostedBrowserPort[];
 }> {
+  assertHostExecutionAllowed("readHostedBrowserStatus", input.env ?? process.env);
   try {
     const statusRes = await postRunnerBrowser({
       ...input,
@@ -173,6 +176,7 @@ export async function fetchHostedBrowserFrame(input: {
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly bytes: Buffer; readonly mimeType: string; readonly url: string | null }> {
+  assertHostExecutionAllowed("fetchHostedBrowserFrame", input.env ?? process.env);
   const target = await resolveRunnerBrowserTarget(input);
   const frameUrl = new URL(`${target.baseUrl}/v1/browser/frame`);
   frameUrl.searchParams.set("sessionId", input.sessionId);
@@ -193,6 +197,7 @@ export async function postHostedBrowserAction(input: {
   readonly body: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly status: number; readonly body: unknown }> {
+  assertHostExecutionAllowed("postHostedBrowserAction", input.env ?? process.env);
   try {
     const res = await postRunnerBrowser(input);
     const body = await res.json().catch(() => ({}));

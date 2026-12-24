@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+
 export type AgentChatMaterializationStrategy = "cow" | "worktree" | "copy" | "clone";
 
 export type AgentChatRepositoryBinding = {
@@ -260,6 +262,7 @@ async function runGit(
   env: NodeJS.ProcessEnv,
   extraEnv: Record<string, string | undefined> = {}
 ): Promise<{ stdout: string; stderr: string }> {
+  assertHostExecutionAllowed("provisionAgentChatGit", env);
   const bin = gitBin(env);
   const token = githubToken(env);
   return new Promise((resolve, reject) => {

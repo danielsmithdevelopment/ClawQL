@@ -183,6 +183,7 @@ export const prepareAgentChatTurnWorkspaceEffect = (input: {
               command: setupCommand,
               sessionId: session.id,
               orgId: input.orgId ?? "",
+              env: input.env,
             }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });

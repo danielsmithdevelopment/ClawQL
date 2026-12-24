@@ -42,8 +42,43 @@ import {
   type AgentChatPostBody,
 } from "@/lib/managed/agent-chat-actions";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import {
+  hostedExecutionBlockedBody,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 export const runtime = "nodejs";
+
+export const HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS = {
+  getQueries: ["workspaceFiles", "workspaceFile", "browser", "browserFrame"] as const,
+  getDiffScopes: ["branch", "unstaged"] as const,
+  postActions: [
+    "pty_status",
+    "pty_decide",
+    "pty_create",
+    "pty_attach",
+    "pty_input",
+    "pty_resize",
+    "pty_read",
+    "register_acp_agent",
+    "start_dev_server",
+    "hosted_browser",
+    "run_workspace_command",
+    "write_workspace_file",
+    "ensure_repository_base",
+    "evict_repository_base",
+    "revert_turn",
+    "open_pull_request",
+  ] as const,
+} as const;
+
+function hostedExecutionBlockedResponse(): NextResponse {
+  return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
+}
+
+function hostExecutionFlag(): boolean {
+  return !isHostedExecutionBlocked(process.env);
+}
 
 function managedOnly(): NextResponse | null {
   if (!isManagedConsole()) {
@@ -72,6 +107,18 @@ export async function GET(req: Request) {
   const browserFrame = url.searchParams.get("browserFrame") === "1";
   const includeArchived = url.searchParams.get("includeArchived") === "1";
   const guestLinks = url.searchParams.get("guestLinks") === "1";
+  const hostedBlocked = isHostedExecutionBlocked(process.env);
+  if (
+    hostedBlocked &&
+    (workspaceFiles ||
+      Boolean(workspaceFile) ||
+      browser ||
+      browserFrame ||
+      diffScopeRaw === "branch" ||
+      diffScopeRaw === "unstaged")
+  ) {
+    return hostedExecutionBlockedResponse();
+  }
   await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
@@ -83,6 +130,7 @@ export async function GET(req: Request) {
     );
     return NextResponse.json({
       hosts: await probeAgentChatRunnerHosts(hosts),
+      hostExecution: hostExecutionFlag(),
       source: "live",
     });
   }
@@ -184,6 +232,7 @@ export async function GET(req: Request) {
     return NextResponse.json({
       repositories: [...registryRows, ...discoverable],
       providers,
+      hostExecution: hostExecutionFlag(),
       source: "live",
     });
   }
@@ -208,7 +257,12 @@ export async function GET(req: Request) {
         { status: 500 }
       );
     }
-    return NextResponse.json({ ...exit.value, providers, source: "live" });
+    return NextResponse.json({
+      ...exit.value,
+      providers,
+      hostExecution: hostExecutionFlag(),
+      source: "live",
+    });
   }
 
   if (sessionId && checkpointRef) {
@@ -228,7 +282,12 @@ export async function GET(req: Request) {
     if (!exit.value) {
       return NextResponse.json({ error: "Checkpoint not found" }, { status: 404 });
     }
-    return NextResponse.json({ checkpoint: exit.value, providers, source: "live" });
+    return NextResponse.json({
+      checkpoint: exit.value,
+      providers,
+      hostExecution: hostExecutionFlag(),
+      source: "live",
+    });
   }
 
   if (sessionId && guestLinks) {
@@ -244,7 +303,11 @@ export async function GET(req: Request) {
         { status: 500 }
       );
     }
-    return NextResponse.json({ links: exit.value, source: "live" });
+    return NextResponse.json({
+      links: exit.value,
+      hostExecution: hostExecutionFlag(),
+      source: "live",
+    });
   }
 
   if (sessionId) {
@@ -291,7 +354,12 @@ export async function GET(req: Request) {
     if (!exit.value) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
-    return NextResponse.json({ session: exit.value, providers, source: "live" });
+    return NextResponse.json({
+      session: exit.value,
+      providers,
+      hostExecution: hostExecutionFlag(),
+      source: "live",
+    });
   }
 
   const reconciled = await Effect.runPromiseExit(
@@ -321,7 +389,12 @@ export async function GET(req: Request) {
       { status: 500 }
     );
   }
-  return NextResponse.json({ sessions: exit.value, providers, source: "live" });
+  return NextResponse.json({
+    sessions: exit.value,
+    providers,
+    hostExecution: hostExecutionFlag(),
+    source: "live",
+  });
 }
 
 export async function POST(req: Request) {
@@ -331,6 +404,14 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
 
   const body = (await req.json().catch(() => ({}))) as AgentChatPostBody;
+
+  if (
+    isHostedExecutionBlocked(process.env) &&
+    typeof body.action === "string" &&
+    (HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS.postActions as readonly string[]).includes(body.action)
+  ) {
+    return hostedExecutionBlockedResponse();
+  }
 
   const terminalAction =
     body.action === "pty_status" ||

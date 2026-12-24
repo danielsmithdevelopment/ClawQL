@@ -3,7 +3,11 @@ import { NextResponse } from "next/server";
 
 import { Effect } from "effect";
 
-import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
+import {
+  hostedExecutionBlockedBody,
+  isHostedExecutionBlockedError,
+} from "@/lib/managed/live/hosted-execution-guard";
 import { normalizeRepositoryInput } from "@/lib/managed/live/agent-chat-provision";
 import {
   sendAgentChatTurnEffect,
@@ -40,6 +44,9 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
     })
   );
   if (exit._tag === "Failure") {
+    if (isHostedExecutionBlockedError(firstEffectFailureError(exit.cause))) {
+      return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
+    }
     return NextResponse.json(
       { error: effectExitFailureMessage(exit, "Could not send message") },
       { status: 400 }

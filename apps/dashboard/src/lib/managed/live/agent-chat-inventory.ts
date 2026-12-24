@@ -242,6 +242,13 @@ async function resolveLaunch(
   return { present: false, resolvedPath: null, launch: null };
 }
 
+export function officialCodingAgentCatalog(): readonly {
+  readonly id: OfficialCodingAgentId;
+  readonly label: string;
+}[] {
+  return OFFICIAL.map((row) => ({ id: row.id, label: row.label }));
+}
+
 export const listOfficialCodingAgentsEffect = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly OfficialCodingAgent[]> =>
