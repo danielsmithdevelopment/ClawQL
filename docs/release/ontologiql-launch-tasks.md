@@ -28,6 +28,8 @@ One more thing makes this work for companies:
 
 | Fix                                                                                                                                                   | Where               |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| All old prices removed. No free hosted plan. Pricing is worked out in its own task                                                                    | T48 (new), T33      |
+| Cancelled orgs: read-only for 90 days with reminders, then deleted                                                                                    | T33, T35            |
 | Answers to Cursor's check: T10's order, reuse of the existing GitHub token function, and the uptime claim                                             | T10, T05, T37       |
 | Tasks that edit the same file now wait for each other                                                                                                 | T01, T14, T29, T30a |
 | For a remote runner, the approval was sent before its audit record was saved                                                                          | T45                 |
@@ -69,7 +71,7 @@ Task numbers from the first version are unchanged, except that the old T28a to T
 
 Start a task as soon as everything under "Needs merged first" is on `main`. Run as many at once as you have agents for.
 
-**Start right now, all at the same time:** T00, T02, T03, T04, T21a to T21d, T28, T33 and T37. T30a follows T21d, and T41a follows T28. Also start writing the tests for T22, and give Part E to Daniel.
+**Start right now, all at the same time:** T00, T02, T03, T04, T21a to T21d, T28, T33, T37 and T48. T30a follows T21d, and T41a follows T28. Also start writing the tests for T22, and give Part E to Daniel.
 
 **Stage 1: launch**
 
@@ -102,12 +104,13 @@ Start a task as soon as everything under "Needs merged first" is on `main`. Run 
 | T30  | Production deployment                           | T30a: T21d. T30b: T29                                                                                      |
 | T31  | Monitoring, load, two servers                   | T10, T16, T29, T30, T42                                                                                    |
 | T32  | Backups                                         | T29, T30                                                                                                   |
-| T33  | Billing                                         | nothing                                                                                                    |
+| T48  | Work out pricing                                | nothing. Needs a chat with web search, not a coding agent. Daniel approves the result                      |
+| T33  | Billing                                         | start now; finish after T48                                                                                |
 | T34  | Sign-up and first run                           | T16, T24, T33, T41                                                                                         |
 | T35  | Export and deletion                             | T07, T16, T24, T29, T42, T43, T44                                                                          |
 | T37  | Website, docs, legal pages                      | start now with the claims list and drafts. Change website pages only after T41b. Finish after the features |
 | T39  | Screen quality                                  | T10, T16, T28, T34, T41, T42, T44, T45                                                                     |
-| T38a | Release candidate images                        | T03, T21, T30, T31, T33, T34, T35, T39                                                                     |
+| T38a | Release candidate images                        | T48, T03, T21, T30, T31, T33, T34, T35, T39                                                                |
 | T36  | Security attack review                          | T35, T38a                                                                                                  |
 | T22  | The full journey test                           | write it from the start; pass it after T31, T36                                                            |
 | T40  | Full test plan on the final images              | T22, T31, T32, T33, T34, T35, T36, T37                                                                     |
@@ -1235,20 +1238,60 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ---
 
+### T48. Work out pricing for Ontologiql Cloud
+
+**For a chat with web search, not a coding agent.** Do not change code, the website or Stripe.
+
+**Goal:** prices where every paying customer covers their own full cost, every month, including the heaviest user on each plan.
+
+**Rules from Daniel:** no free hosted plan and no free trial. Old prices were placeholders, so do not start from them. Self-hosting the open source code is not part of this task.
+
+**Facts:** customers bring their own AI keys, and agents run on their own computers. We pay for hosting, database, storage, backups, document reading (scans cost most), network traffic, email, monitoring, support time and Stripe.
+
+**Steps:**
+
+1. List every cost: fixed each month, per customer, per person, per GB, and per page read. Use official price pages, with a link and date. Mark estimates as estimates.
+2. Measure on staging where possible: time and memory to read a text PDF, a scan and an Office file, and server use for connected computers, open terminals and streaming chats. If it cannot be measured, say so.
+3. Include Stripe fees, refunds, chargebacks, failed payments, tax handling, idle servers, test systems, support time, security reviews, and **90 days of storage after a customer cancels**.
+4. Build a spreadsheet with formulas for a light, normal and heavy customer, at 1, 10, 50 and 200 customers.
+5. Anything that grows with use needs a hard limit or a charge for extra use. Nothing that costs us money is "unlimited".
+6. Propose 2 or 3 structures: price, what is included, extra use, margin for each customer type, and how many customers cover the fixed costs.
+7. Check similar products' own pricing pages, to judge what people will pay.
+8. Reject any plan where a customer at its limits costs more than they pay.
+
+**Done when:** the spreadsheet, a two-page recommendation and a list of numbers only Daniel can supply are ready, and Daniel has approved the prices in writing.
+
+---
+
 ### T33. Billing, from sign-up to cancellation
 
-**Read first:** `docs/payments/stripe-products-ops.md` and `apps/www/src/app/pricing/page.tsx`.
+**Depends on:** T48 to finish. Everything except the real prices can be built first.
 
-1. One script, `scripts/ops/stripe-setup.mjs`, creates or updates every product, price and meter from **one** file of prices. It runs in test and live mode, is safe to run twice, and shows changes first. Live mode needs `--live` and a typed confirmation. Only Daniel runs it.
-2. The pricing page reads the same file, and a CI check fails if they differ (BILL-11).
-3. Decide what each plan includes from what is on the pricing page, and enforce every limit in code: seats, orgs, storage, connected computers, history. If a limit is on the page but not in the code, or the other way round, list it and ask Daniel.
-4. Customers bring their own model key, so **do not charge for model usage**. Check that metering does not count it by mistake. If the pricing page says otherwise, list it for Daniel.
-5. Test the full life with Stripe's test clocks: sign-up, trial if there is one, first invoice, upgrade, downgrade, add and remove seats, failed payment and retries, recovery, cancel at period end, refund, tax, and a card that needs extra checks. The webhook must handle repeated and out-of-order events.
-6. After a failed payment: warn, then make the org read-only after a stated time. **Never delete data** for non-payment without notice, and always allow export.
-7. Product names, invoices and the card statement line say Ontologiql or Pragmatic Vectors, as Daniel confirms.
-8. Ontologiql Local (T25) makes no billing calls. Ask Daniel how it is sold before adding any text about it.
+**Decisions from Daniel:**
 
-**Done when:** all of step 5 passes in CI in test mode, and `docs/deployment/go-live-day.md` has the live steps.
+- Every price, plan name and limit from before Dec 23 was a placeholder. Remove them all. Do not invent new ones.
+- **No free hosted plan and no free trial.** Until prices are approved, hosted sign-up is closed. In hosted mode, an org without a plan is refused.
+- After cancelling, access lasts until the paid period ends. Then the org is read-only for **90 days** with export open, gets reminder emails, and is deleted.
+
+**Steps:**
+
+1. **One price file** is the only source of plan ids, names, prices, limits and charges for extra use. It has no paid plans until T48 is approved. No plan name or number in code, on pages or in Stripe scripts. Without a paid plan, checkout is off and says so.
+2. **Internal plan** for staging and Daniel's test orgs. Customers cannot get it by any route.
+3. **Remove old prices** from the website and published docs, as a separate PR: plan names, prices, limits, the Security Pack, credit top-ups, and price comparisons. About 20 files, starting with `apps/www/src/lib/pricing.ts` and `competitive-pricing.ts`. `/pricing` says that self-hosting the open source code is free, hosted pricing is not announced yet, and how to request access. In `docs/gtm` and `docs/vision`, mark old prices "placeholder, not current".
+4. A CI check fails if a plan price is on the website or in published docs but not in the price file (BILL-11).
+5. `scripts/ops/stripe-setup.mjs` creates or updates products and prices from the price file. Safe to run twice, shows changes first. Live mode needs `--live` and a typed confirmation. Only Daniel runs it.
+6. **Stripe events.** Map the price id to the plan on subscription events. Handle `customer.subscription.deleted`. Take the status only from subscription events, not invoices. Handle repeated and out-of-order events. Record refunds as refunds.
+7. **Limits.** Enforce every limit in the price file in hosted mode, including on the gateway. Count what the org really stores, and lower it on erase. Self-hosted installs skip plan limits.
+8. **Do not charge for model usage.** Customers bring their own key.
+9. **Read-only** applies to writes in the console **and** through the MCP gateway. Always allowed: stop, reject, end session, revoke key, disconnect computer, remove member, delete org, billing and export.
+10. **Failed payment:** warn while Stripe retries. When retries end, the subscription is cancelled, and the same 90 days start.
+11. **The 90 days:** emails on day 1, day 60 and day 83, and the date shown in the console. Paying again restores everything. Deletion uses T35's list. If the last reminder could not be sent, do not delete; alert Daniel.
+12. Product names, invoices and the card statement line say Ontologiql or Pragmatic Vectors, as Daniel confirms.
+13. Ontologiql Local (T25) makes no billing calls. Ask Daniel how it is sold before adding any text about it.
+
+**Tests** use made-up plans in a test price file. Run the full life on Stripe's test clocks: sign-up, first invoice, upgrade, downgrade, seats, failed payment and retries, recovery, cancel at period end, 90 days, deletion, refund, tax, and a card that needs extra checks. Change plans through real events, never by setting the plan by hand. Also: a hosted org with no plan is refused; the internal plan cannot be chosen by a customer; paying on day 89 restores the org.
+
+**Done when:** all pass in CI in test mode, the approved T48 prices are in the price file, and `docs/deployment/go-live-day.md` has the live steps.
 
 ---
 
@@ -1258,7 +1301,7 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 2. **Email.** Pick the provider already used in `packages/clawql-payments/src/credits/invite-email.ts`. Check every message the product sends: invite, verify, reset, payment failed, budget reached, security changes, deletion. Good plain text versions. Messages come from `ontologiql.com`. List the DNS records (SPF, DKIM, DMARC) for Daniel. If an email cannot be sent, the screen says so.
 3. **First run.** A new admin sees one checklist: add a model key or connect a computer; choose where documents may go (T24); upload a document and ask a question; connect a tool; invite the team. Each item ticks itself when it is really done. It can be closed.
 4. **A new member** sees a shorter version, and can chat **at once** with no setup when the org already has a model key. Stage 3 adds the same for a shared computer (T26).
-5. The website: production build with real sign-up on, not the waitlist form. "Sign in" goes to the console. If the settings are missing, the build fails.
+5. The website: production build with real sign-up on, not the waitlist form. Hosted sign-up stays closed until T48's prices are approved, and then always needs a paid plan. "Sign in" goes to the console. If the settings are missing, the build fails.
 6. **WEB-09:** a script follows the published docs word for word, from sign-up to a first MCP call on a new org. If it fails, fix the docs or the product.
 7. Limits against abuse: many sign-ups from one address, throwaway emails, password guessing, invite spam. Follow `docs/security/idp-login-abuse-ownership.md`.
 
@@ -1276,9 +1319,10 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 2. Org export, org deletion, member removal and note erasure all use that list.
 3. **A test that catches the future:** it creates data through every feature, deletes the org, then searches the database, disk, NATS and Vault for the org id and a unique word. Anything found that is not on the approved "kept" list fails the test.
 4. Deleting an org sends its connected computers a command to remove their local copies. If a computer is off, tell the admin which one, and remove them when it next connects.
-5. Records kept on purpose, such as audit and invoices, hold no document text. Show the customer this list before they confirm.
-6. Deleting your own account when you are the only admin must be handled clearly.
-7. Update the export so it can be read by a person: Markdown, JSON and the original files.
+5. Cancelled orgs are deleted 90 days after paid access ends (T33), with this same list.
+6. Records kept on purpose, such as audit and invoices, hold no document text. Show the customer this list before they confirm.
+7. Deleting your own account when you are the only admin must be handled clearly.
+8. Update the export so it can be read by a person: Markdown, JSON and the original files.
 
 **Done when:** step 3's test passes and fails when a new store is added without an entry.
 
@@ -1888,15 +1932,15 @@ Agents cannot do these, because they need Daniel's accounts, devices, legal auth
 
 **Decisions agents will ask for:**
 
-| #   | Decision                                                                                 | For |
-| --- | ---------------------------------------------------------------------------------------- | --- |
-| 9   | Exact model repository, version and file hashes, if an agent cannot reach them           | T12 |
-| 10  | Plan limits, and any place where pricing and product disagree                            | T33 |
-| 11  | How Ontologiql Local is sold                                                             | T33 |
-| 12  | Support contact and response time                                                        | T37 |
-| 12a | Whether uploads start as "Everyone in the company" or "Only me". This list says everyone | T43 |
-| 12b | Which test plan rows are "Later"                                                         | T40 |
-| 13  | Data region and how long data is kept                                                    | T37 |
+| #   | Decision                                                                                 | For      |
+| --- | ---------------------------------------------------------------------------------------- | -------- |
+| 9   | Exact model repository, version and file hashes, if an agent cannot reach them           | T12      |
+| 10  | Approve prices, plans and limits. **Nobody can pay until this is done**                  | T48, T33 |
+| 11  | How Ontologiql Local is sold                                                             | T33      |
+| 12  | Support contact and response time                                                        | T37      |
+| 12a | Whether uploads start as "Everyone in the company" or "Only me". This list says everyone | T43      |
+| 12b | Which test plan rows are "Later"                                                         | T40      |
+| 13  | Data region and how long data is kept                                                    | T37      |
 
 **On real devices, once built:**
 
