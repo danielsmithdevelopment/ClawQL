@@ -172,13 +172,51 @@ function writeDoc(relPath, markdown) {
   return out;
 }
 
+/**
+ * docs/vision may keep old hosted prices when marked placeholder, not current.
+ * Published Astro pages must not republish those prices.
+ */
+function unpublishedVisionPricing(sourceRel, markdown) {
+  if (sourceRel !== "docs/vision/clawql-idp-platform.md") return markdown;
+  return markdown
+    .replace(
+      /^> Old prices in this document are a \*\*placeholder, not current\*\*\. Hosted pricing is not announced yet\.\n\n/m,
+      "",
+    )
+    .replace(
+      "ClawQL Dedicated + Sovereign Security Pack: **$799/month** maximum (indicative GTM).",
+      "Hosted ClawQL pricing is not announced yet.",
+    )
+    .replace(
+      "| **Managed Hosted**              | Shared multi-tenant (**$299/mo**) or Dedicated single-tenant (**$599/mo**). Fully managed. Tenant provisioned on signup. |",
+      "| **Managed Hosted**              | Hosted pricing is not announced yet. |",
+    )
+    .replace(
+      "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |",
+      "| **Enterprise** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet.        |",
+    )
+    .replace("| Developer (planned)     | $29–99/mo      |", "| Developer (planned)     | Not announced  |")
+    .replace("| Shared                  | $299/mo        |", "| Shared                  | Not announced  |")
+    .replace("| Dedicated               | $599/mo        |", "| Dedicated               | Not announced  |")
+    .replace("| Enterprise              | from $3,500/mo |", "| Enterprise              | Not announced  |")
+    .replace("| Sovereign Security Pack | +$200/mo       |", "| Sovereign Security Pack | Not announced  |")
+    .replace(
+      "| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** Dedicated + Security Pack |",
+      "| **Total**       | Hosted pricing is not announced yet. |",
+    )
+    .replace(
+      "**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx at Teams price; Coneshare for disclosure packages; classify/extract for TC workflows.",
+      "**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx; Coneshare for disclosure packages; classify/extract for TC workflows. Hosted pricing is not announced yet.",
+    );
+}
+
 function syncSinglePage(sourceRel, destRel) {
   const src = path.join(repoRoot, sourceRel);
   if (!fs.existsSync(src)) {
     console.error(`sync-docs-sources: missing source ${sourceRel}`);
     process.exit(1);
   }
-  const raw = fs.readFileSync(src, "utf8");
+  const raw = unpublishedVisionPricing(sourceRel, fs.readFileSync(src, "utf8"));
   // prepareMdxBody appends a Next wrapper — strip it for Astro pages.
   const prepared = prepareMdxBody(raw, sourceRel).replace(
     /\nexport function wrapper\([\s\S]*$/,

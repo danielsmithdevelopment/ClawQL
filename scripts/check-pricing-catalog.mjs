@@ -11,7 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const priceFile = join(root, "packages/clawql-payments/src/plans/stripe-prices.json");
 
 const PLAN_PRICE =
-  /\$(?:29|99|200|299|599|799|1,?200|3,?500)(?:\/mo|\/month)?(?![0-9A-Za-z,])|\+\$200\/mo\b/i;
+  /\$(?:29|99|200|299|599|799|999|1,?200|3,?500)(?:\/mo|\/month)?(?![0-9A-Za-z,])|\$29[–-]99|\+\$200\/mo\b/i;
 
 function walk(dir, acc = []) {
   if (!existsSync(dir)) return acc;
