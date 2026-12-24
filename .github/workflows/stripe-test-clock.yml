@@ -22,10 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: behavioral-staging
-    env:
-      STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
-      STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
-      CLAWQL_STRIPE_TEST_CLOCKS: "1"
     steps:
       # actions/checkout@v7.0.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -40,6 +36,8 @@ jobs:
         run: npm ci
 
       - name: Refuse missing or live Stripe keys
+        env:
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
         run: |
           set -euo pipefail
           if [[ -z "${STRIPE_TEST_SECRET_KEY:-}" ]]; then
@@ -55,4 +53,8 @@ jobs:
             -w clawql-supabase -w clawql-memory -w clawql-payments
 
       - name: Run Stripe test clock lifecycle
+        env:
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          CLAWQL_STRIPE_TEST_CLOCKS: "1"
         run: npx vitest run packages/clawql-payments/src/stripe/billing-lifecycle.test.ts
