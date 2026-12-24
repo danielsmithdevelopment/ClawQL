@@ -518,4 +518,138 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(orgRows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of sources, pending-sources, and subscriptions stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const cases = [
+        {
+          file: join(home, "sources.json"),
+          body: {
+            version: 1,
+            sources: [
+              {
+                id: "stdio",
+                mcpEnv: { TOKEN: "mcp-env-not-real" },
+                cliEnv: { TOKEN: "cli-env-not-real" },
+              },
+            ],
+          },
+          needles: ["mcp-env-not-real", "cli-env-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "sources.json"),
+          body: {
+            version: 1,
+            sources: [
+              {
+                id: "stdio-org",
+                mcpEnv: { TOKEN: "mcp-env-org-not-real" },
+                cliEnv: { TOKEN: "cli-env-org-not-real" },
+              },
+            ],
+          },
+          needles: ["mcp-env-org-not-real", "cli-env-org-not-real"],
+        },
+        {
+          file: join(home, "pending-sources", "psp_abcdefgh.json"),
+          body: {
+            version: 1,
+            proposalId: "psp_abcdefgh",
+            entry: {
+              id: "stdio",
+              mcpEnv: { TOKEN: "pending-mcp-not-real" },
+              cliEnv: { TOKEN: "pending-cli-not-real" },
+            },
+          },
+          needles: ["pending-mcp-not-real", "pending-cli-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "pending-sources", "psp_orgabcd.json"),
+          body: {
+            version: 1,
+            proposalId: "psp_orgabcd",
+            entry: {
+              id: "stdio-org",
+              mcpEnv: { TOKEN: "pending-mcp-org-not-real" },
+              cliEnv: { TOKEN: "pending-cli-org-not-real" },
+            },
+          },
+          needles: ["pending-mcp-org-not-real", "pending-cli-org-not-real"],
+        },
+        {
+          file: join(home, "mcp-events", "subscriptions.json"),
+          body: {
+            version: 1,
+            subscriptions: [
+              {
+                id: "sub_1",
+                secret: "whsec-events-not-real",
+                previousSecret: "whsec-prev-not-real",
+                accessToken: "access-not-real",
+              },
+            ],
+          },
+          needles: ["whsec-events-not-real", "whsec-prev-not-real", "access-not-real"],
+        },
+        {
+          file: join(home, ".clawql", "mcp-events", "subscriptions.json"),
+          body: {
+            version: 1,
+            subscriptions: [
+              {
+                id: "sub_dot",
+                secret: "whsec-dot-not-real",
+                previousSecret: "whsec-dot-prev-not-real",
+                accessToken: "access-dot-not-real",
+              },
+            ],
+          },
+          needles: ["whsec-dot-not-real", "whsec-dot-prev-not-real", "access-dot-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "mcp-events", "subscriptions.json"),
+          body: {
+            version: 1,
+            subscriptions: [
+              {
+                id: "sub_org",
+                secret: "whsec-org-not-real",
+                previousSecret: "whsec-org-prev-not-real",
+                accessToken: "access-org-not-real",
+              },
+            ],
+          },
+          needles: ["whsec-org-not-real", "whsec-org-prev-not-real", "access-org-not-real"],
+        },
+      ];
+      for (const row of cases) {
+        await mkdir(join(row.file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(row.file, row.body);
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const row of cases) {
+        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
+          true
+        );
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+      }
+      const needles = cases
+        .flatMap((row) => row.needles)
+        .map((needle) => `body::text LIKE '%${needle}%'`)
+        .join(" OR ");
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%sources.json' OR path LIKE '%pending-sources/%' OR path LIKE '%subscriptions.json' OR ${needles}`,
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%sources.json' OR path LIKE '%pending-sources/%' OR path LIKE '%subscriptions.json' OR ${needles}`,
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });

@@ -74,6 +74,23 @@ describe("postgres json state path helpers", () => {
         env
       )
     ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/sources.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/sources.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/pending-sources/psp_abcdefgh.json", env)).toBe(
+      false
+    );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/pending-sources/psp_abcdefgh.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/mcp-events/subscriptions.json", env)).toBe(
+      false
+    );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/.clawql/mcp-events/subscriptions.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/mcp-events/subscriptions.json", env)
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });
