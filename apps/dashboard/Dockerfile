@@ -113,5 +113,11 @@ COPY --from=builder /app/dashboard/public ./public
 COPY --from=builder /app/dashboard/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/packages /packages
 COPY --from=builder /app/node_modules /node_modules
+# Non-root runtime (T21d). Official node:22-alpine already provides `node` (uid 1000).
+# Default managed home is `$CLAWQL_HOME` or `cwd/.clawql`; Next also writes `.next/cache`.
+ENV CLAWQL_HOME=/var/lib/clawql
+RUN mkdir -p "${CLAWQL_HOME}" /app/.next/cache \
+  && chown -R node:node "${CLAWQL_HOME}" /app/.next
+USER node
 EXPOSE 3040
 CMD ["sh", "-c", "exec node node_modules/next/dist/bin/next start -H \"${HOSTNAME:-127.0.0.1}\" -p \"${PORT:-3040}\""]
