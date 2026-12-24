@@ -367,7 +367,7 @@ pulumi config set clawql:goldenImageId ami-xxxxxxxx   # Packer output
 pulumi preview   # or pulumi up — requires cloud credentials
 ```
 
-Dedicated / enterprise tiers default **`startManagedGateway=true`**: user-data runs vault sync, then `/usr/local/bin/bootstrap-dedicated-gateway.sh` (Managed Edge Gateway on `:8080`). Override with `pulumi config set clawql:startManagedGateway false` for vault-only hosts.
+Hosted deployments default **`startManagedGateway=true`**: user-data runs vault sync, then `/usr/local/bin/bootstrap-dedicated-gateway.sh` (Managed Edge Gateway on `:8080`). Override with `pulumi config set clawql:startManagedGateway false` for vault-only hosts.
 
 See [`infra/pulumi/README.md`](https://github.com/danielsmithdevelopment/ClawQL/blob/main/infra/pulumi/README.md) and [ADR 0007](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0007-pulumi-provisioning-managed-tiers.md). State lives on **self-hosted R2 or S3** — not Pulumi Cloud.
 
