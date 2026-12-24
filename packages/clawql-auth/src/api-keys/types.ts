@@ -19,6 +19,10 @@ export type IssuedApiKeyRecord = {
   /** Team within org. */
   readonly teamId?: string;
   readonly label?: string;
+  /** T43: console user who created the key. Older keys omit this. */
+  readonly ownerUserId?: string;
+  /** T24: AI provider the key's app sends text to. Unset means not recorded. */
+  readonly aiProvider?: string;
   readonly createdAt: string;
   /** ISO expiry; omit for non-expiring keys. */
   readonly expiresAt?: string;

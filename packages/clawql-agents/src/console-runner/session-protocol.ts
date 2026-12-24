@@ -103,6 +103,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     mcpServers: Schema.optionalKey(Schema.Array(SessionMcpServerSchema)),
     /** Admin-recorded skill directories attached to ACP session/new. */
     additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** T08: customer-computer project. Empty workspaceRoot means the runner chooses. */
+    projectId: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("session.prompt"),
@@ -161,6 +163,11 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     text: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("message.delta"),
+    id: Schema.String,
+    textDelta: Schema.String,
+  }),
+  Schema.Struct({
     type: Schema.Literal("change.upsert"),
     path: Schema.String,
     status: ChangeStatusSchema,
@@ -172,6 +179,8 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     prompt: Schema.String,
     argumentDigest: Schema.NullOr(Schema.String),
     wormEntryId: Schema.NullOr(Schema.String),
+    title: Schema.optionalKey(Schema.String),
+    argumentsJson: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("session.error"),

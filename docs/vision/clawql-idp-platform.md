@@ -55,7 +55,7 @@ Enterprises manage documents across dozens of disconnected tools while their AI 
 | Value Driver                | Detail                                                                                                                                                                                                                                      |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Token efficiency**        | Compounding token-efficiency layers (shipped and planned). ~99.8% average input reduction on Layer 1 alone. Layers 2–12 reduce output, prose, cache cost, repeated calls, history growth, per-task model cost, and flywheel training waste. |
-| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Placeholder hosted maximum: **$799/month** (indicative GTM).                                                                                                                                |
+| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted ClawQL pricing is not announced yet.                                                                                                                                                 |
 | **Data sovereignty**        | Provable at the infrastructure layer. Istio AuthorizationPolicies enforce egress blocks — not only a contractual claim.                                                                                                                     |
 | **Persistent agent memory** | Unique among IDP / VDR / MCP gateway competitors: cross-session vault memory with OKF trust signals.                                                                                                                                        |
 | **AI readiness**            | MCP-native from day one. Improves as models improve. Token layers mean agent cost drops as usage scales.                                                                                                                                    |
@@ -68,11 +68,11 @@ Enterprises manage documents across dozens of disconnected tools while their AI 
 
 ClawQL is available in configurations that run identical pipeline logic.
 
-| Model                           | Details                                                                                                                  |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **Self-Hosted ($0)**            | Full OSS stack on your own infrastructure. All bundles self-managed via Helm. Apache 2.0 core. No license fee.           |
-| **Managed Hosted**              | Shared multi-tenant (**$299/mo**) or Dedicated single-tenant (**$599/mo**). Fully managed. Tenant provisioned on signup. |
-| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |
+| Model                | Details                                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Self-Hosted ($0)** | Full OSS stack on your own infrastructure. All bundles self-managed via Helm. Apache 2.0 core. No license fee.                                         |
+| **Managed Hosted**   | Shared multi-tenant or dedicated single-tenant. Hosted pricing is not announced yet. Fully managed. Tenant provisioned on signup.                      |
+| **Enterprise**       | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet. |
 
 The GPL-3.0 Paperless-ngx dependency is **removed from the hosted stack**. The ClawQL-native archive layer (Nextcloud + Postgres + Onyx) replaces it. Self-hosted operators who prefer Paperless-ngx can enable it via feature toggle. See [Licensing Summary](#licensing-summary).
 
@@ -342,29 +342,29 @@ Compare gateways only with **measured, equal-arm** results ([`/benchmarks`](http
 
 ### Hosted Plan Pricing (July 2026 — plugin bundles)
 
-| Tier            | Price          | Notes                                                                                                                                                                      |
-| --------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Self-hosted     | $0             | Full OSS; self-managed                                                                                                                                                     |
-| Planned         | $29–99/mo      | Gateway + memory; no IDP/GPU                                                                                                                                               |
-| Shared          | $299/mo        | Full IDP + Onyx + VDR + vault                                                                                                                                              |
-| Dedicated       | $599/mo        | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
-| Enterprise      | from $3,500/mo | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |
-| Optional add-on | +$200/mo       | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |
+| Tier                    | Price         | Notes                                                                                                                                                                      |
+| ----------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Self-hosted             | $0            | Full OSS; self-managed                                                                                                                                                     |
+| Developer (planned)     | Not announced | Gateway + memory (+ Onyx on Teams); no IDP/GPU                                                                                                                             |
+| Shared                  | Not announced | Full IDP + Onyx + VDR + vault                                                                                                                                              |
+| Dedicated               | Not announced | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
+| Enterprise              | Not announced | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |
+| Sovereign Security Pack | Not announced | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |
 
-> Indicative GTM numbers — validate against infrastructure cost modeling before launch. See also `docs/gtm/` (internal) for unpublished ladder variants and corrected bootstrap burn / shared-tenancy economics.
+> Hosted plan prices are not announced yet. See also `docs/gtm/` (internal). Do not publish a hosted dollar amount from this draft.
 
 ### Full Stack Replacement Value
 
 Representative: 25 users, 25k docs/mo, VDR + compliance.
 
-| Component       | Incumbent vs ClawQL Dedicated                                     |
-| --------------- | ----------------------------------------------------------------- |
-| IDP             | Hyperscience / ABBYY five–six figures → **included**              |
-| VDR             | Intralinks/Datasite/Ansarada → **included**                       |
-| Semantic search | Algolia/Coveo/Glean → **included**                                |
-| Merkle audit    | Custom build → **included**                                       |
-| Sovereign LLM   | Not available elsewhere → **included on Dedicated**               |
-| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |
+| Component       | Incumbent vs ClawQL Dedicated                                               |
+| --------------- | --------------------------------------------------------------------------- |
+| IDP             | Hyperscience / ABBYY five–six figures → **included**                        |
+| VDR             | Intralinks/Datasite/Ansarada → **included**                                 |
+| Semantic search | Algolia/Coveo/Glean → **included**                                          |
+| Merkle audit    | Custom build → **included**                                                 |
+| Sovereign LLM   | Not available elsewhere → **included on Dedicated**                         |
+| **Total**       | $8k–15k+/mo incumbents vs hosted ClawQL pricing, which is not announced yet |
 
 ### Verticals
 

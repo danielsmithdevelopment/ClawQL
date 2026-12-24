@@ -10,6 +10,8 @@ import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } fro
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import { withWxFileLock } from "./wx-file-lock.js";
+
 export async function readJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
   let raw: string;
   try {
@@ -80,4 +82,27 @@ export async function writeJsonObjectFileAtomic(
     }
     throw e;
   }
+}
+
+export type UpdateJsonObjectChange = (
+  current: Record<string, unknown> | null
+) => Record<string, unknown> | Promise<Record<string, unknown>>;
+
+/**
+ * Read, change, and write one JSON object file under a single exclusive lock.
+ * Missing files are passed to `change` as `null`. Corrupt files still throw.
+ */
+export async function updateJsonObject(
+  path: string,
+  change: UpdateJsonObjectChange
+): Promise<Record<string, unknown>> {
+  return withWxFileLock(path, async () => {
+    const current = await readJsonObjectFile(path);
+    const next = await change(current);
+    if (!next || typeof next !== "object" || Array.isArray(next)) {
+      throw new Error(`updateJsonObject change must return an object: ${path}`);
+    }
+    await writeJsonObjectFileAtomic(path, next);
+    return next;
+  });
 }

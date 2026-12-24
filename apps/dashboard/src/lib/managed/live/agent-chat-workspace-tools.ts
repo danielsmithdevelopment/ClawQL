@@ -2,11 +2,16 @@
  * Command, file editor, and typed-URL helpers for a session workspace.
  * Paths stay inside the asserted workspace leaf.
  */
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 
 import { randomBytes } from "node:crypto";
 
+import {
+  listContainedWorkspaceFiles,
+  readContainedUtf8File,
+  statContainedExistingPath,
+  writeContainedUtf8File,
+} from "clawql-agents";
 import { Effect } from "effect";
 
 import {
@@ -167,21 +172,10 @@ export async function listAgentChatWorkspaceFiles(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<readonly string[]> {
   const { workspaceAbs } = await sessionWorkspace(input);
-  const found: string[] = [];
-  async function walk(dir: string): Promise<void> {
-    if (found.length >= FILE_CAP) return;
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (found.length >= FILE_CAP) return;
-      if (entry.name === ".git" || entry.name === "node_modules") continue;
-      const abs = join(dir, entry.name);
-      const rel = relative(workspaceAbs, abs).split(sep).join("/");
-      if (entry.isDirectory()) await walk(abs);
-      else if (entry.isFile()) found.push(rel);
-    }
-  }
-  await walk(workspaceAbs);
-  return found.sort();
+  return listContainedWorkspaceFiles(workspaceAbs, {
+    skipNames: [".git", "node_modules"],
+    limit: FILE_CAP,
+  });
 }
 
 export async function readAgentChatWorkspaceFile(input: {
@@ -191,11 +185,10 @@ export async function readAgentChatWorkspaceFile(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly path: string; readonly content: string }> {
   const { workspaceAbs } = await sessionWorkspace(input);
-  const abs = resolveWorkspaceRelativePath(workspaceAbs, input.path);
-  const info = await stat(abs);
-  if (!info.isFile()) throw new Error("Not a file.");
+  const info = await statContainedExistingPath(workspaceAbs, input.path);
+  if (!info.isFile) throw new Error("Not a file.");
   if (info.size > TEXT_CAP) throw textCapError();
-  return { path: input.path, content: await readFile(abs, "utf8") };
+  return { path: input.path, content: await readContainedUtf8File(workspaceAbs, input.path) };
 }
 
 export async function writeAgentChatWorkspaceFile(input: {
@@ -207,9 +200,7 @@ export async function writeAgentChatWorkspaceFile(input: {
 }): Promise<{ readonly path: string }> {
   if (input.content.length > TEXT_CAP) throw textCapError();
   const { workspaceAbs } = await sessionWorkspace(input);
-  const abs = resolveWorkspaceRelativePath(workspaceAbs, input.path);
-  await mkdir(dirname(abs), { recursive: true });
-  await writeFile(abs, input.content, "utf8");
+  await writeContainedUtf8File(workspaceAbs, input.path, input.content);
   return { path: input.path };
 }
 

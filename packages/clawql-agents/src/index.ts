@@ -326,6 +326,13 @@ export {
   decodeSessionEnvelopeEffect,
   decodeSessionEnvelopeSync,
   encodeSessionEnvelopeSync,
+  ContainedPathError,
+  listContainedWorkspaceFiles,
+  readContainedUtf8File,
+  resolveContainedExistingPath,
+  resolveContainedWritePath,
+  statContainedExistingPath,
+  writeContainedUtf8File,
 } from "./console-runner/index.js";
 export type {
   ActivityKind,

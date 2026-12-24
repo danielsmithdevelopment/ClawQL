@@ -2,8 +2,14 @@
  * CPC helpers — org id slugs, owner tenant ids, plan → API key scopes.
  */
 
+import { randomBytes } from "node:crypto";
 import type { ClawqlPlanId } from "../plans/tiers.js";
 import { emailDomainOf } from "../credits/org.js";
+
+/** Opaque org id for new sign-ups (display names may collide). */
+export function generateRandomOrgId(): string {
+  return `org_${randomBytes(16).toString("hex")}`;
+}
 
 /** Slugify a display name into a stable org id. */
 export function slugifyOrgId(name: string): string {
