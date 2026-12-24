@@ -35,7 +35,7 @@ import {
 } from "@/test-utils/d6b-wire-harness";
 import { createHmac } from "node:crypto";
 
-import { HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS } from "./route";
+import { HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS } from "./hosted-execution-blocked-actions";
 
 const ORG = "org_hosted_lockdown";
 const WEBHOOK_SECRET = "hosted-lockdown-webhook-secret";
