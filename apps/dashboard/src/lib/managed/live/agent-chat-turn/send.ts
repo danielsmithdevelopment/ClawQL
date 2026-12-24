@@ -32,6 +32,10 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  HostedExecutionBlockedError,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 import { codingAgentPromptText } from "./coding-agent-prompt";
 import { runCodingAgentTurnEffect } from "./coding-agent-turn";
@@ -127,6 +131,12 @@ export const sendAgentChatTurnEffect = (input: {
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
       return yield* Effect.fail(new Error("Unknown provider"));
+    }
+    const hosted = isHostedExecutionBlocked(env);
+    if (hosted && provider.kind === "coding-agent") {
+      return yield* Effect.fail(
+        new HostedExecutionBlockedError({ operation: "sendAgentChatTurn" })
+      );
     }
 
     let existing = input.sessionId
@@ -470,19 +480,26 @@ export const sendAgentChatTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
-      session,
-      orgId: input.orgId,
-      env,
-      registered,
-    });
+    const skipHostedLocalDisk = hosted && provider.kind === "local";
+    const prepared = skipHostedLocalDisk
+      ? { session, workspace: "" }
+      : yield* prepareAgentChatTurnWorkspaceEffect({
+          session,
+          orgId: input.orgId,
+          env,
+          registered,
+        });
     session = prepared.session;
     const workspace = prepared.workspace;
-    const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
+    const beforeCapture = skipHostedLocalDisk
+      ? { files: new Map(), truncated: false, maxFiles: 0 }
+      : yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
     const before = beforeCapture.files;
     // L2: when `.git` exists, capture stash/HEAD + pre-turn untracked so revert/diff
     // are not capped by the file walk.
-    const gitBefore = yield* Effect.promise(() => captureGitBeforeState(workspace, env));
+    const gitBefore = skipHostedLocalDisk
+      ? null
+      : yield* Effect.promise(() => captureGitBeforeState(workspace, env));
     const beforeGitRef = gitBefore?.beforeGitRef ?? null;
     const beforeUntrackedPaths = gitBefore?.beforeUntrackedPaths ?? null;
     beginLiveTurn(session.id);

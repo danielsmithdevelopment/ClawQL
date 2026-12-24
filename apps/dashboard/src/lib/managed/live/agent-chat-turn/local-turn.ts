@@ -3,6 +3,7 @@
  */
 import { Effect } from "effect";
 
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import { captureWorkspaceSnapshot } from "@/lib/managed/live/agent-chat-workspace";
 import { diffTurnWorkspace } from "@/lib/managed/live/agent-chat-git-checkpoint";
 import { completeLocalChat, type AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
@@ -112,20 +113,25 @@ export const completeLocalAgentChatTurnEffect = (input: {
           env
         )
       );
-      const afterCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
+      const skipHostedDisk = isHostedExecutionBlocked(env);
+      const afterCapture = skipHostedDisk
+        ? { files: before, truncated: beforeCapture.truncated, maxFiles: beforeCapture.maxFiles }
+        : yield* Effect.promise(() => captureWorkspaceSnapshot(workspace));
       const after = afterCapture.files;
-      const diff = yield* Effect.promise(() =>
-        diffTurnWorkspace({
-          workspace,
-          before,
-          after,
-          beforeGitRef,
-          beforeUntrackedPaths,
-          beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
-          env,
-          authoredBy: "agent",
-        })
-      );
+      const diff = skipHostedDisk
+        ? { changes: [], truncated: false, source: "walk" as const, fallbackNote: null }
+        : yield* Effect.promise(() =>
+            diffTurnWorkspace({
+              workspace,
+              before,
+              after,
+              beforeGitRef,
+              beforeUntrackedPaths,
+              beforeUntrackedHashes: gitBefore?.beforeUntrackedHashes ?? null,
+              env,
+              authoredBy: "agent",
+            })
+          );
       const changes = diff.changes;
       const changesTruncated = diff.truncated;
       const finishedBase = {
@@ -146,21 +152,23 @@ export const completeLocalAgentChatTurnEffect = (input: {
         reason: null,
         pendingPermission: null,
       };
-      const finished = yield* attachTurnCheckpointEffect({
-        orgId: input.orgId,
-        env,
-        session: finishedBase,
-        changes,
-        changesTruncated,
-        beforeSnapshot: before,
-        beforeGitRef,
-        beforeUntrackedPaths,
-        beforeFilesTruncated: beforeCapture.truncated,
-        afterSnapshot: after,
-        workspace,
-        diffSource: diff.source,
-        diffFallbackNote: diff.fallbackNote,
-      });
+      const finished = skipHostedDisk
+        ? finishedBase
+        : yield* attachTurnCheckpointEffect({
+            orgId: input.orgId,
+            env,
+            session: finishedBase,
+            changes,
+            changesTruncated,
+            beforeSnapshot: before,
+            beforeGitRef,
+            beforeUntrackedPaths,
+            beforeFilesTruncated: beforeCapture.truncated,
+            afterSnapshot: after,
+            workspace,
+            diffSource: diff.source,
+            diffFallbackNote: diff.fallbackNote,
+          });
       endLiveTurn(session.id);
       const saved = yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, finished),

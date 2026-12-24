@@ -21,6 +21,7 @@ export type AgentChatPendingConfirm = null | {
 export type AgentChatPageModel = {
   readonly managedSession: { readonly role: string };
   readonly canRunShell: boolean;
+  readonly hostExecution: boolean;
   readonly sessions: ManagedAgentChatSession[];
   readonly setSessions: Dispatch<SetStateAction<ManagedAgentChatSession[]>>;
   readonly providers: ManagedAgentChatProvider[];

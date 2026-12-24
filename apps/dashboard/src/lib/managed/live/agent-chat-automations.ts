@@ -22,6 +22,10 @@ import {
   listAgentChatProvidersEffect,
   sendAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
+import {
+  HostedExecutionBlockedError,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
@@ -566,6 +570,13 @@ export const acceptAgentChatWebhookEffect = (input: {
     }
     if (!hashesEqual(automation.webhookTokenHash, tokenHash)) {
       return yield* Effect.fail(new AgentChatWebhookAuthError("Webhook token wrong"));
+    }
+    const providers = yield* listAgentChatProvidersEffect(env, entry.orgId);
+    const provider = providers.find((row) => row.id === automation.providerId);
+    if (isHostedExecutionBlocked(env) && provider?.kind === "coding-agent") {
+      return yield* Effect.fail(
+        new HostedExecutionBlockedError({ operation: "acceptAgentChatWebhook" })
+      );
     }
     return yield* fireAgentChatAutomationEffect({
       orgId: entry.orgId,

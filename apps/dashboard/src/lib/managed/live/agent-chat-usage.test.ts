@@ -11,7 +11,7 @@ describe("agent chat usage metering", () => {
     const env = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
     };
     await recordAgentChatUsage({
       orgId: "org_live",
@@ -39,9 +39,9 @@ describe("agent chat usage metering", () => {
     const env = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
     };
-    const blocked = join(home, "orgs", "org_live", "Dashboard", "agent-chat-usage.json");
+    const blocked = join(home, "Dashboard", "agent-chat-usage.json");
     await mkdir(blocked, { recursive: true });
     await expect(
       recordAgentChatUsage({

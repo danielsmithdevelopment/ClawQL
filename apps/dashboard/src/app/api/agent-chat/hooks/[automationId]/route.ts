@@ -7,6 +7,10 @@ import {
   acceptAgentChatWebhookEffect,
   AgentChatWebhookAuthError,
 } from "@/lib/managed/live/agent-chat-automations";
+import {
+  hostedExecutionBlockedBody,
+  isHostedExecutionBlockedError,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 export const runtime = "nodejs";
 
@@ -43,6 +47,9 @@ async function handle(req: Request, automationId: string): Promise<NextResponse>
   if (exit._tag === "Failure") {
     if (isWebhookAuthFailure(exit.cause)) {
       return NextResponse.json({ error: "Webhook token missing or wrong" }, { status: 401 });
+    }
+    if (isHostedExecutionBlockedError(firstEffectFailureError(exit.cause))) {
+      return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
     }
     return NextResponse.json(
       { error: effectExitFailureMessage(exit, "Webhook refused") },

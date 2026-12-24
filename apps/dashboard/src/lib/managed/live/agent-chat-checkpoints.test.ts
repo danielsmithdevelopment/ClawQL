@@ -20,7 +20,7 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
   };
 }
@@ -58,15 +58,7 @@ describe("Agent Chat turn checkpoints (C1)", () => {
     expect(checkpoint.id.startsWith("ckpt_")).toBe(true);
     const onDisk = JSON.parse(
       await readFile(
-        join(
-          home,
-          "orgs",
-          "org_live",
-          "Dashboard",
-          "agent-checkpoints",
-          "acs_demo",
-          `${checkpoint.id}.json`
-        ),
+        join(home, "Dashboard", "agent-checkpoints", "acs_demo", `${checkpoint.id}.json`),
         "utf8"
       )
     ) as { changes: unknown[] };
@@ -86,7 +78,7 @@ describe("Agent Chat turn checkpoints (C1)", () => {
   it("keeps each turn's diff distinct across two checkpoints", async () => {
     const home = await tempHome();
     const env = liveEnv(home);
-    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await mkdir(join(home, "Dashboard"), { recursive: true });
 
     let session = createAgentChatSession({
       title: "Multi-turn",

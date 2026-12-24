@@ -513,6 +513,7 @@ export async function fetchManagedAgentChat(
   sessions?: ManagedAgentChatSession[];
   session?: ManagedAgentChatSession;
   providers: ManagedAgentChatProvider[];
+  hostExecution?: boolean;
   source: "live";
 }> {
   const qs = new URLSearchParams();

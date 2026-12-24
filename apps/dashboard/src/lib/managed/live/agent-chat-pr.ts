@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 
 import { Effect } from "effect";
 
+import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+
 import { permissionArgumentDigest } from "@/lib/managed/live/agent-chat-permissions";
 import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
@@ -50,6 +52,7 @@ async function run(
   cwd: string,
   env: NodeJS.ProcessEnv
 ): Promise<{ stdout: string; stderr: string }> {
+  assertHostExecutionAllowed("agentChatPullRequest", env);
   try {
     return await execFileAsync(bin, args, {
       cwd,

@@ -26,6 +26,7 @@ export function AgentChatSidePanes() {
   const {
     managedSession,
     canRunShell,
+    hostExecution,
     sessions,
     setSessions,
     providers,
@@ -144,7 +145,8 @@ export function AgentChatSidePanes() {
       <AgentChatWorkspacePane
         session={selected}
         canRunShell={canRunShell}
-        pane={pane}
+        hostExecution={hostExecution}
+        pane={hostExecution ? pane : "changes"}
         onPane={setPane}
         onSession={(session) => {
           setSessions((prev) =>

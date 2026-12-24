@@ -15,6 +15,11 @@ import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 
+import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
+
 export type AgentChatMaterializationStrategy = "cow" | "worktree" | "copy" | "clone";
 
 export type AgentChatRepositoryBinding = {
@@ -260,6 +265,7 @@ async function runGit(
   env: NodeJS.ProcessEnv,
   extraEnv: Record<string, string | undefined> = {}
 ): Promise<{ stdout: string; stderr: string }> {
+  assertHostExecutionAllowed("provisionAgentChatGit", env);
   const bin = gitBin(env);
   const token = githubToken(env);
   return new Promise((resolve, reject) => {
@@ -506,6 +512,7 @@ export const listAgentChatRepositoriesEffect = (input: {
 }): Effect.Effect<readonly AgentChatRepoListItem[], Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    if (isHostedExecutionBlocked(env)) return [];
     const token = githubToken(env);
     if (!token) return [];
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);

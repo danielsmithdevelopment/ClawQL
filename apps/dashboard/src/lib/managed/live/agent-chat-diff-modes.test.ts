@@ -24,7 +24,7 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
   };
 }
@@ -42,7 +42,7 @@ describe("agent chat diff modes (Track C2)", () => {
     });
     session = { ...session, workspaceLabel: `agent-workspaces/${session.id}` };
 
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "agent.txt"), "from agent\n", "utf8");
     const after = await snapshotWorkspace(workspace);
@@ -115,7 +115,7 @@ describe("agent chat diff modes (Track C2)", () => {
   it("persists tip snapshots for unstaged comparison", async () => {
     const home = await tempHome();
     const env = liveEnv(home);
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", "acs_tip");
+    const workspace = join(home, "Dashboard", "agent-workspaces", "acs_tip");
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, "a.txt"), "a\n", "utf8");
     const snap = await snapshotWorkspace(workspace);
@@ -141,7 +141,7 @@ describe("agent chat diff modes (Track C2)", () => {
       modelId: "tiny",
     });
     session = { ...session, workspaceLabel: `agent-workspaces/${session.id}` };
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await execFileAsync("git", ["init"], { cwd: workspace });
     await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: workspace });
@@ -205,7 +205,7 @@ describe("agent chat diff modes (Track C2)", () => {
       modelId: "tiny",
     });
     session = { ...session, workspaceLabel: `agent-workspaces/${session.id}` };
-    const workspace = join(home, "orgs", "org_live", "Dashboard", "agent-workspaces", session.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", session.id);
     await mkdir(workspace, { recursive: true });
     await execFileAsync("git", ["init"], { cwd: workspace });
     for (let i = 0; i < 210; i += 1) {

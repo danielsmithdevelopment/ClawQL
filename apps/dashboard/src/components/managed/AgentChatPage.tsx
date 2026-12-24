@@ -163,6 +163,7 @@ export function AgentChatPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hostExecution, setHostExecution] = useState(true);
   const [composingNew, setComposingNew] = useState(false);
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
@@ -203,6 +204,7 @@ export function AgentChatPage() {
     async (sessionId?: string | null) => {
       const res = await fetchManagedAgentChat(sessionId ?? undefined, { includeArchived });
       setProviders(res.providers ?? []);
+      setHostExecution(res.hostExecution !== false);
       if (res.session) {
         setSessions((prev) => {
           const rest = prev.filter((session) => session.id !== res.session?.id);
@@ -227,6 +229,7 @@ export function AgentChatPage() {
         const listed = sortAgentChatSessionsByAttention(res.sessions ?? []);
         setSessions(listed);
         setProviders(res.providers ?? []);
+        setHostExecution(res.hostExecution !== false);
         const ready = (res.providers ?? []).find(
           (provider) => provider.available && provider.models[0]
         );
@@ -767,6 +770,7 @@ export function AgentChatPage() {
   const model: AgentChatPageModel = {
     managedSession,
     canRunShell,
+    hostExecution,
     sessions,
     setSessions,
     providers,
@@ -930,12 +934,14 @@ export function AgentChatPage() {
                 Chat
               </Button>
               {(
-                [
-                  ["changes", "Changes"],
-                  ["files", "Files"],
-                  ["terminal", "Terminal"],
-                  ["preview", "Browser"],
-                ] as const
+                (
+                  [
+                    ["changes", "Changes"],
+                    ["files", "Files"],
+                    ["terminal", "Terminal"],
+                    ["preview", "Browser"],
+                  ] as const
+                ).filter(([id]) => hostExecution || id === "changes")
               ).map(([id, label]) => (
                 <Button
                   key={id}

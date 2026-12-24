@@ -24,6 +24,11 @@ import {
   resolveAgentChatModelSecretsEffect,
 } from "@/lib/managed/live/agent-chat-model-secrets";
 import { piChatModels } from "@/lib/managed/live/agent-chat-pi";
+import {
+  HOSTED_CODING_AGENT_UNAVAILABLE_REASON,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
+import { officialCodingAgentCatalog } from "@/lib/managed/live/agent-chat-inventory";
 import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
 
 export const PROMPT_LIMIT = 8_000;
@@ -124,6 +129,34 @@ export const listAgentChatProvidersEffect = (
 ): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env, orgId);
+    if (isHostedExecutionBlocked(env)) {
+      const registered = orgId
+        ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env })
+        : [];
+      const coding: AgentChatProvider[] = [
+        ...officialCodingAgentCatalog().map((agent) => ({
+          id: agent.id,
+          label: agent.label,
+          kind: "coding-agent" as const,
+          available: false,
+          models: ["Agent default"],
+          reason: HOSTED_CODING_AGENT_UNAVAILABLE_REASON,
+          credentialSource: "none" as const,
+          baseUrl: resolvedLocalModelBaseUrl(env),
+        })),
+        ...registered.map((agent) => ({
+          id: agent.id,
+          label: agent.name,
+          kind: "coding-agent" as const,
+          available: false,
+          models: [] as readonly string[],
+          reason: HOSTED_CODING_AGENT_UNAVAILABLE_REASON,
+          credentialSource: "none" as const,
+          baseUrl: resolvedLocalModelBaseUrl(env),
+        })),
+      ];
+      return [local, ...coding];
+    }
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
       ? yield* loadRequireOrgVaultEffect({ orgId, env })

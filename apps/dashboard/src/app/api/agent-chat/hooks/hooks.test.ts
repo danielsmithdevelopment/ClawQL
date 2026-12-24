@@ -9,6 +9,10 @@ import { GET, POST } from "@/app/api/agent-chat/hooks/[automationId]/route";
 import { createAgentChatAutomationEffect } from "@/lib/managed/live/agent-chat-automations";
 import { addAgentChatRegisteredRepositoryEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
+import {
+  HOSTED_EXECUTION_BLOCKED_CODE,
+  HOSTED_EXECUTION_BLOCKED_MESSAGE,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 const ORG = "org_hook_http";
 
@@ -93,11 +97,12 @@ describe("agent chat webhook HTTP", () => {
       ),
       { params: Promise.resolve({ automationId: created.id }) }
     );
-    expect(ok.status).toBe(200);
-    const body = (await ok.json()) as {
-      trigger?: { sessionId?: string | null; status?: string };
-    };
-    expect(body.trigger?.sessionId).toBeTruthy();
-    expect(body.trigger?.status === "started" || body.trigger?.status === "blocked").toBe(true);
+    expect(ok.status).toBe(409);
+    expect(await ok.json()).toEqual({
+      error: HOSTED_EXECUTION_BLOCKED_MESSAGE,
+      code: HOSTED_EXECUTION_BLOCKED_CODE,
+    });
+    const after = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: ORG, env }));
+    expect(after).toEqual([]);
   });
 });

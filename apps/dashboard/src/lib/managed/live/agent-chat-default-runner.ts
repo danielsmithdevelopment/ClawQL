@@ -8,6 +8,8 @@ import { randomBytes } from "node:crypto";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
+
 const DEFAULT_PORT = 7734;
 
 function truthy(raw: string | undefined): boolean {
@@ -61,6 +63,7 @@ async function healthy(url: string): Promise<boolean> {
 export async function ensureDefaultAgentChatRunner(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string | null> {
+  if (isHostedExecutionBlocked(env)) return null;
   if (truthy(env.CLAWQL_AGENT_CHAT_RUNNER_DISABLED)) return null;
   if (env.CLAWQL_AGENT_CHAT_RUNNER_URL?.trim()) return env.CLAWQL_AGENT_CHAT_RUNNER_URL.trim();
   if (

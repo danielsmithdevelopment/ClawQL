@@ -23,7 +23,7 @@ describe("soft-delete worktree teardown honesty", () => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       CLAWQL_HOME: home,
-      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
       NODE_ENV: "test",
       CLAWQL_E2E_HARNESS: "1",
@@ -64,10 +64,10 @@ describe("soft-delete worktree teardown honesty", () => {
 
     // Linked-worktree marker (.git as file) so teardown attempts remove, but the
     // base is not a git repo — `git worktree remove` fails.
-    const workspace = join(home, "orgs", orgId, "Dashboard", "agent-workspaces", created.id);
+    const workspace = join(home, "Dashboard", "agent-workspaces", created.id);
     await mkdir(workspace, { recursive: true });
     await writeFile(join(workspace, ".git"), "gitdir: /nonexistent/gitdir\n", "utf8");
-    await mkdir(join(home, "orgs", orgId, "Dashboard", "repo-bases", repositoryId), {
+    await mkdir(join(home, "Dashboard", "repo-bases", repositoryId), {
       recursive: true,
     });
 
