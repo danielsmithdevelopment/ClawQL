@@ -468,4 +468,54 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(orgRows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of agent-chat-automations.json stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const cases = [
+        {
+          file: join(home, "Dashboard", "agent-chat-automations.json"),
+          body: {
+            version: 1,
+            automations: [{ id: "auto_1", webhookToken: "webhook-not-real" }],
+            triggers: [],
+          },
+          needle: "webhook-not-real",
+        },
+        {
+          file: join(home, "orgs", "org-a", "Dashboard", "agent-chat-automations.json"),
+          body: {
+            version: 1,
+            automations: [{ id: "auto_org", webhookToken: "webhook-org-not-real" }],
+            triggers: [],
+          },
+          needle: "webhook-org-not-real",
+        },
+      ];
+      for (const row of cases) {
+        await mkdir(join(row.file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(row.file, row.body);
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const row of cases) {
+        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
+          true
+        );
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+      }
+      const needles = cases.map((row) => `body::text LIKE '%${row.needle}%'`).join(" OR ");
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%agent-chat-automations.json' OR ${needles}`,
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%agent-chat-automations.json' OR ${needles}`,
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });

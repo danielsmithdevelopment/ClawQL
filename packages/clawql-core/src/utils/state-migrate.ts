@@ -1,7 +1,7 @@
 /**
  * Copy JSON object stores from `$CLAWQL_HOME` files into `clawql_state`.
  * Safe to run twice. Leaves the original files as a read-only copy.
- * Connection-secret files, step-up TOTP files, payments.json, and push-devices.json stay on disk and are never written to the table.
+ * Connection-secret files, step-up TOTP files, payments.json, push-devices.json, and agent-chat-automations.json stay on disk and are never written to the table.
  */
 
 import { createHash } from "node:crypto";

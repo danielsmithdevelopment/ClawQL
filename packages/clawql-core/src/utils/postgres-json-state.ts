@@ -81,8 +81,8 @@ export function isPathInsideHome(path: string, home: string): boolean {
 
 /**
  * Vault JSON stays on disk. Connection secrets, provider keys, TOTP step-up
- * secrets, Stripe webhook secrets, and push device tokens must never enter
- * `clawql_state`, including helper reads and writes.
+ * secrets, Stripe webhook secrets, push device tokens, and Agent Chat webhook
+ * tokens must never enter `clawql_state`, including helper reads and writes.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -94,7 +94,8 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
     base === "oauth-pending.json" ||
     base === "step-up-totp.json" ||
     base === "payments.json" ||
-    base === "push-devices.json"
+    base === "push-devices.json" ||
+    base === "agent-chat-automations.json"
   ) {
     return true;
   }

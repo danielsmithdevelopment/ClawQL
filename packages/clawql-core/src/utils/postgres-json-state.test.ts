@@ -65,6 +65,15 @@ describe("postgres json state path helpers", () => {
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Auth/push-devices.json", env)).toBe(
       false
     );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/agent-chat-automations.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-automations.json",
+        env
+      )
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });
