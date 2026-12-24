@@ -268,7 +268,7 @@ function buildPricingMd() {
 
 - Request access: ${origin}/signup/
 - Gateway tiers include vault memory; Teams adds Onyx
-- IDP tiers (Starter from $299/mo) activate document processing on a dedicated tenant
+- Hosted pricing is not announced yet. Request access at /signup.
 - Same MCP URL when you upgrade
 
 ## What agents should know

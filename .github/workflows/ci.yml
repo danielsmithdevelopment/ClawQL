@@ -165,6 +165,9 @@ jobs:
       - name: Customer-facing wording (banned engineering tokens)
         run: npm run check:customer-facing-wording
 
+      - name: Plan prices on the website and published docs match the price file (BILL-11)
+        run: npm run check:pricing-catalog
+
       - name: Skills mirror (skills/product ↔ docs-astro)
         run: npm run check:skills-mirror
 

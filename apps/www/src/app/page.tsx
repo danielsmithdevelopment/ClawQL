@@ -23,7 +23,7 @@ import {
   openBenchMiniFirm,
   protocolFabricSurfaces,
 } from '@/lib/marketing'
-import { pricing } from '@/lib/pricing'
+import { hostedPricingCopy, pricing } from '@/lib/pricing'
 import { securityEnforcementLayers, securityPillars } from '@/lib/security-marketing'
 import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
@@ -134,10 +134,9 @@ export default function Page() {
             Every other agent platform requires a human to start the session. Streams points a subscription at any event
             source — WebSocket, NATS, webhook, cron, polled API, or QR stream. When an event crosses the significance
             threshold, an agent session spawns (Lab 5b on celld today; the{' '}
-            <code className="text-sm">stream_subscribe</code> MCP package is{' '}
-            <strong>not shipped</strong> — planned). Memory recall, tool execution, and multi-turn inference run under a
-            bind-on-create virtual key; humans review via <code className="text-sm">/mcp-ui</code>. The decision lands
-            in the WORM trail.
+            <code className="text-sm">stream_subscribe</code> MCP package is <strong>not shipped</strong> — planned).
+            Memory recall, tool execution, and multi-turn inference run under a bind-on-create virtual key; humans
+            review via <code className="text-sm">/mcp-ui</code>. The decision lands in the WORM trail.
           </p>
         }
         cta={
@@ -162,8 +161,8 @@ export default function Page() {
         subheadline={
           <p>
             Semantic recall returns what looks relevant. Structured ontology recall returns what matches — exactly, with
-            no extras. We rebuilt the Calderwood &amp; Harkness near-miss failure mode as an OpenBench mini-firm benchmark suite
-            (B-7), then fixed it structurally with CQE-typed predicates.
+            no extras. We rebuilt the Calderwood &amp; Harkness near-miss failure mode as an OpenBench mini-firm
+            benchmark suite (B-7), then fixed it structurally with CQE-typed predicates.
           </p>
         }
         cta={
@@ -288,7 +287,7 @@ export default function Page() {
         <Faq
           id="faq-2"
           question="What's the difference between Developer, Teams, and Starter?"
-          answer={`Developer (${pricing.developer.monthlyPrice}/mo) is MCP gateway + memory — no IDP. Teams (${pricing.teams.monthlyPrice}/mo) adds full Onyx search. Starter (${pricing.starter.monthlyPrice}/mo) activates the IDP plugin bundle. Gateway-only buyers should not pay for document processing they do not use.`}
+          answer={hostedPricingCopy.body}
         />
         <Faq
           id="faq-3"
@@ -298,7 +297,7 @@ export default function Page() {
         <Faq
           id="faq-4"
           question="Do you offer enterprise contracts?"
-          answer={`Yes — Enterprise starts from ${pricing.enterprise.priceFrom}${pricing.enterprise.period} for dedicated nodes, custom fine-tuning, multi-region, DPA/BAA, and a dedicated CSM. Contact sales to scope annual terms. Hardened agent deployments with TEE are also available via RockYourLobster.`}
+          answer="Hosted pricing is not announced yet. Request access if you want hosted Ontologiql. Self-hosting the open source code is free."
         />
         <Faq
           id="faq-5"
@@ -333,42 +332,15 @@ export default function Page() {
               }
             />
             <Plan
-              name={pricing.developer.name}
-              price={pricing.developer.monthlyPrice}
-              period={pricing.developer.period}
-              subheadline={<p>{pricing.developer.subheadline}</p>}
-              badge={pricing.developer.badge}
-              features={pricing.developer.features.slice(0, 4)}
+              name="Hosted"
+              price="Not announced"
+              period=""
+              subheadline={<p>{hostedPricingCopy.body}</p>}
+              features={['No free hosted plan', 'No free trial', 'Request access']}
               cta={
-                <ButtonLink href={`${site.urls.signup}?plan=developer`} size="lg">
+                <ButtonLink href={site.urls.signup} size="lg">
                   Request access
                 </ButtonLink>
-              }
-            />
-            <Plan
-              name={pricing.teams.name}
-              price={pricing.teams.monthlyPrice}
-              period={pricing.teams.period}
-              subheadline={<p>{pricing.teams.subheadline}</p>}
-              badge={pricing.teams.badge}
-              features={pricing.teams.features.slice(0, 4)}
-              cta={
-                <ButtonLink href={`${site.urls.signup}?plan=teams`} size="lg">
-                  Request early access
-                </ButtonLink>
-              }
-            />
-            <Plan
-              name={pricing.starter.name}
-              price={pricing.starter.monthlyPrice}
-              period={pricing.starter.period}
-              subheadline={<p>{pricing.starter.subheadline}</p>}
-              badge={pricing.starter.badge}
-              features={pricing.starter.features.slice(0, 4)}
-              cta={
-                <PlainButtonLink href={site.urls.pricing} size="lg">
-                  All tiers & limits <ArrowNarrowRightIcon />
-                </PlainButtonLink>
               }
             />
           </>
@@ -377,8 +349,8 @@ export default function Page() {
 
       <CallToActionSimple
         id="enterprise-pricing"
-        headline={`Enterprise from ${pricing.enterprise.priceFrom}${pricing.enterprise.period}`}
-        subheadline={<p>{pricing.enterprise.subheadline}</p>}
+        headline="Hosted pricing is not announced yet"
+        subheadline={<p>{hostedPricingCopy.body}</p>}
         cta={
           <ButtonLink href={site.urls.contact} size="lg">
             Contact sales
@@ -389,10 +361,7 @@ export default function Page() {
         id="call-to-action"
         headline="Request early access or self-host free"
         subheadline={
-          <p>
-            Gateway from {pricing.developer.monthlyPrice}/mo, IDP bundle from {pricing.starter.monthlyPrice}/mo. Full
-            Apache 2.0 stack, no license fee.
-          </p>
+          <p>Self-hosting the open source code is free. Hosted pricing is not announced yet. Request access.</p>
         }
         cta={
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">

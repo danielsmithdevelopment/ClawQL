@@ -5,7 +5,7 @@ import { ArrowNarrowRightIcon } from '@/components/icons/arrow-narrow-right-icon
 import { CheckmarkIcon } from '@/components/icons/checkmark-icon'
 import { CallToActionSimpleCentered } from '@/components/sections/call-to-action-simple-centered'
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
-import { pricing } from '@/lib/pricing'
+import { hostedPricingCopy } from '@/lib/pricing'
 import { site } from '@/lib/site'
 
 const pipelineStages = [
@@ -57,8 +57,8 @@ const priceRows = [
   },
   {
     vendor: 'ClawQL IDP (Starter)',
-    model: `Flat ${pricing.starter.monthlyPrice}/mo`,
-    cost: `$${Number(pricing.starter.monthlyPrice.replace(/[^0-9.]/g, '')) * 12}/year · ${pricing.starter.features.find((f) => /documents\/month/i.test(f)) ?? '5,000 documents/month'} · VDR included`,
+    model: 'Hosted pricing is not announced yet',
+    cost: hostedPricingCopy.body,
     highlight: true,
   },
 ]
@@ -169,7 +169,7 @@ export function IdpLanding() {
         headline={
           <>
             Your IDP costs $150,000/year.
-            <br className="max-sm:hidden" /> Ours costs {pricing.starter.monthlyPrice}/month. And it covers intake through secure sharing.
+            <br className="max-sm:hidden" /> Hosted pricing is not announced yet.
           </>
         }
         subheadline={
@@ -199,9 +199,7 @@ export function IdpLanding() {
         eyebrow="Full lifecycle"
         headline="Document processing that doesn't stop at extraction"
         subheadline={
-          <p>
-            One pipeline from inbox to VDR. Agents orchestrate every stage over MCP in natural language.
-          </p>
+          <p>One pipeline from inbox to VDR. Agents orchestrate every stage over MCP in natural language.</p>
         }
       >
         <ol className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5 lg:gap-4">
@@ -349,8 +347,8 @@ export function IdpLanding() {
               legal teams with watermarked PDFs.”
             </blockquote>
             <p className="text-sm/7 text-mist-700 dark:text-mist-300">
-              Same MCP endpoint your agents already use — MCP-native IDP pipeline on the gateway. See
-              the <Link href={`${site.urls.docs}/providers/idp-pipeline`}>IDP pipeline reference</Link> and{' '}
+              Same MCP endpoint your agents already use — MCP-native IDP pipeline on the gateway. See the{' '}
+              <Link href={`${site.urls.docs}/providers/idp-pipeline`}>IDP pipeline reference</Link> and{' '}
               <Link href={`${site.urls.docs}/vision/idp-platform`}>IDP platform docs</Link>.
             </p>
             <div>
@@ -444,12 +442,12 @@ export function IdpLanding() {
       <Section
         id="starter"
         eyebrow="IDP Starter"
-        headline={`${pricing.starter.monthlyPrice}/month — pipeline, VDR, and agents included`}
+        headline="Hosted pricing is not announced yet"
         subheadline={
           <p>
-            Replace a median ~$150K ABBYY-class contract and a per-page VDR invoice with a flat Starter subscription.
-            Self-host remains free forever on Apache 2.0. See <Link href={site.urls.pricing}>full pricing</Link> for
-            Business and Professional volume tiers.
+            Hosted pricing is not announced yet. Self-hosting the open source code is free. Self-host remains free
+            forever on Apache 2.0. See <Link href={site.urls.pricing}>full pricing</Link> for Business and Professional
+            volume tiers.
           </p>
         }
       >

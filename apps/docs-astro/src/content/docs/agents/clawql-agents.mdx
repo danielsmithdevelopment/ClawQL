@@ -506,9 +506,9 @@ The `clawql-agents` package supports all three RockYourLobster deployment tiers:
 
 ```typescript
 export type RockYourLobsterTier =
-  | "self_serve_helm" // $299/month — Helm chart, default ATR templates
-  | "managed" // $999/month — ClawQL-managed infrastructure
-  | "enterprise_tee"; // from $3,500/month — clawql-tee, hardware attestation
+  | "self_serve_helm" // self-host; hosted pricing is not announced yet
+  | "managed" // hosted pricing is not announced yet
+  | "enterprise_tee"; // hosted pricing is not announced yet
 
 export const TIER_CAPABILITIES: Record<RockYourLobsterTier, TierCapabilities> = {
   self_serve_helm: {

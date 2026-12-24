@@ -1,5 +1,7 @@
 # ClawQL Intelligent Document Processing Platform
 
+> Old prices in this document are a **placeholder, not current**. Hosted pricing is not announced yet.
+
 **Version:** July 2026 (7.2.0+)  
 **Tagline:** Sovereign • Modular • Production-Ready • Hosted & Self-Hosted
 
