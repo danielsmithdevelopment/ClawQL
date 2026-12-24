@@ -35,14 +35,16 @@ export const isManagedHosting = (env: NodeJS.ProcessEnv = process.env): Effect.E
   );
 
 /**
- * Hosted billing rules. Ontologiql Cloud turns these on for managed hosting
- * flags **or** hosted mode (`CLAWQL_MANAGED_MULTI_TENANT` / `CLAWQL_MANAGED_ORG_ID`).
- * Ontologiql Local (`CLAWQL_LOCAL_ONLY`) never applies billing rules.
+ * Hosted billing rules. ClawQL Cloud turns these on for managed hosting
+ * flags, `CLAWQL_MANAGED_MULTI_TENANT`, or `CLAWQL_HOSTED_BILLING`.
+ * `CLAWQL_MANAGED_ORG_ID` alone does not enable billing rules: a self-hosted
+ * console can set that org id. ClawQL Local (`CLAWQL_LOCAL_ONLY`) never
+ * applies billing rules.
  */
 export const billingRulesEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
   Effect.sync(() => {
     if (truthy(env.CLAWQL_LOCAL_ONLY)) return false;
-    /** Primary hosted-billing switch (Ontologiql Cloud). Legacy flags below still enable rules. */
+    /** Primary hosted-billing switch (ClawQL Cloud). Legacy flags below still enable rules. */
     if (truthy(env.CLAWQL_HOSTED_BILLING)) return true;
     if (
       truthy(env.CLAWQL_MANAGED_HOSTING) ||
@@ -51,10 +53,7 @@ export const billingRulesEnabled = (env: NodeJS.ProcessEnv = process.env): Effec
     ) {
       return true;
     }
-    if (truthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return true;
-    const orgId =
-      env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() || "";
-    return orgId.length > 0;
+    return truthy(env.CLAWQL_MANAGED_MULTI_TENANT);
   });
 
 /**

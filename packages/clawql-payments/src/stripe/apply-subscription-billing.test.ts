@@ -2,7 +2,14 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createOrg, getOrg, patchOrgBilling, resetOrgCreditsForTests } from "../credits/org.js";
+import {
+  createOrg,
+  getOrg,
+  listOrgs,
+  patchOrgBilling,
+  resetOrgCreditsForTests,
+} from "../credits/org.js";
+import { loadOrgBillingAccess } from "../plans/org-billing-access.js";
 import { periodEndFromSubscription } from "./apply-subscription-billing.js";
 import { applyStripeSubscriptionBilling } from "./apply-subscription-billing.js";
 import { processStripeWebhookEvent } from "./webhook.js";
@@ -112,12 +119,16 @@ describe("repayment checkout event order", () => {
       CLAWQL_HOSTED_MODE: "1",
       CLAWQL_PRICE_FILE: TEST_PRICE_FILE,
     };
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_CREDITS_ENABLED = "1";
+    process.env.CLAWQL_PRICE_FILE = TEST_PRICE_FILE;
     await resetOrgCreditsForTests(env);
     resetPaymentsEffectRuntimeForTests();
     await createOrg(
       {
         orgId: "acme",
         billingAdminTenantId: "admin",
+        billingAdminEmail: "admin@acme.test",
         stripeCustomerId: "cus_acme",
         stripeSubscriptionId: "sub_old",
         planId: "clock-small",
@@ -169,27 +180,81 @@ describe("repayment checkout event order", () => {
             clawql_plan: "clock-small",
             clawql_owner_email: "admin@acme.test",
             clawql_org_name: "acme",
+            clawql_user_id: "admin",
           },
         },
       },
     } as unknown as Stripe.Event;
   }
 
+  async function expectReturningCustomerKeptOneOrg(newSub: string): Promise<void> {
+    const orgs = await listOrgs(env);
+    expect(orgs).toHaveLength(1);
+    const org = await getOrg("acme", env);
+    expect(org?.stripeSubscriptionId).toBe(newSub);
+    expect(org?.stripeSubscriptionStatus).toBe("active");
+    const access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(periodEnd + 10),
+    });
+    expect(access.readOnly).toBe(false);
+    expect(access.refused).toBe(false);
+    expect(orgs.filter((row) => row.stripeSubscriptionId === newSub)).toHaveLength(1);
+    expect(orgs.some((row) => row.orgId !== "acme" && row.stripeSubscriptionId === newSub)).toBe(
+      false
+    );
+  }
+
   it("restores access when subscription.created arrives before checkout.session.completed", async () => {
     const newSub = "sub_repay_a";
     await processStripeWebhookEvent(subscriptionCreated(newSub, periodEnd + 1), { env });
     await processStripeWebhookEvent(checkoutCompleted("a", periodEnd + 2, newSub), { env });
-    const org = await getOrg("acme", env);
-    expect(org?.stripeSubscriptionId).toBe(newSub);
-    expect(org?.stripeSubscriptionStatus).toBe("active");
+    await expectReturningCustomerKeptOneOrg(newSub);
   });
 
   it("restores access when checkout.session.completed arrives before subscription.created", async () => {
     const newSub = "sub_repay_b";
     await processStripeWebhookEvent(checkoutCompleted("b", periodEnd + 3, newSub), { env });
     await processStripeWebhookEvent(subscriptionCreated(newSub, periodEnd + 4), { env });
-    const org = await getOrg("acme", env);
-    expect(org?.stripeSubscriptionId).toBe(newSub);
-    expect(org?.stripeSubscriptionStatus).toBe("active");
+    await expectReturningCustomerKeptOneOrg(newSub);
+  });
+
+  it("does not attach a stranger checkout to an existing org named in metadata", async () => {
+    const before = await listOrgs(env);
+    await processStripeWebhookEvent(
+      {
+        id: "evt_cs_stranger",
+        object: "event",
+        type: "checkout.session.completed",
+        created: periodEnd + 5,
+        data: {
+          object: {
+            id: "cs_stranger",
+            object: "checkout.session",
+            mode: "subscription",
+            payment_status: "paid",
+            customer: "cus_stranger",
+            subscription: "sub_stranger",
+            metadata: {
+              clawql_provision_org: "1",
+              clawql_org_id: "acme",
+              clawql_plan: "clock-small",
+              clawql_owner_email: "stranger@evil.test",
+              clawql_org_name: "Acme",
+              clawql_user_id: "usr_stranger",
+            },
+          },
+        },
+      } as unknown as Stripe.Event,
+      { env }
+    );
+    const real = await getOrg("acme", env);
+    expect(real?.stripeCustomerId).toBe("cus_acme");
+    expect(real?.stripeSubscriptionId).toBe("sub_old");
+    const after = await listOrgs(env);
+    expect(after.length).toBe(before.length + 1);
+    expect(
+      after.some((row) => row.orgId !== "acme" && row.stripeCustomerId === "cus_stranger")
+    ).toBe(true);
   });
 });

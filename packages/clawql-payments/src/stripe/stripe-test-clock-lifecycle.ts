@@ -1,14 +1,44 @@
 /**
  * Optional live Stripe test-clock runner. CI without a test key skips this path.
  * Uses made-up prices from the test price file. Agents never use live keys.
+ *
+ * After Stripe creates or cancels the subscription, this feeds those objects
+ * through the ClawQL webhook and checks the org's access. That still needs a
+ * Stripe test key; without one the run cannot talk to Stripe.
  */
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
+import { createOrg, resetOrgCreditsForTests } from "../credits/org.js";
+import { loadOrgBillingAccess } from "../plans/org-billing-access.js";
+import { processStripeWebhookEvent } from "./webhook.js";
+import type Stripe from "stripe";
 
-type StripeJson = {
+type StripeJson = Record<string, unknown> & {
   id?: string;
   status?: string;
   error?: { message?: string };
 };
+
+async function applyClockSubscriptionToApp(input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly eventId: string;
+  readonly type: "customer.subscription.created" | "customer.subscription.deleted";
+  readonly created: number;
+  readonly subscription: Record<string, unknown>;
+}): Promise<void> {
+  await processStripeWebhookEvent(
+    {
+      id: input.eventId,
+      object: "event",
+      type: input.type,
+      created: input.created,
+      data: { object: input.subscription },
+    } as unknown as Stripe.Event,
+    { env: input.env }
+  );
+}
 
 export async function runStripeTestClockLifecycle(input: {
   readonly secretKey: string;
@@ -42,7 +72,7 @@ export async function runStripeTestClockLifecycle(input: {
   const frozen = Math.floor(Date.now() / 1000);
   const clock = await stripe("POST", "test_helpers/test_clocks", {
     frozen_time: String(frozen),
-    name: "ontologiql-t33",
+    name: "clawql-t33",
   });
   const product = await stripe("POST", "products", {
     name: `t33-${plan.id}`,
@@ -67,12 +97,71 @@ export async function runStripeTestClockLifecycle(input: {
   if (!subscription.id) {
     return { ok: false, detail: "Stripe did not create a subscription" };
   }
+
+  const home = await mkdtemp(join(tmpdir(), "clawql-test-clock-"));
+  const mappedPriceFile = join(home, "stripe-prices.clock.json");
+  const sourceCatalog = JSON.parse(readFileSync(input.priceFile, "utf8")) as {
+    plans: Array<Record<string, unknown>>;
+  };
+  sourceCatalog.plans = sourceCatalog.plans.map((row, index) =>
+    index === 0 ? { ...row, stripePriceId: price.id } : row
+  );
+  await writeFile(mappedPriceFile, `${JSON.stringify(sourceCatalog, null, 2)}\n`);
+  const env: NodeJS.ProcessEnv = {
+    CLAWQL_HOME: home,
+    CLAWQL_CREDITS_ENABLED: "1",
+    CLAWQL_HOSTED_BILLING: "1",
+    CLAWQL_PRICE_FILE: mappedPriceFile,
+    CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+  };
+  await resetOrgCreditsForTests(env);
+  await createOrg(
+    {
+      orgId: "clock-org",
+      billingAdminTenantId: "admin",
+      billingAdminEmail: "clock@example.test",
+      stripeCustomerId: customer.id,
+      stripeSubscriptionId: subscription.id,
+    },
+    env
+  );
+
+  const liveSubscription = await stripe("GET", `subscriptions/${subscription.id}`);
+  await applyClockSubscriptionToApp({
+    env,
+    eventId: `evt_clock_created_${subscription.id}`,
+    type: "customer.subscription.created",
+    created: frozen,
+    subscription: liveSubscription,
+  });
+  const active = await loadOrgBillingAccess("clock-org", env);
+  if (active.readOnly || active.refused) {
+    return {
+      ok: false,
+      detail: `org access was not active after webhook: ${active.reason ?? "unknown"}`,
+    };
+  }
+
   await stripe("POST", `test_helpers/test_clocks/${clock.id}/advance`, {
     frozen_time: String(frozen + 32 * 86400),
   });
-  await stripe("DELETE", `subscriptions/${subscription.id}`);
+  const canceled = await stripe("DELETE", `subscriptions/${subscription.id}`);
+  await applyClockSubscriptionToApp({
+    env,
+    eventId: `evt_clock_deleted_${subscription.id}`,
+    type: "customer.subscription.deleted",
+    created: frozen + 32 * 86400,
+    subscription: { ...canceled, status: canceled.status ?? "canceled" },
+  });
+  const readOnly = await loadOrgBillingAccess("clock-org", {
+    ...env,
+    CLAWQL_BILLING_NOW_UNIX: String(frozen + 32 * 86400 + 10),
+  });
+  if (!readOnly.readOnly) {
+    return { ok: false, detail: "org was not read-only after the cancelled webhook" };
+  }
   return {
     ok: true,
-    detail: `subscription ${subscription.id} on test clock ${clock.id}`,
+    detail: `subscription ${subscription.id} on test clock ${clock.id}; webhook applied and org access checked`,
   };
 }

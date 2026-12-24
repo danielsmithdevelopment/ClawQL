@@ -4,6 +4,10 @@ Agents must not run live mode. Only Daniel runs live Stripe setup.
 
 T33 cannot finish until Daniel approves T48 prices. Until then the price file has no paid plans, checkout is off, and `scripts/ops/stripe-setup.mjs` creates nothing.
 
+Hosted ClawQL deployments set `CLAWQL_HOSTED_BILLING=1`. A self-hosted console may set `CLAWQL_MANAGED_ORG_ID` without turning billing rules on.
+
+The Stripe test-clock lifecycle that creates a subscription still needs a Stripe test key. T33 step 5 stays not done until that run also sends the Stripe objects through the ClawQL webhook and checks the org's access.
+
 ## Before live
 
 1. Confirm Stripe live account checks, bank details, and tax settings (Part E item 2).

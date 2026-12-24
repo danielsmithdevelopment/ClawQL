@@ -23,8 +23,8 @@ function metaString(metadata: Stripe.Metadata | null | undefined, key: string): 
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
 }
 
-function mapPlan(raw: string | undefined): ClawqlPlanId {
-  if (raw && isClawqlPlanId(raw)) return raw;
+function mapPlan(raw: string | undefined, env: NodeJS.ProcessEnv = process.env): ClawqlPlanId {
+  if (raw && isClawqlPlanId(raw, env)) return raw;
   throw new Error("checkout session plan is missing or not in the price file");
 }
 
@@ -85,7 +85,8 @@ export function provisionOrgInputFromCheckoutSession(
     planId = mapPlan(
       metaString(metadata, "clawql_plan") ||
         metaString(metadata, "clawql_tier") ||
-        metaString(metadata, "plan")
+        metaString(metadata, "plan"),
+      options.env
     );
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
@@ -129,6 +130,7 @@ export function provisionOrgInputFromCheckoutSession(
     ok: true,
     input: {
       orgName: orgName || ownerEmail.split("@")[1] || "customer",
+      orgId: existingOrgId,
       ownerEmail,
       planId,
       createdVia,

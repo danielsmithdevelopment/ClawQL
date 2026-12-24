@@ -3,12 +3,18 @@
  * Emails on day 1, 60 and 83. Deletion stays off until T35 is merged.
  * If the day 83 reminder could not be sent, do not delete; alert Daniel.
  */
+import { Effect } from "effect";
 import { getOrg, listOrgs, patchOrgBilling } from "../credits/org.js";
 import {
   CANCELLED_ORG_DELETION_ENABLED,
   loadOrgBillingAccess,
   READ_ONLY_RETENTION_DAYS,
 } from "../plans/org-billing-access.js";
+import {
+  claimCancelledOrgReminderEffect,
+  markCancelledOrgReminderSentEffect,
+  releaseCancelledOrgReminderClaimEffect,
+} from "./cancelled-org-reminder-claim.js";
 
 export type RetentionEmailSender = (input: {
   readonly orgId: string;
@@ -58,32 +64,62 @@ export async function runCancelledOrgRetention(input: {
     const sent = org.reminderDaysSent ?? [];
     const due = reminderDayDue(elapsedDays, sent);
     if (due != null) {
-      const toEmail =
-        org.members.find((m) => m.orgRole === "billing_admin")?.email?.trim() ||
-        org.members[0]?.email?.trim() ||
-        "";
-      const result = await input.sendEmail({
-        orgId: org.orgId,
-        toEmail,
-        day: due,
-        deletionAtUnix: access.deletionAtUnix,
-      });
-      if (result.ok) {
-        await patchOrgBilling(
-          {
-            orgId: org.orgId,
-            reminderDaysSent: [...sent, due],
-            reminder83Failed: false,
-            ...(due === 83 ? { reminder83SentAtUnix: input.nowUnix } : {}),
-          },
-          env
-        );
-        remindersSent.push({ orgId: org.orgId, day: due });
-      } else if (due === 83) {
-        await patchOrgBilling({ orgId: org.orgId, reminder83Failed: true }, env);
-        alerts.push(
-          `Day 83 reminder failed for org ${org.orgId}: ${result.error ?? "send failed"}. Do not delete; alert Daniel.`
-        );
+      const claimed = await Effect.runPromise(
+        claimCancelledOrgReminderEffect({
+          orgId: org.orgId,
+          readOnlySinceUnix: access.readOnlySinceUnix,
+          day: due,
+          nowUnix: input.nowUnix,
+          env,
+        })
+      );
+      if (claimed) {
+        const toEmail =
+          org.members.find((m) => m.orgRole === "billing_admin")?.email?.trim() ||
+          org.members[0]?.email?.trim() ||
+          "";
+        const result = await input.sendEmail({
+          orgId: org.orgId,
+          toEmail,
+          day: due,
+          deletionAtUnix: access.deletionAtUnix,
+        });
+        if (result.ok) {
+          await Effect.runPromise(
+            markCancelledOrgReminderSentEffect({
+              orgId: org.orgId,
+              readOnlySinceUnix: access.readOnlySinceUnix,
+              day: due,
+              nowUnix: input.nowUnix,
+              env,
+            })
+          );
+          await patchOrgBilling(
+            {
+              orgId: org.orgId,
+              reminderDaysSent: [...sent, due],
+              reminder83Failed: false,
+              ...(due === 83 ? { reminder83SentAtUnix: input.nowUnix } : {}),
+            },
+            env
+          );
+          remindersSent.push({ orgId: org.orgId, day: due });
+        } else {
+          await Effect.runPromise(
+            releaseCancelledOrgReminderClaimEffect({
+              orgId: org.orgId,
+              readOnlySinceUnix: access.readOnlySinceUnix,
+              day: due,
+              env,
+            })
+          );
+          if (due === 83) {
+            await patchOrgBilling({ orgId: org.orgId, reminder83Failed: true }, env);
+            alerts.push(
+              `Day 83 reminder failed for org ${org.orgId}: ${result.error ?? "send failed"}. Do not delete; alert Daniel.`
+            );
+          }
+        }
       }
     }
 

@@ -80,6 +80,19 @@ describe("hosted org billing access", () => {
     expect(access.refused).toBe(true);
   });
 
+  it("does not turn billing rules on for a self-hosted console with only CLAWQL_MANAGED_ORG_ID", async () => {
+    const selfHosted = {
+      CLAWQL_HOME: env.CLAWQL_HOME,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_MANAGED_ORG_ID: "self-hosted-org",
+      CLAWQL_PRICE_FILE: env.CLAWQL_PRICE_FILE,
+    };
+    await createOrg({ orgId: "self-hosted-org", billingAdminTenantId: "admin" }, selfHosted);
+    const access = await loadOrgBillingAccess("self-hosted-org", selfHosted);
+    expect(access.refused).toBe(false);
+    expect(access.readOnly).toBe(false);
+  });
+
   it("turns billing rules on when only CLAWQL_MANAGED_MULTI_TENANT is set", async () => {
     const hosted = {
       CLAWQL_HOME: env.CLAWQL_HOME,

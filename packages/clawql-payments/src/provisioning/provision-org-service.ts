@@ -70,7 +70,7 @@ function parseProvisionInput(input: ProvisionOrgInput): Effect.Effect<
         new ProvisionOrgError({ reason: "ownerEmail must be a valid email" })
       );
     }
-    if (!isClawqlPlanId(input.planId)) {
+    if (!isClawqlPlanId(input.planId, input.env ?? process.env)) {
       return yield* Effect.fail(
         new ProvisionOrgError({ reason: `Invalid planId: ${input.planId}` })
       );
