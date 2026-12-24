@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 
+import { resolveAgentChatGithubTokenEffect } from "@/lib/managed/live/agent-chat-github-token";
 import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
 
 import {
@@ -76,10 +77,6 @@ function gitBin(env: NodeJS.ProcessEnv): string {
   return env.CLAWQL_GIT_BIN?.trim() || "git";
 }
 
-function githubToken(env: NodeJS.ProcessEnv): string {
-  return env.CLAWQL_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || "";
-}
-
 function scrubSecrets(text: string, token: string): string {
   if (!token) return text;
   return text.split(token).join("[redacted]");
@@ -89,11 +86,11 @@ async function runGit(
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-  extraEnv: Record<string, string | undefined> = {}
+  extraEnv: Record<string, string | undefined> = {},
+  token = ""
 ): Promise<{ stdout: string; stderr: string }> {
   assertHostExecutionAllowed("materializeAgentChatGit", env);
   const bin = gitBin(env);
-  const token = githubToken(env);
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd,
@@ -205,10 +202,13 @@ async function ensureBaseCheckout(input: {
   readonly registered: AgentChatRegisteredRepository;
   readonly cloneUrl: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly orgId: string;
 }): Promise<{ headSha: string; refreshNote: string | null }> {
   const { baseDir, registered, cloneUrl, env } = input;
   await mkdir(baseDir, { recursive: true });
-  const token = githubToken(env);
+  const token = await Effect.runPromise(
+    resolveAgentChatGithubTokenEffect({ orgId: input.orgId, env })
+  );
   let askPass: string | null = null;
   let refreshNote: string | null = null;
   try {
@@ -218,13 +218,15 @@ async function ensureBaseCheckout(input: {
     const askEnv = askPass ? { GIT_ASKPASS: askPass } : {};
     if (await workspaceHasGit(baseDir)) {
       try {
-        await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv);
+        await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv, token);
         await runGit(
           ["checkout", "-B", registered.defaultRef, `origin/${registered.defaultRef}`],
           baseDir,
-          env
+          env,
+          {},
+          token
         ).catch(async () => {
-          await runGit(["checkout", registered.defaultRef], baseDir, env);
+          await runGit(["checkout", registered.defaultRef], baseDir, env, {}, token);
         });
       } catch (cause) {
         // Existing base: a private fetch without credentials must stay honest,
@@ -255,13 +257,14 @@ async function ensureBaseCheckout(input: {
         ],
         baseDir,
         env,
-        askEnv
+        askEnv,
+        token
       );
     }
   } finally {
     if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
   }
-  const head = await runGit(["rev-parse", "HEAD"], baseDir, env);
+  const head = await runGit(["rev-parse", "HEAD"], baseDir, env, {}, token);
   return { headSha: head.stdout.trim(), refreshNote };
 }
 
@@ -355,6 +358,7 @@ export const ensureAgentChatRepositoryBaseEffect = (input: {
             registered: { ...registered, defaultRef: ref },
             cloneUrl,
             env,
+            orgId: input.orgId,
           })
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

@@ -9,6 +9,10 @@ import { promisify } from "node:util";
 
 import { Effect } from "effect";
 
+import {
+  envForGithubCli,
+  resolveAgentChatGithubTokenEffect,
+} from "@/lib/managed/live/agent-chat-github-token";
 import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
 
 import { permissionArgumentDigest } from "@/lib/managed/live/agent-chat-permissions";
@@ -194,18 +198,14 @@ async function createPullRequest(input: {
   readonly body: string;
   readonly base: string;
   readonly branch: string;
+  readonly orgId: string;
   readonly env: NodeJS.ProcessEnv;
 }): Promise<AgentChatPullRequest> {
   const gh = ghBin(input.env);
-  const token =
-    input.env.CLAWQL_GITHUB_TOKEN?.trim() ||
-    input.env.GITHUB_TOKEN?.trim() ||
-    input.env.GH_TOKEN?.trim() ||
-    "";
-  const env = {
-    ...input.env,
-    ...(token ? { GH_TOKEN: token, GITHUB_TOKEN: token } : {}),
-  };
+  const token = await Effect.runPromise(
+    resolveAgentChatGithubTokenEffect({ orgId: input.orgId, env: input.env })
+  );
+  const env = envForGithubCli(input.env, token);
   const created = await run(
     gh,
     [
@@ -437,6 +437,7 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
           body: input.args.body,
           base: input.args.base,
           branch: input.args.branch,
+          orgId: input.orgId,
           env,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

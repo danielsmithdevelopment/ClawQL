@@ -136,6 +136,7 @@ export const prepareAgentChatTurnWorkspaceEffect = (input: {
         const legacy = yield* provisionAgentChatWorkspaceEffect({
           workspace,
           repository: session.repository,
+          orgId: input.orgId,
           env: input.env,
         });
         provisioned = {

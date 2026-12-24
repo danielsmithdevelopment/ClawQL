@@ -16,6 +16,11 @@ import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 
 import {
+  CONNECT_GITHUB_REPOSITORIES_REASON,
+  envForGithubCli,
+  resolveAgentChatGithubTokenEffect,
+} from "@/lib/managed/live/agent-chat-github-token";
+import {
   assertHostExecutionAllowed,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
@@ -250,10 +255,6 @@ function gitBin(env: NodeJS.ProcessEnv): string {
   return env.CLAWQL_GIT_BIN?.trim() || "git";
 }
 
-function githubToken(env: NodeJS.ProcessEnv): string {
-  return env.CLAWQL_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || "";
-}
-
 function scrubSecrets(text: string, token: string): string {
   if (!token) return text;
   return text.split(token).join("[redacted]");
@@ -263,11 +264,11 @@ async function runGit(
   args: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-  extraEnv: Record<string, string | undefined> = {}
+  extraEnv: Record<string, string | undefined> = {},
+  token = ""
 ): Promise<{ stdout: string; stderr: string }> {
   assertHostExecutionAllowed("provisionAgentChatGit", env);
   const bin = gitBin(env);
-  const token = githubToken(env);
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       cwd,
@@ -365,11 +366,19 @@ export async function refreshExistingCheckout(input: {
   readonly workspace: string;
   readonly repo: AgentChatRepositoryBinding;
   readonly env: NodeJS.ProcessEnv;
+  readonly token?: string;
 }): Promise<AgentChatRepositoryBinding> {
   const { workspace, repo, env } = input;
+  const token = input.token ?? "";
   // Prefer ls-remote --get-url so local url.*.insteadOf rewrites are visible
   // (same lesson as git remote -v lying under host managed auth).
-  const remote = await runGit(["ls-remote", "--get-url", "origin"], workspace, env).catch(() => ({
+  const remote = await runGit(
+    ["ls-remote", "--get-url", "origin"],
+    workspace,
+    env,
+    {},
+    token
+  ).catch(() => ({
     stdout: "",
     stderr: "",
   }));
@@ -410,7 +419,9 @@ export async function refreshExistingCheckout(input: {
     const fetched = await runGit(
       ["fetch", "origin", repo.ref, "--depth", "1"],
       workspace,
-      env
+      env,
+      {},
+      token
     ).then(
       () => true as const,
       () => false as const
@@ -419,7 +430,7 @@ export async function refreshExistingCheckout(input: {
       refreshNote = "refresh skipped (no credentials)";
     }
   }
-  const head = await runGit(["rev-parse", "HEAD"], workspace, env);
+  const head = await runGit(["rev-parse", "HEAD"], workspace, env, {}, token);
   return {
     ...repo,
     headSha: head.stdout.trim() || null,
@@ -436,6 +447,7 @@ export async function refreshExistingCheckout(input: {
 export const provisionAgentChatWorkspaceEffect = (input: {
   readonly workspace: string;
   readonly repository: AgentChatRepositoryBinding;
+  readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatRepositoryBinding, Error> =>
   Effect.tryPromise({
@@ -444,7 +456,9 @@ export const provisionAgentChatWorkspaceEffect = (input: {
         const env = input.env ?? process.env;
         const repo = input.repository;
         const workspace = input.workspace;
-        const token = githubToken(env);
+        const token = await Effect.runPromise(
+          resolveAgentChatGithubTokenEffect({ orgId: input.orgId ?? "", env })
+        );
 
         // Defense in depth: refuse to clone or askpass for a non-allowlisted URL.
         if (/^https:\/\//i.test(repo.cloneUrl) && !isAllowedHttpsCloneUrl(repo.cloneUrl, env)) {
@@ -456,7 +470,7 @@ export const provisionAgentChatWorkspaceEffect = (input: {
 
         // Re-check under the lock — a concurrent provision may have just finished.
         if (await workspaceHasGit(workspace)) {
-          return refreshExistingCheckout({ workspace, repo, env });
+          return refreshExistingCheckout({ workspace, repo, env, token });
         }
 
         const empty = await workspaceLooksEmpty(workspace);
@@ -476,13 +490,14 @@ export const provisionAgentChatWorkspaceEffect = (input: {
             ["clone", "--branch", repo.ref, "--single-branch", "--depth", "1", repo.cloneUrl, "."],
             workspace,
             env,
-            askPass ? { GIT_ASKPASS: askPass } : {}
+            askPass ? { GIT_ASKPASS: askPass } : {},
+            token
           );
         } finally {
           if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
         }
 
-        const head = await runGit(["rev-parse", "HEAD"], workspace, env);
+        const head = await runGit(["rev-parse", "HEAD"], workspace, env, {}, token);
         return {
           ...repo,
           headSha: head.stdout.trim() || null,
@@ -502,19 +517,43 @@ export type AgentChatRepoListItem = {
   readonly source?: "registry" | "github";
 };
 
+export type AgentChatRepoListResult = {
+  readonly repositories: readonly AgentChatRepoListItem[];
+  readonly reason: string | null;
+};
+
 /**
  * List repositories the org token can see (best-effort). Empty list when `gh`/token missing.
  * cloneUrl in the response is always derived (never a third-party host from gh metadata).
+ * Hosted mode still returns an empty list and never starts `gh` (T01).
  */
 export const listAgentChatRepositoriesEffect = (input: {
+  readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly limit?: number;
-}): Effect.Effect<readonly AgentChatRepoListItem[], Error> =>
+}): Effect.Effect<AgentChatRepoListResult, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    if (isHostedExecutionBlocked(env)) return [];
-    const token = githubToken(env);
-    if (!token) return [];
+    // T01: hosted servers never start `gh`, and this return happens before any
+    // server GitHub token is read. Org-vault lookup is allowed so a missing
+    // customer token can still return the connect reason.
+    if (isHostedExecutionBlocked(env)) {
+      const hostedToken = yield* resolveAgentChatGithubTokenEffect({
+        orgId: input.orgId,
+        env,
+      });
+      return {
+        repositories: [],
+        reason: hostedToken ? null : CONNECT_GITHUB_REPOSITORIES_REASON,
+      };
+    }
+    const token = yield* resolveAgentChatGithubTokenEffect({
+      orgId: input.orgId,
+      env,
+    });
+    if (!token) {
+      return { repositories: [], reason: CONNECT_GITHUB_REPOSITORIES_REASON };
+    }
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
     const gh = env.CLAWQL_GH_BIN?.trim() || "gh";
     const result = yield* Effect.tryPromise({
@@ -524,7 +563,7 @@ export const listAgentChatRepositoriesEffect = (input: {
             gh,
             ["repo", "list", "--limit", String(limit), "--json", "nameWithOwner,defaultBranchRef"],
             {
-              env: { ...env, GH_TOKEN: token, GITHUB_TOKEN: token },
+              env: envForGithubCli(env, token),
               stdio: ["ignore", "pipe", "pipe"],
             }
           );
@@ -550,22 +589,25 @@ export const listAgentChatRepositoriesEffect = (input: {
         nameWithOwner?: string;
         defaultBranchRef?: { name?: string };
       }>;
-      return parsed
-        .map((row) => {
-          const fullName = typeof row.nameWithOwner === "string" ? row.nameWithOwner : "";
-          const parsedName = parseRepositoryFullName(fullName);
-          if (!parsedName) return null;
-          return {
-            fullName,
-            cloneUrl: deriveHttpsCloneUrl(parsedName.owner, parsedName.name, env),
-            defaultBranch:
-              typeof row.defaultBranchRef?.name === "string" && row.defaultBranchRef.name
-                ? row.defaultBranchRef.name
-                : "main",
-          } satisfies AgentChatRepoListItem;
-        })
-        .filter((row): row is AgentChatRepoListItem => row !== null);
+      return {
+        repositories: parsed
+          .map((row) => {
+            const fullName = typeof row.nameWithOwner === "string" ? row.nameWithOwner : "";
+            const parsedName = parseRepositoryFullName(fullName);
+            if (!parsedName) return null;
+            return {
+              fullName,
+              cloneUrl: deriveHttpsCloneUrl(parsedName.owner, parsedName.name, env),
+              defaultBranch:
+                typeof row.defaultBranchRef?.name === "string" && row.defaultBranchRef.name
+                  ? row.defaultBranchRef.name
+                  : "main",
+            } satisfies AgentChatRepoListItem;
+          })
+          .filter((row): row is AgentChatRepoListItem => row !== null),
+        reason: null,
+      };
     } catch {
-      return [];
+      return { repositories: [], reason: null };
     }
   });
