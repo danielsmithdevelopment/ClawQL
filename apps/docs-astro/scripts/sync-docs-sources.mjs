@@ -12,11 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { findMonorepoRoot } from "./lib/find-monorepo-root.mjs";
-import {
-  GH_MAIN,
-  prepareMdxBody,
-  rewriteDocLinks,
-} from "./lib/rewrite-doc-links.mjs";
+import { GH_MAIN, prepareMdxBody, rewriteDocLinks } from "./lib/rewrite-doc-links.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const astroRoot = path.resolve(__dirname, "..");
@@ -24,9 +20,7 @@ const contentRoot = path.join(astroRoot, "src/content/docs");
 const repoRoot = findMonorepoRoot(astroRoot);
 
 if (!repoRoot) {
-  console.error(
-    "sync-docs-sources: monorepo root not found (expected docs/mcp + apps/docs-astro)",
-  );
+  console.error("sync-docs-sources: monorepo root not found (expected docs/mcp + apps/docs-astro)");
   process.exit(1);
 }
 
@@ -38,39 +32,24 @@ if (!repoRoot) {
 const SYNC_PAGES = [
   ["docs/vision/clawql-idp-platform.md", "vision/idp-platform"],
   ["docs/vision/clawql-vision-roadmap.md", "vision/roadmap"],
-  [
-    "docs/vision/clawql-hybrid-decentralized-github-alternative.md",
-    "vision/immutable-releases",
-  ],
+  ["docs/vision/clawql-hybrid-decentralized-github-alternative.md", "vision/immutable-releases"],
   // docs/presentations/clawql-slides.md is archived; /vision/slide-deck is hand-maintained.
   [
     "docs/contributing/clawql-contributor-technical-specification.md",
     "contributing/technical-specification",
   ],
-  [
-    "docs/deployment/clawql-deployment-operations-guide.md",
-    "deployment/operations-guide",
-  ],
+  ["docs/deployment/clawql-deployment-operations-guide.md", "deployment/operations-guide"],
   ["docs/getting-started/getting-started-for-teams.md", "getting-started/for-teams"],
   ["docs/getting-started/inference.md", "getting-started/inference"],
   ["docs/getting-started/local-inference.md", "getting-started/local-inference"],
   ["docs/getting-started/custom-sources.md", "getting-started/custom-sources"],
-  [
-    "docs/getting-started/immutable-releases.md",
-    "getting-started/immutable-releases",
-  ],
+  ["docs/getting-started/immutable-releases.md", "getting-started/immutable-releases"],
   ["docs/getting-started/migrate-to-8.0.md", "getting-started/migrate-to-8.0"],
   ["docs/getting-started/cloud.md", "getting-started/cloud"],
   ["docs/getting-started/agent-setup.md", "agent-setup"],
-  [
-    "docs/design/operator-target-architecture.md",
-    "design/operator-target-architecture",
-  ],
+  ["docs/design/operator-target-architecture.md", "design/operator-target-architecture"],
   ["docs/ouroboros/daos-unified-architecture-specification-v2.7.md", "ouroboros/daos"],
-  [
-    "docs/ouroboros/daos-coordination-layer-specification.md",
-    "ouroboros/specification",
-  ],
+  ["docs/ouroboros/daos-coordination-layer-specification.md", "ouroboros/specification"],
   ["docs/ouroboros/daos-build-plan-v2.7.1.md", "ouroboros/build-plan"],
   ["docs/architecture/zero-trust-agentic-fabric.md", "architecture/agentic-fabric"],
   ["docs/architecture/clawql-token-efficiency.md", "architecture/token-efficiency"],
@@ -107,18 +86,11 @@ const SYNC_PAGES = [
   ["docs/mcp/mcp-api-adapter.md", "mcp/mcp-api-adapter"],
   ["docs/mcp/mcp-ui.md", "mcp/mcp-ui"],
   ["docs/mcp/protocol-fabric.md", "mcp/protocol-fabric"],
-  [
-    "docs/security/clawql-defense-in-depth-security-guide.md",
-    "security/defense-in-depth",
-  ],
+  ["docs/security/clawql-defense-in-depth-security-guide.md", "security/defense-in-depth"],
 ];
 
 function yamlEscape(value) {
-  if (
-    /[:#{}[\],&*?|>!%@`]/.test(value) ||
-    value.includes("\n") ||
-    value.includes('"')
-  ) {
+  if (/[:#{}[\],&*?|>!%@`]/.test(value) || value.includes("\n") || value.includes('"')) {
     return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   }
   return value;
@@ -140,11 +112,9 @@ function extractDescription(md, title) {
         !l.startsWith("#") &&
         !l.startsWith("---") &&
         !l.startsWith("|") &&
-        !l.startsWith("```"),
+        !l.startsWith("```")
     );
-  const para = lines.find(
-    (l) => l.length > 40 && !l.startsWith("-") && !l.startsWith("*"),
-  );
+  const para = lines.find((l) => l.length > 40 && !l.startsWith("-") && !l.startsWith("*"));
   if (para) {
     return para.replace(/[*_`[\]]/g, "").slice(0, 220);
   }
@@ -181,32 +151,43 @@ function unpublishedVisionPricing(sourceRel, markdown) {
   return markdown
     .replace(
       /^> Old prices in this document are a \*\*placeholder, not current\*\*\. Hosted pricing is not announced yet\.\n\n/m,
-      "",
+      ""
     )
     .replace(
-      "ClawQL Dedicated + Sovereign Security Pack: **$799/month** maximum (indicative GTM).",
-      "Hosted ClawQL pricing is not announced yet.",
+      "Placeholder hosted maximum: **$799/month** (indicative GTM).",
+      "Hosted ClawQL pricing is not announced yet."
     )
     .replace(
       "| **Managed Hosted**              | Shared multi-tenant (**$299/mo**) or Dedicated single-tenant (**$599/mo**). Fully managed. Tenant provisioned on signup. |",
-      "| **Managed Hosted**              | Hosted pricing is not announced yet. |",
+      "| **Managed Hosted**              | Hosted pricing is not announced yet. |"
     )
     .replace(
       "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |",
-      "| **Enterprise** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet.        |",
-    )
-    .replace("| Developer (planned)     | $29–99/mo      |", "| Developer (planned)     | Not announced  |")
-    .replace("| Shared                  | $299/mo        |", "| Shared                  | Not announced  |")
-    .replace("| Dedicated               | $599/mo        |", "| Dedicated               | Not announced  |")
-    .replace("| Enterprise              | from $3,500/mo |", "| Enterprise              | Not announced  |")
-    .replace("| Sovereign Security Pack | +$200/mo       |", "| Sovereign Security Pack | Not announced  |")
-    .replace(
-      "| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** Dedicated + Security Pack |",
-      "| **Total**       | Hosted pricing is not announced yet. |",
+      "| **Enterprise** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet.        |"
     )
     .replace(
-      "**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx at Teams price; Coneshare for disclosure packages; classify/extract for TC workflows.",
-      "**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx; Coneshare for disclosure packages; classify/extract for TC workflows. Hosted pricing is not announced yet.",
+      "| Planned                 | $29–99/mo      |",
+      "| Planned                 | Not announced  |"
+    )
+    .replace(
+      "| Shared                  | $299/mo        |",
+      "| Shared                  | Not announced  |"
+    )
+    .replace(
+      "| Dedicated               | $599/mo        |",
+      "| Dedicated               | Not announced  |"
+    )
+    .replace(
+      "| Enterprise              | from $3,500/mo |",
+      "| Enterprise              | Not announced  |"
+    )
+    .replace(
+      "| Optional add-on         | +$200/mo       |",
+      "| Optional add-on         | Not announced  |"
+    )
+    .replace(
+      "| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |",
+      "| **Total**       | Hosted pricing is not announced yet. |"
     );
 }
 
@@ -220,7 +201,7 @@ function syncSinglePage(sourceRel, destRel) {
   // prepareMdxBody appends a Next wrapper — strip it for Astro pages.
   const prepared = prepareMdxBody(raw, sourceRel).replace(
     /\nexport function wrapper\([\s\S]*$/,
-    "",
+    ""
   );
   const slugTitle = destRel.split("/").pop() || destRel;
   writeDoc(destRel, formatAstroDoc(prepared, slugTitle));
@@ -275,10 +256,7 @@ function splitFrontmatter(source) {
     const m = /^([a-zA-Z0-9_]+):\s*(.*)$/.exec(line);
     if (!m) continue;
     let v = m[2].trim();
-    if (
-      (v.startsWith('"') && v.endsWith('"')) ||
-      (v.startsWith("'") && v.endsWith("'"))
-    ) {
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
       v = v.slice(1, -1);
     }
     fm[m[1]] = v;
@@ -294,7 +272,7 @@ function rewriteTrainingLinks(body) {
       .replaceAll("](../../docker/", `](${GH_MAIN}/docker/`)
       .replaceAll("](../../AGENTS.md)", `](${GH_MAIN}/AGENTS.md)`)
       .replaceAll("](../", `](${GH_MAIN}/docs/security/`),
-    "docs/security/security-best-practices-series/module.md",
+    "docs/security/security-best-practices-series/module.md"
   );
 }
 
@@ -309,7 +287,7 @@ function rewritePluginLinks(body) {
       .replace(/\]\(([a-z0-9-]+)\.md\)/g, "](/plugins/$1)")
       .replaceAll("](../../docs/", `](${GH_MAIN}/docs/`)
       .replaceAll("](../", `](${GH_MAIN}/docs/plugins/`),
-    "docs/plugins/plugin.md",
+    "docs/plugins/plugin.md"
   );
 }
 
@@ -334,10 +312,7 @@ function pruneOrphanMdx(relDir, keepSlugs) {
 }
 
 function syncSecurityTraining() {
-  const seriesDir = path.join(
-    repoRoot,
-    "docs/security/security-best-practices-series",
-  );
+  const seriesDir = path.join(repoRoot, "docs/security/security-best-practices-series");
   if (!fs.existsSync(seriesDir)) {
     console.error("sync-docs-sources: missing security-best-practices-series");
     process.exit(1);
@@ -354,12 +329,11 @@ function syncSecurityTraining() {
     const slugFromFile = file.replace(/^\d{2}-/, "").replace(/\.md$/, "");
     const slug = (fm.slug || slugFromFile).trim();
     const title = fm.title || slug;
-    const description =
-      fm.description || `Security training module: ${title}.`;
+    const description = fm.description || `Security training module: ${title}.`;
     const prose = rewriteTrainingLinks(promoteHrSectionTitles(body.trimStart()));
     writeDoc(
       `security/best-practices/${slug}`,
-      `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose.trim()}\n`,
+      `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose.trim()}\n`
     );
     slugs.push(slug);
   }
@@ -389,7 +363,7 @@ function syncPluginPages() {
     const prose = rewritePluginLinks(body.trimStart());
     writeDoc(
       `plugins/${slug}`,
-      `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose.trim()}\n`,
+      `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose.trim()}\n`
     );
     slugs.push(slug);
   }
@@ -409,5 +383,5 @@ console.log(
   `sync-docs-sources: wrote ${pages} pages + ${training.count} security modules + ${plugins.count} plugins → src/content/docs` +
     (training.orphans || plugins.orphans
       ? ` (removed ${training.orphans + plugins.orphans} orphans)`
-      : ""),
+      : "")
 );

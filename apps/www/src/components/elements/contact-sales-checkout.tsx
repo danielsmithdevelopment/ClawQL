@@ -36,7 +36,7 @@ export function ContactSalesCheckout({
       <div className="flex flex-wrap items-center gap-3">
         <ButtonLink href={site.urls.contact}>Contact sales</ButtonLink>
         <ButtonLink href={`${site.urls.signup}?plan=developer`} color="light">
-          Developer signup
+          Request access
         </ButtonLink>
       </div>
     </div>

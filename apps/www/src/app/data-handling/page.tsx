@@ -69,7 +69,7 @@ export default function Page() {
               </td>
               <td>Name, email, company, billing details (cards are handled by Stripe, never stored by us)</td>
               <td>
-                GA region(s) not published. Marketing/docs on Cloudflare. Managed Dev/Teams design uses Cloudflare edge
+                GA region(s) not published. Marketing/docs on Cloudflare. Managed hosted design uses Cloudflare edge
                 (Workers/R2/KV/D1). AWS EKS is IDP-tier scaffolding/planned — not confirmed as customer production
                 residency today. EU residency for Enterprise is planned, not configured in open evidence.
               </td>
@@ -171,7 +171,7 @@ export default function Page() {
       <h2>Where your data lives</h2>
       <p>
         Managed GA region(s) are <strong>not published</strong>. Repo-documented design: Cloudflare for the public sites
-        and Dev/Teams edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
+        and hosted edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
         not a confirmed customer residency claim today. EU residency for Enterprise is planned, not configured in open
         evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no FedRAMP
         authorization today.
@@ -201,7 +201,7 @@ export default function Page() {
             </tr>
             <tr>
               <td>Cloudflare</td>
-              <td>Site hosting/CDN; edge Workers + R2/KV/D1 for Dev/Teams managed design</td>
+              <td>Site hosting/CDN; edge Workers + R2/KV/D1 for hosted managed design</td>
             </tr>
             <tr>
               <td>AWS</td>

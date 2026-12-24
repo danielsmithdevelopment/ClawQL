@@ -35,5 +35,5 @@ export function selfServeCheckoutPlanOrDefault(
 }
 
 export function checkoutPlanLabel(plan: SelfServeCheckoutPlan): string {
-  return plan === 'team' ? 'Teams' : 'Developer (Pro)'
+  return 'Hosted'
 }

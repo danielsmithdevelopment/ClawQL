@@ -83,7 +83,7 @@ export default function Page() {
         </p>
         <ul>
           <li>
-            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com; Dev/Teams edge design
+            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com; hosted edge design
             (Workers, R2, KV, D1)
           </li>
           <li>

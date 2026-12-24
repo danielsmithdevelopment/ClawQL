@@ -8,10 +8,10 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const priceFile = join(root, "packages/clawql-payments/src/plans/stripe-prices.json");
+const defaultPriceFile = join(root, "packages/clawql-payments/src/plans/stripe-prices.json");
 
 const PLAN_PRICE =
-  /\$(?:29|99|200|299|599|799|999|1,?200|3,?500)(?:\/mo|\/month)?(?![0-9A-Za-z,])|\$29[–-]99|\+\$200\/mo\b/i;
+  /\$(?:29|99|200|299|599|799|999|1,?200|3,?500)(?:\/mo|\/month)?(?![0-9A-Za-z,])|\$29[–-]99|\+\$200\/mo\b/gi;
 
 function walk(dir, acc = []) {
   if (!existsSync(dir)) return acc;
@@ -25,16 +25,37 @@ function walk(dir, acc = []) {
   return acc;
 }
 
+function priceFilePath() {
+  const override = process.env.CLAWQL_PRICE_FILE?.trim();
+  return override || defaultPriceFile;
+}
+
+function formatUsd(cents) {
+  const dollars = cents / 100;
+  return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
+}
+
+function normalizeAmount(amount) {
+  return amount.replace(/,/g, "").replace(/\.00$/, "");
+}
+
 function allowedPrices() {
+  const priceFile = priceFilePath();
   if (!existsSync(priceFile)) return new Set();
   const catalog = JSON.parse(readFileSync(priceFile, "utf8"));
   const allowed = new Set();
   for (const plan of catalog.plans ?? []) {
-    if (typeof plan.monthlyAmountCents === "number") {
-      allowed.add(`$${plan.monthlyAmountCents / 100}`);
+    if (typeof plan.monthlyAmountCents === "number" && plan.monthlyAmountCents > 0) {
+      allowed.add(normalizeAmount(formatUsd(plan.monthlyAmountCents)));
     }
   }
   return allowed;
+}
+
+function planPriceAmounts(match) {
+  if (/^\$29[–-]99$/i.test(match)) return ["$29", "$99"];
+  const amounts = match.match(/\$[0-9][0-9,]*(?:\.[0-9]+)?/g) ?? [];
+  return amounts.map(normalizeAmount);
 }
 
 const files = [
@@ -47,16 +68,13 @@ const failures = [];
 
 for (const file of files) {
   const text = readFileSync(file, "utf8");
-  if (!PLAN_PRICE.test(text)) continue;
-  if (allowed.size === 0) {
-    failures.push(`${relative(root, file)} still lists a hosted plan price`);
-    continue;
-  }
-  const amounts = text.match(/\$[0-9][0-9,]*(?:\.[0-9]+)?/g) ?? [];
-  for (const amount of amounts) {
-    const normalized = amount.replace(/,/g, "");
-    if (![...allowed].some((a) => normalized === a || normalized.startsWith(a))) {
-      // Ignore competitor/incumbent figures that are not ClawQL plan prices.
+  const matches = text.match(PLAN_PRICE) ?? [];
+  for (const match of matches) {
+    for (const amount of planPriceAmounts(match)) {
+      if (allowed.has(amount)) continue;
+      failures.push(
+        `${relative(root, file)} lists plan price ${amount} which is not in the price file`
+      );
     }
   }
 }

@@ -52,8 +52,8 @@ describe('resolveSelfServeCheckoutPlan', () => {
   })
 
   it('labels plans for signup copy', () => {
-    expect(checkoutPlanLabel('pro')).toMatch(/Developer/)
-    expect(checkoutPlanLabel('team')).toBe('Teams')
+    expect(checkoutPlanLabel('pro')).toBe('Hosted')
+    expect(checkoutPlanLabel('team')).toBe('Hosted')
   })
 })
 

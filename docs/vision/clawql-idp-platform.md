@@ -55,7 +55,7 @@ Enterprises manage documents across dozens of disconnected tools while their AI 
 | Value Driver                | Detail                                                                                                                                                                                                                                      |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Token efficiency**        | Compounding token-efficiency layers (shipped and planned). ~99.8% average input reduction on Layer 1 alone. Layers 2–12 reduce output, prose, cache cost, repeated calls, history growth, per-task model cost, and flywheel training waste. |
-| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. ClawQL Dedicated + Sovereign Security Pack: **$799/month** maximum (indicative GTM).                                                                                                        |
+| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Placeholder hosted maximum: **$799/month** (indicative GTM).                                                                                                                                |
 | **Data sovereignty**        | Provable at the infrastructure layer. Istio AuthorizationPolicies enforce egress blocks — not only a contractual claim.                                                                                                                     |
 | **Persistent agent memory** | Unique among IDP / VDR / MCP gateway competitors: cross-session vault memory with OKF trust signals.                                                                                                                                        |
 | **AI readiness**            | MCP-native from day one. Improves as models improve. Token layers mean agent cost drops as usage scales.                                                                                                                                    |
@@ -76,7 +76,7 @@ ClawQL is available in configurations that run identical pipeline logic.
 
 The GPL-3.0 Paperless-ngx dependency is **removed from the hosted stack**. The ClawQL-native archive layer (Nextcloud + Postgres + Onyx) replaces it. Self-hosted operators who prefer Paperless-ngx can enable it via feature toggle. See [Licensing Summary](#licensing-summary).
 
-Plugin-bundle pricing detail (Developer/Teams/Starter/…): see [Hosted plan pricing](#hosted-plan-pricing-july-2026--plugin-bundles). Internal GTM notes live under `docs/gtm/` (not published on the docs site).
+Hosted plan pricing is not announced yet. See [Hosted plan pricing](#hosted-plan-pricing-july-2026--plugin-bundles). Internal GTM notes live under `docs/gtm/` (not published on the docs site).
 
 ---
 
@@ -225,7 +225,7 @@ All stages run as Kubernetes workers. Argo Workflows can enforce per-tenant conc
 
 ### Stage 4: Stirling-PDF — Redaction and Audit
 
-**License:** Open-core. PII redaction, Merkle roots to Postgres, OCR fallback. Sovereign Security Pack adds WORM + Cosign-signed commits.
+**License:** Open-core. PII redaction, Merkle roots to Postgres, OCR fallback. Optional hosted extras add WORM + Cosign-signed commits.
 
 ### Stage 5: LangExtract — Schema-Enforced Field Extraction
 
@@ -345,13 +345,13 @@ Compare gateways only with **measured, equal-arm** results ([`/benchmarks`](http
 | Tier                    | Price          | Notes                                                                                                                                                                      |
 | ----------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Self-hosted             | $0             | Full OSS; self-managed                                                                                                                                                     |
-| Developer (planned)     | $29–99/mo      | Gateway + memory (+ Onyx on Teams); no IDP/GPU                                                                                                                             |
+| Planned                 | $29–99/mo      | Gateway + memory; no IDP/GPU                                                                                                                                               |
 | Shared                  | $299/mo        | Full IDP + Onyx + VDR + vault                                                                                                                                              |
 | Dedicated               | $599/mo        | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
 | Enterprise              | from $3,500/mo | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |
-| Sovereign Security Pack | +$200/mo       | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |
+| Optional add-on         | +$200/mo       | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |
 
-> Indicative GTM numbers — validate against infrastructure cost modeling before launch. See also `docs/gtm/` (internal) for Starter/Business ladder variants and corrected bootstrap burn / shared-tenancy economics.
+> Indicative GTM numbers — validate against infrastructure cost modeling before launch. See also `docs/gtm/` (internal) for unpublished ladder variants and corrected bootstrap burn / shared-tenancy economics.
 
 ### Full Stack Replacement Value
 
@@ -364,11 +364,11 @@ Representative: 25 users, 25k docs/mo, VDR + compliance.
 | Semantic search | Algolia/Coveo/Glean → **included**                               |
 | Merkle audit    | Custom build → **included**                                      |
 | Sovereign LLM   | Not available elsewhere → **included on Dedicated**              |
-| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** Dedicated + Security Pack |
+| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |
 
 ### Verticals
 
-**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx at Teams price; Coneshare for disclosure packages; classify/extract for TC workflows.
+**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx; Coneshare for disclosure packages; classify/extract for TC workflows.
 
 **Software / technology:** One gateway for GitHub/Linear/Jira/Sentry/Slack; vault for eng decisions; Onyx over Notion/Confluence; Panguard + audit for governed tool use.
 
@@ -415,7 +415,7 @@ ClawQL's MCP-native architecture benefits from improvements in frontier model ca
 
 ## Deployment Architecture
 
-Hybrid: **Cloudflare edge** (Developer/Teams) → **AWS K3s** (first IDP customers) → **EKS + Karpenter** (scale). Customer endpoint: `gateway.clawql.app` Worker routes by tenant tier.
+Hybrid: **Cloudflare edge** (hosted gateway) → **AWS K3s** (first IDP customers) → **EKS + Karpenter** (scale). Customer endpoint: `gateway.clawql.app` Worker routes by tenant tier.
 
 ### Shared vs Per-Tenant Services
 
@@ -554,7 +554,7 @@ Hosted plan avoids GPL dependencies. Legal review of AGPL network clauses recomm
 
 ### Near-term (1–3 months)
 
-- Hosted beta: Developer/Teams on Cloudflare Workers; 14-day trial.
+- Hosted beta on Cloudflare Workers. Hosted pricing is not announced yet.
 - Inference Gateway v1 + pdf-inspector Stage 0 + Docling + LangExtract + HITL Label Studio.
 - Open-model ClawQL-general fine-tune v1 + Istio egress + Presidio.
 - `mcp-api-adapter` 0.5.x line (shipped).
@@ -562,7 +562,7 @@ Hosted plan avoids GPL dependencies. Legal review of AGPL network clauses recomm
 
 ### Medium-term (3–6 months)
 
-- Privacy filter [#245], document-type classifier, See The Greens vertical FT, observability [#252], Argo HITL suspend/resume [#254], HITL→few-shot feedback, Business/Enterprise hosted, EU multi-region.
+- Privacy filter [#245], document-type classifier, See The Greens vertical FT, observability [#252], Argo HITL suspend/resume [#254], HITL→few-shot feedback, hosted enterprise, EU multi-region.
 
 ### Longer-term (6–12 months)
 

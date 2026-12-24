@@ -56,7 +56,7 @@ const priceRows = [
     highlight: false,
   },
   {
-    vendor: 'ClawQL IDP (Starter)',
+    vendor: 'ClawQL IDP',
     model: 'Hosted pricing is not announced yet',
     cost: hostedPricingCopy.body,
     highlight: true,
@@ -440,14 +440,13 @@ export function IdpLanding() {
       </Section>
 
       <Section
-        id="starter"
-        eyebrow="IDP Starter"
+        id="hosted-idp"
+        eyebrow="ClawQL IDP"
         headline="Hosted pricing is not announced yet"
         subheadline={
           <p>
-            Hosted pricing is not announced yet. Self-hosting the open source code is free. Self-host remains free
-            forever on Apache 2.0. See <Link href={site.urls.pricing}>full pricing</Link> for Business and Professional
-            volume tiers.
+            Hosted pricing is not announced yet. Request access. Self-hosting the open source code is free on Apache
+            2.0. See <Link href={site.urls.pricing}>full pricing</Link>.
           </p>
         }
       >

@@ -284,11 +284,7 @@ export default function Page() {
           question="What's the difference between cache, audit, and memory_*?"
           answer="cache is ephemeral LRU scratch for the active session — gone on restart. audit is an in-process ring buffer for structured operator events. memory_ingest and memory_recall persist Markdown in your Obsidian vault with wikilinks — durable institutional knowledge across sessions. Structured ontology filters on memory_recall close exact entity sets instead of approximating with semantic search."
         />
-        <Faq
-          id="faq-2"
-          question="What's the difference between Developer, Teams, and Starter?"
-          answer={hostedPricingCopy.body}
-        />
+        <Faq id="faq-2" question="Is hosted pricing announced yet?" answer={hostedPricingCopy.body} />
         <Faq
           id="faq-3"
           question="How is this different from managed agent platforms?"
@@ -336,7 +332,7 @@ export default function Page() {
               price="Not announced"
               period=""
               subheadline={<p>{hostedPricingCopy.body}</p>}
-              features={['No free hosted plan', 'No free trial', 'Request access']}
+              features={['Hosted pricing is not announced yet. Request access.']}
               cta={
                 <ButtonLink href={site.urls.signup} size="lg">
                   Request access

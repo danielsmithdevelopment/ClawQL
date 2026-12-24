@@ -13,7 +13,7 @@ export const selfHostedFree = {
 
 export const hostedPricingCopy = {
   headline: 'Hosted pricing is not announced yet',
-  body: 'There is no free hosted plan and no free trial. Request access if you want hosted ClawQL. Self-hosting the open source code is free.',
+  body: 'Hosted pricing is not announced yet. Request access.',
   requestAccessLabel: 'Request access',
   requestAccessHref: '/signup',
 } as const
