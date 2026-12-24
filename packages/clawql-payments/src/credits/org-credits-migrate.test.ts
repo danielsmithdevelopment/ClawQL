@@ -41,7 +41,8 @@ describe("org-credits migration", () => {
         env
       )),
     };
-    migrateOrgCreditsFile(file, env);
+    const first = migrateOrgCreditsFile(file, env);
+    expect(first.changed).toBe(true);
     const again = migrateOrgCreditsFile(file, env);
     expect(again.changed).toBe(false);
     expect(file.orgs["daniel-test"]?.planId).toBe("internal");

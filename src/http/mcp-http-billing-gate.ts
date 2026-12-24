@@ -9,6 +9,7 @@ import {
   mcpBillingAllowsBody,
   type OrgBillingAccess,
 } from "clawql-payments";
+import type { GrpcAuthContext } from "mcp-grpc-transport";
 
 export type GatewayBillingClaims = {
   readonly orgId?: string;
@@ -101,4 +102,44 @@ export async function refuseHostedOrgWriteBilling(
     return true;
   }
   return false;
+}
+
+/** After API-key auth: refuse missing org or no-plan org (read-only orgs may connect). */
+export async function hostedGrpcMetadataBillingAllows(
+  claims: GatewayBillingClaims | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  if (!Effect.runSync(billingRulesEnabled(env))) return true;
+  const orgId = gatewayOrgIdFromClaims(claims);
+  if (!orgId) return false;
+  const access = await loadOrgBillingAccess(orgId, env);
+  return !access.refused;
+}
+
+/** Per-tool gate for gRPC CallTool (matches MCP HTTP read-only rules). */
+export async function hostedGrpcToolCallBillingAllows(
+  claims: GatewayBillingClaims | undefined,
+  toolName: string,
+  toolArguments: Record<string, unknown> | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  if (!Effect.runSync(billingRulesEnabled(env))) return true;
+  const orgId = gatewayOrgIdFromClaims(claims);
+  if (!orgId) return false;
+  const access = await loadOrgBillingAccess(orgId, env);
+  return mcpBillingAllowsBody(
+    {
+      jsonrpc: "2.0",
+      method: "tools/call",
+      params: {
+        name: toolName,
+        arguments: toolArguments ?? {},
+      },
+    },
+    access
+  );
+}
+
+export function grpcBillingClaimsFromAuthContext(ctx: GrpcAuthContext): GatewayBillingClaims {
+  return { orgId: ctx.orgId, tenantId: ctx.tenantId };
 }

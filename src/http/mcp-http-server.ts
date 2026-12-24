@@ -64,7 +64,13 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
-import { refuseHostedOrgWriteBilling, refuseMcpBilling } from "./mcp-http-billing-gate.js";
+import {
+  grpcBillingClaimsFromAuthContext,
+  hostedGrpcMetadataBillingAllows,
+  hostedGrpcToolCallBillingAllows,
+  refuseHostedOrgWriteBilling,
+  refuseMcpBilling,
+} from "./mcp-http-billing-gate.js";
 
 /** Inbound MCP OAuth / ID-JAG runtime — loaded only when env enables AS routes. */
 type McpOAuthRuntime = import("clawql-auth").McpOAuthRuntime;
@@ -1259,15 +1265,7 @@ export async function startMcpHttpServer(): Promise<void> {
   const app = await createMcpHttpApp({ host: listenHost });
   const { logStartupSummary } = await import("../host/startup-summary.js");
   await logStartupSummary();
-  const { maybeStartGrpcMcpServer, setHostedGrpcBillingCheck } = await import("mcp-grpc-transport");
-  setHostedGrpcBillingCheck(async (auth, env) => {
-    const { billingRulesEnabled, loadOrgBillingAccess } = await import("clawql-payments");
-    if (!Effect.runSync(billingRulesEnabled(env))) return true;
-    const orgId = auth.orgId?.trim() || auth.tenantId?.trim() || "";
-    if (!orgId) return false;
-    const access = await loadOrgBillingAccess(orgId, env);
-    return !(access.refused || access.readOnly);
-  });
+  const { maybeStartGrpcMcpServer } = await import("mcp-grpc-transport");
   // Same composition as HTTP (virtual keys + MCP OAuth), not bare loadGatewayAuthConfig.
   const grpcAuthConfig = lastHttpGatewayAuthConfig ?? buildGatewayAuthConfig(process.env);
   const grpcPromise = maybeStartGrpcMcpServer({
@@ -1283,7 +1281,6 @@ export async function startMcpHttpServer(): Promise<void> {
               ? value.toString("utf8")
               : String(value);
       }
-      const { billingRulesEnabled, loadOrgBillingAccess } = await import("clawql-payments");
       return Effect.runPromise(
         resolveAtrClaimsFromHeadersEffect(headers, grpcAuthConfig).pipe(
           Effect.map((claims) => ({
@@ -1297,14 +1294,21 @@ export async function startMcpHttpServer(): Promise<void> {
         )
       ).then(async (result) => {
         if (result === false) return false;
-        if (!Effect.runSync(billingRulesEnabled(process.env))) return result;
-        const orgId = result.orgId?.trim() || result.tenantId?.trim() || "";
-        if (!orgId) return false;
-        const access = await loadOrgBillingAccess(orgId);
-        if (access.refused) return false;
+        const billingOk = await hostedGrpcMetadataBillingAllows(
+          { orgId: result.orgId, tenantId: result.tenantId },
+          process.env
+        );
+        if (!billingOk) return false;
         return result;
       });
     },
+    authorizeToolCall: async (ctx, { toolName, arguments: toolArguments }) =>
+      hostedGrpcToolCallBillingAllows(
+        grpcBillingClaimsFromAuthContext(ctx),
+        toolName,
+        toolArguments,
+        process.env
+      ),
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });
 

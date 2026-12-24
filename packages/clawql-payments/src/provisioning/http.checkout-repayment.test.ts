@@ -115,6 +115,40 @@ describe("checkout/session repayment (signed-in org)", () => {
     vi.clearAllMocks();
   });
 
+  it("creates a new Stripe customer when the billing-admin org has no customer id", async () => {
+    await resetOrgCreditsForTests(env);
+    await createOrg(
+      {
+        orgId: "first-pay",
+        billingAdminTenantId: "usr_billing_admin",
+        displayName: "First Pay",
+      },
+      env
+    );
+    await withApp(env, async (base) => {
+      const res = await fetch(`${base}/payments/checkout/session`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer fake-supabase-jwt",
+        },
+        body: JSON.stringify({
+          plan: "clock-small",
+          orgName: "First Pay",
+          ownerEmail: "admin@firstpay.co",
+          successUrl: "https://example.com/ok",
+          cancelUrl: "https://example.com/cancel",
+        }),
+      });
+      expect(res.status).toBe(201);
+      expect(mockCheckoutCreate).toHaveBeenCalledOnce();
+      const params = mockCheckoutCreate.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(params.customer_email).toBe("admin@firstpay.co");
+      expect(params).not.toHaveProperty("customer");
+      expect(params.metadata ?? {}).not.toHaveProperty("clawql_org_id");
+    });
+  });
+
   it("sets Stripe Checkout customer to the billing-admin org customer", async () => {
     await withApp(env, async (base) => {
       const res = await fetch(`${base}/payments/checkout/session`, {

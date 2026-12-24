@@ -44,6 +44,14 @@ describe("existingOrgIdForBillingAdminCheckout", () => {
     expect(await existingOrgIdForBillingAdminCheckout("usr_admin", env)).toBe("with-stripe");
   });
 
+  it("returns undefined when the billing-admin org has no Stripe customer", async () => {
+    await createOrg(
+      { orgId: "newco", billingAdminTenantId: "usr_admin", displayName: "New Co" },
+      env
+    );
+    expect(await existingOrgIdForBillingAdminCheckout("usr_admin", env)).toBeUndefined();
+  });
+
   it("returns undefined when the user is not a billing admin", async () => {
     await createOrg(
       { orgId: "acme", billingAdminTenantId: "other", stripeCustomerId: "cus_x" },

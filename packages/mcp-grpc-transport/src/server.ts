@@ -123,6 +123,14 @@ export type GrpcMcpServerOptions = {
    */
   runWithAuthContext?: <T>(ctx: GrpcAuthContext, fn: () => Promise<T>) => Promise<T>;
   /**
+   * Optional per-tool billing gate after metadata auth (e.g. hosted read-only MCP rules).
+   * Return false to reject CallTool with UNAUTHENTICATED.
+   */
+  authorizeToolCall?: (
+    ctx: GrpcAuthContext,
+    input: { toolName: string; arguments: Record<string, unknown> }
+  ) => Promise<boolean> | boolean;
+  /**
    * Passed to `grpc.Server` (e.g. `interceptors` for OpenTelemetry / metadata, see
    * [Google Cloud gRPC + MCP](https://cloud.google.com/blog/products/networking/grpc-as-a-native-transport-for-mcp)).
    */
@@ -533,6 +541,26 @@ async function maybeStartGrpcMcpServerImpl(
 
   const authorize = options.authorizeMetadata;
   const runWithAuthContext = options.runWithAuthContext;
+  const authorizeToolCall = options.authorizeToolCall;
+
+  function toolNameFromCallToolRequest(request: unknown): string | undefined {
+    if (!request || typeof request !== "object") return undefined;
+    const raw = request as Record<string, unknown>;
+    const inner = (raw.request ?? raw.Request) as { name?: string } | undefined;
+    const name = inner?.name?.trim();
+    return name || undefined;
+  }
+
+  function toolArgumentsFromCallToolRequest(request: unknown): Record<string, unknown> {
+    if (!request || typeof request !== "object") return {};
+    const raw = request as Record<string, unknown>;
+    const inner = (raw.request ?? raw.Request) as { arguments?: unknown } | undefined;
+    const args = inner?.arguments;
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      return args as Record<string, unknown>;
+    }
+    return {};
+  }
 
   function methodIsResponseStream(serviceDef: grpc.ServiceDefinition, methodName: string): boolean {
     const direct = serviceDef[methodName] as { responseStream?: boolean } | undefined;
@@ -550,13 +578,22 @@ async function maybeStartGrpcMcpServerImpl(
     const raw = await authorize(metadata);
     if (raw === false || raw == null) return false;
     if (raw === true) return { ok: true };
-    if (typeof raw === "object" && raw.ok === true) {
-      const { hostedGrpcBillingAllows } = await import("./hosted-billing-gate.js");
-      const billingOk = await hostedGrpcBillingAllows(raw, process.env);
-      if (!billingOk) return false;
-      return raw;
-    }
+    if (typeof raw === "object" && raw.ok === true) return raw;
     return false;
+  }
+
+  async function authorizeToolCallIfNeeded(
+    ctx: GrpcAuthContext,
+    request: unknown,
+    methodName: string
+  ): Promise<boolean> {
+    if (!authorizeToolCall) return true;
+    const camel = methodName.charAt(0).toLowerCase() + methodName.slice(1);
+    if (methodName !== "CallTool" && camel !== "callTool") return true;
+    const toolName = toolNameFromCallToolRequest(request);
+    if (!toolName) return true;
+    const toolArgs = toolArgumentsFromCallToolRequest(request);
+    return Boolean(await authorizeToolCall(ctx, { toolName, arguments: toolArgs }));
   }
 
   function authContextFromResult(result: GrpcAuthorizeResult): GrpcAuthContext {
@@ -605,6 +642,11 @@ async function maybeStartGrpcMcpServerImpl(
                 return;
               }
               const ctx = authContextFromResult(result);
+              const billingOk = await authorizeToolCallIfNeeded(ctx, call.request, method);
+              if (!billingOk) {
+                rejectStreamingCall(call, "gRPC MCP billing refused");
+                return;
+              }
               const run = async () => {
                 (handler as (c: typeof call) => void)(call);
               };
