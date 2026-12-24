@@ -4,6 +4,11 @@
 # api closure into an empty temp project, assert providers live under
 # clawql-providers, and inspect the clawql-mcp tarball (bin + dist, no providers/).
 #
+# Also asserts mcp-grpc-transport is in packages[] before every published
+# package that depends on it (clawql-mcp pins mcp-grpc-transport@1.0.0).
+# localPackExtras is optional/own-cadence and must not be the only publish path
+# for a dependency of clawql-mcp.
+#
 # Why not full publish-order install here: clawql-mcp's clawql-* closure is ~the
 # entire npm-publish-order.json list (~28 packages). Full clean-install stays on
 # scripts/dev/test-npm-pack-install.sh (CI job distribution-npm-pack-smoke).
@@ -13,6 +18,77 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
+
+echo "Checking mcp-grpc-transport publish order against published dependents…"
+node --input-type=module <<'NODE'
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const root = process.cwd();
+const order = JSON.parse(
+  readFileSync(join(root, "scripts/release/npm-publish-order.json"), "utf8"),
+);
+const packages = order.packages ?? [];
+const extras = order.localPackExtras ?? [];
+
+function packageJsonPath(name) {
+  if (name === "clawql-mcp") return join(root, "package.json");
+  return join(root, "packages", name, "package.json");
+}
+
+function dependsOnTransport(name) {
+  const path = packageJsonPath(name);
+  if (!existsSync(path)) {
+    throw new Error(`missing package.json for ${name}`);
+  }
+  const pkg = JSON.parse(readFileSync(path, "utf8"));
+  const all = {
+    ...pkg.dependencies,
+    ...pkg.peerDependencies,
+    ...pkg.optionalDependencies,
+  };
+  return Boolean(all?.["mcp-grpc-transport"]);
+}
+
+const publishedDependents = packages.filter((name) => dependsOnTransport(name));
+if (publishedDependents.length === 0) {
+  throw new Error(
+    "expected at least one packages[] entry to depend on mcp-grpc-transport (clawql-mcp)",
+  );
+}
+
+if (!packages.includes("mcp-grpc-transport")) {
+  throw new Error(
+    `mcp-grpc-transport must be in packages[] before published dependents: ${publishedDependents.join(", ")}`,
+  );
+}
+
+if (extras.includes("mcp-grpc-transport")) {
+  throw new Error(
+    "mcp-grpc-transport must not stay in localPackExtras once published packages depend on it",
+  );
+}
+
+const transportIdx = packages.indexOf("mcp-grpc-transport");
+for (const name of publishedDependents) {
+  const idx = packages.indexOf(name);
+  if (idx < 0 || transportIdx >= idx) {
+    throw new Error(
+      `mcp-grpc-transport must appear in packages[] before ${name} (transport=${transportIdx}, ${name}=${idx})`,
+    );
+  }
+}
+
+const mcpPin = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+  .dependencies?.["mcp-grpc-transport"];
+if (mcpPin !== "1.0.0") {
+  throw new Error(`clawql-mcp must pin mcp-grpc-transport@1.0.0 (got ${mcpPin})`);
+}
+
+console.log(
+  `OK: mcp-grpc-transport is packages[${transportIdx}], before ${publishedDependents.join(", ")}`,
+);
+NODE
 
 # mcp prepack runs `npm run build` (full monorepo). Give Node headroom on small VMs.
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=8192}"
@@ -162,10 +238,15 @@ if [[ "${MCP_PROVIDERS_PIN}" != "0.2.0" ]]; then
   echo "ERROR: clawql-mcp must pin clawql-providers@0.2.0 (got ${MCP_PROVIDERS_PIN})" >&2
   exit 1
 fi
+MCP_GRPC_PIN="$(node -p "require('${MCP_PKG}/package.json').dependencies['mcp-grpc-transport']")"
+if [[ "${MCP_GRPC_PIN}" != "1.0.0" ]]; then
+  echo "ERROR: clawql-mcp must pin mcp-grpc-transport@1.0.0 (got ${MCP_GRPC_PIN})" >&2
+  exit 1
+fi
 if [[ -d "${MCP_PKG}/providers" ]]; then
   echo "ERROR: clawql-mcp tarball must not include providers/ (moved to clawql-providers)" >&2
   exit 1
 fi
 
-echo "OK: clawql-mcp tarball ${MCP_VERSION} (providers pin ${MCP_PROVIDERS_PIN}, bin+dist present, no providers/ tree)"
+echo "OK: clawql-mcp tarball ${MCP_VERSION} (providers pin ${MCP_PROVIDERS_PIN}, mcp-grpc-transport pin ${MCP_GRPC_PIN}, bin+dist present, no providers/ tree)"
 echo "OK: test-npm-pack-providers-api-mcp.sh"

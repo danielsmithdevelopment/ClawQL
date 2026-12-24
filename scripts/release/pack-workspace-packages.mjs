@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Pack clawql-* workspace packages in topological publish order.
- * Also packs `localPackExtras` (e.g. mcp-grpc-transport) for CI smoke before registry publish.
+ * Also packs `localPackExtras` and `localPackExtrasAfter` for CI smoke before registry publish.
+ * `mcp-grpc-transport` is in `packages[]` because published clawql-mcp depends on it.
  *
  * Usage:
  *   node scripts/release/pack-workspace-packages.mjs [output-dir]
