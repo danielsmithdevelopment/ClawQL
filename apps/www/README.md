@@ -4,7 +4,7 @@ Marketing site for [ClawQL](https://github.com/danielsmithdevelopment/ClawQL). L
 
 Built with the [Tailwind Plus](https://tailwindcss.com/plus) Oatmeal kit (Tailwind CSS v4 + Elements). Unused kit copies (`pages/`, sibling `components/`) were removed; the Next app is this directory.
 
-**Product console is not this app.** Self-hosted and managed (`cloud.ontologiql.com`) consoles are TypeScript + shadcn in [`apps/dashboard/`](../dashboard/) — [ADR 0012](../../docs/adr/0012-console-typescript-shadcn.md). Keep Catalyst out of the OSS dashboard.
+**Product console is not this app.** Self-hosted and managed (`cloud.clawql.com`) consoles are TypeScript + shadcn in [`apps/dashboard/`](../dashboard/) — [ADR 0012](../../docs/adr/0012-console-typescript-shadcn.md). Keep Catalyst out of the OSS dashboard.
 
 ## Quick start
 
@@ -53,7 +53,7 @@ npm run build
 
 Next.js **static export** (`output: 'export'`). Production output is `apps/www/out/`.
 
-Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Hosted pricing is not announced yet, so Checkout stays off. Request access at `/signup`. The console login handoff is `NEXT_PUBLIC_CLAWQL_CONSOLE_URL` (default `https://cloud.ontologiql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
+Signup forms POST to **hello@clawql.com** via [FormSubmit](https://formsubmit.co) when waitlist mode is on. Hosted pricing is not announced yet, so Checkout stays off. Request access at `/signup`. The console login handoff is `NEXT_PUBLIC_CLAWQL_CONSOLE_URL` (default `https://cloud.clawql.com/login?next=/?checkout=complete`). www never writes session cookies — the console sets httpOnly tokens on sign-in. Nav **Sign in** also points at the console.
 
 ### Deploy on merge to `main`
 

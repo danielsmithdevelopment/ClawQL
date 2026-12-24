@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { isManagedConsole } from "@/lib/console-surface";
 import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
 import { safeNextPath } from "@/lib/managed/auth-paths";
+import { resetLinkOrigin } from "@/lib/managed/console-origin";
 import { requestMagicLinkEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
@@ -22,7 +23,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Email is required" }, { status: 400 });
   }
 
-  const origin = new URL(req.url).origin;
+  const origin = resetLinkOrigin(process.env, { requestOrigin: new URL(req.url).origin });
   const next = safeNextPath(body.next, "/", origin);
   const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent(next)}`;
 

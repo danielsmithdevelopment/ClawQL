@@ -167,7 +167,7 @@
     "check:effect-every-package": "node scripts/check-effect-every-package.mjs",
     "check:agent-claims": "node scripts/check-agent-claims.mjs",
     "check:launch-claims": "node scripts/check-launch-claims.mjs",
-    "check:customer-facing-wording": "node scripts/check-customer-facing-wording.mjs",
+    "check:customer-facing-wording": "node scripts/check-customer-facing-wording.mjs && node --test scripts/check-customer-facing-wording.test.mjs",
     "check:pricing-catalog": "node scripts/check-pricing-catalog.mjs && node scripts/check-pricing-catalog.test.mjs",
     "check:skills-mirror": "node scripts/check-skills-mirror.mjs",
     "check:secure-defaults": "node scripts/check-secure-defaults.mjs",

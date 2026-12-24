@@ -1,7 +1,24 @@
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { PRODUCT_CLOUD_ORIGIN } from "clawql-core";
 import { describe, expect, it } from "vitest";
 
-import { legacyCloudHostResponse } from "./legacy-cloud-host";
+import { isKnownConsolePage, legacyCloudHostResponse } from "./legacy-cloud-host";
+
+function pageRoutes(dir: string, prefix = ""): string[] {
+  const routes: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const abs = join(dir, name);
+    if (statSync(abs).isDirectory()) {
+      routes.push(...pageRoutes(abs, `${prefix}/${name}`));
+      continue;
+    }
+    if (name === "page.tsx") routes.push(prefix || "/");
+  }
+  return routes;
+}
 
 describe("legacy cloud.clawql.com host", () => {
   it("sends an old page link to the same page on the new address", () => {
@@ -35,6 +52,42 @@ describe("legacy cloud.clawql.com host", () => {
     });
     expect(res?.status).toBe(410);
     expect(res?.headers.get("location")).toBeNull();
+  });
+
+  it("returns 410 for old gateway and billing paths that are not pages", () => {
+    for (const pathname of [
+      "/v1",
+      "/v1/chat/completions",
+      "/events",
+      "/graphql",
+      "/credits",
+      "/webhooks",
+    ]) {
+      const res = legacyCloudHostResponse({
+        host: "cloud.clawql.com",
+        pathname,
+        search: "?key=secret",
+      });
+      expect(res?.status, pathname).toBe(410);
+      expect(res?.headers.get("location"), pathname).toBeNull();
+    }
+  });
+
+  it("returns 410 for a path that is not a known page", () => {
+    const res = legacyCloudHostResponse({
+      host: "cloud.clawql.com",
+      pathname: "/not-a-console-page",
+      search: "",
+    });
+    expect(res?.status).toBe(410);
+    expect(res?.headers.get("location")).toBeNull();
+  });
+
+  it("treats every dashboard page route as a known page", () => {
+    const appDir = fileURLToPath(new URL("../../app", import.meta.url));
+    for (const route of pageRoutes(appDir)) {
+      expect(isKnownConsolePage(route), route).toBe(true);
+    }
   });
 
   it("leaves other hosts alone", () => {
