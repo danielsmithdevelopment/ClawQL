@@ -97,7 +97,9 @@ export const sendCancelledOrgRetentionEmailEffect = (
   Effect.tryPromise({
     try: () => sendCancelledOrgRetentionEmail(input, env),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  }).pipe(Effect.catchAll((error) => Effect.succeed({ ok: false, error: error.message })));
+  }).pipe(
+    Effect.catch((error: Error) => Effect.succeed({ ok: false as const, error: error.message }))
+  );
 
 export function startCancelledOrgRetentionDailyJob(input?: {
   readonly env?: NodeJS.ProcessEnv;
