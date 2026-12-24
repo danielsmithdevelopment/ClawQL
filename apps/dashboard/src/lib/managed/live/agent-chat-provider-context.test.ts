@@ -20,7 +20,7 @@ function liveEnv(home: string, pathEnv: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     CLAWQL_AGENT_CHAT_RUNNER_DISABLED: "1",
     PATH: pathEnv ? `${pathEnv}${delimiter}${inherited}` : inherited,

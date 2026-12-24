@@ -26,7 +26,7 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_MULTI_TENANT: "0",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS: "2000",
     // Unit tests pass a shape-only proof; cryptographic verify runs in the route (B3).
@@ -63,7 +63,7 @@ describe("agent chat durable permissions", () => {
 
   it("wakes a waiter from the journal after in-process waiters are cleared", async () => {
     const home = await tempHome();
-    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await mkdir(join(home, "Dashboard"), { recursive: true });
     const env = liveEnv(home);
     const permissionId = "perm_survives_restart";
     const sessionId = "acs_parked";
@@ -390,7 +390,7 @@ describe("agent chat durable permissions", () => {
 
   it("resolves reject-once when a parked permission times out (ACG-10)", async () => {
     const home = await tempHome();
-    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await mkdir(join(home, "Dashboard"), { recursive: true });
     const env = liveEnv(home);
     const permissionId = "perm_timeout";
     const sessionId = "acs_timeout";

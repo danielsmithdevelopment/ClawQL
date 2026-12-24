@@ -6,7 +6,6 @@ import { createServer } from "node:http";
 import { access, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as childProcess from "node:child_process";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
@@ -41,6 +40,27 @@ import { HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS } from "./route";
 const ORG = "org_hosted_lockdown";
 const WEBHOOK_SECRET = "hosted-lockdown-webhook-secret";
 
+const childProcessCalls = vi.hoisted(() => [] as string[]);
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const track =
+    <T extends (...args: never[]) => unknown>(name: string, fn: T): T =>
+    ((...args: never[]) => {
+      childProcessCalls.push(name);
+      return fn(...args);
+    }) as T;
+  return {
+    ...actual,
+    spawn: track("spawn", actual.spawn),
+    exec: track("exec", actual.exec),
+    execFile: track("execFile", actual.execFile),
+    spawnSync: track("spawnSync", actual.spawnSync),
+    execSync: track("execSync", actual.execSync),
+    execFileSync: track("execFileSync", actual.execFileSync),
+  };
+});
+
 describe("Agent Chat hosted execution lockdown", () => {
   let stub: SupabaseStub;
   let home: string;
@@ -70,15 +90,6 @@ describe("Agent Chat hosted execution lockdown", () => {
     "CLAWQL_AGENT_CHAT_AUTOMATION_TICKER",
   ] as const;
 
-  const spies = {
-    spawn: vi.spyOn(childProcess, "spawn"),
-    exec: vi.spyOn(childProcess, "exec"),
-    execFile: vi.spyOn(childProcess, "execFile"),
-    spawnSync: vi.spyOn(childProcess, "spawnSync"),
-    execSync: vi.spyOn(childProcess, "execSync"),
-    execFileSync: vi.spyOn(childProcess, "execFileSync"),
-  };
-
   beforeEach(async () => {
     for (const k of envKeys) prevEnv[k] = process.env[k];
     stub = await startSupabaseStub();
@@ -92,7 +103,7 @@ describe("Agent Chat hosted execution lockdown", () => {
         CLAWQL_AGENT_CHAT_AUTOMATION_TICKER: "0",
       },
     });
-    for (const spy of Object.values(spies)) spy.mockClear();
+    childProcessCalls.length = 0;
   });
 
   afterEach(async () => {
@@ -128,9 +139,7 @@ describe("Agent Chat hosted execution lockdown", () => {
   }
 
   function expectNoChildProcess(): void {
-    for (const spy of Object.values(spies)) {
-      expect(spy).not.toHaveBeenCalled();
-    }
+    expect(childProcessCalls).toEqual([]);
   }
 
   async function expectBlocked(res: Response): Promise<void> {
