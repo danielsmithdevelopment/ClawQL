@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,17 +146,26 @@ function dashboardRoot(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 }
 
-function spawnFlushProcess(env: NodeJS.ProcessEnv, orgId: string) {
+function spawnFlushProcess(
+  env: NodeJS.ProcessEnv,
+  orgId: string,
+  readyPath: string,
+  goPath: string
+) {
   const root = dashboardRoot();
   const worker = join(
     dirname(fileURLToPath(import.meta.url)),
     "agent-chat-approval-audit-flush-worker.ts"
   );
-  const tsx = join(root, "..", "..", "node_modules", ".bin", "tsx");
-  const child = spawn(tsx, ["--tsconfig", join(root, "tsconfig.json"), worker], {
+  const child = spawn(process.execPath, ["--import", "tsx", worker], {
     cwd: root,
-    env: { ...env, CLAWQL_FLUSH_ORG_ID: orgId },
-    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...env,
+      CLAWQL_FLUSH_ORG_ID: orgId,
+      CLAWQL_FLUSH_READY: readyPath,
+      CLAWQL_FLUSH_GO: goPath,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
   });
   const stderr: Buffer[] = [];
   child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
@@ -168,6 +177,7 @@ function spawnFlushProcess(env: NodeJS.ProcessEnv, orgId: string) {
         reject(new Error(Buffer.concat(stderr).toString("utf8") || `flush worker exited ${code}`));
     });
   });
+  void done.catch(() => undefined);
   return { child, done };
 }
 
@@ -660,16 +670,34 @@ describe("T45 no approval without an audit record", () => {
     const queuedIds = await readMissedIds(home, orgId);
     expect(queuedIds).toHaveLength(2);
 
+    const readyA = join(home, "flush-ready-a");
+    const readyB = join(home, "flush-ready-b");
+    const goPath = join(home, "flush-go");
     await hangAuditStore(home, orgId);
-    const first = spawnFlushProcess(env, orgId);
-    const second = spawnFlushProcess(env, orgId);
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    const hung = await collectHungAuditStore(home, orgId);
-    await Promise.all([first.done, second.done]);
-    await hung.close();
+    const first = spawnFlushProcess(env, orgId, readyA, goPath);
+    const second = spawnFlushProcess(env, orgId, readyB, goPath);
+    let hung: { text: () => string; close: () => Promise<void> } | null = null;
+    try {
+      await waitUntil(async () => {
+        try {
+          await readFile(readyA, "utf8");
+          await readFile(readyB, "utf8");
+          return true;
+        } catch {
+          return false;
+        }
+      }, 15_000);
+      await writeFile(goPath, "go\n", "utf8");
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      hung = await collectHungAuditStore(home, orgId);
+      await Promise.all([first.done, second.done]);
+    } finally {
+      first.child.kill();
+      second.child.kill();
+      if (hung) await hung.close();
+    }
 
-    const written = hung
-      .text()
+    const written = (hung?.text() ?? "")
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
