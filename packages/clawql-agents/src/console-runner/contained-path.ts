@@ -1,7 +1,9 @@
 /**
  * Resolve workspace-relative paths against the real filesystem so a symlink
  * cannot leave the workspace root. Open the returned path with O_NOFOLLOW
- * where the platform has it.
+ * where the platform has it. Regular-file reads also check the type before
+ * opening, open with O_NONBLOCK, and check the type again after opening so a
+ * named pipe cannot hang the caller.
  */
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
@@ -17,6 +19,14 @@ export class ContainedPathError extends Error {
 
 function noFollowFlag(): number {
   return constants.O_NOFOLLOW ?? 0;
+}
+
+function nonBlockFlag(): number {
+  return constants.O_NONBLOCK ?? 0;
+}
+
+function regularFileReadFlags(): number {
+  return constants.O_RDONLY | noFollowFlag() | nonBlockFlag();
 }
 
 function isInsideRoot(rootReal: string, candidateReal: string): boolean {
@@ -170,12 +180,40 @@ async function openNoFollow(
   }
 }
 
+async function lstatRegularCandidate(path: string): Promise<Awaited<ReturnType<typeof lstat>>> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (err?.code === "ENOENT") {
+      throw new ContainedPathError("Path must stay inside the workspace.");
+    }
+    throw error;
+  }
+}
+
+async function openRegularFileNoFollow(path: string): Promise<Awaited<ReturnType<typeof open>>> {
+  const before = await lstatRegularCandidate(path);
+  if (!before.isFile()) {
+    throw new ContainedPathError("Not a file.");
+  }
+  const handle = await openNoFollow(path, regularFileReadFlags());
+  try {
+    const after = await handle.stat();
+    if (!after.isFile()) {
+      throw new ContainedPathError("Not a file.");
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 export async function readContainedUtf8File(root: string, relativePath: string): Promise<string> {
   const real = await resolveContainedExistingPath(root, relativePath);
-  const handle = await openNoFollow(real, constants.O_RDONLY | noFollowFlag());
+  const handle = await openRegularFileNoFollow(real);
   try {
-    const info = await handle.stat();
-    if (!info.isFile()) throw new ContainedPathError("Not a file.");
     return await handle.readFile("utf8");
   } finally {
     await handle.close();
@@ -187,7 +225,11 @@ export async function statContainedExistingPath(
   relativePath: string
 ): Promise<{ readonly size: number; readonly isFile: boolean }> {
   const real = await resolveContainedExistingPath(root, relativePath);
-  const handle = await openNoFollow(real, constants.O_RDONLY | noFollowFlag());
+  const before = await lstatRegularCandidate(real);
+  if (!before.isFile()) {
+    return { size: Number(before.size), isFile: false };
+  }
+  const handle = await openRegularFileNoFollow(real);
   try {
     const info = await handle.stat();
     return { size: info.size, isFile: info.isFile() };

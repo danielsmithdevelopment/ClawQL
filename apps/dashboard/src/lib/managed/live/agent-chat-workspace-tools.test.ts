@@ -1,8 +1,30 @@
+import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+const execFileAsync = promisify(execFile);
+
+async function mkfifo(path: string): Promise<void> {
+  await execFileAsync("mkfifo", [path]);
+}
+
+async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`hung after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
 import {
@@ -347,4 +369,48 @@ describe("agent chat workspace tools", () => {
     expect(listed.some((entry) => entry.includes("hidden-from-list.txt"))).toBe(false);
     expect((await lstat(join(ctx.workspace, "listed-dir-link"))).isSymbolicLink()).toBe(true);
   });
+
+  it("refuses to read a named pipe without hanging", async () => {
+    const ctx = await withSessionWorkspace();
+    await mkfifo(join(ctx.workspace, "pipe"));
+    await expect(
+      settleWithin(
+        readAgentChatWorkspaceFile({
+          orgId: "org_live",
+          sessionId: ctx.sessionId,
+          path: "pipe",
+          env: ctx.env,
+        }),
+        2000
+      )
+    ).rejects.toThrow(/Not a file|workspace|pipe/i);
+  }, 4000);
+
+  it("keeps workspace reads available after four named pipes", async () => {
+    const ctx = await withSessionWorkspace();
+    await writeFile(join(ctx.workspace, "ok.txt"), "STILL_READABLE\n", "utf8");
+    await Promise.all([0, 1, 2, 3].map((i) => mkfifo(join(ctx.workspace, `pipe-${i}`))));
+    const blocked = [0, 1, 2, 3].map((i) =>
+      readAgentChatWorkspaceFile({
+        orgId: "org_live",
+        sessionId: ctx.sessionId,
+        path: `pipe-${i}`,
+        env: ctx.env,
+      }).then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    const read = await settleWithin(
+      readAgentChatWorkspaceFile({
+        orgId: "org_live",
+        sessionId: ctx.sessionId,
+        path: "ok.txt",
+        env: ctx.env,
+      }),
+      2000
+    );
+    expect(read.content).toBe("STILL_READABLE\n");
+    await Promise.all(blocked.map((pending) => settleWithin(pending, 2000).catch(() => undefined)));
+  }, 6000);
 });

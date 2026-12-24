@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,8 +10,29 @@ import {
   readContainedUtf8File,
   resolveContainedExistingPath,
   resolveContainedWritePath,
+  statContainedExistingPath,
   writeContainedUtf8File,
 } from "./contained-path.js";
+
+const execFileAsync = promisify(execFile);
+
+async function mkfifo(path: string): Promise<void> {
+  await execFileAsync("mkfifo", [path]);
+}
+
+async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`hung after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 async function roots(): Promise<{
   readonly root: string;
@@ -135,4 +158,45 @@ describe("contained workspace paths", () => {
     expect(listed).not.toContain("hidden.txt");
     expect(listed.some((entry) => entry.includes("hidden.txt"))).toBe(false);
   });
+
+  it("refuses to stat a named pipe without hanging", async () => {
+    const { root } = await roots();
+    await mkfifo(join(root, "pipe"));
+    const outcome = await settleWithin(
+      statContainedExistingPath(root, "pipe").then(
+        (info) => ({ kind: "ok" as const, info }),
+        (error: unknown) => ({ kind: "err" as const, error })
+      ),
+      2000
+    );
+    if (outcome.kind === "ok") {
+      expect(outcome.info.isFile).toBe(false);
+    } else {
+      expect(String(outcome.error)).not.toMatch(/hung after/);
+    }
+  }, 4000);
+
+  it("refuses to read a named pipe without hanging", async () => {
+    const { root } = await roots();
+    await mkfifo(join(root, "pipe"));
+    await expect(settleWithin(readContainedUtf8File(root, "pipe"), 2000)).rejects.toThrow(
+      /Not a file|workspace|pipe/i
+    );
+  }, 4000);
+
+  it("keeps file access available after four named-pipe stats", async () => {
+    const { root } = await roots();
+    await writeFile(join(root, "ok.txt"), "STILL_READABLE\n", "utf8");
+    await Promise.all([0, 1, 2, 3].map((i) => mkfifo(join(root, `pipe-${i}`))));
+    const blocked = [0, 1, 2, 3].map((i) =>
+      statContainedExistingPath(root, `pipe-${i}`).then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    expect(await settleWithin(readContainedUtf8File(root, "ok.txt"), 2000)).toBe(
+      "STILL_READABLE\n"
+    );
+    await Promise.all(blocked.map((pending) => settleWithin(pending, 2000).catch(() => undefined)));
+  }, 6000);
 });
