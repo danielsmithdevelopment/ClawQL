@@ -1,11 +1,16 @@
 /**
  * T02: hosted MCP memory (and other storing tools) stay isolated per org.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { runWithMcpRequestContext } from "clawql-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Effect } from "effect";
+import { resolveContainedOrgHomeEffect, runWithMcpRequestContext } from "clawql-core";
+import {
+  executeScheduleToolCore,
+  resetScheduleSqlJsForTests,
+} from "clawql-automation/schedule/schedule";
 import { handleIngestExternalKnowledgeToolInput } from "clawql-documents/plugin";
 import {
   handleMemoryEditToolInput,
@@ -17,7 +22,6 @@ import { getObsidianVaultPath } from "clawql-memory/vault/config";
 import type { Operation } from "clawql-api";
 import {
   ensureClawqlApi,
-  getClawqlApi,
   resetClawqlApiForTests,
   setLoadSpecForTests,
 } from "../composition/clawql-api-adapters.js";
@@ -26,6 +30,7 @@ import { handleCacheToolInput, resetClawqlCacheForTests } from "./clawql-cache.j
 import {
   handleClawqlExecuteToolInput,
   handleClawqlSearchToolInput,
+  handleSourcesProposeToolInput,
   resetOptionalToolDepsForTests,
   wireOptionalToolDeps,
 } from "./tools.js";
@@ -44,7 +49,31 @@ const ENV_KEYS = [
   "CLAWQL_ONTOLOGY_DB",
   "CLAWQL_EXTERNAL_INGEST",
   "CLAWQL_MEMORY_INDEX_PAGE",
+  "CLAWQL_SCHEDULE_DB_PATH",
+  "CLAWQL_SOURCES_ALLOW_HTTP",
+  "CLAWQL_WORM_ENABLED",
 ] as const;
+
+const MINIMAL_OPENAPI_FOR_PROPOSE = JSON.stringify({
+  openapi: "3.0.0",
+  info: { title: "Propose Petstore", version: "1.0.0" },
+  paths: {
+    "/pets": {
+      get: {
+        operationId: "listPets",
+        responses: { "200": { description: "ok" } },
+      },
+    },
+  },
+});
+
+function stubFetchOpenApi(body: string): typeof fetch {
+  return (async () =>
+    new Response(body, {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+}
 
 const MINIMAL_SPEC = {
   operations: [
@@ -118,6 +147,7 @@ describe("memory org isolation (T02)", () => {
     process.env.CLAWQL_MEMORY_INDEX_PAGE = "0";
     resetClawqlCacheForTests();
     resetClawqlAuditBufferForTests();
+    resetScheduleSqlJsForTests();
   });
 
   afterEach(async () => {
@@ -130,6 +160,8 @@ describe("memory org isolation (T02)", () => {
     resetClawqlAuditBufferForTests();
     resetClawqlApiForTests();
     resetOptionalToolDepsForTests();
+    resetScheduleSqlJsForTests();
+    vi.unstubAllGlobals();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -339,7 +371,7 @@ describe("memory org isolation (T02)", () => {
     expect(JSON.stringify(searchOut)).not.toContain(ORG_A_TOKEN);
   });
 
-  it("execute errors for org B do not include org A cache markers", async () => {
+  it("execute as org B cannot read org A cache entries used on the execute path", async () => {
     const marker = "t02-org-a-execute-cache-marker";
     await runWithMcpRequestContext({ orgId: "org-a" }, () =>
       handleCacheToolInput({ operation: "set", key: "execute-marker", value: marker })
@@ -360,12 +392,59 @@ describe("memory org isolation (T02)", () => {
     expect(cacheB.value).toBeUndefined();
   });
 
-  it("lists plugin MCP tools for the per-tool isolation table", async () => {
-    const api = await ensureClawqlApi();
-    const names = [...api.listMcpTools().map((t) => t.name), "cache", "audit", "search", "execute"];
-    expect(getClawqlApi().listMcpTools().length).toBeGreaterThan(0);
-    expect(names).toEqual(
-      expect.arrayContaining(["memory_ingest", "memory_edit", "memory_recall", "read_around"])
-    );
+  it("schedule jobs org A creates are invisible to org B when CLAWQL_SCHEDULE_DB_PATH is shared", async () => {
+    process.env.CLAWQL_SCHEDULE_DB_PATH = join(dir, "shared-schedule.db");
+    const created = parseToolJson(
+      await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+        executeScheduleToolCore({
+          operation: "create",
+          schedule: { frequency: { type: "interval", seconds: 300 } },
+          action: {
+            kind: "synthetic",
+            synthetic_test: {
+              name: "t02-org-a-schedule",
+              request: { method: "GET", url: "https://example.com/health" },
+              assert: { status_in: [200] },
+            },
+          },
+        })
+      )
+    ) as { job?: { id: string } };
+    expect(created.job?.id).toBeTruthy();
+
+    const listedB = parseToolJson(
+      await runWithMcpRequestContext({ orgId: "org-b" }, () =>
+        executeScheduleToolCore({ operation: "list" })
+      )
+    ) as { jobs?: { id: string }[] };
+    expect(listedB.jobs ?? []).toHaveLength(0);
+  });
+
+  it("sources_propose parks under org A home; org B cannot read the pending proposal", async () => {
+    vi.stubGlobal("fetch", stubFetchOpenApi(MINIMAL_OPENAPI_FOR_PROPOSE));
+    process.env.CLAWQL_SOURCES_ALLOW_HTTP = "1";
+    process.env.CLAWQL_WORM_ENABLED = "0";
+
+    const proposed = parseToolJson(
+      await runWithMcpRequestContext({ orgId: "org-a", tenantId: "org-a" }, () =>
+        handleSourcesProposeToolInput({
+          url: "http://example.com/openapi.json",
+          dryRun: false,
+          sessionId: "t02-org-a-mcp",
+        })
+      )
+    ) as { ok?: boolean; proposalId?: string | null };
+    expect(proposed.ok).toBe(true);
+    expect(proposed.proposalId).toBeTruthy();
+
+    const homeB = Effect.runSync(resolveContainedOrgHomeEffect({ home: dir, orgId: "org-b" }));
+    const homeA = Effect.runSync(resolveContainedOrgHomeEffect({ home: dir, orgId: "org-a" }));
+    const proposalFile = (orgHome: string) =>
+      join(orgHome, "pending-sources", `${proposed.proposalId}.json`);
+    await expect(readFile(proposalFile(homeB), "utf8")).rejects.toThrow();
+    const parked = JSON.parse(await readFile(proposalFile(homeA), "utf8")) as {
+      proposalId?: string;
+    };
+    expect(parked.proposalId).toBe(proposed.proposalId);
   });
 });

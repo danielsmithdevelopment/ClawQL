@@ -298,8 +298,9 @@ export async function handleSourcesProposeToolInput(
       const proposedBy = yield* sources.agentPrincipalFromSessionIdEffect(
         typeof o.sessionId === "string" ? o.sessionId : undefined
       );
-      const tenantId = getMcpRequestContext()?.tenantId;
-      const home = resolveOrgConnectionHome(tenantId) ?? undefined;
+      const ctx = getMcpRequestContext();
+      const orgKey = ctx?.orgId?.trim() || ctx?.tenantId?.trim();
+      const home = resolveOrgConnectionHome(orgKey) ?? undefined;
       if (!home) {
         return {
           content: [
