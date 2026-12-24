@@ -6,6 +6,10 @@ import { spawn } from "node:child_process";
 import type { Operation } from "../spec/operation-types.js";
 import type { ExecuteOperationResult } from "./types.js";
 import { Effect } from "effect";
+import {
+  HOSTED_GATEWAY_PROCESS_BLOCKED_MESSAGE,
+  isHostedGatewayMode,
+} from "../config/hosted-gateway-mode.js";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -55,6 +59,10 @@ async function executeNativeCliImpl(
       : args.stdin != null
         ? JSON.stringify(args.stdin)
         : undefined;
+
+  if (isHostedGatewayMode()) {
+    return { ok: false, error: HOSTED_GATEWAY_PROCESS_BLOCKED_MESSAGE };
+  }
 
   try {
     const child = spawn(meta.command, argv, {
