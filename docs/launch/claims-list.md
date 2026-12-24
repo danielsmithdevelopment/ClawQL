@@ -82,11 +82,11 @@ Every website `page.tsx`, the root README, and getting-started docs are listed. 
 
 ## Uptime
 
-No public page, getting-started doc, README, legal draft, or launch draft publishes an uptime percentage. Pricing SLA cells stay **None published** or **Order Form only**.
+No public page, getting-started doc, README, legal draft, or launch draft publishes an uptime percentage. The pricing page stays **None published** or **Order Form only**.
 
 | ID  | Surface                                | Claim                                                                                             | Status         | Proof                                  | Later                                                                         |
 | --- | -------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------- | -------------------------------------- | ----------------------------------------------------------------------------- |
-| U1  | `apps/www/src/app/pricing/page.tsx`    | SLA is None published on Developer, Teams, Starter, and Business; Professional is Order Form only | not-published  | `apps/www/src/app/pricing/page.tsx`    | Keep. Publish no percentage                                                   |
+| U1  | `apps/www/src/app/pricing/page.tsx`    | SLA is None published; Professional availability, if offered, is Order Form only                  | not-published  | `apps/www/src/app/pricing/page.tsx`    | Keep. Publish no percentage                                                   |
 | U2  | `docs/legal/DRAFT-service-level.md`    | No numerical Monthly Uptime Percentage is committed                                               | not-published  | `docs/legal/DRAFT-service-level.md`    | Keep in the draft. Do not publish until Daniel turns legal pages on           |
 | U3  | `docs/legal/DRAFT-terms-of-service.md` | Terms incorporate no uptime percentage                                                            | not-published  | `docs/legal/DRAFT-terms-of-service.md` | Keep                                                                          |
 | U4  | `apps/www/src/app/status/page.tsx`     | Status page is a live probe, not an SLA calculator                                                | accurate-limit | `apps/www/src/app/status/page.tsx`     | Keep                                                                          |
