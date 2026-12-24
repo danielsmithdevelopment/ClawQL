@@ -158,6 +158,10 @@ function unpublishedVisionPricing(sourceRel, markdown) {
       "Hosted pricing is not announced yet. Request access."
     )
     .replace(
+      "Replaces $8,000–15,000+/month incumbent stacks. Hosted ClawQL pricing is not announced yet.",
+      "Replaces $8,000–15,000+/month incumbent stacks. Hosted pricing is not announced yet. Request access."
+    )
+    .replace(
       "| **Managed Hosted**              | Shared multi-tenant (**$299/mo**) or Dedicated single-tenant (**$599/mo**). Fully managed. Tenant provisioned on signup. |",
       "| **Managed Hosted**              | Hosted pricing is not announced yet. Request access. |"
     )

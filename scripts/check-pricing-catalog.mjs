@@ -48,6 +48,7 @@ const ALLOWED_PRICE_LINE_SEEDS = [
   "TOTAL: ~$115/month",
   "TOTAL: ~$153/month",
   "| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted pricing is not announced yet. Request access.                                                                                                                                |",
+  "| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted pricing is not announced yet. Request access.                                                                                                                                                 |",
   "| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted ClawQL pricing is not announced yet.                                                                                                                                                 |",
   "- VDR incumbents charge $10,000–$200,000+/year with no pipeline integration. IDP vendors charge $0.50–1.50/page.",
   "detail: 'Approved at $52,000, executed at $520,000 — mandate digests refuse.',",
@@ -198,6 +199,7 @@ function selfTest() {
   const clean = collectPricingViolations(
     [
       "| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted pricing is not announced yet. Request access.                                                                                                                                |",
+      "| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted pricing is not announced yet. Request access.                                                                                                                                                 |",
       "| **Cost reduction**          | Replaces $8,000–15,000+/month incumbent stacks. Hosted ClawQL pricing is not announced yet.                                                                                                                                                 |",
     ].join("\n")
   );
