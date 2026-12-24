@@ -9,7 +9,7 @@ import { Feature, FeaturesThreeColumn } from '@/components/sections/features-thr
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
 import { idpPipelineStages, mcpToolTiers } from '@/lib/marketing'
 import { hostedFreeTrial } from '@/lib/pricing'
-import { isSelfServeCheckoutConfigured } from '@/lib/self-serve-checkout'
+import { isSignupStripeCheckoutActive } from '@/lib/self-serve-checkout'
 import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
 
@@ -22,7 +22,7 @@ export const metadata = pageMetadata({
 
 /** Static export (Lighthouse): plan query is read client-side in SignupCtaForm. */
 export default function Page() {
-  const selfServe = isSelfServeCheckoutConfigured()
+  const selfServe = isSignupStripeCheckoutActive()
   return (
     <>
       <HeroSimpleCentered

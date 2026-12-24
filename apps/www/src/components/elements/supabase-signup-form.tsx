@@ -4,7 +4,7 @@ import { type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
 import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { hostedPricingCopy } from '@/lib/pricing'
 import {
-  isSelfServeCheckoutConfigured,
+  isSignupStripeCheckoutActive,
   selfServeCheckoutApiUrl,
   selfServeCheckoutRedirectUrls,
 } from '@/lib/self-serve-checkout'
@@ -25,7 +25,7 @@ export function SupabaseSignupForm({
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [createdMessage, setCreatedMessage] = useState<string | null>(null)
-  const checkoutReady = isSelfServeCheckoutConfigured()
+  const checkoutReady = isSignupStripeCheckoutActive()
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()

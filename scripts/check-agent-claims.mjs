@@ -2,7 +2,7 @@
 /**
  * CI guard: ban mechanically-detectable product-claim phrases in agent-facing
  * and public marketing surfaces. Judgment leftovers stay in AGENTS.md (short).
- * Customer-facing copy may use the public product name.
+ * Never name the stealth ontology product in scanned surfaces — say ClawQL's ontology layer / graph.
  *
  * Run: npm run check:agent-claims
  * Self-test: node scripts/check-agent-claims.mjs --self-test
@@ -231,6 +231,7 @@ function scanFile(rel) {
       }
     }
   }
+  hits.push(...findOntologyProductHits(text, rel));
   hits.push(...findIdpNearIdpHits(text, rel));
   return hits;
 }
@@ -270,6 +271,14 @@ function selfTest() {
     if (!tokenMatchesOntologyProduct(`${stem}-rust`)) {
       throw new Error("expected hyphenated compound to match ontology-product hash");
     }
+    if (!tokenMatchesOntologyProduct(`${stem.toUpperCase()}_PUBLISHABLE_ROW`)) {
+      throw new Error("expected underscored compound to match ontology-product hash");
+    }
+    if (tokenMatchesOntologyProduct("unrelated-rust-crate")) {
+      throw new Error("unexpected match on unrelated compound");
+    }
+    const compoundHits = findOntologyProductHits(`See ${stem}-rust adapter.\n`, "tmp.md");
+    if (!compoundHits.length) throw new Error("expected ontology hit from hyphenated form in prose");
     // IdP near IDP
     const idpHits = findIdpNearIdpHits("IDP pipeline uses the broker IdP.\n", "tmp.md");
     if (!idpHits.length) throw new Error("expected IdP-near-IDP hit");

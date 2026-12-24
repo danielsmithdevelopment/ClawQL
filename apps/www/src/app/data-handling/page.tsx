@@ -118,8 +118,8 @@ export default function Page() {
                 <strong>Telemetry</strong>
               </td>
               <td>Operational metrics and logs about your workloads</td>
-              <td>Your tenant&apos;s storage on paid tiers; logical isolation on free/trial</td>
-              <td>Tier-dependent; short on free/trial — exact windows published with each tier</td>
+              <td>Your tenant&apos;s storage on paid tiers; logical isolation on early-access tiers</td>
+              <td>Tier-dependent; retention windows are published with each tier</td>
             </tr>
           </tbody>
         </table>
@@ -151,8 +151,8 @@ export default function Page() {
       <h2>Isolation</h2>
       <p>
         On paid tiers, your data is stored under your own encryption key and read only by processes holding your
-        credentials, so a bug cannot expose it to another customer. Any free or trial tier uses shared infrastructure
-        with logical isolation, says so, and does not accept regulated data. See{' '}
+        credentials, so a bug cannot expose it to another customer. Early-access hosted tiers use shared infrastructure
+        with logical isolation, say so, and do not accept regulated data. See{' '}
         <Link href={site.urls.security}>/security</Link> and <Link href={site.urls.cloud}>/cloud</Link>.
       </p>
 

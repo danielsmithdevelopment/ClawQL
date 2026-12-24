@@ -39,5 +39,8 @@ export const hostedFreeTrial = {
 
 export const earlyAccessPriceDisclaimer = hostedPricingCopy.body
 
+/** Hosted list prices and Stripe checkout stay closed until T48 publishes the catalog. */
+export const hostedSelfServeCheckoutOpen = false
+
 export const unlimitedExecutionsTagline =
   'MCP executions are not billed as a separate meter. Customers bring their own model key.'
