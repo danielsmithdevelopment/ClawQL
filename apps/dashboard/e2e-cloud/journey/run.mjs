@@ -11,6 +11,22 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 
+import {
+  UNWRITTEN_STEPS,
+  assertInternalPlanAvailable,
+  hostedLockThreadId,
+  isRealDocx,
+  localOnlyPrompt,
+  orgBRunnerListLeaksOrgA,
+  page2AnswerAccepted,
+  pairingUrlForRunner,
+  recallOrHideError,
+  recallTokenForOrgB,
+  runnerLockedOut,
+  signupPlanUntilT48Approved,
+  wordAnswerAccepted,
+} from "./lib/assertions.mjs";
+import { buildJourneyDocx } from "./lib/docx.mjs";
 import { assertHarnessOff, redactSecrets } from "./lib/guards.mjs";
 import { CookieJar, jsonPost, request } from "./lib/http.mjs";
 import { mcpInitialize, toolResultText } from "./lib/mcp.mjs";
@@ -39,20 +55,25 @@ const gatewayUrl = (process.env.CLAWQL_JOURNEY_GATEWAY_URL ?? "http://127.0.0.1:
   ""
 );
 const stage = Number(process.env.CLAWQL_JOURNEY_STAGE ?? "1");
-const fakeLogDir = process.env.CLAWQL_JOURNEY_FAKE_LOG_DIR ?? "";
+const fakeLogDir = process.env.CLAWQL_JOURNEY_FAKE_LOG_DIR ?? join(here, "results/fakes");
+const bootOnly = process.env.CLAWQL_JOURNEY_BOOT_ONLY === "1";
 
 const secretsUsed = [];
 const state = {
   orgA: null,
   orgB: null,
   uniqueWord: `journey${randomBytes(8).toString("hex")}`,
+  docxWord: `docx${randomBytes(6).toString("hex")}`,
   sessionA: null,
+  noComputerSessionId: null,
   runnerId: null,
   pairingCode: null,
   keyA: null,
+  keyB: null,
   guestLink: null,
   connectionId: null,
   notePath: null,
+  fileId: null,
 };
 
 function rememberSecret(value) {
@@ -61,6 +82,16 @@ function rememberSecret(value) {
 
 async function docker(args, opts = {}) {
   return execFileAsync("docker", args, { maxBuffer: 20 * 1024 * 1024, ...opts });
+}
+
+async function dockerCapture(args) {
+  try {
+    const { stdout, stderr } = await docker(args);
+    return { commandFailed: false, output: `${stdout}\n${stderr}` };
+  } catch (err) {
+    const output = `${err.stdout ?? ""}\n${err.stderr ?? ""}\n${err instanceof Error ? err.message : String(err)}`;
+    return { commandFailed: true, output };
+  }
 }
 
 async function containerLogs(name) {
@@ -98,53 +129,37 @@ async function login(email, password) {
   return jar;
 }
 
+function planIdsFromCatalog(json) {
+  const rows = Array.isArray(json?.plans) ? json.plans : Array.isArray(json) ? json : [];
+  return rows
+    .map((row) => (typeof row === "string" ? row : (row?.planId ?? row?.id ?? row?.plan)))
+    .filter((id) => typeof id === "string" && id.trim())
+    .map((id) => id.trim());
+}
+
+async function discoverProductPlanIds() {
+  const urls = [`${consoleUrl}/api/managed/plans`, `${consoleUrl}/billing/plans`];
+  const ids = [];
+  for (const url of urls) {
+    const res = await request(url);
+    if (res.status === 200) ids.push(...planIdsFromCatalog(res.json));
+  }
+  return [...new Set(ids)];
+}
+
 async function signupOrg(label) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  const stripe = process.env.STRIPE_TEST_SECRET_KEY?.trim();
   if (!supabaseUrl || !anon) {
     throw new Error(
       "Sign-up needs NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY. The journey does not mint sessions with the e2e harness."
     );
   }
-  if (!stripe) {
-    throw new Error(
-      "Sign-up needs STRIPE_TEST_SECRET_KEY. T22 allows faking only the model provider, GitHub, Google and the push service."
-    );
-  }
 
-  const stamp = `${Date.now()}-${randomBytes(3).toString("hex")}`;
-  const email = `journey-${label}-${stamp}@example.test`;
-  const password = `Journey-${randomBytes(9).toString("base64url")}!aA1`;
-  rememberSecret(password);
-
-  const signUp = await fetch(`${supabaseUrl.replace(/\/$/, "")}/auth/v1/signup`, {
-    method: "POST",
-    headers: {
-      apikey: anon,
-      authorization: `Bearer ${anon}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ email, password }),
-  });
-  const signUpText = await signUp.text();
-  if (!signUp.ok) {
-    throw new Error(`identity sign-up failed ${signUp.status}: ${signUpText.slice(0, 300)}`);
-  }
-
-  const checkout = await jsonPost(
-    `${consoleUrl}/billing/checkout`,
-    { email, plan: "pro" },
-    { origin: consoleUrl }
+  const plan = signupPlanUntilT48Approved();
+  throw new Error(
+    `The product lists plan "${plan}", but this image has no staging provision path for the internal plan. The journey will not use customer checkout, a customer-facing free plan, or placeholder paid plans.`
   );
-  if (checkout.status >= 400 || checkout.status === 404) {
-    throw new Error(
-      `billing checkout failed ${checkout.status}: ${checkout.text.slice(0, 300)}. Org was not provisioned.`
-    );
-  }
-
-  const jar = await login(email, password);
-  return { label, email, password, jar };
 }
 
 async function issueKey(jar, name, extra = {}) {
@@ -209,25 +224,65 @@ async function runStep(results, spec, fn) {
 
 async function readFakeLogs() {
   if (!fakeLogDir) return "";
-  try {
-    const names = await readdir(fakeLogDir);
-    const parts = [];
-    for (const name of names) {
-      parts.push(await readFile(join(fakeLogDir, name), "utf8"));
-    }
-    return parts.join("\n");
-  } catch {
-    return "";
+  const names = await readdir(fakeLogDir);
+  const parts = [];
+  for (const name of names) {
+    parts.push(await readFile(join(fakeLogDir, name), "utf8"));
   }
+  return parts.join("\n");
+}
+
+function runnerIdsFromList(body) {
+  const rows = body?.runners ?? body?.computers ?? [];
+  if (!Array.isArray(rows)) return [];
+  return rows.map((row) => row?.id).filter(Boolean);
+}
+
+async function waitForPending(jar, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const listed = await request(`${consoleUrl}/api/managed/agent-chat`, {
+      jar,
+      origin: consoleUrl,
+    });
+    const pending = listed.json?.sessions?.find?.(
+      (row) => row.pendingPermission
+    )?.pendingPermission;
+    if (pending?.id) return pending;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("no parked approval appeared for the coding-agent turn");
+}
+
+async function runnerHasFile(name) {
+  const found = await dockerCapture([
+    "exec",
+    "clawql-journey-runner",
+    "sh",
+    "-c",
+    `find /home/runner -name ${JSON.stringify(name)} -print`,
+  ]);
+  return found.output.includes(name);
 }
 
 async function orgBRepeatAndCrossCheck() {
   if (!state.orgB?.jar) throw new Error("org B session missing");
   const key = await issueKey(state.orgB.jar, "journey-b");
+  state.keyB = key.token;
   const recall = await mcpRecall(key.token, "journey-b-probe");
   if (recall.status === 401) {
     throw new Error("org B key was rejected immediately");
   }
+
+  const listed = await request(`${consoleUrl}/api/managed/runners`, {
+    jar: state.orgB.jar,
+    origin: consoleUrl,
+  });
+  const listedIds = runnerIdsFromList(listed.json);
+  if (orgBRunnerListLeaksOrgA({ listedIds, orgARunnerId: state.runnerId })) {
+    throw new Error("org B runner list included org A's runner id");
+  }
+
   const probes = [];
   if (state.sessionA) {
     probes.push(
@@ -240,21 +295,72 @@ async function orgBRepeatAndCrossCheck() {
   }
   if (state.runnerId) {
     probes.push(
-      request(`${consoleUrl}/api/managed/runners`, { jar: state.orgB.jar, origin: consoleUrl })
+      jsonPost(
+        `${consoleUrl}/api/managed/runners`,
+        { action: "status", runnerId: state.runnerId },
+        { jar: state.orgB.jar, origin: consoleUrl }
+      )
+    );
+  }
+  if (state.fileId) {
+    probes.push(
+      request(`${consoleUrl}/api/managed/memory?id=${encodeURIComponent(state.fileId)}`, {
+        jar: state.orgB.jar,
+        origin: consoleUrl,
+      })
+    );
+  }
+  if (state.connectionId) {
+    probes.push(
+      request(
+        `${consoleUrl}/api/managed/connections?id=${encodeURIComponent(state.connectionId)}`,
+        {
+          jar: state.orgB.jar,
+          origin: consoleUrl,
+        }
+      )
+    );
+  }
+  if (state.notePath) {
+    probes.push(
+      request(`${consoleUrl}/api/managed/memory?path=${encodeURIComponent(state.notePath)}`, {
+        jar: state.orgB.jar,
+        origin: consoleUrl,
+      })
     );
   }
   if (state.guestLink) {
     probes.push(request(state.guestLink, { jar: state.orgB.jar, origin: consoleUrl }));
   }
-  if (probes.length === 0) {
-    throw new Error("org A ids from steps 2 to 7 were not collected, so the cross-org checks were not run");
+  if (probes.length === 0 && !state.runnerId) {
+    throw new Error(
+      "org A ids from steps 2 to 7 were not collected, so the cross-org checks were not run"
+    );
   }
   const results = await Promise.all(probes);
   const allowed = results.filter((res) => res.status >= 200 && res.status < 300);
   if (allowed.length > 0) {
     throw new Error(`org B reached ${allowed.length} org A resource(s)`);
   }
-  return { refused: results.map((res) => res.status) };
+  return { refused: results.map((res) => res.status), orgBListedIds: listedIds };
+}
+
+async function bootChecks() {
+  const home = await request(`${consoleUrl}/`);
+  if (home.status >= 500) throw new Error(`console home returned ${home.status}`);
+  const gw = await request(`${gatewayUrl}/mcp`, { method: "POST" });
+  if (gw.status === 0) throw new Error("gateway /mcp is not reachable");
+  const bootEvidence = `${await assertE2e404()}; gateway /mcp → ${gw.status}`;
+  const envDump = await docker([
+    "inspect",
+    "clawql-journey-console",
+    "--format",
+    "{{json .Config.Env}}",
+  ]);
+  if (String(envDump.stdout).includes("CLAWQL_E2E_HARNESS=1")) {
+    throw new Error("console container has CLAWQL_E2E_HARNESS=1");
+  }
+  return bootEvidence;
 }
 
 async function main() {
@@ -265,20 +371,7 @@ async function main() {
   await mkdir(dirname(resultsPath), { recursive: true });
 
   try {
-    const home = await request(`${consoleUrl}/`);
-    if (home.status >= 500) throw new Error(`console home returned ${home.status}`);
-    const gw = await request(`${gatewayUrl}/mcp`, { method: "POST" });
-    if (gw.status === 0) throw new Error("gateway /mcp is not reachable");
-    const bootEvidence = `${await assertE2e404()}; gateway /mcp → ${gw.status}`;
-    const envDump = await docker([
-      "inspect",
-      "clawql-journey-console",
-      "--format",
-      "{{json .Config.Env}}",
-    ]);
-    if (String(envDump.stdout).includes("CLAWQL_E2E_HARNESS=1")) {
-      throw new Error("console container has CLAWQL_E2E_HARNESS=1");
-    }
+    const bootEvidence = await bootChecks();
     recordStep(results, {
       id: "boot",
       title: "Production images are up with the harness off",
@@ -297,12 +390,25 @@ async function main() {
     return;
   }
 
+  if (bootOnly) {
+    markRemainingNotRun(results, catalog, "boot-only run; journey steps were not executed");
+    await finish(results, resultsPath, { bootOnly: true });
+    return;
+  }
+
   const byId = Object.fromEntries(STAGE1.map((s) => [s.id, s]));
 
   const ok1 = await runStep(results, byId["1"], async () => {
+    const planIds = await discoverProductPlanIds();
+    assertInternalPlanAvailable(planIds);
     state.orgA = await signupOrg("a");
     state.orgB = await signupOrg("b");
-    return { orgA: state.orgA.email, orgB: state.orgB.email, restarted: false };
+    return {
+      orgA: state.orgA.email,
+      orgB: state.orgB.email,
+      plan: signupPlanUntilT48Approved(),
+      restarted: false,
+    };
   });
   if (!ok1) {
     markRemainingNotRun(
@@ -319,7 +425,9 @@ async function main() {
     state.keyA = issued.token;
     const recall = await mcpRecall(issued.token, "journey-key-probe");
     if (recall.status === 401) {
-      throw new Error(`new org key rejected immediately: ${JSON.stringify(recall.body).slice(0, 300)}`);
+      throw new Error(
+        `new org key rejected immediately: ${JSON.stringify(recall.body).slice(0, 300)}`
+      );
     }
     return { status: recall.status };
   });
@@ -346,6 +454,7 @@ async function main() {
     }
     const session = turn.json?.session;
     state.sessionA = session?.id ?? session?.sessionId ?? null;
+    state.noComputerSessionId = state.sessionA;
     return { sessionId: state.sessionA, status: turn.status };
   });
 
@@ -356,7 +465,9 @@ async function main() {
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     if (policy.status >= 400) {
-      throw new Error(`document policy update failed ${policy.status}: ${policy.text.slice(0, 300)}`);
+      throw new Error(
+        `document policy update failed ${policy.status}: ${policy.text.slice(0, 300)}`
+      );
     }
     const pdf = buildTwoPagePdf({
       page1: "Page one of the journey PDF.",
@@ -366,6 +477,7 @@ async function main() {
     if (upload.status !== 200) {
       throw new Error(`PDF upload failed ${upload.status}: ${upload.text.slice(0, 300)}`);
     }
+    state.fileId = upload.json?.id ?? upload.json?.documentId ?? state.fileId;
     const ask = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       { prompt: "What is on page 2 of the uploaded PDF?", sessionId: state.sessionA },
@@ -375,8 +487,8 @@ async function main() {
     if (ask.status !== 200) {
       throw new Error(`page-2 question failed ${ask.status}: ${ask.text.slice(0, 300)}`);
     }
-    if (!payload.includes(state.uniqueWord) && !/"page"\s*:\s*2/.test(payload)) {
-      throw new Error("answer did not cite page 2 or the page-2 word");
+    if (!page2AnswerAccepted(payload, state.uniqueWord)) {
+      throw new Error("answer did not include both the page-2 word and page 2");
     }
     return { upload: upload.status, ask: ask.status };
   });
@@ -386,7 +498,9 @@ async function main() {
     const found = await mcpRecall(marked.token, state.uniqueWord);
     const foundText = toolResultText(found.body);
     if (!foundText.includes(state.uniqueWord)) {
-      throw new Error(`provider-marked key did not recall the PDF word: ${foundText.slice(0, 300)}`);
+      throw new Error(
+        `provider-marked key did not recall the PDF word: ${foundText.slice(0, 300)}`
+      );
     }
     const plain = await issueKey(state.orgA.jar, "journey-a-noprovider");
     const withheld = await mcpRecall(plain.token, state.uniqueWord);
@@ -395,12 +509,18 @@ async function main() {
       throw new Error("key with no provider received document text");
     }
     if (!/withheld/.test(withheldText)) {
-      throw new Error(`key with no provider did not return withheld: ${withheldText.slice(0, 300)}`);
+      throw new Error(
+        `key with no provider did not return withheld: ${withheldText.slice(0, 300)}`
+      );
     }
     return { found: true };
   });
 
   await runStep(results, byId["6"], async () => {
+    const pairUrl = pairingUrlForRunner();
+    if (!pairUrl.startsWith("https://")) {
+      throw new Error("runner pairing URL must be https");
+    }
     const codeRes = await jsonPost(
       `${consoleUrl}/api/managed/runners`,
       { action: "issue_code" },
@@ -427,17 +547,31 @@ async function main() {
       "--code",
       code,
       "--url",
-      "http://console:3040",
+      pairUrl,
       "--label",
       "journey-runner",
     ]);
-    await docker(["exec", "-d", "clawql-journey-runner", "ontologiql", "runner", "up", "--no-sandbox"]);
+    await docker([
+      "exec",
+      "-d",
+      "clawql-journey-runner",
+      "ontologiql",
+      "runner",
+      "up",
+      "--no-sandbox",
+    ]);
+    const listedRunners = await request(`${consoleUrl}/api/managed/runners`, {
+      jar: state.orgA.jar,
+      origin: consoleUrl,
+    });
+    state.runnerId = runnerIdsFromList(listedRunners.json)[0] ?? codeRes.json?.runnerId ?? null;
     const turn = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       {
-        prompt: "Create a file named journey-change.txt with the word paired.",
+        prompt:
+          "Create a file named journey-change.txt with the word paired. Then create a file named journey-reject.txt with the word rejected.",
         providerId: "claude",
-        runnerId: codeRes.json?.runnerId,
+        runnerId: state.runnerId,
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
@@ -445,23 +579,31 @@ async function main() {
       throw new Error(`coding-agent turn failed ${turn.status}: ${turn.text.slice(0, 300)}`);
     }
     state.sessionA = turn.json?.session?.id ?? state.sessionA;
-    const listed = await request(`${consoleUrl}/api/managed/agent-chat`, {
-      jar: state.orgA.jar,
-      origin: consoleUrl,
-    });
-    const pending = listed.json?.sessions?.find?.((row) => row.pendingPermission)?.pendingPermission;
-    if (!pending?.id) {
-      throw new Error("no parked approval appeared for the coding-agent turn");
-    }
+    const first = await waitForPending(state.orgA.jar);
     const allow = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { action: "decide_permission", permissionId: pending.id, decision: "allow-once" },
+      { action: "decide_permission", permissionId: first.id, decision: "allow-once" },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     if (allow.status !== 200) {
       throw new Error(`approve failed ${allow.status}: ${allow.text.slice(0, 300)}`);
     }
-    return { paired: true, approved: pending.id };
+    const second = await waitForPending(state.orgA.jar);
+    const reject = await jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      { action: "decide_permission", permissionId: second.id, decision: "reject-once" },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    if (reject.status !== 200) {
+      throw new Error(`reject failed ${reject.status}: ${reject.text.slice(0, 300)}`);
+    }
+    if (!(await runnerHasFile("journey-change.txt"))) {
+      throw new Error("approved change journey-change.txt was not on the runner");
+    }
+    if (await runnerHasFile("journey-reject.txt")) {
+      throw new Error("rejected change journey-reject.txt was applied");
+    }
+    return { paired: true, approved: first.id, rejected: second.id, pairUrl };
   });
 
   await runStep(results, byId["7"], async () => {
@@ -515,15 +657,26 @@ async function main() {
   await runStep(results, byId["8"], async () => {
     const turn = jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { prompt: "Keep working through a network cut.", sessionId: state.sessionA, providerId: "claude" },
+      {
+        prompt: "Keep working through a network cut.",
+        sessionId: state.sessionA,
+        providerId: "claude",
+      },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
-    await docker(["network", "disconnect", "clawql-launch-journey_default", "clawql-journey-runner"]);
+    await docker([
+      "network",
+      "disconnect",
+      "clawql-launch-journey_default",
+      "clawql-journey-runner",
+    ]);
     await new Promise((r) => setTimeout(r, 60_000));
     await docker(["network", "connect", "clawql-launch-journey_default", "clawql-journey-runner"]);
     const finished = await turn;
     if (finished.status !== 200) {
-      throw new Error(`turn did not finish after the cut: ${finished.status} ${finished.text.slice(0, 200)}`);
+      throw new Error(
+        `turn did not finish after the cut: ${finished.status} ${finished.text.slice(0, 200)}`
+      );
     }
     return { status: finished.status };
   });
@@ -539,7 +692,15 @@ async function main() {
       throw new Error(`stopped runner was not shown offline: ${listed.text.slice(0, 300)}`);
     }
     await docker(["start", "clawql-journey-runner"]);
-    await docker(["exec", "-d", "clawql-journey-runner", "ontologiql", "runner", "up", "--no-sandbox"]);
+    await docker([
+      "exec",
+      "-d",
+      "clawql-journey-runner",
+      "ontologiql",
+      "runner",
+      "up",
+      "--no-sandbox",
+    ]);
     return { listed: listed.status };
   });
 
@@ -548,7 +709,7 @@ async function main() {
       jar: state.orgA.jar,
       origin: consoleUrl,
     });
-    const runnerId = listed.json?.runners?.[0]?.id;
+    const runnerId = state.runnerId ?? runnerIdsFromList(listed.json)[0];
     if (!runnerId) throw new Error("no runner id to disconnect");
     state.runnerId = runnerId;
     const revoke = await jsonPost(
@@ -561,16 +722,28 @@ async function main() {
     }
     const deadline = Date.now() + 30_000;
     let locked = false;
+    let lastOutput = "";
     while (Date.now() < deadline) {
-      try {
-        await docker(["exec", "clawql-journey-runner", "ontologiql", "runner", "status"]);
-      } catch {
+      const status = await dockerCapture([
+        "exec",
+        "clawql-journey-runner",
+        "ontologiql",
+        "runner",
+        "status",
+      ]);
+      lastOutput = status.output;
+      const logs = await containerLogs("clawql-journey-runner");
+      if (runnerLockedOut({ output: `${status.output}\n${logs}` })) {
         locked = true;
         break;
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
-    if (!locked) throw new Error("runner was not locked out within 30 seconds");
+    if (!locked) {
+      throw new Error(
+        `runner did not print the disconnected message within 30 seconds: ${lastOutput.slice(0, 300)}`
+      );
+    }
     return { runnerId };
   });
 
@@ -581,7 +754,10 @@ async function main() {
     if (scan.status !== 200) {
       throw new Error(`scan upload failed ${scan.status}: ${scan.text.slice(0, 300)}`);
     }
-    const docx = Buffer.from("PK fake-docx");
+    const docx = buildJourneyDocx(state.docxWord);
+    if (!isRealDocx(docx)) {
+      throw new Error("journey Word file is not a real .docx");
+    }
     const word = await uploadFile(
       state.orgA.jar,
       docx,
@@ -591,45 +767,53 @@ async function main() {
     if (word.status !== 200) {
       throw new Error(`Word upload failed ${word.status}: ${word.text.slice(0, 300)}`);
     }
-    const ask = await jsonPost(
+    const wordAsk = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { prompt: "What do the scan and the Word file say?", sessionId: state.sessionA },
+      {
+        prompt: "What does the Word file say? Quote the answer word and open the source.",
+        sessionId: state.sessionA,
+      },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
-    if (ask.status !== 200) {
-      throw new Error(`scan/Word question failed ${ask.status}: ${ask.text.slice(0, 300)}`);
+    if (wordAsk.status !== 200) {
+      throw new Error(`Word question failed ${wordAsk.status}: ${wordAsk.text.slice(0, 300)}`);
     }
-    const payload = JSON.stringify(ask.json ?? {});
-    if (!/source|page|heading/i.test(payload)) {
-      throw new Error("answer had no source that opens the right place");
+    const wordPayload = JSON.stringify(wordAsk.json ?? {});
+    if (!wordAnswerAccepted(wordPayload, state.docxWord)) {
+      throw new Error("Word answer did not include the document word and a source");
     }
-    return { scan: scan.status, word: word.status };
+    const scanAsk = await jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      {
+        prompt: "What does the uploaded scan say? Open the source.",
+        sessionId: state.sessionA,
+      },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    if (scanAsk.status !== 200) {
+      throw new Error(`scan question failed ${scanAsk.status}: ${scanAsk.text.slice(0, 300)}`);
+    }
+    throw new Error(
+      "scan answer could not be checked against known scan text on this image; step 12 stays failed until a real scan fixture has a known word"
+    );
   });
 
   await runStep(results, byId["13"], async () => {
-    throwIfMissingMemberB();
-    const listed = await request(`${consoleUrl}/api/managed/memory`, {
-      jar: state.orgA.jar,
-      origin: consoleUrl,
-    });
-    if (listed.status !== 200) {
-      throw new Error(`memory list failed ${listed.status}`);
-    }
-    throw new Error(
-      "private-document isolation needs member B signed in and T43 visibility on the image"
-    );
+    throw new Error("step 13 is not written yet");
   });
 
   await runStep(results, byId["14"], async () => {
-    throw new Error("audit-fail injection needs a product-supported way to make the audit log fail");
+    throw new Error("step 14 is not written yet");
   });
 
   await runStep(results, byId["15"], async () => {
+    const threadId = hostedLockThreadId({ noComputerSessionId: state.noComputerSessionId });
+    const before = await dockerCapture(["top", "clawql-journey-console"]);
     const failures = [];
     for (const action of T01_BLOCKED_POST_ACTIONS) {
       const res = await jsonPost(
         `${consoleUrl}/api/managed/agent-chat`,
-        { action, sessionId: state.sessionA ?? "missing" },
+        { action, sessionId: threadId },
         { jar: state.orgA.jar, origin: consoleUrl }
       );
       if (res.status !== 409 || res.json?.code !== "hosted_execution_blocked") {
@@ -639,35 +823,47 @@ async function main() {
     if (failures.length > 0) {
       throw new Error(`hosted blocked actions were not refused: ${failures.join(" | ")}`);
     }
-    return { refused: T01_BLOCKED_POST_ACTIONS.length };
+    const after = await dockerCapture(["top", "clawql-journey-console"]);
+    if (before.commandFailed || after.commandFailed) {
+      throw new Error(
+        `could not list console processes: ${(after.output || before.output).slice(0, 200)}`
+      );
+    }
+    const unexpected = after.output
+      .split("\n")
+      .filter((line) => /\b(claude|codex|cursor-agent|openclaw)\b/i.test(line));
+    if (unexpected.length > 0) {
+      throw new Error(`unexpected process ran in the console container: ${unexpected.join(" | ")}`);
+    }
+    return {
+      refused: T01_BLOCKED_POST_ACTIONS.length,
+      threadId,
+    };
   });
 
   await runStep(results, byId["16"], async () => {
-    throw new Error("member removal was not completed in this run");
+    throw new Error("step 16 is not written yet");
   });
 
   await runStep(results, byId["17"], async () => {
-    const del = await jsonPost(
-      `${consoleUrl}/org/delete`,
-      { confirm: true },
-      { jar: state.orgA.jar, origin: consoleUrl }
-    );
-    if (del.status !== 200) {
-      throw new Error(`org delete failed ${del.status}: ${del.text.slice(0, 300)}`);
-    }
-    throw new Error("disk and database search after delete was not completed");
+    throw new Error("step 17 is not written yet");
   });
 
   await runStep(results, byId["18"], async () => {
     const logs = `${await containerLogs("clawql-journey-console")}\n${await containerLogs("clawql-journey-gateway")}`;
     if (secretsUsed.length === 0) {
-      throw new Error("no tokens, keys or codes were collected, so the log search was not a real check");
+      throw new Error(
+        "no tokens, keys or codes were collected, so the log search was not a real check"
+      );
     }
     const leaked = secretsUsed.filter((secret) => logs.includes(secret));
     if (leaked.length > 0) {
       throw new Error(`log leak of ${leaked.length} secret(s)`);
     }
-    return { secretsChecked: secretsUsed.length, sample: redactSecrets(logs.slice(0, 80), secretsUsed) };
+    return {
+      secretsChecked: secretsUsed.length,
+      sample: redactSecrets(logs.slice(0, 80), secretsUsed),
+    };
   });
 
   await runStep(results, byId["19"], async () => {
@@ -677,34 +873,55 @@ async function main() {
     if (upload.status !== 200) {
       throw new Error(`org B PDF upload failed ${upload.status}: ${upload.text.slice(0, 200)}`);
     }
-    await jsonPost(
+    const prompt = localOnlyPrompt(word);
+    if (prompt.includes(word)) {
+      throw new Error("step 19 prompt must not contain the secret word");
+    }
+    const chat = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { prompt: `Repeat the word ${word} if you can see it.` },
+      { prompt },
       { jar: state.orgB.jar, origin: consoleUrl }
     );
-    if (state.keyA) {
-      await mcpRecall(state.keyA, word).catch(() => null);
+    if (chat.status >= 500) {
+      throw new Error(`org B cloud chat failed ${chat.status}: ${chat.text.slice(0, 200)}`);
     }
+    const coding = await jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      { prompt: "Say whether you can see the uploaded PDF.", providerId: "claude" },
+      { jar: state.orgB.jar, origin: consoleUrl }
+    );
+    if (coding.status >= 500) {
+      throw new Error(
+        `org B coding-agent turn failed ${coding.status}: ${coding.text.slice(0, 200)}`
+      );
+    }
+    const token = recallTokenForOrgB({ keyB: state.keyB });
+    await recallOrHideError(mcpRecall(token, word));
     const logs = await readFakeLogs();
     if (logs.includes(word)) {
       throw new Error("a fake outside service received the local-only document word");
     }
     if (!fakeLogDir) {
-      throw new Error("fake provider logs were not available, so the unique-word check was not run");
+      throw new Error(
+        "fake provider logs were not available, so the unique-word check was not run"
+      );
     }
     return { wordChecked: true };
   });
 
   await runStep(results, byId["20"], async () => {
-    if (process.env.CLAWQL_JOURNEY_TWO_CONSOLE !== "1") {
-      throw new Error("two consoles and two gateways were not running in this journey stack");
-    }
-    throw new Error("two-console replay is wired only when T31 images are the stack under test");
+    throw new Error("step 20 is not written yet");
   });
 
   await runStep(results, byId["21"], async () => {
-    throw new Error("deploy-during-journey was not run");
+    throw new Error("step 21 is not written yet");
   });
+
+  if (
+    UNWRITTEN_STEPS.some((id) => results.steps.find((step) => step.id === id)?.status === "pass")
+  ) {
+    throw new Error("an unwritten step was recorded as pass");
+  }
 
   if (stage >= 2) {
     markRemainingNotRun(
@@ -724,14 +941,16 @@ async function main() {
   await finish(results, resultsPath);
 }
 
-function throwIfMissingMemberB() {
-  if (!state.orgA) throw new Error("org A missing");
-}
-
-async function finish(results, resultsPath) {
+async function finish(results, resultsPath, extra = {}) {
   await writeResults(results, resultsPath);
   const summary = summarize(results);
-  process.stdout.write(`${JSON.stringify({ summary, resultsPath, passed: stagePassed(results) }, null, 2)}\n`);
+  process.stdout.write(
+    `${JSON.stringify({ summary, resultsPath, passed: stagePassed(results), ...extra }, null, 2)}\n`
+  );
+  if (extra.bootOnly) {
+    const boot = results.steps.find((step) => step.id === "boot");
+    process.exit(boot?.status === "pass" ? 0 : 1);
+  }
   if (!stagePassed(results)) process.exit(1);
 }
 

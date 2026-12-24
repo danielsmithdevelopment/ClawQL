@@ -56,7 +56,7 @@ services:
     working_dir: /fakes
     volumes:
       - ../fakes:/fakes:ro
-      - journey-fake-logs:/logs
+      - ${CLAWQL_JOURNEY_FAKE_LOG_DIR:-../results/fakes}:/logs
     environment:
       CLAWQL_JOURNEY_MODEL_PORT: "8081"
       CLAWQL_JOURNEY_FAKE_LOG_DIR: /logs
@@ -75,7 +75,7 @@ services:
     working_dir: /fakes
     volumes:
       - ../fakes:/fakes:ro
-      - journey-fake-logs:/logs
+      - ${CLAWQL_JOURNEY_FAKE_LOG_DIR:-../results/fakes}:/logs
     environment:
       CLAWQL_JOURNEY_GITHUB_PORT: "8083"
       CLAWQL_JOURNEY_FAKE_LOG_DIR: /logs
@@ -89,7 +89,7 @@ services:
     working_dir: /fakes
     volumes:
       - ../fakes:/fakes:ro
-      - journey-fake-logs:/logs
+      - ${CLAWQL_JOURNEY_FAKE_LOG_DIR:-../results/fakes}:/logs
     environment:
       CLAWQL_JOURNEY_GOOGLE_PORT: "8084"
       CLAWQL_JOURNEY_FAKE_LOG_DIR: /logs
@@ -103,7 +103,7 @@ services:
     working_dir: /fakes
     volumes:
       - ../fakes:/fakes:ro
-      - journey-fake-logs:/logs
+      - ${CLAWQL_JOURNEY_FAKE_LOG_DIR:-../results/fakes}:/logs
     environment:
       CLAWQL_JOURNEY_PUSH_PORT: "8085"
       CLAWQL_JOURNEY_FAKE_LOG_DIR: /logs
@@ -178,18 +178,31 @@ services:
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
       NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
-      STRIPE_SECRET_KEY: ${STRIPE_TEST_SECRET_KEY:-}
+
+  console-tls:
+    image: caddy:2.10-alpine
+    container_name: clawql-journey-console-tls
+    depends_on:
+      console:
+        condition: service_started
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/certs:ro
+    # No published ports. The runner pairs over https://console-tls on the compose network.
 
   runner:
     image: ${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}
     container_name: clawql-journey-runner
     profiles: ["runner"]
     # No ports: published or exposed. The runner connects out to the console.
+    volumes:
+      - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
     environment:
       HOME: /home/runner
+      NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
+      SSL_CERT_FILE: /etc/ssl/journey-ca.pem
     command: ["sleep", "infinity"]
 
 volumes:
   journey-pgdata:
   journey-home:
-  journey-fake-logs:

@@ -1,4 +1,7 @@
 # T22 launch journey against production images. Never sets CLAWQL_E2E_HARNESS.
+# Pull requests run guards and the boot check only. The full journey runs on
+# the nightly schedule (and workflow_dispatch) after Stage 1; until then run it
+# by hand.
 name: Launch journey
 
 on:
@@ -30,8 +33,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Harness flags are refused
-        run: node --test apps/dashboard/e2e-cloud/journey/lib/guards.test.mjs
+      - name: Journey unit tests
+        run: node --test apps/dashboard/e2e-cloud/journey/lib/*.test.mjs
       - name: Manual checklist results stay blank
         run: |
           set -euo pipefail
@@ -41,8 +44,9 @@ jobs:
           fi
           grep -q '| Result | |' docs/release/launch-journey-manual.md
 
-  journey:
-    name: Stage 1 production-image journey
+  boot:
+    name: Production image boot check
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     needs: [guards]
@@ -55,13 +59,28 @@ jobs:
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+        run: bash apps/dashboard/e2e-cloud/journey/boot.sh
+
+  journey:
+    name: Stage 1 production-image journey
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: [guards]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Boot production images
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
         run: bash apps/dashboard/e2e-cloud/journey/boot.sh
       - name: Run Stage 1 journey
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
           CLAWQL_JOURNEY_CONSOLE_URL: http://127.0.0.1:23040
           CLAWQL_JOURNEY_GATEWAY_URL: http://127.0.0.1:28080
           CLAWQL_JOURNEY_FAKE_LOG_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/journey/results/fakes
