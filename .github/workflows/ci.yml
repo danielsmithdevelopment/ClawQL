@@ -661,6 +661,11 @@ jobs:
           done
           docker rm -f clawql-dashboard-e2e-gate
 
+      - name: Production image runs as non-root and accepts an upload
+        env:
+          CLAWQL_DASHBOARD_IMAGE: clawql-dashboard:ci-smoke
+        run: bash apps/dashboard/scripts/docker-nonroot-smoke.sh
+
   distribution-npm-pack-smoke:
     name: npm pack install smoke
     needs: [changes, lint, workflow-scripts]
