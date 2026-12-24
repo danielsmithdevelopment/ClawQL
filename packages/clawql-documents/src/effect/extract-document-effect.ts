@@ -12,7 +12,11 @@ import {
   type ExtractDocumentInput,
   type ExtractDocumentResult,
 } from "../langextract/extract-document.js";
-import { langextractBaseUrl } from "../langextract/env.js";
+import {
+  assertLangextractBackendAllowed,
+  langextractBaseUrl,
+  resolveLangextractBackend,
+} from "../langextract/env.js";
 import { DocumentsError } from "./documents-errors.js";
 
 /**
@@ -26,6 +30,14 @@ export function executeExtractDocumentEffect(
     const baseUrl = langextractBaseUrl();
     if (!baseUrl) {
       return heuristicExtract(input);
+    }
+    try {
+      assertLangextractBackendAllowed(resolveLangextractBackend(input.backend));
+    } catch (cause) {
+      return {
+        ok: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      };
     }
     const response = yield* postLangextractHttpEffect(input, baseUrl).pipe(
       Effect.mapError(

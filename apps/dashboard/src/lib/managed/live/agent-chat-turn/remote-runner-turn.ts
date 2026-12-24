@@ -271,6 +271,8 @@ export const runRemoteRunnerTurnEffect = (input: {
       orgId: orgId || input.orgId || "",
       sessionId: session.id,
       actorSub: undefined,
+      codingAgent: session.codingAgent,
+      localModel: false,
       env: input.env,
     });
     const remoteWorkspace = yield* assertSessionWorkspaceEffect({

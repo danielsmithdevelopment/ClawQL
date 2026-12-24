@@ -180,4 +180,20 @@ describe("IssuedApiKeyStore", () => {
     // Corrupt bytes must still be on disk — a wipe would replace them with empty keys.
     expect(await readFile(path, "utf8")).toBe('{"version":1,"keys":');
   });
+
+  it("carries aiProvider from the key record into claims and leaves it unset by default", async () => {
+    const { store } = await tempStore();
+    const plain = await Effect.runPromise(store.issue({ subjectId: "u1", orgId: "org" }));
+    expect(plain.record.aiProvider).toBeUndefined();
+    expect(store.toAtrClaims(plain.record).aiProvider).toBeUndefined();
+
+    const marked = await Effect.runPromise(
+      store.issue({ subjectId: "u2", orgId: "org", aiProvider: "openai" })
+    );
+    expect(marked.record.aiProvider).toBe("openai");
+    expect(store.toAtrClaims(marked.record).aiProvider).toBe("openai");
+
+    const updated = await Effect.runPromise(store.setAiProvider(marked.record.id, "local"));
+    expect(updated?.aiProvider).toBe("local");
+  });
 });

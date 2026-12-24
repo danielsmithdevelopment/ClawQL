@@ -22,6 +22,7 @@ const library = defineConfig({
     "recall/vault-ranker": "src/recall/vault-ranker.ts",
     "recall/read-around": "src/recall/read-around.ts",
     "recall/recall": "src/recall/recall.ts",
+    "recall/search-notes": "src/recall/search-notes.ts",
     "embedding/embedding": "src/embedding/embedding.ts",
     "db/artifacts": "src/db/artifacts.ts",
     "db/postgres-migrations": "src/db/postgres-migrations.ts",

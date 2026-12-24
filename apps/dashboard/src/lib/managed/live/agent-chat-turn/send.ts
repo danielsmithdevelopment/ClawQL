@@ -164,6 +164,13 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
+    if (existing?.localOnly && provider.kind !== "local") {
+      return yield* Effect.fail(
+        new Error(
+          "This thread used local-only document text. Start a new thread to use a cloud model or coding agent."
+        )
+      );
+    }
     const priorProviderId = existing?.providerId ?? null;
     const priorModelId = existing?.modelId ?? null;
     const hadConversation = Boolean(

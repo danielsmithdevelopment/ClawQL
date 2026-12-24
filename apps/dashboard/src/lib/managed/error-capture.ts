@@ -48,6 +48,9 @@ export function redactErrorMessage(raw: string): string {
     "[redacted-jwt]"
   );
   out = out.replace(/\b(?:sk|rk|pk|cqk)_[A-Za-z0-9]{8,}\b/g, "[redacted-key]");
+  if (/\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i.test(out)) {
+    return "[local-only document text omitted]";
+  }
   out = out.replace(/password[=:]\s*\S+/gi, "password=[redacted]");
   return out.slice(0, 2000);
 }

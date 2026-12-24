@@ -196,6 +196,7 @@ export class IssuedApiKeyStore {
           orgId: input.orgId?.trim() || undefined,
           teamId: input.teamId?.trim() || undefined,
           label: input.label?.trim() || undefined,
+          aiProvider: input.aiProvider?.trim() || undefined,
           createdAt: this.now().toISOString(),
           expiresAt,
         };
@@ -372,7 +373,27 @@ export class IssuedApiKeyStore {
       tenantId: record.orgId,
       orgId: record.orgId,
       virtualKeyId: record.id,
+      ...(record.aiProvider?.trim() ? { aiProvider: record.aiProvider.trim() } : {}),
     };
+  }
+
+  /** Admin-only: set or clear the recorded AI provider. Does not rotate the secret. */
+  setAiProvider(
+    keyId: string,
+    aiProvider: string | null
+  ): Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError> {
+    return this.withLock(
+      Effect.gen({ self: this }, function* () {
+        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
+        const key = store.keys.find((k) => k.id === keyId);
+        if (!key || key.revokedAt) return null;
+        const next = aiProvider?.trim() || undefined;
+        const updated: IssuedApiKeyRecord = { ...key, aiProvider: next };
+        store.keys = store.keys.map((k) => (k.id === keyId ? updated : k));
+        yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
+        return updated;
+      })
+    );
   }
 
   /**
@@ -414,6 +435,10 @@ export class IssuedApiKeyStoreService extends Context.Service<
     readonly issue: (input: IssueApiKeyInput) => Effect.Effect<IssueApiKeyResult, ApiKeyStoreError>;
     readonly validate: (presented: string) => Effect.Effect<ValidateApiKeyResult>;
     readonly revoke: (keyId: string) => Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError>;
+    readonly setAiProvider: (
+      keyId: string,
+      aiProvider: string | null
+    ) => Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError>;
     readonly purgeByOrgId: (orgId: string) => Effect.Effect<number, ApiKeyStoreError>;
     readonly toAtrClaims: (record: IssuedApiKeyRecord) => AtrClaims;
     readonly asClaimsResolver: () => ApiKeyClaimsResolver;
@@ -431,6 +456,7 @@ export function issuedApiKeyStoreServiceFromStore(
     issue: (input) => store.issue(input),
     validate: (presented) => store.validate(presented),
     revoke: (keyId) => store.revoke(keyId),
+    setAiProvider: (keyId, aiProvider) => store.setAiProvider(keyId, aiProvider),
     purgeByOrgId: (orgId) => store.purgeByOrgId(orgId),
     toAtrClaims: (record) => store.toAtrClaims(record),
     asClaimsResolver: () => store.asClaimsResolver(),

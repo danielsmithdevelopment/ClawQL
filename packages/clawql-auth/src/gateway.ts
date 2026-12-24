@@ -77,6 +77,11 @@ export type AtrClaims = {
   authTime?: number;
   /** Verified JWT `aud` value(s) when present. */
   audience?: string | string[];
+  /**
+   * T24: AI provider recorded on the API key, or carried on an Agent Chat turn token.
+   * Never taken from a request header, tool argument, or client name.
+   */
+  aiProvider?: string;
 };
 
 /**

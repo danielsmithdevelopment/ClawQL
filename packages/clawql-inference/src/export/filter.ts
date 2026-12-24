@@ -62,6 +62,13 @@ export function matchesExportFilter(
     return false;
   }
 
+  const localOnlyMarker =
+    /\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i;
+  for (const m of record.messages) {
+    if (typeof m.content === "string" && localOnlyMarker.test(m.content)) return false;
+  }
+  if (record.response && localOnlyMarker.test(record.response)) return false;
+
   if (filter.modelId && record.modelId !== filter.modelId) return false;
   if (filter.provider && record.provider !== filter.provider) return false;
   if (filter.tier && record.tier !== filter.tier) return false;

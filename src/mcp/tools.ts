@@ -229,11 +229,53 @@ export async function handleClawqlSearchToolInput(
           query: params.query,
           ...(params.limit != null ? { limit: params.limit } : {}),
         });
-        return { content: [...proxied.content] };
+        const { searchVaultNotesForMcp } = yield* Effect.promise(
+          () => import("clawql-memory/recall/search-notes")
+        );
+        const noteSearch = yield* Effect.promise(() =>
+          searchVaultNotesForMcp({ query: params.query, limit: params.limit })
+        );
+        const first = proxied.content[0];
+        let body: Record<string, unknown> = {};
+        if (
+          first &&
+          typeof first === "object" &&
+          "text" in first &&
+          typeof first.text === "string"
+        ) {
+          try {
+            body = JSON.parse(first.text) as Record<string, unknown>;
+          } catch {
+            body = { message: first.text };
+          }
+        }
+        body.notes = noteSearch.notes;
+        body.withheld = noteSearch.withheld;
+        if (noteSearch.withheldReason) body.withheldReason = noteSearch.withheldReason;
+        if (noteSearch.withheldSetting) body.withheldSetting = noteSearch.withheldSetting;
+        return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
       }
       const search = yield* SearchService;
       const { formattedText } = yield* search.search(params);
-      return { content: [{ type: "text" as const, text: formattedText }] };
+      const { searchVaultNotesForMcp } = yield* Effect.promise(
+        () => import("clawql-memory/recall/search-notes")
+      );
+      const noteSearch = yield* Effect.promise(() =>
+        searchVaultNotesForMcp({ query: params.query, limit: params.limit })
+      );
+      let body: Record<string, unknown>;
+      try {
+        body = JSON.parse(formattedText) as Record<string, unknown>;
+      } catch {
+        body = { results: [], message: formattedText };
+      }
+      body.notes = noteSearch.notes;
+      body.withheld = noteSearch.withheld;
+      if (noteSearch.withheldReason) body.withheldReason = noteSearch.withheldReason;
+      if (noteSearch.withheldSetting) body.withheldSetting = noteSearch.withheldSetting;
+      const noteLabels = noteSearch.notes.flatMap((n) => n.ifcLabels ?? []);
+      if (noteLabels.length > 0) body.sessionIfcLabels = [...new Set(noteLabels)];
+      return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
     })
   );
 }
@@ -249,6 +291,24 @@ export async function handleClawqlExecuteToolInput(
       const mcpCtx = getMcpRequestContext();
       const sessionId = tenantScopedSessionId(mcpCtx);
       const tenantId = mcpCtx?.tenantId?.trim();
+      if (sessionId) {
+        const { getSessionLabelsSync } = yield* Effect.promise(() => import("clawql-api"));
+        const labels = getSessionLabelsSync(sessionId);
+        if ([...labels].some((l) => l.trim().toLowerCase() === "data:local-only")) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify({
+                  ok: false,
+                  error:
+                    "This session read local-only document text, so calls that send data outside are refused.",
+                }),
+              },
+            ],
+          };
+        }
+      }
       const useCelld = yield* Effect.promise(() => coreCelldProxyEnabledAsync());
       if (useCelld) {
         const proxied = yield* callCoreCelldToolEffect("execute", {

@@ -122,9 +122,11 @@ export function generateAgentChatPullRequestCopy(session: AgentChatSession): {
     "",
     "## Operator prompts",
     "",
-    ...(operatorLines.length > 0
-      ? operatorLines.map((line) => `- ${line.slice(0, 200)}`)
-      : ["- (no operator prompts recorded)"]),
+    ...(session.localOnly
+      ? ["- (prompts omitted because this thread used local-only document text)"]
+      : operatorLines.length > 0
+        ? operatorLines.map((line) => `- ${line.slice(0, 200)}`)
+        : ["- (no operator prompts recorded)"]),
     "",
     "## Files touched in the console workspace",
     "",

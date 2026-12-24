@@ -105,8 +105,19 @@ export class ConfiguredInferenceGateway implements InferenceGateway {
     }
 
     // X4: local-only gate on the actual upstream model before any provider call.
-    const { assertInferenceModelAllowed } = await import("./policy/local-only.js");
+    const { assertInferenceModelAllowed, isLocalInferenceModelId } =
+      await import("./policy/local-only.js");
     assertInferenceModelAllowed(modelId, this.env);
+    const documentText = request.messages.some((message) =>
+      /\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i.test(
+        typeof message.content === "string" ? message.content : ""
+      )
+    );
+    if (documentText && !isLocalInferenceModelId(modelId)) {
+      throw new Error(
+        "Your company has not allowed cloud AI models to read documents, so this answer did not use them."
+      );
+    }
 
     const { provider, model } = parseModelId(modelId);
     const adapter = getProviderAdapter(this.providers, provider);

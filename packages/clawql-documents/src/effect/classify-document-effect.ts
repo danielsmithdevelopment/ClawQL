@@ -15,6 +15,15 @@ import {
 import { classifierBaseUrl } from "../classify/env.js";
 import { DocumentsError } from "./documents-errors.js";
 
+function classifierHostIsLocal(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Classify pipeline as Effect.gen.
  * Remote fetch via {@link postClassifierHttpEffect}; heuristic + parse are sync.
@@ -26,6 +35,13 @@ export function executeClassifyDocumentEffect(
     const baseUrl = classifierBaseUrl();
     if (!baseUrl) {
       return heuristicClassify(input);
+    }
+    if (!classifierHostIsLocal(baseUrl)) {
+      return {
+        ok: false,
+        error:
+          "Document sorting refuses a remote classifier. CLASSIFIER_BASE_URL must be a local backend.",
+      };
     }
     const response = yield* postClassifierHttpEffect(input, baseUrl).pipe(
       Effect.mapError(

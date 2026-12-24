@@ -333,6 +333,12 @@ export {
   resolveContainedWritePath,
   statContainedExistingPath,
   writeContainedUtf8File,
+  CONSOLE_RUNNER_AGENT_AI_PROVIDER,
+  CONSOLE_RUNNER_AGENT_IDS,
+  KNOWN_API_KEY_AI_PROVIDERS,
+  aiProviderForConsoleAgent,
+  isConsoleRunnerAgentId,
+  isKnownApiKeyAiProvider,
 } from "./console-runner/index.js";
 export type {
   ActivityKind,
@@ -363,4 +369,6 @@ export type {
   HostedBrowserStatus,
   ManagedDevServerRecord,
   ProcListenRow,
+  ConsoleRunnerAgentId,
+  ConsoleRunnerAiProvider,
 } from "./console-runner/index.js";

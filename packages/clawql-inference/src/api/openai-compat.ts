@@ -388,6 +388,24 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       ? `${resolved.provider}/${resolved.model}`
       : gatewayModelId;
 
+    const documentPrompt = messages.some((message) =>
+      /\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i.test(
+        typeof message.content === "string" ? message.content : ""
+      )
+    );
+    if (documentPrompt) {
+      const { isLocalInferenceModelId } = await import("../policy/local-only.js");
+      if (!isLocalInferenceModelId(gatewayCompleteModel)) {
+        sendOpenAiError(
+          res,
+          403,
+          "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
+          "invalid_request_error"
+        );
+        return;
+      }
+    }
+
     if (registry && !resolved) {
       sendOpenAiError(res, 404, `Model '${modelRaw}' is not available`, "invalid_request_error");
       return;

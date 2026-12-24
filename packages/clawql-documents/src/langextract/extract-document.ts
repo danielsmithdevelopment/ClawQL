@@ -459,6 +459,14 @@ async function extractDocumentImpl(input: ExtractDocumentInput): Promise<Extract
   if (!baseUrl) {
     return heuristicExtract(input);
   }
+  try {
+    assertLangextractBackendAllowed(resolveLangextractBackend(input.backend));
+  } catch (cause) {
+    return {
+      ok: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
   const response = await postLangextractHttp(input, baseUrl);
   return parseLangextractHttpResponse(response);
 }

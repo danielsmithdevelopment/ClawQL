@@ -140,10 +140,26 @@ export function parseClassifierHttpResponse(
 }
 
 /** Promise façade — prefer {@link executeClassifyDocumentEffect} for Effect callers. */
+function classifierUrlIsLocal(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
 async function classifyDocumentImpl(input: ClassifyDocumentInput): Promise<ClassifyDocumentResult> {
   const baseUrl = classifierBaseUrl();
   if (!baseUrl) {
     return heuristicClassify(input);
+  }
+  if (!classifierUrlIsLocal(baseUrl)) {
+    return {
+      ok: false,
+      error:
+        "Document sorting refuses a remote classifier. CLASSIFIER_BASE_URL must be a local backend.",
+    };
   }
   const response = await postClassifierHttp(input, baseUrl);
   return parseClassifierHttpResponse(input, response);

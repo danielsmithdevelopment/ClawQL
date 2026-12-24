@@ -91,6 +91,11 @@
       "import": "./dist/recall/read-around.js",
       "require": "./dist/recall/read-around.cjs"
     },
+    "./recall/search-notes": {
+      "types": "./dist/recall/search-notes.d.ts",
+      "import": "./dist/recall/search-notes.js",
+      "require": "./dist/recall/search-notes.cjs"
+    },
     "./recall/onyx-recall": {
       "types": "./dist/recall/onyx-recall.d.ts",
       "import": "./dist/recall/onyx-recall.js",
