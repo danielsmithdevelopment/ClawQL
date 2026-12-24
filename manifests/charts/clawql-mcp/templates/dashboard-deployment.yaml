@@ -46,9 +46,13 @@
 {{- fail "dashboard managed profile refuses to start: NATS is missing (set dashboard.managed.natsUrl, nats.url, or nats.enabled)" -}}
 {{- end -}}
 {{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
+{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
 {{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
+{{- end -}}
+{{- if has .name $managedLockedEnv -}}
+{{- fail (printf "dashboard managed profile refuses extraEnv override of %s" .name) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

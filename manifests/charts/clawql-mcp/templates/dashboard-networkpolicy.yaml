@@ -66,6 +66,14 @@ spec:
         - protocol: TCP
           port: {{ .Values.stores.postgres.service.port | default 5432 | int }}
     {{- end }}
+    {{- if (.Values.dashboard.managed | default dict).enabled }}
+    # Hosted state and pending stores use Postgres URLs from secrets. Those
+    # databases are often outside the cluster, so allow TCP 5432. Operators
+    # can add CIDR-scoped rules with dashboard.networkPolicy.extraEgress.
+    - ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
     # Hosted console talks to Supabase, model providers, and other HTTPS APIs.
     - ports:
         - protocol: TCP

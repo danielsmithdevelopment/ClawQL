@@ -1476,6 +1476,8 @@ dashboard:
         - ALL
   networkPolicy:
     enabled: false
+    # Extra Kubernetes NetworkPolicyEgressRule entries. Use for CIDR-scoped
+    # Postgres or other private peers. Hosted managed mode already allows TCP 5432.
     extraEgress: []
   podDisruptionBudget:
     enabled: false

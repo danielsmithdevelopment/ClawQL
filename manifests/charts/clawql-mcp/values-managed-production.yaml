@@ -9,6 +9,9 @@ dashboard:
   terminationGracePeriodSeconds: 120
   networkPolicy:
     enabled: true
+    # Hosted managed mode allows TCP 5432 for external Postgres. Add CIDRs here
+    # only if you want a tighter allowlist than that default.
+    extraEgress: []
   podDisruptionBudget:
     enabled: true
     minAvailable: 1

@@ -23,8 +23,9 @@ fi
 
 TMP_ENABLED="$(mktemp --suffix=.yaml)"
 TMP_PROD="$(mktemp --suffix=.yaml)"
+TMP_PG="$(mktemp --suffix=.yaml)"
 TMP_ERR="$(mktemp)"
-trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_ERR}"' EXIT
+trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_PG}" "${TMP_ERR}"' EXIT
 
 _LINT_SECRET=(-f "${LINT}")
 
@@ -114,6 +115,15 @@ must_fail_managed "plaintext pending database URL" \
   --set-string dashboard.managed.pendingDatabaseUrl="postgres://example"
 must_fail_managed "plaintext state database URL" \
   --set-string dashboard.managed.stateDatabaseUrl="postgres://example"
+must_fail_managed "extraEnv overrides CLAWQL_MANAGED_MULTI_TENANT" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_MANAGED_MULTI_TENANT" \
+  --set "dashboard.extraEnv[0].value=0"
+must_fail_managed "extraEnv overrides CLAWQL_CONSOLE_ORIGIN" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_CONSOLE_ORIGIN" \
+  --set "dashboard.extraEnv[0].value="
+must_fail_managed "extraEnv overrides CLAWQL_PASSKEY_RP_ID" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_PASSKEY_RP_ID" \
+  --set "dashboard.extraEnv[0].value=evil.example"
 
 helm template test "${CHART}" --namespace clawql \
   "${_LINT_SECRET[@]}" \
@@ -189,6 +199,37 @@ for needle in (
         sys.exit(1)
 
 print("OK: production managed dashboard settings")
+PY
+
+# External Postgres must be reachable when in-cluster stores.postgres is off.
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${PROD}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set stores.postgres.enabled=false \
+  --set documentPipeline.enabled=false \
+  >"${TMP_PG}"
+
+python3 - "${TMP_PG}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+policy = None
+for doc in text.split("---"):
+    if "kind: NetworkPolicy" in doc and "app.kubernetes.io/component: dashboard" in doc:
+        policy = doc
+        break
+if policy is None:
+    print("FAIL: production render missing dashboard NetworkPolicy", file=sys.stderr)
+    sys.exit(1)
+if "stores-postgres" in policy:
+    print("FAIL: expected no in-cluster stores-postgres rule when stores.postgres.enabled=false", file=sys.stderr)
+    sys.exit(1)
+if "port: 5432" not in policy:
+    print("FAIL: managed dashboard NetworkPolicy must allow TCP 5432 for external Postgres", file=sys.stderr)
+    sys.exit(1)
+print("OK: managed NetworkPolicy allows external Postgres on 5432")
 PY
 
 # Dockerfile must copy and build packages the console image needs (T14 clawql-inference
