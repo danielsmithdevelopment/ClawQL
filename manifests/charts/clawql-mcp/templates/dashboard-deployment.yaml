@@ -33,8 +33,15 @@
 {{- if not (trim ($pendingSecret.name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: CLAWQL_PENDING_DATABASE_URL secretKeyRef is missing" -}}
 {{- end -}}
-{{- if not (trim ($stateSecret.name | default "")) -}}
-{{- fail "dashboard managed profile refuses to start: CLAWQL_STATE_DATABASE_URL secretKeyRef is missing" -}}
+{{- $systemSecret := $managed.stateSystemDatabaseUrlExistingSecret | default dict -}}
+{{- if and (trim ($stateSecret.name | default "")) (not (trim ($systemSecret.name | default ""))) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_STATE_SYSTEM_DATABASE_URL secretKeyRef is required when CLAWQL_STATE_DATABASE_URL is set" -}}
+{{- end -}}
+{{- if and (trim ($systemSecret.name | default "")) (not (trim ($stateSecret.name | default ""))) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_STATE_DATABASE_URL secretKeyRef is required when CLAWQL_STATE_SYSTEM_DATABASE_URL is set" -}}
+{{- end -}}
+{{- if trim ($managed.stateSystemDatabaseUrl | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.stateSystemDatabaseUrl; use stateSystemDatabaseUrlExistingSecret (secretKeyRef)" -}}
 {{- end -}}
 {{- if not (trim ($anonSecret.name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase anon key secretKeyRef is missing" -}}
@@ -42,11 +49,34 @@
 {{- if not (trim ($managed.supabaseUrl | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
 {{- end -}}
-{{- if and (not (trim ($managed.natsUrl | default ""))) (not (include "clawql-mcp.natsConfigured" .)) -}}
-{{- fail "dashboard managed profile refuses to start: NATS is missing (set dashboard.managed.natsUrl, nats.url, or nats.enabled)" -}}
+{{- $natsUrl := trim ($managed.natsUrl | default "") -}}
+{{- if not $natsUrl -}}
+{{- fail "dashboard managed profile refuses to start: NATS URL is missing (set dashboard.managed.natsUrl to tls:// or wss://)" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
-{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" -}}
+{{- if not (or (hasPrefix "tls://" $natsUrl) (hasPrefix "wss://" $natsUrl)) -}}
+{{- fail "dashboard managed profile refuses to start: NATS must use tls:// or wss://" -}}
+{{- end -}}
+{{- $natsSecret := $managed.natsExistingSecret | default dict -}}
+{{- if not (trim ($natsSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: NATS credentials secretKeyRef is missing" -}}
+{{- end -}}
+{{- $natsHasToken := trim ($natsSecret.tokenKey | default "") -}}
+{{- $natsHasUserPass := and (trim ($natsSecret.userKey | default "")) (trim ($natsSecret.passKey | default "")) -}}
+{{- if not (or $natsHasToken $natsHasUserPass) -}}
+{{- fail "dashboard managed profile refuses to start: NATS credentials require tokenKey or userKey+passKey" -}}
+{{- end -}}
+{{- $homeClaim := trim ((.Values.dashboard.home | default dict).existingClaim | default "") -}}
+{{- if not $homeClaim -}}
+{{- fail "dashboard managed profile refuses to start: console data folder must use a permanent volume (set dashboard.home.existingClaim)" -}}
+{{- end -}}
+{{- $vaultAddr := include "clawql-mcp.dashboardManagedVaultAddr" . -}}
+{{- $vaultParsed := urlParse $vaultAddr -}}
+{{- $vaultHost := $vaultParsed.hostname | default "" | lower -}}
+{{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
+{{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
+{{- end -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
+{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
 {{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
@@ -104,7 +134,12 @@ spec:
             {{- range (.Values.dashboard.ingress.hosts | default list) }}
             {{- if .host }}{{- $ingressHosts = append $ingressHosts .host }}{{- end }}
             {{- end }}
-            {{- $allowedHosts := concat (list "127.0.0.1" "localhost" (include "clawql-mcp.dashboardName" .)) (.Values.dashboard.allowedHosts | default list) $ingressHosts | uniq }}
+            {{- $allowedHosts := concat (list "127.0.0.1" "localhost" (include "clawql-mcp.dashboardName" .)) (.Values.dashboard.allowedHosts | default list) $ingressHosts }}
+            {{- if $managedOn }}
+            {{- $originHost := (urlParse $managed.consoleOrigin).hostname | default "" }}
+            {{- if $originHost }}{{- $allowedHosts = append $allowedHosts $originHost }}{{- end }}
+            {{- end }}
+            {{- $allowedHosts = $allowedHosts | uniq }}
             - name: CLAWQL_DASHBOARD_ALLOWED_HOSTS
               value: {{ $allowedHosts | join "," | quote }}
             {{- /* AA3: first ingress host so Host checks work behind Ingress without a manual PUBLIC_HOST. */}}
@@ -134,7 +169,7 @@ spec:
             - name: CLAWQL_DASHBOARD_VAULT_POD
               value: {{ .Values.dashboard.vault.pod | quote }}
             - name: CLAWQL_DASHBOARD_VAULT_ADDR
-              value: {{ .Values.dashboard.vault.addr | quote }}
+              value: {{ ternary (include "clawql-mcp.dashboardManagedVaultAddr" .) .Values.dashboard.vault.addr $managedOn | quote }}
             - name: CLAWQL_DASHBOARD_VAULT_MOUNT
               value: {{ .Values.dashboard.vault.mount | quote }}
             - name: CLAWQL_DASHBOARD_VAULT_PATH
@@ -155,6 +190,8 @@ spec:
             - name: CLAWQL_CONSOLE_SURFACE
               value: "managed"
             - name: CLAWQL_MANAGED_MULTI_TENANT
+              value: "1"
+            - name: CLAWQL_HOSTED_BILLING
               value: "1"
             - name: CLAWQL_CONSOLE_ORIGIN
               value: {{ $managed.consoleOrigin | quote }}
@@ -189,11 +226,19 @@ spec:
                   name: {{ $pendingSecret.name | quote }}
                   key: {{ $pendingSecret.key | default "pendingDatabaseUrl" | quote }}
             {{- $stateSecret := $managed.stateDatabaseUrlExistingSecret | default dict }}
+            {{- if trim ($stateSecret.name | default "") }}
             - name: CLAWQL_STATE_DATABASE_URL
               valueFrom:
                 secretKeyRef:
                   name: {{ $stateSecret.name | quote }}
                   key: {{ $stateSecret.key | default "stateDatabaseUrl" | quote }}
+            {{- $systemSecret := $managed.stateSystemDatabaseUrlExistingSecret | default dict }}
+            - name: CLAWQL_STATE_SYSTEM_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $systemSecret.name | quote }}
+                  key: {{ $systemSecret.key | default "stateSystemDatabaseUrl" | quote }}
+            {{- end }}
             {{- $anonSecret := $managed.supabaseAnonKeyExistingSecret | default dict }}
             - name: CLAWQL_SUPABASE_ANON_KEY
               valueFrom:
@@ -214,23 +259,11 @@ spec:
                   key: {{ $jwtSecret.key | default "supabaseJwtSecret" | quote }}
             {{- end }}
             {{- $natsUrl := trim ($managed.natsUrl | default "") }}
-            {{- if $natsUrl }}
             - name: CLAWQL_NATS_URL
               value: {{ $natsUrl | quote }}
             - name: NATS_URL
               value: {{ $natsUrl | quote }}
-            {{- else }}
-            {{- include "clawql-mcp.natsClientEnv" . | nindent 12 }}
-            {{- if .Values.nats.url }}
-            - name: NATS_URL
-              value: {{ .Values.nats.url | quote }}
-            {{- else if .Values.nats.enabled }}
-            - name: NATS_URL
-              value: "nats://{{ include "clawql-mcp.natsName" . }}:{{ .Values.nats.service.clientPort }}"
-            {{- end }}
-            {{- end }}
             {{- $natsSecret := $managed.natsExistingSecret | default dict }}
-            {{- if trim ($natsSecret.name | default "") }}
             {{- if $natsSecret.userKey }}
             - name: CLAWQL_NATS_USER
               valueFrom:
@@ -251,7 +284,6 @@ spec:
                 secretKeyRef:
                   name: {{ $natsSecret.name | quote }}
                   key: {{ $natsSecret.tokenKey | quote }}
-            {{- end }}
             {{- end }}
             {{- $pushSecret := $managed.webPushExistingSecret | default dict }}
             {{- if trim ($pushSecret.name | default "") }}
@@ -317,6 +349,8 @@ spec:
           {{- if .Values.dashboard.home.existingClaim }}
           persistentVolumeClaim:
             claimName: {{ .Values.dashboard.home.existingClaim | quote }}
+          {{- else if $managedOn }}
+          {{- fail "dashboard managed profile refuses to start: console data folder must use a permanent volume (set dashboard.home.existingClaim)" }}
           {{- else }}
           emptyDir: {}
           {{- end }}

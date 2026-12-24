@@ -124,6 +124,21 @@ must_fail_managed "extraEnv overrides CLAWQL_CONSOLE_ORIGIN" \
 must_fail_managed "extraEnv overrides CLAWQL_PASSKEY_RP_ID" \
   --set "dashboard.extraEnv[0].name=CLAWQL_PASSKEY_RP_ID" \
   --set "dashboard.extraEnv[0].value=evil.example"
+must_fail_managed "console data folder is not a permanent volume" \
+  --set dashboard.home.existingClaim=""
+must_fail_managed "state database without system database" \
+  --set dashboard.managed.stateSystemDatabaseUrlExistingSecret.name=""
+must_fail_managed "plaintext system database URL" \
+  --set-string dashboard.managed.stateSystemDatabaseUrl="postgres://example"
+must_fail_managed "NATS nats:// is refused" \
+  --set dashboard.managed.natsUrl="nats://nats.example.test:4222"
+must_fail_managed "NATS credentials missing" \
+  --set dashboard.managed.natsExistingSecret.name=""
+must_fail_managed "extraEnv sets CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "dashboard.extraEnv[0].value=1"
+must_fail_managed "Vault address is loopback" \
+  --set dashboard.managed.vaultAddr="http://127.0.0.1:8200"
 
 helm template test "${CHART}" --namespace clawql \
   "${_LINT_SECRET[@]}" \
@@ -166,6 +181,10 @@ required_plain = [
     "name: CLAWQL_PASSKEY_RP_ID",
     "name: CLAWQL_NATS_URL",
     'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
+    'name: CLAWQL_HOSTED_BILLING\n              value: "1"',
+    "cloud.ontologiql.com",
+    'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://test-hashicorpvault.clawql.svc.cluster.local:8200"',
+    'value: "tls://nats.example.test:4222"',
 ]
 for needle in required_plain:
     if needle not in joined:
@@ -175,8 +194,10 @@ for needle in required_plain:
 secret_envs = [
     "CLAWQL_PENDING_DATABASE_URL",
     "CLAWQL_STATE_DATABASE_URL",
+    "CLAWQL_STATE_SYSTEM_DATABASE_URL",
     "CLAWQL_SUPABASE_ANON_KEY",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_NATS_PASS",
 ]
 for name in secret_envs:
     marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"
@@ -198,8 +219,73 @@ for needle in (
         print(f"FAIL: production dashboard missing {needle}", file=sys.stderr)
         sys.exit(1)
 
+if "kind: PodDisruptionBudget" not in joined:
+    print("FAIL: production dashboard missing PodDisruptionBudget with 2 replicas", file=sys.stderr)
+    sys.exit(1)
+if "persistentVolumeClaim:" not in text or 'claimName: "clawql-dashboard-home"' not in text:
+    print("FAIL: managed console data folder must be a permanent volume", file=sys.stderr)
+    sys.exit(1)
+if "port: 8200" not in joined:
+    print("FAIL: dashboard NetworkPolicy must allow the Vault port", file=sys.stderr)
+    sys.exit(1)
+
+gateway = None
+for doc in text.split("---"):
+    if "kind: Deployment" in doc and "name: clawql-mcp-http\n" in doc and "app.kubernetes.io/component: dashboard" not in doc:
+        gateway = doc
+        break
+if gateway is None:
+    print("FAIL: production render missing gateway Deployment", file=sys.stderr)
+    sys.exit(1)
+for needle in (
+    'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
+    'name: CLAWQL_HOME\n              value: "/app/.clawql"',
+    'claimName: "clawql-dashboard-home"',
+    "name: CLAWQL_STATE_DATABASE_URL",
+    "name: CLAWQL_STATE_SYSTEM_DATABASE_URL",
+):
+    if needle not in gateway:
+        print(f"FAIL: gateway missing {needle!r}", file=sys.stderr)
+        sys.exit(1)
+
 print("OK: production managed dashboard settings")
 PY
+
+# State Postgres stays optional until T29b.
+TMP_NO_STATE="$(mktemp --suffix=.yaml)"
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.managed.stateDatabaseUrlExistingSecret.name="" \
+  --set dashboard.managed.stateSystemDatabaseUrlExistingSecret.name="" \
+  >"${TMP_NO_STATE}"
+if grep -q "name: CLAWQL_STATE_DATABASE_URL" "${TMP_NO_STATE}"; then
+  echo "FAIL: CLAWQL_STATE_DATABASE_URL must stay optional until T29b" >&2
+  exit 1
+fi
+echo "OK: managed render succeeds without CLAWQL_STATE_DATABASE_URL"
+rm -f "${TMP_NO_STATE}"
+
+# Disruption budget stays off with a single copy.
+TMP_ONE="$(mktemp --suffix=.yaml)"
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.replicaCount=1 \
+  --set dashboard.podDisruptionBudget.enabled=true \
+  >"${TMP_ONE}"
+python3 - "${TMP_ONE}" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+for doc in text.split("---"):
+    if "kind: PodDisruptionBudget" in doc and "app.kubernetes.io/component: dashboard" in doc:
+        print("FAIL: dashboard disruption budget must stay off with one replica", file=sys.stderr)
+        sys.exit(1)
+print("OK: disruption budget off with one replica")
+PY
+rm -f "${TMP_ONE}"
 
 # External Postgres must be reachable when in-cluster stores.postgres is off.
 helm template test "${CHART}" --namespace clawql \

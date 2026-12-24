@@ -1502,6 +1502,12 @@ dashboard:
     stateDatabaseUrlExistingSecret:
       name: ""
       key: stateDatabaseUrl
+    # Required together with stateDatabaseUrlExistingSecret when state Postgres is on.
+    stateSystemDatabaseUrl: ""
+    stateSystemDatabaseUrlExistingSecret:
+      name: ""
+      key: stateSystemDatabaseUrl
+    vaultAddr: ""
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey

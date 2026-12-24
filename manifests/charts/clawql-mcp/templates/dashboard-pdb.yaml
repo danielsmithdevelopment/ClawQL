@@ -1,4 +1,4 @@
-{{- if and .Values.dashboard.enabled .Values.dashboard.podDisruptionBudget.enabled }}
+{{- if and .Values.dashboard.enabled .Values.dashboard.podDisruptionBudget.enabled (ge (int .Values.dashboard.replicaCount) 2) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

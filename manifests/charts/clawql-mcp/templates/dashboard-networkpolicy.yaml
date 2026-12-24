@@ -73,6 +73,13 @@ spec:
     - ports:
         - protocol: TCP
           port: 5432
+    # Hosted NATS is tls:// or wss:// and may sit outside the cluster.
+    - ports:
+        - protocol: TCP
+          port: 4222
+    - ports:
+        - protocol: TCP
+          port: {{ include "clawql-mcp.dashboardManagedVaultPort" . }}
     {{- end }}
     # Hosted console talks to Supabase, model providers, and other HTTPS APIs.
     - ports:

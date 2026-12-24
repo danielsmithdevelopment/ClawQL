@@ -3,6 +3,9 @@
 dashboard:
   enabled: true
   allowSync: false
+  replicaCount: 2
+  home:
+    existingClaim: clawql-dashboard-home
   networkPolicy:
     enabled: true
   podDisruptionBudget:
@@ -16,14 +19,22 @@ dashboard:
     publicGatewayUrl: "https://cloud.ontologiql.com"
     clientIpSource: cloudflare
     supabaseUrl: "https://example.supabase.co"
+    natsUrl: "tls://nats.example.test:4222"
+    vaultAddr: "http://test-hashicorpvault.clawql.svc.cluster.local:8200"
     pendingDatabaseUrlExistingSecret:
       name: clawql-dashboard-hosted
       key: pendingDatabaseUrl
     stateDatabaseUrlExistingSecret:
       name: clawql-dashboard-hosted
       key: stateDatabaseUrl
+    stateSystemDatabaseUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: stateSystemDatabaseUrl
     supabaseAnonKeyExistingSecret:
       name: clawql-dashboard-hosted
       key: supabaseAnonKey
-nats:
-  enabled: true
+    natsExistingSecret:
+      name: clawql-dashboard-hosted
+      userKey: natsUser
+      passKey: natsPass
+      tokenKey: ""

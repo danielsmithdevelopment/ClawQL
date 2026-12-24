@@ -5,7 +5,9 @@
 dashboard:
   enabled: true
   allowSync: false
-  replicaCount: 1
+  replicaCount: 2
+  home:
+    existingClaim: ""
   terminationGracePeriodSeconds: 120
   networkPolicy:
     enabled: true
@@ -26,9 +28,19 @@ dashboard:
     pendingDatabaseUrlExistingSecret:
       name: ""
       key: pendingDatabaseUrl
+    natsUrl: ""
+    natsExistingSecret:
+      name: ""
+      userKey: natsUser
+      passKey: natsPass
+      tokenKey: ""
+    vaultAddr: ""
     stateDatabaseUrlExistingSecret:
       name: ""
       key: stateDatabaseUrl
+    stateSystemDatabaseUrlExistingSecret:
+      name: ""
+      key: stateSystemDatabaseUrl
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey
@@ -40,5 +52,5 @@ dashboard:
       publicKey: publicKey
       privateKey: privateKey
       subjectKey: subject
-nats:
-  enabled: true
+# Hosted NATS must be tls:// or wss:// via dashboard.managed.natsUrl.
+# Do not enable the in-cluster nats:// listener for this profile.

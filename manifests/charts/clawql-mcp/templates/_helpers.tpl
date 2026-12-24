@@ -595,3 +595,24 @@ app.kubernetes.io/component: uptime-kuma
 {{ include "clawql-mcp.selectorLabels" . }}
 app.kubernetes.io/component: uptime-kuma
 {{- end }}
+
+{{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}
+{{- define "clawql-mcp.dashboardManagedVaultAddr" -}}
+{{- $managed := .Values.dashboard.managed | default dict -}}
+{{- $addr := trim ($managed.vaultAddr | default "") -}}
+{{- if not $addr -}}
+{{- $addr = include "clawql-mcp.vaultServiceUrl" . -}}
+{{- end -}}
+{{- $addr -}}
+{{- end }}
+
+{{- define "clawql-mcp.dashboardManagedVaultPort" -}}
+{{- $parsed := urlParse (include "clawql-mcp.dashboardManagedVaultAddr" .) -}}
+{{- $port := 8200 -}}
+{{- if $parsed.port -}}
+{{- $port = $parsed.port | int -}}
+{{- else if eq ($parsed.scheme | default "") "https" -}}
+{{- $port = 443 -}}
+{{- end -}}
+{{- $port -}}
+{{- end }}
