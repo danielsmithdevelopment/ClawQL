@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   connectionLinkOrigin,
-  inviteLinkOrigin,
   resetLinkOrigin,
   resolveConsoleOrigin,
   resolvePublicAppOrigin,
@@ -30,12 +29,11 @@ describe("console origin", () => {
     expect(resolvePublicGatewayUrl(env)).toBe("https://cloud.example.test");
   });
 
-  it("builds invite, reset, and connection links from CLAWQL_CONSOLE_ORIGIN", () => {
+  it("builds reset and connection helper origins from CLAWQL_CONSOLE_ORIGIN", () => {
     const env = {
       CLAWQL_CONSOLE_ORIGIN: "https://console.example.test",
     };
     const forged = "https://evil.example";
-    expect(inviteLinkOrigin(env, { requestOrigin: forged })).toBe("https://console.example.test");
     expect(resetLinkOrigin(env, { requestOrigin: forged })).toBe("https://console.example.test");
     expect(connectionLinkOrigin(env)).toBe("https://console.example.test");
   });

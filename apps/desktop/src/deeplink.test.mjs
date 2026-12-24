@@ -15,6 +15,10 @@ describe('desktop deeplink', () => {
       'rev_skill',
     )
     assert.equal(
+      parseApprovalDeepLink('https://cloud.clawql.com/app/review/rev_legacy'),
+      'rev_legacy',
+    )
+    assert.equal(
       parseApprovalDeepLink('https://acme.cloud.ontologiql.com/app/review/rev_decision?x=1'),
       null,
     )

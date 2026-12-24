@@ -56,14 +56,6 @@ function originFromSettingOrRequest(
   return PRODUCT_CLOUD_ORIGIN;
 }
 
-/** Invite accept links. Never use a forged request origin when the setting is present. */
-export function inviteLinkOrigin(
-  env: NodeJS.ProcessEnv = process.env,
-  opts?: { readonly requestOrigin?: string }
-): string {
-  return originFromSettingOrRequest(env, opts?.requestOrigin);
-}
-
 /** Password-reset links. Prefer `CLAWQL_CONSOLE_ORIGIN` over the request URL. */
 export function resetLinkOrigin(
   env: NodeJS.ProcessEnv = process.env,

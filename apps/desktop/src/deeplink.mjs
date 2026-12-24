@@ -3,6 +3,7 @@
  * clawql://review/:id · https://cloud.ontologiql.com/app/review/:id · ?requestId=
  */
 
+// Keep the previous host so approval links opened during the page-redirect period still resolve.
 const ALLOWED_HTTPS_HOSTS = new Set(['cloud.ontologiql.com', 'cloud.clawql.com'])
 
 /**
