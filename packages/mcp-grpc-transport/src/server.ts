@@ -550,7 +550,12 @@ async function maybeStartGrpcMcpServerImpl(
     const raw = await authorize(metadata);
     if (raw === false || raw == null) return false;
     if (raw === true) return { ok: true };
-    if (typeof raw === "object" && raw.ok === true) return raw;
+    if (typeof raw === "object" && raw.ok === true) {
+      const { hostedGrpcBillingAllows } = await import("./hosted-billing-gate.js");
+      const billingOk = await hostedGrpcBillingAllows(raw, process.env);
+      if (!billingOk) return false;
+      return raw;
+    }
     return false;
   }
 

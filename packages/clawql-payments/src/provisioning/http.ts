@@ -24,6 +24,7 @@ import {
   resolveExistingSessionIdentityEffect,
   supabaseSelfServeCheckoutEnabledEffect,
 } from "./checkout-identity.js";
+import { existingOrgIdForBillingAdminCheckout } from "./checkout-repayment-org.js";
 import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
@@ -253,6 +254,10 @@ export function attachProvisioningRoutes(
               Effect.provide(checkoutIdentityLayer(env))
             )
           );
+          const existingOrgId = await existingOrgIdForBillingAdminCheckout(
+            identity.user.userId,
+            env
+          );
           session = await runPaymentsEffect(
             Effect.gen(function* () {
               return yield* name(UserId(identity.claims.sub), (namedUser) =>
@@ -268,6 +273,7 @@ export function attachProvisioningRoutes(
                   return yield* createCheckoutSessionWithVerifiedUserEffect(namedUser, proof, {
                     ...checkout,
                     clawqlUserId: identity.user.userId,
+                    existingOrgId,
                     env,
                   });
                 })

@@ -10,6 +10,10 @@ import {
 import { StripeClientService } from "./stripe-client-service.js";
 import { paymentsConfigLiveLayer } from "../config/payments-config-service.js";
 import { resetPaymentsEffectRuntimeForTests } from "../runtime/payments-effect-runtime.js";
+import { createOrg, resetOrgCreditsForTests } from "../credits/org.js";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const TEST_PRICE_FILE = fileURLToPath(new URL("../plans/stripe-prices.test.json", import.meta.url));
 
@@ -155,6 +159,72 @@ describe("StripeBillingService.createCheckoutSession", () => {
       plan: "clock-small",
       priceId: "price_clock_small",
     });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("reuses an existing Stripe customer when existingOrgId is set", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-repay-checkout-"));
+    const create = vi.fn(async (params: Record<string, unknown>) => {
+      expect(params.customer).toBe("cus_repay_existing");
+      expect(params).not.toHaveProperty("customer_email");
+      expect(params.metadata).toMatchObject({
+        clawql_org_id: "repayco",
+      });
+      return {
+        id: "cs_repay",
+        url: "https://checkout.stripe.com/c/pay/cs_repay",
+      };
+    });
+
+    const mockClient = {
+      checkout: { sessions: { create } },
+    };
+
+    const mockStripeLayer = Layer.succeed(
+      StripeClientService,
+      StripeClientService.of({
+        isConfigured: () => true,
+        getClient: () => Effect.succeed(mockClient as never),
+        getClientOptional: () => mockClient as never,
+      })
+    );
+
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: home,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_PRICE_FILE: TEST_PRICE_FILE,
+    };
+    await resetOrgCreditsForTests(env);
+    await createOrg(
+      {
+        orgId: "repayco",
+        billingAdminTenantId: "usr_1",
+        stripeCustomerId: "cus_repay_existing",
+        displayName: "Repay Co",
+      },
+      env
+    );
+
+    const layer = stripeBillingLiveLayer(env).pipe(
+      Layer.provide(Layer.merge(mockStripeLayer, paymentsConfigLiveLayer(env)))
+    );
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const billing = yield* StripeBillingService;
+        return yield* billing.createCheckoutSession({
+          plan: "clock-small",
+          orgName: "Repay Co",
+          ownerEmail: "admin@repay.co",
+          successUrl: "https://clawql.com/signup/thanks/",
+          cancelUrl: "https://clawql.com/signup/",
+          existingOrgId: "repayco",
+          env,
+        });
+      }).pipe(Effect.provide(layer))
+    );
+
+    expect(result.id).toBe("cs_repay");
     expect(create).toHaveBeenCalledOnce();
   });
 
