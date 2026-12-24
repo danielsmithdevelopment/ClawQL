@@ -1,7 +1,8 @@
 /**
  * Copy JSON object stores from `$CLAWQL_HOME` files into `clawql_state`.
- * Safe to run twice. Leaves the original files as a read-only copy.
- * Connection-secret files, step-up TOTP files, payments.json, push-devices.json, agent-chat-automations.json, sources.json, pending-sources JSON, subscriptions.json, pending-actions JSON, pending-executions JSON, approve-challenges JSON, agent-checkpoints JSON, density-bags JSON, agent-sessions.json, money-requests.json, repositories.json, acp-agents.json, org-credits.json, and path-map.json stay on disk and are never written to the table.
+ * Safe to run twice. Leaves copied allowlisted files as a read-only copy.
+ * Only paths on the Postgres allowlist are copied. Every other JSON file stays
+ * on disk and writable.
  */
 
 import { createHash } from "node:crypto";
@@ -11,6 +12,7 @@ import { join, resolve } from "node:path";
 import {
   canonicalStatePath,
   isDiskOnlySecretStatePath,
+  isPostgresAllowlistedStatePath,
   orgIdFromStatePath,
   readPostgresJsonStateRow,
   resolveStateHome,
@@ -32,10 +34,6 @@ export type StateMigrateResult = {
 };
 
 const SKIP_DIR_NAMES = new Set(["agent-workspaces", "node_modules", ".git"]);
-
-function isSecretStorePath(home: string, file: string): boolean {
-  return isDiskOnlySecretStatePath(file, home);
-}
 
 function canonicalJson(value: Record<string, unknown>): string {
   return JSON.stringify(sortKeys(value));
@@ -100,11 +98,12 @@ export async function migrateJsonStateFromFiles(options?: {
   readonly dryRun?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<StateMigrateResult> {
-  const env = options?.env ?? process.env;
-  if (!stateDatabaseUrl(env)) {
+  const baseEnv = options?.env ?? process.env;
+  if (!stateDatabaseUrl(baseEnv)) {
     throw new Error("state migrate requires CLAWQL_STATE_DATABASE_URL");
   }
-  const home = resolve(options?.home?.trim() || resolveStateHome(env));
+  const home = resolve(options?.home?.trim() || resolveStateHome(baseEnv));
+  const env: NodeJS.ProcessEnv = { ...baseEnv, CLAWQL_HOME: home };
   const dryRun = Boolean(options?.dryRun);
   const files: string[] = [];
   await walkJsonFiles(home, home, files);
@@ -112,13 +111,16 @@ export async function migrateJsonStateFromFiles(options?: {
 
   const stores: StateMigrateStoreResult[] = [];
   for (const file of files) {
-    if (isSecretStorePath(home, file)) {
+    const reportPath = resolve(file);
+    if (!isPostgresAllowlistedStatePath(file, home)) {
       stores.push({
-        path: canonicalStatePath(file),
+        path: reportPath,
         orgId: orgIdFromStatePath(file, home),
         count: 0,
         hash: "",
-        skipped: "connection secrets stay in Vault or encrypted files",
+        skipped: isDiskOnlySecretStatePath(file, home)
+          ? "connection secrets stay in Vault or encrypted files"
+          : "not on the Postgres allowlist",
       });
       continue;
     }
@@ -127,34 +129,34 @@ export async function migrateJsonStateFromFiles(options?: {
     const hash = hashJsonObject(body);
     const count = countTopLevel(body);
     const orgId = orgIdFromStatePath(file, home);
-    const path = canonicalStatePath(file);
+    const key = canonicalStatePath(file, home);
 
     if (!dryRun) {
-      const existing = await readPostgresJsonStateRow(path, env);
+      const existing = await readPostgresJsonStateRow(file, env);
       if (existing) {
         const existingHash = hashJsonObject(existing.body);
         if (existingHash !== hash) {
           throw new Error(
-            `state migrate hash mismatch for ${path}: file ${hash} database ${existingHash}`
+            `state migrate hash mismatch for ${key}: file ${hash} database ${existingHash}`
           );
         }
       } else {
-        await writePostgresJsonObject(path, body, env);
+        await writePostgresJsonObject(file, body, env);
       }
-      const stored = await readPostgresJsonStateRow(path, env);
+      const stored = await readPostgresJsonStateRow(file, env);
       if (!stored) {
-        throw new Error(`state migrate failed to read back ${path}`);
+        throw new Error(`state migrate failed to read back ${key}`);
       }
       const storedHash = hashJsonObject(stored.body);
       if (storedHash !== hash) {
         throw new Error(
-          `state migrate hash mismatch for ${path}: file ${hash} database ${storedHash}`
+          `state migrate hash mismatch for ${key}: file ${hash} database ${storedHash}`
         );
       }
       await chmod(file, 0o444);
     }
 
-    stores.push({ path, orgId, count, hash });
+    stores.push({ path: reportPath, orgId, count, hash });
   }
 
   return { dryRun, stores };

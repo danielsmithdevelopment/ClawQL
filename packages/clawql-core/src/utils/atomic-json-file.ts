@@ -4,8 +4,9 @@
  * Write: temp file → fsync → rename → fsync directory (same filesystem).
  * Read: `null` only on ENOENT; parse / type errors throw (fail closed).
  *
- * When `CLAWQL_STATE_DATABASE_URL` is set, a path inside `$CLAWQL_HOME` is a
- * Postgres row instead of a file. Without that URL, nothing changes.
+ * When `CLAWQL_STATE_DATABASE_URL` is set, an allowlisted path inside
+ * `$CLAWQL_HOME` is a Postgres row instead of a file. Without that URL,
+ * nothing changes.
  */
 
 import { randomBytes } from "node:crypto";

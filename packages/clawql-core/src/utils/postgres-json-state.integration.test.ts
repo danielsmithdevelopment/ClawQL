@@ -91,7 +91,7 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     await withHome(async (home) => {
       await resetStatePostgresPoolForTests();
       const paths = Array.from({ length: 8 }, (_, i) =>
-        join(home, "orgs", "org-a", `race-${i}.json`)
+        join(home, "orgs", "org-a", "Dashboard", "chats", "threads", `race-${i}`, "meta.json")
       );
       await Promise.all(paths.map((path, i) => writeJsonObjectFileAtomic(path, { i })));
       for (const [i, path] of paths.entries()) {
@@ -105,7 +105,7 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       await dropStateTableForTests();
       await resetStatePostgresPoolForTests();
       const paths = Array.from({ length: 6 }, (_, i) =>
-        join(home, "orgs", "org-a", `boot-${i}.json`)
+        join(home, "orgs", "org-a", "Dashboard", "chats", "threads", `boot-${i}`, "meta.json")
       );
       try {
         await Promise.all([
@@ -124,7 +124,7 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("round-trips an object as a row and returns null when the row is missing", async () => {
     await withHome(async (home) => {
-      const path = join(home, "orgs", "org-a", "store.json");
+      const path = join(home, "orgs", "org-a", "Dashboard", "settings.json");
       expect(await readJsonObjectFile(path)).toBeNull();
       await writeJsonObjectFileAtomic(path, { a: 1 });
       expect(await readJsonObjectFile(path)).toEqual({ a: 1 });
@@ -142,8 +142,12 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("a query for org A cannot return org B rows", async () => {
     await withHome(async (home) => {
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "store.json"), { org: "b" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
+        org: "a",
+      });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "Dashboard", "settings.json"), {
+        org: "b",
+      });
       const asA = await queryStateAsRoleForTests({
         role: "tenant",
         orgId: "org-a",
@@ -156,8 +160,12 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("the login role without an org setting returns no rows", async () => {
     await withHome(async (home) => {
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "store.json"), { org: "b" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
+        org: "a",
+      });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "Dashboard", "settings.json"), {
+        org: "b",
+      });
       await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
       const login = await queryStateAsRoleForTests({
         role: "login",
@@ -169,8 +177,12 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("a login-role query for org A cannot return org B or empty-org rows", async () => {
     await withHome(async (home) => {
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "store.json"), { org: "b" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
+        org: "a",
+      });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "Dashboard", "settings.json"), {
+        org: "b",
+      });
       await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
       const asA = await queryStateAsRoleForTests({
         role: "tenant",
@@ -185,7 +197,9 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
   it("org login cannot assume the system role or read empty-org rows", async () => {
     await withHome(async (home) => {
       await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
+        org: "a",
+      });
       const { Client } = await import("pg");
       const client = new Client({ connectionString: dbUrl! });
       await client.connect();
@@ -227,7 +241,9 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       await resetStatePostgresPoolForTests();
       process.env.CLAWQL_STATE_DATABASE_URL = adminUrl;
       await expect(
-        writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" })
+        writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
+          org: "a",
+        })
       ).rejects.toThrow(/must not be a superuser or BYPASSRLS/);
     });
   });
@@ -235,7 +251,9 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
   it("a query made for an org never returns a row with no org", async () => {
     await withHome(async (home) => {
       await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
-      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
+        org: "a",
+      });
       const asA = await queryStateAsRoleForTests({
         role: "tenant",
         orgId: "org-a",
@@ -267,7 +285,7 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("database down gives a clear error and never an empty org", async () => {
     await withHome(async (home) => {
-      const path = join(home, "orgs", "org-a", "store.json");
+      const path = join(home, "orgs", "org-a", "Dashboard", "settings.json");
       await writeJsonObjectFileAtomic(path, { ok: true });
       await resetStatePostgresPoolForTests();
       process.env.CLAWQL_STATE_DATABASE_URL = "postgres://clawql:clawql@127.0.0.1:1/clawql_state";
@@ -277,7 +295,7 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("two processes making 1,000 changes to one store lose none", async () => {
     await withHome(async (home) => {
-      const path = join(home, "orgs", "org-a", "counter.json");
+      const path = join(home, "orgs", "org-a", "Dashboard", "usage-limits.json");
       await updateJsonObject(path, () => ({ n: 0 }));
       await Promise.all([
         runTsWorker(workerPath, [path, "500"]),
@@ -289,8 +307,8 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
 
   it("migration dry run reports count and hash without writing rows", async () => {
     await withHome(async (home) => {
-      const path = join(home, "orgs", "org-a", "store.json");
-      await mkdir(join(home, "orgs", "org-a"), { recursive: true });
+      const path = join(home, "orgs", "org-a", "Dashboard", "settings.json");
+      await mkdir(join(home, "orgs", "org-a", "Dashboard"), { recursive: true });
       await writeFile(path, `${JSON.stringify({ keys: [1] }, null, 2)}\n`, "utf8");
       const result = await migrateJsonStateFromFiles({ home, dryRun: true });
       const store = result.stores.find((row) => row.path === path);
@@ -351,7 +369,7 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       }
       const rows = await queryStateAsRoleForTests({
         role: "system",
-        sql: "SELECT path FROM clawql_state WHERE path LIKE '%/vault/%'",
+        sql: "SELECT path FROM clawql_state WHERE path LIKE 'vault/%' OR path LIKE '%/vault/%'",
       });
       expect(rows.rows).toHaveLength(0);
     });
@@ -1118,6 +1136,159 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
         sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%path-map.json' OR ${needles}`,
       });
       expect(orgRows.rows).toHaveLength(0);
+    });
+  });
+
+  it("releases the connection when the role check fails and recovers", async () => {
+    const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+    if (!adminUrl) return;
+    await withHome(async (home) => {
+      const path = join(home, "Auth", "identities.json");
+      await writeJsonObjectFileAtomic(path, { users: [] });
+      const prevSystem = process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL = adminUrl;
+      await resetStatePostgresPoolForTests();
+      for (let i = 0; i < 9; i++) {
+        const started = Date.now();
+        await expect(readJsonObjectFile(path)).rejects.toThrow(
+          /must not be a superuser or BYPASSRLS|must not own clawql_state/
+        );
+        expect(Date.now() - started).toBeLessThan(4_000);
+      }
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL = prevSystem;
+      await resetStatePostgresPoolForTests();
+      expect(await readJsonObjectFile(path)).toEqual({ users: [] });
+      await writeJsonObjectFileAtomic(path, { users: [{ id: "recovered" }] });
+      expect(await readJsonObjectFile(path)).toEqual({ users: [{ id: "recovered" }] });
+    });
+  }, 30_000);
+
+  it("eight updates that read another store complete", async () => {
+    await withHome(async (home) => {
+      const other = join(home, "orgs", "org-a", "Dashboard", "usage-limits.json");
+      await writeJsonObjectFileAtomic(other, { n: 7 });
+      const paths = Array.from({ length: 8 }, (_, i) =>
+        join(home, "orgs", "org-a", "Dashboard", "chats", "threads", `nest-${i}`, "meta.json")
+      );
+      await Promise.all(
+        paths.map((path) =>
+          updateJsonObject(path, async () => {
+            const seen = await readJsonObjectFile(other);
+            return { saw: seen?.n ?? null };
+          })
+        )
+      );
+      for (const path of paths) {
+        expect(await readJsonObjectFile(path)).toEqual({ saw: 7 });
+      }
+    });
+  }, 20_000);
+
+  it("a stuck connection attempt times out", async () => {
+    await withHome(async (home) => {
+      const path = join(home, "orgs", "org-a", "Dashboard", "settings.json");
+      await writeJsonObjectFileAtomic(path, { ok: true });
+      await resetStatePostgresPoolForTests();
+      process.env.CLAWQL_STATE_DATABASE_URL =
+        "postgres://clawql_state_app:clawql_state_app@192.0.2.1:5432/clawql_state";
+      const started = Date.now();
+      await expect(readJsonObjectFile(path)).rejects.toThrow(/state database unavailable/);
+      const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThan(12_000);
+    });
+  }, 20_000);
+
+  it("keys rows by the path relative to CLAWQL_HOME for two homes", async () => {
+    await withHome(async (homeA) => {
+      const homeB = await mkdtemp(join(tmpdir(), "clawql-state-home-b-"));
+      const pathA = join(homeA, "Auth", "identities.json");
+      const pathB = join(homeB, "Auth", "identities.json");
+      await writeJsonObjectFileAtomic(pathA, { home: "a" });
+      const prev = process.env.CLAWQL_HOME;
+      process.env.CLAWQL_HOME = homeB;
+      await resetStatePostgresPoolForTests();
+      try {
+        await writeJsonObjectFileAtomic(pathB, { home: "b" });
+        expect(await readJsonObjectFile(pathB)).toEqual({ home: "b" });
+      } finally {
+        process.env.CLAWQL_HOME = prev;
+        await resetStatePostgresPoolForTests();
+      }
+      expect(await readJsonObjectFile(pathA)).toEqual({ home: "a" });
+      const rows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT home, path FROM clawql_state WHERE path = 'Auth/identities.json' ORDER BY home",
+      });
+      expect(rows.rows).toHaveLength(2);
+      const homes = (rows.rows as Array<{ home: string; path: string }>).map((row) => row.home);
+      expect(homes).toContain(homeA);
+      expect(homes).toContain(homeB);
+      expect(
+        (rows.rows as Array<{ path: string }>).every((row) => row.path === "Auth/identities.json")
+      ).toBe(true);
+    });
+  });
+
+  it("migration --home copies that home when CLAWQL_HOME points elsewhere", async () => {
+    await withHome(async () => {
+      const migrateHome = await mkdtemp(join(tmpdir(), "clawql-state-migrate-home-"));
+      const path = join(migrateHome, "Auth", "identities.json");
+      await mkdir(join(migrateHome, "Auth"), { recursive: true });
+      await writeFile(path, `${JSON.stringify({ version: 1, users: [] }, null, 2)}\n`, "utf8");
+      const result = await migrateJsonStateFromFiles({ home: migrateHome });
+      expect(result.stores.some((row) => row.path === path && !row.skipped)).toBe(true);
+      const prev = process.env.CLAWQL_HOME;
+      process.env.CLAWQL_HOME = migrateHome;
+      await resetStatePostgresPoolForTests();
+      try {
+        expect(await readJsonObjectFile(path)).toEqual({ version: 1, users: [] });
+        const rows = await queryStateAsRoleForTests({
+          role: "system",
+          sql: "SELECT home, path FROM clawql_state WHERE path = 'Auth/identities.json'",
+        });
+        expect(rows.rows).toEqual([{ home: migrateHome, path: "Auth/identities.json" }]);
+      } finally {
+        process.env.CLAWQL_HOME = prev;
+        await resetStatePostgresPoolForTests();
+      }
+    });
+  });
+
+  it("migration copies only the allowlist and leaves other JSON writable", async () => {
+    await withHome(async (home) => {
+      const allowed = join(home, "Auth", "identities.json");
+      const other = join(home, "notes.json");
+      const secret = join(home, "Payments", "org-credits.json");
+      await mkdir(join(home, "Auth"), { recursive: true });
+      await mkdir(join(home, "Payments"), { recursive: true });
+      await writeFile(allowed, `${JSON.stringify({ version: 1, users: [] }, null, 2)}\n`, "utf8");
+      await writeFile(other, `${JSON.stringify({ keep: true }, null, 2)}\n`, "utf8");
+      await writeFile(
+        secret,
+        `${JSON.stringify({ token: "purchase-token-not-real" }, null, 2)}\n`,
+        "utf8"
+      );
+      const result = await migrateJsonStateFromFiles({ home });
+      expect(result.stores.some((row) => row.path === allowed && !row.skipped)).toBe(true);
+      expect(result.stores.some((row) => row.path === other && row.skipped)).toBe(true);
+      expect(result.stores.some((row) => row.path === secret && row.skipped)).toBe(true);
+      const allowedMode =
+        (await import("node:fs/promises").then((fs) => fs.stat(allowed))).mode & 0o777;
+      const otherMode =
+        (await import("node:fs/promises").then((fs) => fs.stat(other))).mode & 0o777;
+      const secretMode =
+        (await import("node:fs/promises").then((fs) => fs.stat(secret))).mode & 0o777;
+      expect(allowedMode).toBe(0o444);
+      expect(otherMode).not.toBe(0o444);
+      expect(secretMode).not.toBe(0o444);
+      expect(JSON.parse(await readFile(other, "utf8"))).toEqual({ keep: true });
+      const rows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT path FROM clawql_state",
+      });
+      expect((rows.rows as Array<{ path: string }>).map((row) => row.path)).toEqual([
+        "Auth/identities.json",
+      ]);
     });
   });
 });

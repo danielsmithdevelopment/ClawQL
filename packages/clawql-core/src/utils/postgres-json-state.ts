@@ -137,9 +137,116 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   return rel === `vault/${base}` || rel.includes("/vault/");
 }
 
+const POSTGRES_STATE_FILES = new Set([
+  "Auth/identities.json",
+  "Auth/api-keys.json",
+  "Auth/account-deletion-jobs.json",
+  "Auth/memory-uploads.json",
+  "Auth/memory-erasure.json",
+  "Auth/review-evidence.json",
+  "operation-risk.json",
+  "sync.json",
+  "network/network.json",
+  "stripe-prices.clock.json",
+  "ManagedGateway/gateway.json",
+  "Web/audit.meta.json",
+  "Payments/x402-gates.json",
+  "Payments/usage.json",
+  "Payments/audit.meta.json",
+  "Payments/payout-preferences.json",
+  "Payments/credits-ledger.json",
+  "Payments/agent-accounts.json",
+  "Payments/org-team-invites.json",
+  "Payments/contacts.json",
+  "Payments/directory.json",
+  "Payments/accounting-map.json",
+  "Payments/tax-profiles.json",
+  "Payments/acp-checkout-sessions.json",
+  "Payments/stripe-webhook-events.json",
+  "Payments/cancelled-org-reminder-claims.json",
+  "Payments/mpp-stripe-intents.json",
+  "Payments/ach-topup-intents.json",
+  "Payments/outbound-operator-approvals.json",
+  "Payments/outbound-pending-quotes.json",
+  "Payments/cloudflare-virtual-wallets.json",
+  "Payments/p4-fake-stripe-creates.json",
+  "Inference/pipeline.json",
+  "Inference/fallback-chains.json",
+  "Inference/tier-map.json",
+  "Inference/tier-map.adapters.json",
+  "Inference/virtual-keys.json",
+  ".clawql/erasure-deny.json",
+  ".clawql/erasure-tombstones.json",
+  ".clawql/sync-local-hash-cache.v1.json",
+  "Memory/.clawql/erasure-deny.json",
+  "Memory/.clawql/erasure-tombstones.json",
+  "sandbox/config.json",
+  "sandbox/verify-last.json",
+  "Dashboard/settings.json",
+  "Dashboard/usage-limits.json",
+  "Dashboard/agent-chat-usage.json",
+  "Dashboard/agent-chat-automation-index.json",
+  "Dashboard/agent-models.json",
+  "Dashboard/agent-chat-guest-links.json",
+  "Dashboard/agent-chat-runners.json",
+  "Dashboard/local-inference.json",
+  "Dashboard/passkey-recovery.json",
+  "Dashboard/webauthn-credentials.json",
+  "Dashboard/chats/index.json",
+  "Connections/accounts.json",
+  "Connections/registry.json",
+]);
+
+function relativeStatePathOrNull(path: string, home: string): string | null {
+  if (!isPathInsideHome(path, home)) return null;
+  const rel = relative(resolve(home), resolve(path)).split(sep).join("/");
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return rel;
+}
+
+function stripOrgHomePrefix(rel: string): string {
+  const parts = rel.split("/");
+  if (parts[0] === "orgs" && parts.length > 2 && orgIdLooksValid(parts[1] ?? "")) {
+    return parts.slice(2).join("/");
+  }
+  return rel;
+}
+
+function matchesAllowlistedPattern(rel: string): boolean {
+  if (POSTGRES_STATE_FILES.has(rel)) return true;
+  if (/^sources\/[^/]+\/(spec|introspection|openapi)\.json$/.test(rel)) return true;
+  if (/^Payments\/tax-evidence\/[^/]+\/evidence\.json$/.test(rel)) return true;
+  if (/^Dashboard\/chats\/threads\/[^/]+\/meta\.json$/.test(rel)) return true;
+  if (/^idp-archive\/[^/]+\/objects\/[^/]+\/meta\.json$/.test(rel)) return true;
+  if (/^idp-archive\/[^/]+\/idempotency\/[^/]+\.json$/.test(rel)) return true;
+  if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
+  if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
+  return false;
+}
+
+/** Stores that may be copied into `clawql_state`. Everything else stays on disk. */
+export function isPostgresAllowlistedStatePath(path: string, home: string): boolean {
+  const rel = relativeStatePathOrNull(path, home);
+  if (!rel) return false;
+  if (matchesAllowlistedPattern(rel)) return true;
+  const stripped = stripOrgHomePrefix(rel);
+  return stripped !== rel && matchesAllowlistedPattern(stripped);
+}
+
+/** Relative path stored in `clawql_state.path`. */
+export function relativeStatePath(path: string, home: string): string {
+  const rel = relativeStatePathOrNull(path, home);
+  if (!rel) {
+    throw new StateDatabaseError({
+      reason: `state path is outside CLAWQL_HOME: ${path}`,
+    });
+  }
+  return rel;
+}
+
 /**
  * True when the URL is set, `path` sits inside `$CLAWQL_HOME`, and the path is
- * not a vault secret file.
+ * on the Postgres allowlist.
  */
 export function shouldUsePostgresJsonState(
   path: string,
@@ -147,9 +254,8 @@ export function shouldUsePostgresJsonState(
 ): boolean {
   if (!stateDatabaseUrl(env)) return false;
   const home = resolveStateHome(env);
-  if (!isPathInsideHome(path, home)) return false;
   if (isDiskOnlySecretStatePath(path, home)) return false;
-  return true;
+  return isPostgresAllowlistedStatePath(path, home);
 }
 
 function orgIdLooksValid(orgId: string): boolean {
@@ -185,8 +291,8 @@ export function orgIdFromStatePath(path: string, home: string): string | null {
   return null;
 }
 
-export function canonicalStatePath(path: string): string {
-  return resolve(path);
+export function canonicalStatePath(path: string, home = resolveStateHome()): string {
+  return relativeStatePath(path, home);
 }
 
 function wrapDbError(cause: unknown, action: string): StateDatabaseError {
@@ -216,8 +322,15 @@ async function runStatePromise<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+const STATE_POOL_MAX = 8;
+const STATE_CONNECTION_TIMEOUT_MS = 5_000;
+
 function makePool(url: string): PgPool {
-  const next = new Pool({ connectionString: url, max: 8 });
+  const next = new Pool({
+    connectionString: url,
+    max: STATE_POOL_MAX,
+    connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
+  });
   next.on("error", () => {
     /* idle client errors surface on the next query */
   });
@@ -267,11 +380,13 @@ END
 $$;
 
 CREATE TABLE IF NOT EXISTS ${CLAWQL_STATE_TABLE} (
-  path text PRIMARY KEY,
+  home text NOT NULL,
+  path text NOT NULL,
   org_id text,
   version bigint NOT NULL,
   body jsonb NOT NULL,
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, path)
 );
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
@@ -374,7 +489,13 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
     has_policy: boolean;
   }>(
     `SELECT
-       to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL AS has_table,
+       to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public'
+             AND table_name = '${CLAWQL_STATE_TABLE}'
+             AND column_name = 'home'
+         ) AS has_table,
        EXISTS (
          SELECT 1
          FROM pg_class c
@@ -442,6 +563,33 @@ export async function bootstrapStateSchemaAsAdmin(
   const admin = makePool(url);
   try {
     await withSchemaLock(admin, async (client) => {
+      await client.query(`
+        DO $$
+        BEGIN
+          IF to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
+             AND (
+               NOT EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'public'
+                   AND table_name = '${CLAWQL_STATE_TABLE}'
+                   AND column_name = 'home'
+               )
+               OR NOT EXISTS (
+                 SELECT 1
+                 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE n.nspname = 'public'
+                   AND t.relname = '${CLAWQL_STATE_TABLE}'
+                   AND c.contype = 'p'
+                   AND pg_get_constraintdef(c.oid) = 'PRIMARY KEY (home, path)'
+               )
+             ) THEN
+            DROP TABLE ${CLAWQL_STATE_TABLE};
+          END IF;
+        END
+        $$;
+      `);
       await client.query(ADMIN_SCHEMA_SQL);
       await client.query(`GRANT ${CLAWQL_STATE_TENANT_ROLE} TO clawql_state_app`);
       await client.query(`GRANT ${CLAWQL_STATE_SYSTEM_ROLE} TO clawql_state_system_login`);
@@ -478,17 +626,12 @@ async function withRoleTransaction<T>(
   orgId: string | null,
   fn: (client: PgClient) => Promise<T>
 ): Promise<T> {
-  let client: PgClient;
+  let client: PgClient | undefined;
   try {
     await ensureSchema(env);
     const p = orgId ? getPool(env) : getSystemPool(env);
     client = await p.connect();
     await assertLoginCannotOwnOrAssumeSystem(client, orgId ? "app" : "system");
-  } catch (cause) {
-    if (cause instanceof StateDatabaseError) throw cause;
-    throw wrapDbError(cause, "connect");
-  }
-  try {
     await client.query("BEGIN");
     if (orgId) {
       await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
@@ -501,17 +644,19 @@ async function withRoleTransaction<T>(
     await client.query("COMMIT");
     return result;
   } catch (cause) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {
-      /* connection may already be dead */
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        /* connection may already be dead */
+      }
     }
     if (cause instanceof StateDatabaseError) throw cause;
     if (cause instanceof Error && cause.message.startsWith("corrupt JSON")) throw cause;
     if (cause instanceof Error && cause.message.startsWith("updateJsonObject")) throw cause;
-    throw wrapDbError(cause, "query");
+    throw wrapDbError(cause, client ? "query" : "connect");
   } finally {
-    client.release();
+    client?.release();
   }
 }
 
@@ -528,12 +673,12 @@ export async function readPostgresJsonObject(
 ): Promise<Record<string, unknown> | null> {
   return runStatePromise(async () => {
     const home = resolveStateHome(env);
-    const key = canonicalStatePath(path);
-    const orgId = orgIdFromStatePath(key, home);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{ body: unknown }>(
-        `SELECT body FROM ${CLAWQL_STATE_TABLE} WHERE path = $1`,
-        [key]
+        `SELECT body FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+        [home, key]
       );
       if (result.rowCount === 0 || !result.rows[0]) return null;
       return parseBody(path, result.rows[0].body);
@@ -548,18 +693,18 @@ export async function writePostgresJsonObject(
 ): Promise<void> {
   await runStatePromise(async () => {
     const home = resolveStateHome(env);
-    const key = canonicalStatePath(path);
-    const orgId = orgIdFromStatePath(key, home);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
     await withRoleTransaction(env, orgId, async (client) => {
       await client.query(
-        `INSERT INTO ${CLAWQL_STATE_TABLE} (path, org_id, version, body, updated_at)
-       VALUES ($1, $2, 1, $3::jsonb, now())
-       ON CONFLICT (path) DO UPDATE SET
+        `INSERT INTO ${CLAWQL_STATE_TABLE} (home, path, org_id, version, body, updated_at)
+       VALUES ($1, $2, $3, 1, $4::jsonb, now())
+       ON CONFLICT (home, path) DO UPDATE SET
          org_id = EXCLUDED.org_id,
          version = ${CLAWQL_STATE_TABLE}.version + 1,
          body = EXCLUDED.body,
          updated_at = now()`,
-        [key, orgId, JSON.stringify(value)]
+        [home, key, orgId, JSON.stringify(value)]
       );
     });
   });
@@ -572,33 +717,51 @@ export async function updatePostgresJsonObject(
 ): Promise<Record<string, unknown>> {
   return runStatePromise(async () => {
     const home = resolveStateHome(env);
-    const key = canonicalStatePath(path);
-    const orgId = orgIdFromStatePath(key, home);
-    return withRoleTransaction(env, orgId, async (client) => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [key]);
-      const existing = await client.query<{ body: unknown }>(
-        `SELECT body FROM ${CLAWQL_STATE_TABLE} WHERE path = $1 FOR UPDATE`,
-        [key]
-      );
-      const current =
-        existing.rowCount === 0 || !existing.rows[0]
-          ? null
-          : parseBody(path, existing.rows[0].body);
-      const next = await change(current);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    for (let attempt = 0; attempt < 10_000; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(attempt, 20)));
+      }
+      const snapshot = await withRoleTransaction(env, orgId, async (client) => {
+        const existing = await client.query<{ body: unknown; version: string }>(
+          `SELECT body, version FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+          [home, key]
+        );
+        if (existing.rowCount === 0 || !existing.rows[0]) {
+          return { current: null as Record<string, unknown> | null, version: 0n };
+        }
+        return {
+          current: parseBody(path, existing.rows[0].body),
+          version: BigInt(existing.rows[0].version),
+        };
+      });
+      const next = await change(snapshot.current);
       if (!next || typeof next !== "object" || Array.isArray(next)) {
         throw new Error(`updateJsonObject change must return an object: ${path}`);
       }
-      await client.query(
-        `INSERT INTO ${CLAWQL_STATE_TABLE} (path, org_id, version, body, updated_at)
-         VALUES ($1, $2, 1, $3::jsonb, now())
-         ON CONFLICT (path) DO UPDATE SET
-           org_id = EXCLUDED.org_id,
-           version = ${CLAWQL_STATE_TABLE}.version + 1,
-           body = EXCLUDED.body,
-           updated_at = now()`,
-        [key, orgId, JSON.stringify(next)]
-      );
-      return next;
+      const wrote = await withRoleTransaction(env, orgId, async (client) => {
+        if (snapshot.version === 0n) {
+          const inserted = await client.query(
+            `INSERT INTO ${CLAWQL_STATE_TABLE} (home, path, org_id, version, body, updated_at)
+             VALUES ($1, $2, $3, 1, $4::jsonb, now())
+             ON CONFLICT (home, path) DO NOTHING`,
+            [home, key, orgId, JSON.stringify(next)]
+          );
+          return (inserted.rowCount ?? 0) > 0;
+        }
+        const updated = await client.query(
+          `UPDATE ${CLAWQL_STATE_TABLE}
+           SET body = $4::jsonb, version = version + 1, updated_at = now(), org_id = $3
+           WHERE home = $1 AND path = $2 AND version = $5`,
+          [home, key, orgId, JSON.stringify(next), snapshot.version.toString()]
+        );
+        return (updated.rowCount ?? 0) > 0;
+      });
+      if (wrote) return next;
+    }
+    throw new StateDatabaseError({
+      reason: `state update conflicted too many times: ${path}`,
     });
   });
 }
@@ -609,15 +772,18 @@ export async function readPostgresJsonStateRow(
 ): Promise<JsonStateRow | null> {
   return runStatePromise(async () => {
     const home = resolveStateHome(env);
-    const key = canonicalStatePath(path);
-    const orgId = orgIdFromStatePath(key, home);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{
         path: string;
         org_id: string | null;
         version: string;
         body: unknown;
-      }>(`SELECT path, org_id, version, body FROM ${CLAWQL_STATE_TABLE} WHERE path = $1`, [key]);
+      }>(
+        `SELECT path, org_id, version, body FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+        [home, key]
+      );
       const row = result.rows[0];
       if (!row) return null;
       return {

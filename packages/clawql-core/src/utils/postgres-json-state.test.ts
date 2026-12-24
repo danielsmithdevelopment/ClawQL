@@ -168,5 +168,16 @@ describe("postgres json state path helpers", () => {
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Memory/.clawql/path-map.json", env)
     ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
+    expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/settings.json", env)).toBe(
+      true
+    );
+    expect(shouldUsePostgresJsonState("/home/clawql/notes.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/store.json", env)).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/console-sessions/user.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/pi-agent/models.json", env)).toBe(
+      false
+    );
   });
 });

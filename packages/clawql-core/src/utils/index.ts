@@ -15,6 +15,7 @@ export {
   dropStateTableForTests,
   releaseStatePostgresTestLock,
   isDiskOnlySecretStatePath,
+  isPostgresAllowlistedStatePath,
   orgIdFromStatePath,
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,

@@ -60,6 +60,27 @@ describe.skipIf(!dbUrl)("clawql state migrate --from-files", () => {
     expect(await runStateMigrate({ fromFiles: true, home })).toBe(0);
   });
 
+  it("migrates --home when CLAWQL_HOME points at a different directory", async () => {
+    saved.CLAWQL_HOME = process.env.CLAWQL_HOME;
+    saved.CLAWQL_STATE_DATABASE_URL = process.env.CLAWQL_STATE_DATABASE_URL;
+    saved.CLAWQL_STATE_SYSTEM_DATABASE_URL = process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
+    const otherHome = await mkdtemp(join(tmpdir(), "clawql-state-cli-other-"));
+    const home = await mkdtemp(join(tmpdir(), "clawql-state-cli-home-"));
+    process.env.CLAWQL_HOME = otherHome;
+    process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+      "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
+    await resetStatePostgresPoolForTests();
+    await truncateStateTableForTests();
+    await mkdir(join(home, "Auth"), { recursive: true });
+    await writeFile(
+      join(home, "Auth", "identities.json"),
+      `${JSON.stringify({ version: 1, users: [] }, null, 2)}\n`
+    );
+    expect(await runStateMigrate({ fromFiles: true, home })).toBe(0);
+  });
+
   it("stops when a store file is corrupt", async () => {
     saved.CLAWQL_HOME = process.env.CLAWQL_HOME;
     saved.CLAWQL_STATE_DATABASE_URL = process.env.CLAWQL_STATE_DATABASE_URL;
