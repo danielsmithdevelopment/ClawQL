@@ -10,8 +10,14 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultPriceFile = join(root, "packages/clawql-payments/src/plans/stripe-prices.json");
 
-const PLAN_PRICE =
+const OLD_PLAN_PRICE =
   /\$(?:29|99|200|299|599|799|999|1,?200|3,?500)(?:\/mo|\/month)?(?![0-9A-Za-z,])|\$29[–-]99|\+\$200\/mo\b/gi;
+
+const MONTHLY_PLAN_PRICE =
+  /(?:\+|≤|from\s+)?\$([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:\s*[–-]\s*\$?[0-9][0-9,]*(?:\.[0-9]+)?)?\+?(?:\s*\/\s*mo(?:nth)?|\s+per\s+month)\b/gi;
+
+const NON_PLAN_CONTEXT =
+  /\b(AWS|EC2|Lambda|Cloudflare|On-Demand|Spot|c7i|t3\.large|incumbent|Hyperscience|ABBYY|Intralinks|Datasite|SaaS)\b|\/hour|\/page|\/year|\/million|\d+k\/mo/i;
 
 function walk(dir, acc = []) {
   if (!existsSync(dir)) return acc;
@@ -28,6 +34,15 @@ function walk(dir, acc = []) {
 function priceFilePath() {
   const override = process.env.CLAWQL_PRICE_FILE?.trim();
   return override || defaultPriceFile;
+}
+
+function extraScanFiles() {
+  const raw = process.env.CLAWQL_PRICE_EXTRA_FILES?.trim();
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((file) => file.trim())
+    .filter(Boolean);
 }
 
 function formatUsd(cents) {
@@ -52,35 +67,61 @@ function allowedPrices() {
   return allowed;
 }
 
-function planPriceAmounts(match) {
+function amountsFromMatch(match) {
   if (/^\$29[–-]99$/i.test(match)) return ["$29", "$99"];
   const amounts = match.match(/\$[0-9][0-9,]*(?:\.[0-9]+)?/g) ?? [];
   return amounts.map(normalizeAmount);
+}
+
+function contextWindow(text, index) {
+  const lines = text.split("\n");
+  let offset = 0;
+  let lineIndex = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const next = offset + lines[i].length + 1;
+    if (index < next) {
+      lineIndex = i;
+      break;
+    }
+    offset = next;
+  }
+  return lines.slice(Math.max(0, lineIndex - 8), lineIndex + 2).join("\n");
+}
+
+function collectPlanPrices(text) {
+  const found = [];
+  for (const match of text.matchAll(OLD_PLAN_PRICE)) {
+    found.push(...amountsFromMatch(match[0]));
+  }
+  for (const match of text.matchAll(MONTHLY_PLAN_PRICE)) {
+    const context = contextWindow(text, match.index ?? 0);
+    if (NON_PLAN_CONTEXT.test(context)) continue;
+    found.push(...amountsFromMatch(match[0]));
+  }
+  return found.filter((amount) => amount !== "$0");
 }
 
 const files = [
   ...walk(join(root, "apps/www/src")),
   join(root, "apps/www/README.md"),
   ...walk(join(root, "apps/docs-astro/src/content/docs")),
+  ...extraScanFiles(),
 ].filter((file) => existsSync(file));
 const allowed = allowedPrices();
 const failures = [];
 
 for (const file of files) {
   const text = readFileSync(file, "utf8");
-  const matches = text.match(PLAN_PRICE) ?? [];
-  for (const match of matches) {
-    for (const amount of planPriceAmounts(match)) {
-      if (allowed.has(amount)) continue;
-      failures.push(
-        `${relative(root, file)} lists plan price ${amount} which is not in the price file`
-      );
-    }
+  for (const amount of collectPlanPrices(text)) {
+    if (allowed.has(amount)) continue;
+    failures.push(
+      `${relative(root, file)} lists plan price ${amount} which is not in the price file`
+    );
   }
 }
 
 if (failures.length) {
-  for (const line of failures) console.error(line);
+  for (const line of [...new Set(failures)]) console.error(line);
   process.exit(1);
 }
 

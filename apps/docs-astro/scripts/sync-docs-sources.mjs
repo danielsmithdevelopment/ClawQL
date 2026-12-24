@@ -155,11 +155,11 @@ function unpublishedVisionPricing(sourceRel, markdown) {
     )
     .replace(
       "Placeholder hosted maximum: **$799/month** (indicative GTM).",
-      "Hosted ClawQL pricing is not announced yet."
+      "Hosted pricing is not announced yet. Request access."
     )
     .replace(
       "| **Managed Hosted**              | Shared multi-tenant (**$299/mo**) or Dedicated single-tenant (**$599/mo**). Fully managed. Tenant provisioned on signup. |",
-      "| **Managed Hosted**              | Hosted pricing is not announced yet. |"
+      "| **Managed Hosted**              | Hosted pricing is not announced yet. Request access. |"
     )
     .replace(
       "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |",
@@ -170,16 +170,10 @@ function unpublishedVisionPricing(sourceRel, markdown) {
       "| Planned                 | Not announced  |"
     )
     .replace(
-      "| Shared                  | $299/mo        |",
-      "| Shared                  | Not announced  |"
-    )
-    .replace(
-      "| Dedicated               | $599/mo        |",
-      "| Dedicated               | Not announced  |"
-    )
-    .replace(
-      "| Enterprise              | from $3,500/mo |",
-      "| Enterprise              | Not announced  |"
+      `| Shared                  | $299/mo        | Full IDP + Onyx + VDR + vault                                                                                                                                              |
+| Dedicated               | $599/mo        | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
+| Enterprise              | from $3,500/mo | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |`,
+      "| Hosted                  | Not announced  | Hosted pricing is not announced yet. Request access.                                                                                                                       |"
     )
     .replace(
       "| Optional add-on         | +$200/mo       |",

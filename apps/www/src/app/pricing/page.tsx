@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'Pricing',
   description:
-    'Self-hosting the open source code is free. Hosted pricing is not announced yet. Request access for hosted ClawQL.',
+    'Ontologiql: self-hosting the open source code is free. Hosted pricing is not announced yet. Request access.',
   path: '/pricing',
 })
 

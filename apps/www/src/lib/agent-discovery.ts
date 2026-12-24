@@ -329,7 +329,7 @@ MCP docs: [${docs}/mcp/mcp-tools](${docs}/mcp/mcp-tools) · Getting started: [${
 
 ## Agent registration
 
-Hosted ClawQL accounts: request early access at [${origin}/signup/](${origin}/signup/) (managed waitlist). Self-hosted operators run \`npx clawql-mcp\` (or a local install) and configure MCP in Cursor, Claude, or other MCP clients — see [${docs}/getting-started](${docs}/getting-started).
+Hosted Ontologiql accounts: Hosted pricing is not announced yet. Request access at [${origin}/signup/](${origin}/signup/). Self-hosted operators run \`npx clawql-mcp\` (or a local install) and configure MCP in Cursor, Claude, or other MCP clients — see [${docs}/getting-started](${docs}/getting-started).
 
 \`\`\`json
 {

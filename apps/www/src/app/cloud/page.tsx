@@ -84,11 +84,11 @@ export default function Page() {
       <h2>Isolation</h2>
       <ul>
         <li>
-          <strong>Shared (early access):</strong> your own data, keys, and credentials on shared infrastructure.
+          <strong>Early access:</strong> your own data, keys, and credentials on shared infrastructure.
         </li>
         <li>
-          <strong>Dedicated / bring-your-own-cloud / hardware TEE:</strong> planned. We do not claim production
-          multi-tenant GA or FedRAMP authorization today.
+          <strong>Bring-your-own-cloud / hardware TEE:</strong> planned. We do not claim production multi-tenant GA or
+          FedRAMP authorization today.
         </li>
         <li>
           <strong>Free or trial:</strong> logical isolation only; does not accept regulated data.

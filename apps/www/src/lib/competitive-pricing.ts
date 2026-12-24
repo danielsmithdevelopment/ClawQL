@@ -8,13 +8,12 @@ export const competitiveSummary =
 export const executorBenchmark = {
   name: 'executor.sh',
   href: 'https://executor.sh/',
-  positioning:
-    'executor.sh is a separate product. Hosted ClawQL prices are not announced yet, so this page does not compare plan prices.',
-  pricing: [{ tier: 'ClawQL hosted', price: 'Not announced', includes: 'Request access' }],
+  positioning: 'executor.sh is a separate product. Hosted pricing is not announced yet. Request access.',
+  pricing: [{ tier: 'Ontologiql hosted', price: 'Not announced', includes: 'Request access' }],
   clawqlResponse: {
     tiers: 'Hosted pricing is not announced yet',
     advantage: 'Self-hosting the open source code is free.',
-    closing: 'Request access if you want hosted ClawQL.',
+    closing: 'Hosted pricing is not announced yet. Request access.',
   },
 } as const
 

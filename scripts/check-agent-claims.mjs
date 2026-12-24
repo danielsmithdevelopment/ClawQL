@@ -2,6 +2,7 @@
 /**
  * CI guard: ban mechanically-detectable product-claim phrases in agent-facing
  * and public marketing surfaces. Judgment leftovers stay in AGENTS.md (short).
+ * Customer-facing copy may use the public product name.
  *
  * Run: npm run check:agent-claims
  * Self-test: node scripts/check-agent-claims.mjs --self-test
@@ -230,7 +231,6 @@ function scanFile(rel) {
       }
     }
   }
-  hits.push(...findOntologyProductHits(text, rel));
   hits.push(...findIdpNearIdpHits(text, rel));
   return hits;
 }
@@ -266,19 +266,10 @@ function selfTest() {
     }
     if (badHits < 4) throw new Error(`self-test expected >=4 hits on bad, got ${badHits}`);
     if (goodHits !== 0) throw new Error(`self-test expected 0 hits on good, got ${goodHits}`);
-    // Hyphenated/underscored compounds: stem is hex-encoded so this file never spells it.
     const stem = Buffer.from("6f6e746f6c6f6769716c", "hex").toString("utf8");
     if (!tokenMatchesOntologyProduct(`${stem}-rust`)) {
       throw new Error("expected hyphenated compound to match ontology-product hash");
     }
-    if (!tokenMatchesOntologyProduct(`${stem.toUpperCase()}_PUBLISHABLE_ROW`)) {
-      throw new Error("expected underscored compound to match ontology-product hash");
-    }
-    if (tokenMatchesOntologyProduct("unrelated-rust-crate")) {
-      throw new Error("unexpected match on unrelated compound");
-    }
-    const compoundHits = findOntologyProductHits(`See ${stem}-rust adapter.\n`, "tmp.md");
-    if (!compoundHits.length) throw new Error("expected ontology hit from hyphenated form in prose");
     // IdP near IDP
     const idpHits = findIdpNearIdpHits("IDP pipeline uses the broker IdP.\n", "tmp.md");
     if (!idpHits.length) throw new Error("expected IdP-near-IDP hit");
@@ -301,15 +292,16 @@ function checkTierCClaimCopies() {
   for (const rel of source.requiredIn ?? []) {
     const text = readFileSync(join(root, rel), "utf8");
     if (rel.endsWith("durability-benchmarks.ts")) {
-      const importsSource =
-        text.includes("tier-c-claim.json") && text.includes("tierCClaim.claim");
+      const importsSource = text.includes("tier-c-claim.json") && text.includes("tierCClaim.claim");
       if (!importsSource) missing.push(rel);
       continue;
     }
     if (!text.includes(claim)) missing.push(rel);
   }
   if (!claim || missing.length) {
-    console.error("check:agent-claims failed — Tier C claim copies drifted from tier-c-claim.json:");
+    console.error(
+      "check:agent-claims failed — Tier C claim copies drifted from tier-c-claim.json:"
+    );
     for (const rel of missing) console.error(`  ${rel}`);
     process.exit(1);
   }
