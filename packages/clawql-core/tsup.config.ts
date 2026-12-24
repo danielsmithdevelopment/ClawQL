@@ -13,7 +13,7 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  external: [/^clawql-/, "effect", "cbor", "debug", "express", "express-rate-limit"],
+  external: [/^clawql-/, "effect", "pg", "cbor", "debug", "express", "express-rate-limit"],
   async onSuccess() {
     // Keep Harvey / held-out JSON reachable next to published package sources.
     const dest = join(root, "dist/held-out-fixtures");

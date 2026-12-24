@@ -895,6 +895,49 @@ jobs:
             packages/clawql-api/src/pending/postgres-consume.integration.test.ts \
             packages/clawql-api/src/pending/pending-store-backend.test.ts
 
+  state-postgres-json:
+    name: JSON state Postgres helper
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: clawql
+          POSTGRES_PASSWORD: clawql
+          POSTGRES_DB: clawql_state
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clawql -d clawql_state"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CLAWQL_STATE_DATABASE_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_state
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build clawql-core
+        run: npm run build -w clawql-merkle -w clawql-core
+
+      - name: Run JSON state Postgres helper tests
+        run: |
+          npx vitest run \
+            packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
+            packages/clawql-core/src/utils/postgres-json-state.test.ts \
+            src/onboarding/state-cli.test.ts
+
   worm-postgres-least-privilege:
     name: WORM Postgres least-privilege app role
     needs: [changes, lint, workflow-scripts]

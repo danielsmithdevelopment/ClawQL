@@ -3,6 +3,9 @@
  *
  * Write: temp file → fsync → rename → fsync directory (same filesystem).
  * Read: `null` only on ENOENT; parse / type errors throw (fail closed).
+ *
+ * When `CLAWQL_STATE_DATABASE_URL` is set, a path inside `$CLAWQL_HOME` is a
+ * Postgres row instead of a file. Without that URL, nothing changes.
  */
 
 import { randomBytes } from "node:crypto";
@@ -10,9 +13,18 @@ import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } fro
 import { mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+import {
+  readPostgresJsonObject,
+  shouldUsePostgresJsonState,
+  updatePostgresJsonObject,
+  writePostgresJsonObject,
+} from "./postgres-json-state.js";
 import { withWxFileLock } from "./wx-file-lock.js";
 
 export async function readJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
+  if (shouldUsePostgresJsonState(path)) {
+    return readPostgresJsonObject(path);
+  }
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
@@ -59,6 +71,13 @@ export async function writeJsonObjectFileAtomic(
   value: unknown,
   options?: WriteJsonObjectFileAtomicOptions
 ): Promise<void> {
+  if (shouldUsePostgresJsonState(path)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error(`corrupt JSON object file (expected object): ${path}`);
+    }
+    await writePostgresJsonObject(path, value as Record<string, unknown>);
+    return;
+  }
   const dir = dirname(path);
   await mkdir(dir, { recursive: true });
   const body = `${JSON.stringify(value, null, 2)}\n`;
@@ -96,6 +115,9 @@ export async function updateJsonObject(
   path: string,
   change: UpdateJsonObjectChange
 ): Promise<Record<string, unknown>> {
+  if (shouldUsePostgresJsonState(path)) {
+    return updatePostgresJsonObject(path, async (current) => change(current));
+  }
   return withWxFileLock(path, async () => {
     const current = await readJsonObjectFile(path);
     const next = await change(current);

@@ -758,6 +758,10 @@
           "sensitive": false
         },
         {
+          "key": "CLAWQL_STATE_DATABASE_URL",
+          "sensitive": false
+        },
+        {
           "key": "CLAWQL_PENDING_REQUIRE_POSTGRES",
           "sensitive": false
         },
