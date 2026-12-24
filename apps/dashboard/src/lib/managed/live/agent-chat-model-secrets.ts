@@ -11,7 +11,10 @@ import { Effect } from "effect";
 
 import { vaultProviderDataToEnv } from "@/lib/provider-vault-catalog";
 import { materializeOrgConnectionVaultDataEffect } from "@/lib/managed/live/connection-accounts";
-import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
+import {
+  isManagedMultiTenantModeEffect,
+  resolveDashboardManagedHomeEffect,
+} from "@/lib/managed/org-home";
 
 /** Allowlisted coding-agent model env keys (mirrors ACP child allowlist). */
 export const AGENT_CHAT_MODEL_ENV_KEYS = [
@@ -133,8 +136,12 @@ export function credentialSourceReason(
   return null;
 }
 
-/** Deploy-level force-on (self-hosted / e2e). Org setting ORs with this. */
+/**
+ * Deploy-level force-on (self-hosted / e2e). Org setting ORs with this.
+ * Hosted mode always requires the org vault, whatever the org setting says.
+ */
 export function requireOrgVaultFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (Effect.runSync(isManagedMultiTenantModeEffect(env))) return true;
   return env.CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT?.trim() === "1";
 }
 

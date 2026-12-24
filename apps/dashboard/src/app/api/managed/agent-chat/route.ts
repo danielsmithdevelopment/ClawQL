@@ -201,14 +201,18 @@ export async function GET(req: Request) {
       source: "registry" as const,
     }));
     const discovered = await Effect.runPromise(
-      listAgentChatRepositoriesEffect({ env: process.env })
+      listAgentChatRepositoriesEffect({
+        orgId: auth.session.orgId,
+        env: process.env,
+      })
     );
     const registeredNames = new Set(registryRows.map((row) => row.fullName.toLowerCase()));
-    const discoverable = discovered
+    const discoverable = discovered.repositories
       .filter((row) => !registeredNames.has(row.fullName.toLowerCase()))
       .map((row) => ({ ...row, source: "github" as const }));
     return NextResponse.json({
       repositories: [...registryRows, ...discoverable],
+      reason: discovered.reason,
       providers,
       hostExecution: hostExecutionFlag(),
       source: "live",

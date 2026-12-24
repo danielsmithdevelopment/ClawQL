@@ -11,13 +11,9 @@
  * (`CLAWQL_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`). This module does
  * not read another application's credential files.
  */
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-
 import { Effect } from "effect";
 
-import { materializeOrgConnectionVaultDataEffect } from "@/lib/managed/live/connection-accounts";
-import { requireOrgVaultFromEnv } from "@/lib/managed/live/agent-chat-model-secrets";
+import { resolveAgentChatGithubTokenEffect } from "@/lib/managed/live/agent-chat-github-token";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import {
   appendAgentChatActivity,
@@ -29,8 +25,8 @@ import {
   type AgentChatPullRequestChecks,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
-import { vaultProviderDataToEnv } from "@/lib/provider-vault-catalog";
-import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
+
+export { resolveAgentChatGithubTokenEffect };
 
 const FAIL_CONCLUSIONS = new Set([
   "failure",
@@ -59,67 +55,6 @@ export type ParsedGithubPullRequest = {
   readonly repo: string;
   readonly number: number;
 };
-
-async function readOrgProvidersVaultData(orgHome: string): Promise<Record<string, string>> {
-  const path = join(orgHome, "vault", "providers.json");
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return {};
-    }
-    const data: Record<string, string> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof v === "string" && v.trim()) data[k] = v.trim();
-    }
-    return data;
-  } catch (e: unknown) {
-    const code = (e as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") return {};
-    throw e;
-  }
-}
-
-function hostGithubToken(env: NodeJS.ProcessEnv): string {
-  return env.CLAWQL_GITHUB_TOKEN?.trim() || env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim() || "";
-}
-
-/**
- * Org vault and Connections win. Host env is used only when org vault is
- * not required. Never reads `gh` / GitHub CLI credential files.
- */
-export const resolveAgentChatGithubTokenEffect = (input: {
-  readonly orgId: string;
-  readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<string, never> =>
-  Effect.gen(function* () {
-    const env = input.env ?? process.env;
-    const orgId = input.orgId.trim();
-    const requireOrgVault = requireOrgVaultFromEnv(env);
-
-    if (orgId) {
-      const orgHome = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
-        Effect.catch(() => Effect.succeed(null as string | null))
-      );
-      if (orgHome) {
-        const fileVault = yield* Effect.tryPromise({
-          try: () => readOrgProvidersVaultData(orgHome),
-          catch: () => ({}) as Record<string, string>,
-        }).pipe(Effect.catch(() => Effect.succeed({} as Record<string, string>)));
-        const connections = yield* materializeOrgConnectionVaultDataEffect({
-          orgHome,
-          orgId,
-          env,
-        });
-        const merged = { ...fileVault, ...connections.vault };
-        const fromVault = vaultProviderDataToEnv(merged).CLAWQL_GITHUB_TOKEN?.trim() || "";
-        if (fromVault) return fromVault;
-      }
-    }
-
-    if (requireOrgVault) return "";
-    return hostGithubToken(env);
-  });
 
 export function parseGithubPullRequestUrl(url: string): ParsedGithubPullRequest | null {
   try {
