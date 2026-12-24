@@ -38,11 +38,19 @@ export function documentToolLabelsEffect(sourceText: string): Effect.Effect<stri
   });
 }
 
+export function stampDocumentToolResultEffect<T extends { ok: boolean }>(
+  result: T,
+  sourceText: string
+): Effect.Effect<T & DocumentToolLabeled, Error> {
+  if (!result.ok) return Effect.succeed(result);
+  return documentToolLabelsEffect(sourceText).pipe(
+    Effect.map((ifcLabels) => ({ ...result, ifcLabels }))
+  );
+}
+
 export async function stampDocumentToolResult<T extends { ok: boolean }>(
   result: T,
   sourceText: string
 ): Promise<T & DocumentToolLabeled> {
-  if (!result.ok) return result;
-  const ifcLabels = await Effect.runPromise(documentToolLabelsEffect(sourceText));
-  return { ...result, ifcLabels };
+  return Effect.runPromise(stampDocumentToolResultEffect(result, sourceText));
 }

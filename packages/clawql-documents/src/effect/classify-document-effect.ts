@@ -18,6 +18,7 @@ import {
   type ClassifyDocumentResult,
 } from "../classify/classify-document.js";
 import { classifierBaseUrl } from "../classify/env.js";
+import { stampDocumentToolResultEffect } from "../document-tool-labels.js";
 import { DocumentsError } from "./documents-errors.js";
 
 function classifierHostIsLocal(baseUrl: string): boolean {
@@ -33,13 +34,34 @@ function classifierHostIsLocal(baseUrl: string): boolean {
  * Classify pipeline as Effect.gen.
  * Remote fetch via {@link postClassifierHttpEffect}; heuristic + parse are sync.
  */
+function classifySourceText(input: ClassifyDocumentInput): string {
+  return [input.docling_md, input.text, JSON.stringify(input.docling_json ?? {})]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function stampClassifyResult(
+  result: ClassifyDocumentResult,
+  input: ClassifyDocumentInput
+): Effect.Effect<ClassifyDocumentResult, DocumentsError> {
+  return stampDocumentToolResultEffect(result, classifySourceText(input)).pipe(
+    Effect.mapError(
+      (cause) =>
+        new DocumentsError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        })
+    )
+  );
+}
+
 export function executeClassifyDocumentEffect(
   input: ClassifyDocumentInput
 ): Effect.Effect<ClassifyDocumentResult, DocumentsError> {
   return Effect.gen(function* () {
     const baseUrl = classifierBaseUrl();
     if (!baseUrl) {
-      return heuristicClassify(input);
+      return yield* stampClassifyResult(heuristicClassify(input), input);
     }
     const local = classifierHostIsLocal(baseUrl);
     const policy = yield* loadDocumentDataPolicyEffect({});
@@ -65,6 +87,6 @@ export function executeClassifyDocumentEffect(
           })
       )
     );
-    return parseClassifierHttpResponse(input, response);
+    return yield* stampClassifyResult(parseClassifierHttpResponse(input, response), input);
   });
 }

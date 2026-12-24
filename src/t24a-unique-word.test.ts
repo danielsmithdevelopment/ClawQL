@@ -9,8 +9,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearAllSessionLabelsSync } from "../packages/clawql-api/src/ifc/session-label-store.js";
 import { runWithMcpRequestContext } from "clawql-core";
-import { classifyDocument } from "../packages/clawql-documents/src/classify/classify-document.js";
-import { extractDocument } from "../packages/clawql-documents/src/langextract/extract-document.js";
+import {
+  classifyDocument,
+  handleClassifyDocumentToolInput,
+} from "../packages/clawql-documents/src/classify/classify-document.js";
+import {
+  extractDocument,
+  handleExtractDocumentToolInput,
+} from "../packages/clawql-documents/src/langextract/extract-document.js";
 import { ConfiguredInferenceGateway } from "../packages/clawql-inference/src/gateway.js";
 import { createInferenceHttpApp } from "../packages/clawql-inference/src/api/server.js";
 import { matchesExportFilter } from "../packages/clawql-inference/src/export/filter.js";
@@ -54,6 +60,9 @@ const ENV_KEYS = [
   "CLAWQL_SYNC_AUTO_PULL_ON_START",
   "CLAWQL_INFERENCE_MEMORY_ENRICH",
   "CLAWQL_INFERENCE_KEYS_ENABLED",
+  "CLAWQL_ENABLE_DOCUMENTS",
+  "CLAWQL_ENABLE_IDP_CLASSIFIER",
+  "CLAWQL_ENABLE_LANGEXTRACT",
 ] as const;
 
 function documentLeak(payload: unknown, unique: string): boolean {
@@ -455,6 +464,9 @@ describe("T24a unique-word in-scope paths", () => {
 
       delete process.env.CLASSIFIER_BASE_URL;
       delete process.env.LANGEXTRACT_BASE_URL;
+      process.env.CLAWQL_ENABLE_DOCUMENTS = "1";
+      process.env.CLAWQL_ENABLE_IDP_CLASSIFIER = "1";
+      process.env.CLAWQL_ENABLE_LANGEXTRACT = "1";
       const uploadText = await readFile(join(vault, "Memory", "uploads", "contract.md"), "utf8");
       const extracted = await extractDocument({
         text: `${uploadText}\nProperty Address: ${UNIQUE}\n`,
@@ -470,9 +482,29 @@ describe("T24a unique-word in-scope paths", () => {
         expect.arrayContaining(["source:document-tool", "data:local-only"])
       );
 
+      const extractedMcp = JSON.parse(
+        (
+          await handleExtractDocumentToolInput({
+            text: `${uploadText}\nProperty Address: ${UNIQUE}\n`,
+            schema_preset: "title_commitment",
+          })
+        ).content[0]!.text
+      ) as { ok?: boolean; ifcLabels?: string[]; extractions?: unknown };
+      expect(extractedMcp.ok).toBe(true);
+      expect(extractedMcp.ifcLabels).toEqual(
+        expect.arrayContaining(["source:document-tool", "data:local-only"])
+      );
+      const classifiedMcp = JSON.parse(
+        (await handleClassifyDocumentToolInput({ text: uploadText })).content[0]!.text
+      ) as { ok?: boolean; ifcLabels?: string[] };
+      expect(classifiedMcp.ok).toBe(true);
+      expect(classifiedMcp.ifcLabels).toEqual(
+        expect.arrayContaining(["source:document-tool", "data:local-only"])
+      );
+
       const summary = await runMemoryIngest({
         title: "Document tool summary",
-        insights: `${JSON.stringify(extracted)}\n${uploadText}`,
+        insights: `${JSON.stringify(extractedMcp)}\n${JSON.stringify(classifiedMcp)}\n${uploadText}`,
         append: false,
       });
       expect(summary.ok).toBe(true);
@@ -483,7 +515,7 @@ describe("T24a unique-word in-scope paths", () => {
       await expect(
         gateway.complete({
           model: "openai/gpt-4o",
-          messages: [{ role: "user", content: JSON.stringify(extracted) }],
+          messages: [{ role: "user", content: JSON.stringify(extractedMcp) }],
         })
       ).rejects.toThrow(/did not use them/);
       expect(seen.join("\n")).not.toContain(UNIQUE);

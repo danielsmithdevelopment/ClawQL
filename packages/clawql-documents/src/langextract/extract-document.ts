@@ -7,7 +7,6 @@ import {
 import { Effect } from "effect";
 import {
   assertLangextractBackendAllowed,
-  langextractBaseUrl,
   langextractToolEnabled,
   resolveLangextractBackend,
   resolveLangextractModelId,
@@ -474,29 +473,8 @@ export function parseLangextractHttpResponse(
 
 /** Promise façade — prefer {@link executeExtractDocumentEffect} for Effect callers. */
 async function extractDocumentImpl(input: ExtractDocumentInput): Promise<ExtractDocumentResult> {
-  const baseUrl = langextractBaseUrl();
-  const { stampDocumentToolResult } = await import("../document-tool-labels.js");
-  if (!baseUrl) {
-    return stampDocumentToolResult(heuristicExtract(input), input.text);
-  }
-  const backend = resolveLangextractBackend(input.backend);
-  try {
-    assertLangextractBackendAllowed(backend);
-  } catch (cause) {
-    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
-    decideDocumentRelease({
-      policy,
-      labels: [DOCUMENT_UPLOAD_LABEL],
-      isDocument: true,
-      destination: { kind: "third-party", provider: backend },
-    });
-    return {
-      ok: false,
-      error: cause instanceof Error ? cause.message : String(cause),
-    };
-  }
-  const response = await postLangextractHttp(input, baseUrl);
-  return stampDocumentToolResult(parseLangextractHttpResponse(response), input.text);
+  const { executeExtractDocumentEffect } = await import("../effect/extract-document-effect.js");
+  return Effect.runPromise(executeExtractDocumentEffect(input));
 }
 
 export function extractDocumentEffect(

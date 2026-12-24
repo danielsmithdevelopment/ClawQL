@@ -1,11 +1,6 @@
 import { logMcpToolShape } from "clawql-api/mcp/tool-shape-log";
-import {
-  decideDocumentRelease,
-  DOCUMENT_UPLOAD_LABEL,
-  loadDocumentDataPolicyEffect,
-} from "clawql-core";
 import { Effect } from "effect";
-import { classifierBaseUrl, classifierMinConfidence, idpClassifierToolEnabled } from "./env.js";
+import { classifierMinConfidence, idpClassifierToolEnabled } from "./env.js";
 import { classifyDocumentToolZodShape, decodeClassifyDocumentInput } from "../schema/index.js";
 
 /** @deprecated Prefer {@link classifyDocumentToolZodShape}. */
@@ -146,42 +141,9 @@ export function parseClassifierHttpResponse(
   }
 }
 
-/** Promise façade — prefer {@link executeClassifyDocumentEffect} for Effect callers. */
-function classifierUrlIsLocal(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    return host === "127.0.0.1" || host === "localhost" || host === "::1";
-  } catch {
-    return false;
-  }
-}
-
 async function classifyDocumentImpl(input: ClassifyDocumentInput): Promise<ClassifyDocumentResult> {
-  const baseUrl = classifierBaseUrl();
-  const { stampDocumentToolResult } = await import("../document-tool-labels.js");
-  const sourceText = [input.docling_md, input.text, JSON.stringify(input.docling_json ?? {})]
-    .filter(Boolean)
-    .join("\n");
-  if (!baseUrl) {
-    return stampDocumentToolResult(heuristicClassify(input), sourceText);
-  }
-  const local = classifierUrlIsLocal(baseUrl);
-  const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
-  const decision = decideDocumentRelease({
-    policy,
-    labels: [DOCUMENT_UPLOAD_LABEL],
-    isDocument: true,
-    destination: local ? { kind: "org-computer" } : { kind: "third-party", provider: null },
-  });
-  if (!local || !decision.release) {
-    return {
-      ok: false,
-      error:
-        "Document sorting refuses a remote classifier. CLASSIFIER_BASE_URL must be a local backend.",
-    };
-  }
-  const response = await postClassifierHttp(input, baseUrl);
-  return stampDocumentToolResult(parseClassifierHttpResponse(input, response), sourceText);
+  const { executeClassifyDocumentEffect } = await import("../effect/classify-document-effect.js");
+  return Effect.runPromise(executeClassifyDocumentEffect(input));
 }
 
 export function classifyDocumentEffect(

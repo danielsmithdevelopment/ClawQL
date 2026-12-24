@@ -22,19 +22,35 @@ import {
   langextractBaseUrl,
   resolveLangextractBackend,
 } from "../langextract/env.js";
+import { stampDocumentToolResultEffect } from "../document-tool-labels.js";
 import { DocumentsError } from "./documents-errors.js";
 
 /**
  * Extract pipeline as Effect.gen.
  * Remote fetch via {@link postLangextractHttpEffect}; heuristic + parse are sync.
  */
+function stampExtractResult(
+  result: ExtractDocumentResult,
+  input: ExtractDocumentInput
+): Effect.Effect<ExtractDocumentResult, DocumentsError> {
+  return stampDocumentToolResultEffect(result, input.text).pipe(
+    Effect.mapError(
+      (cause) =>
+        new DocumentsError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        })
+    )
+  );
+}
+
 export function executeExtractDocumentEffect(
   input: ExtractDocumentInput
 ): Effect.Effect<ExtractDocumentResult, DocumentsError> {
   return Effect.gen(function* () {
     const baseUrl = langextractBaseUrl();
     if (!baseUrl) {
-      return heuristicExtract(input);
+      return yield* stampExtractResult(heuristicExtract(input), input);
     }
     const backend = resolveLangextractBackend(input.backend);
     try {
@@ -75,6 +91,6 @@ export function executeExtractDocumentEffect(
           })
       )
     );
-    return parseLangextractHttpResponse(response);
+    return yield* stampExtractResult(parseLangextractHttpResponse(response), input);
   });
 }
