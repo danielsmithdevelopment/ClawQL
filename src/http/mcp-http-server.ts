@@ -1296,7 +1296,7 @@ export async function startMcpHttpServer(): Promise<void> {
           Effect.catch(() => Effect.succeed(false as const))
         )
       ).then(async (result) => {
-        if (!result || result === false) return false;
+        if (result === false) return false;
         if (!Effect.runSync(billingRulesEnabled(process.env))) return result;
         const orgId = result.orgId?.trim() || result.tenantId?.trim() || "";
         if (!orgId) return false;

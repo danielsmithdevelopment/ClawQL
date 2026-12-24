@@ -14,9 +14,28 @@
  */
 
 import type { Express, RequestHandler } from "express";
+import rateLimit from "express-rate-limit";
 import { createHandler } from "graphql-http/lib/use/express";
 import { buildGraphQLSchema } from "clawql-api";
 import { loadSpec, resolveApiBaseUrl } from "clawql-api";
+
+function graphqlRateLimitPerMinute(): number {
+  const parsed = Number.parseInt(process.env.CLAWQL_GRAPHQL_RATE_LIMIT_PER_MIN ?? "120", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 120;
+}
+
+/** CodeQL js/missing-rate-limiting: authorized /graphql must be rate-limited. */
+function createGraphqlRateLimiter(): RequestHandler {
+  return rateLimit({
+    windowMs: 60_000,
+    max: graphqlRateLimitPerMinute(),
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (_req, res) => {
+      res.status(429).json({ error: "rate limit exceeded" });
+    },
+  });
+}
 
 export type AttachGraphqlOptions = {
   /** Gateway auth (or equivalent) — required when GraphQL is enabled. */
@@ -73,10 +92,11 @@ export async function attachGraphqlHttpToMcpApp(
       schema,
       context: () => contextValue,
     });
+    const limiter = createGraphqlRateLimiter();
     if (options.auth) {
-      app.all("/graphql", options.auth, handler);
+      app.all("/graphql", limiter, options.auth, handler);
     } else {
-      app.all("/graphql", handler);
+      app.all("/graphql", limiter, handler);
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
