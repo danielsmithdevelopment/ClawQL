@@ -627,6 +627,6 @@ describe("Stripe test clocks", () => {
       expect(result.ok).toBe(true);
       expect(result.detail).toMatch(/subscription/i);
     },
-    180_000
+    240_000
   );
 });

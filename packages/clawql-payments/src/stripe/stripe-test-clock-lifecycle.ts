@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { createOrg, resetOrgCreditsForTests } from "../credits/org.js";
 import { loadOrgBillingAccess } from "../plans/org-billing-access.js";
 import { processStripeWebhookEvent } from "./webhook.js";
+import { Effect } from "effect";
 import type Stripe from "stripe";
 
 type StripeJson = Record<string, unknown> & {
@@ -20,6 +21,32 @@ type StripeJson = Record<string, unknown> & {
   status?: string;
   error?: { message?: string };
 };
+
+const TEST_CLOCK_READY_TIMEOUT_MS = 120_000;
+
+async function waitForTestClockReady(
+  stripe: (method: string, path: string, body?: Record<string, string>) => Promise<StripeJson>,
+  clockId: string
+): Promise<void> {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const deadline = Date.now() + TEST_CLOCK_READY_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        const clock = yield* Effect.tryPromise({
+          try: () => stripe("GET", `test_helpers/test_clocks/${clockId}`),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        const status = String(clock.status ?? "");
+        if (status === "ready") return;
+        if (status === "internal_failure") {
+          return yield* Effect.fail(new Error("Stripe test clock entered internal_failure"));
+        }
+        yield* Effect.sleep("2 seconds");
+      }
+      return yield* Effect.fail(new Error("Stripe test clock did not become ready"));
+    })
+  );
+}
 
 async function applyClockSubscriptionToApp(input: {
   readonly env: NodeJS.ProcessEnv;
@@ -145,6 +172,7 @@ export async function runStripeTestClockLifecycle(input: {
   await stripe("POST", `test_helpers/test_clocks/${clock.id}/advance`, {
     frozen_time: String(frozen + 32 * 86400),
   });
+  await waitForTestClockReady(stripe, clock.id ?? "");
   const canceled = await stripe("DELETE", `subscriptions/${subscription.id}`);
   await applyClockSubscriptionToApp({
     env,
