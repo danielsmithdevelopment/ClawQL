@@ -139,6 +139,20 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/agent-sessions.json", env)
     ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Payments/money-requests.json", env)).toBe(
+      false
+    );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Payments/money-requests.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/repositories.json", env)).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/repositories.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/acp-agents.json", env)).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/acp-agents.json", env)
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });

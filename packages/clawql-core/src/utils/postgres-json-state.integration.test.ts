@@ -893,4 +893,107 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(orgRows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of money-requests, repositories, and acp-agents stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const cases = [
+        {
+          file: join(home, "Payments", "money-requests.json"),
+          body: {
+            version: 1,
+            requests: {
+              r1: {
+                inviteUrl:
+                  "https://pay.example/credits/request/invite?request_id=r1&token=invite-token-not-real",
+              },
+            },
+          },
+          needles: ["invite-token-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "Payments", "money-requests.json"),
+          body: {
+            version: 1,
+            requests: {
+              r2: {
+                inviteUrl:
+                  "https://pay.example/credits/request/invite?request_id=r2&token=invite-token-org-not-real",
+              },
+            },
+          },
+          needles: ["invite-token-org-not-real"],
+        },
+        {
+          file: join(home, "Dashboard", "repositories.json"),
+          body: {
+            version: 1,
+            repositories: [{ setupCommand: "export TOKEN=repo-cmd-not-real" }],
+          },
+          needles: ["repo-cmd-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "Dashboard", "repositories.json"),
+          body: {
+            version: 1,
+            repositories: [{ setupCommand: "export TOKEN=repo-org-not-real" }],
+          },
+          needles: ["repo-org-not-real"],
+        },
+        {
+          file: join(home, "Dashboard", "acp-agents.json"),
+          body: {
+            version: 1,
+            agents: [
+              {
+                command: "agent --token acp-token-not-real",
+                argv: ["agent", "--token", "acp-token-not-real"],
+              },
+            ],
+          },
+          needles: ["acp-token-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "Dashboard", "acp-agents.json"),
+          body: {
+            version: 1,
+            agents: [
+              {
+                command: "agent --token acp-token-org-not-real",
+                argv: ["agent", "--token", "acp-token-org-not-real"],
+              },
+            ],
+          },
+          needles: ["acp-token-org-not-real"],
+        },
+      ];
+      for (const row of cases) {
+        await mkdir(join(row.file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(row.file, row.body);
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const row of cases) {
+        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
+          true
+        );
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+      }
+      const needles = cases
+        .flatMap((row) => row.needles)
+        .map((needle) => `body::text LIKE '%${needle}%'`)
+        .join(" OR ");
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%money-requests.json' OR path LIKE '%repositories.json' OR path LIKE '%acp-agents.json' OR ${needles}`,
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%money-requests.json' OR path LIKE '%repositories.json' OR path LIKE '%acp-agents.json' OR ${needles}`,
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });
