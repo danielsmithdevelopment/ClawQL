@@ -14,6 +14,8 @@ import {
 import {
   applyManagedEnv,
   makeClawqlHome,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -57,6 +59,7 @@ describe("Agent Chat guest link wire (P11)", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
       },
     });
+    await provisionInternalWireOrg(ORG);
   });
 
   afterEach(async () => {
@@ -67,12 +70,17 @@ describe("Agent Chat guest link wire (P11)", () => {
     }
   });
 
-  function register(token: string): void {
+  async function register(token: string): Promise<void> {
     stub.users.set(token, {
       id: "user-guest",
       email: "ops@example.com",
       app_metadata: { role: "Approver", org_id: ORG, org_name: "Guest" },
       user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: "user-guest",
+      email: "ops@example.com",
     });
   }
 
@@ -114,7 +122,7 @@ describe("Agent Chat guest link wire (P11)", () => {
 
   it("creates a link, serves a read-only view, and refuses writes", async () => {
     const token = "tok-guest-read";
-    register(token);
+    await register(token);
     const sessionId = await seedSession();
     const { POST } = await import("../route");
     const created = await POST(
@@ -171,7 +179,7 @@ describe("Agent Chat guest link wire (P11)", () => {
 
   it("fails closed after revoke", async () => {
     const token = "tok-guest-revoke";
-    register(token);
+    await register(token);
     const sessionId = await seedSession();
     const { POST } = await import("../route");
     const created = await POST(

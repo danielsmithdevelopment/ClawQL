@@ -8,6 +8,8 @@ import {
   makeClawqlHome,
   managedRequest,
   mintAccessTokenJwt,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -45,6 +47,7 @@ describe("GET /org/audit/export wire", () => {
     applyManagedEnv({ home, stub });
     process.env.CLAWQL_MANAGED_ORG_ID = ORG;
     delete process.env.CLAWQL_E2E_HARNESS;
+    await provisionInternalWireOrg(ORG);
     // Tight budgets so 429 is easy to hit in this suite.
     process.env.CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_EXPORT_PER_MIN = "2";
     process.env.CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_EXPORT_IP_PER_MIN = "2";
@@ -58,19 +61,28 @@ describe("GET /org/audit/export wire", () => {
     }
   });
 
-  function registerUser(
+  async function registerUser(
     token: string,
     input: { userId?: string; role?: string; orgId?: string } = {},
-  ): void {
+  ): Promise<void> {
+    const userId = input.userId ?? "user-audit-admin";
+    const orgId = input.orgId ?? ORG;
+    const role = input.role ?? "Billing admin";
     stub.users.set(token, {
-      id: input.userId ?? "user-audit-admin",
+      id: userId,
       email: "admin@example.com",
       app_metadata: {
-        role: input.role ?? "Billing admin",
-        org_id: input.orgId ?? ORG,
+        role,
+        org_id: orgId,
         org_name: "Audit Export Wire Org",
       },
       user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId,
+      userId,
+      email: "admin@example.com",
+      orgRole: role === "Member" ? "member" : "billing_admin",
     });
   }
 
@@ -90,7 +102,7 @@ describe("GET /org/audit/export wire", () => {
       sub: "user-member",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token, { userId: "user-member", role: "Member" });
+    await registerUser(token, { userId: "user-member", role: "Member" });
     const { GET } = await import("./route");
     const res = await GET(
       managedRequest(token, {
@@ -107,7 +119,7 @@ describe("GET /org/audit/export wire", () => {
       sub: "user-audit-admin",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token, { role: "Billing admin" });
+    await registerUser(token, { role: "Billing admin" });
     const { GET } = await import("./route");
     const res = await GET(
       managedRequest(token, {
@@ -130,7 +142,7 @@ describe("GET /org/audit/export wire", () => {
       sub: "user-audit-rate",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token, { userId: "user-audit-rate", role: "Org admin" });
+    await registerUser(token, { userId: "user-audit-rate", role: "Org admin" });
     const { GET } = await import("./route");
     const statuses: number[] = [];
     for (let i = 0; i < 4; i += 1) {
