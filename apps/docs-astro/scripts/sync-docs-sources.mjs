@@ -162,6 +162,37 @@ function unpublishedVisionPricing(sourceRel, markdown) {
       "| **Managed Hosted**              | Hosted pricing is not announced yet. Request access. |"
     )
     .replace(
+      "| **Managed Hosted**   | Shared multi-tenant or dedicated single-tenant. Hosted pricing is not announced yet. Fully managed. Tenant provisioned on signup.                      |\n| **Enterprise**       | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet. |",
+      "| **Managed Hosted**   | Hosted pricing is not announced yet. Request access. |"
+    )
+    .replace(
+      `| Developer (planned)     | Not announced | Gateway + memory (+ Onyx on Teams); no IDP/GPU                                                                                                                             |
+| Shared                  | Not announced | Full IDP + Onyx + VDR + vault                                                                                                                                              |
+| Dedicated               | Not announced | Single-tenant; sovereign AI bundle; SSO/RBAC                                                                                                                               |
+| Enterprise              | Not announced | SLA, HITL, vertical adapters, multi-region                                                                                                                                 |
+| Sovereign Security Pack | Not announced | Kata, weight integrity, Panguard fail-closed, YubiKey signing, Presidio pre-log, monthly posture (base local WORM is on by default; Object Lock on Cloud paid / regulated) |`,
+      "| Hosted                  | Not announced | Hosted pricing is not announced yet. Request access. |"
+    )
+    .replace(
+      "> Hosted plan prices are not announced yet. See also `docs/gtm/` (internal). Do not publish a hosted dollar amount from this draft.",
+      "> Hosted pricing is not announced yet. Request access."
+    )
+    .replace(
+      `### Full Stack Replacement Value
+
+Representative: 25 users, 25k docs/mo, VDR + compliance.
+
+| Component       | Incumbent vs ClawQL Dedicated                                               |
+| --------------- | --------------------------------------------------------------------------- |
+| IDP             | Hyperscience / ABBYY five–six figures → **included**                        |
+| VDR             | Intralinks/Datasite/Ansarada → **included**                                 |
+| Semantic search | Algolia/Coveo/Glean → **included**                                          |
+| Merkle audit    | Custom build → **included**                                                 |
+| Sovereign LLM   | Not available elsewhere → **included on Dedicated**                         |
+| **Total**       | $8k–15k+/mo incumbents vs hosted ClawQL pricing, which is not announced yet |`,
+      "### Hosted pricing\n\nHosted pricing is not announced yet. Request access."
+    )
+    .replace(
       "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |\n",
       ""
     )
