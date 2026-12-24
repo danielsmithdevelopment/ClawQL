@@ -332,7 +332,7 @@ Security constraints (credentials never baked; SHA-256 verify of pulled vault fi
 | Sync credentials            | Never baked            | Injected (Vault, instance role, secrets manager) |
 | Team `Memory/` notes        | —                      | `clawql sync pull`                               |
 | Health gate                 | `clawql doctor` (bake) | `clawql doctor --smoke` (boot)                   |
-| Managed Edge Gateway        | —                      | Hosted pricing is not announced yet. Request access. `/mcp` + `/v1` after vault |
+| Managed Edge Gateway        | —                      | `/mcp` + `/v1` after vault |
 
 ### Quick start (operators)
 

@@ -162,8 +162,8 @@ function unpublishedVisionPricing(sourceRel, markdown) {
       "| **Managed Hosted**              | Hosted pricing is not announced yet. Request access. |"
     )
     .replace(
-      "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |",
-      "| Hosted | Hosted pricing is not announced yet. Request access. |"
+      "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |\n",
+      ""
     )
     .replace("| Planned         | $29–99/mo      |", "| Planned         | Not announced  |")
     .replace(
