@@ -91,7 +91,7 @@ export default function Page() {
           FedRAMP authorization today.
         </li>
         <li>
-          <strong>Free or trial:</strong> logical isolation only; does not accept regulated data.
+          Hosted pricing is not announced yet. Request access. Logical isolation only; does not accept regulated data.
         </li>
       </ul>
 

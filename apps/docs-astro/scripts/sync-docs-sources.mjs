@@ -163,7 +163,7 @@ function unpublishedVisionPricing(sourceRel, markdown) {
     )
     .replace(
       "| **Enterprise (from $3,500/mo)** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region.        |",
-      "| **Enterprise** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet.        |"
+      "| Hosted | Hosted pricing is not announced yet. Request access. |"
     )
     .replace("| Planned         | $29–99/mo      |", "| Planned         | Not announced  |")
     .replace(
@@ -176,6 +176,22 @@ function unpublishedVisionPricing(sourceRel, markdown) {
     .replace(
       "| **Total**       | $8k–15k+/mo incumbents vs **≤$799/mo** placeholder hosted maximum |",
       "| **Total**       | Hosted pricing is not announced yet. |"
+    )
+    .replace(
+      "No document data sent to external SaaS LLM APIs on Dedicated/Enterprise sovereign paths.",
+      "No document data sent to external SaaS LLM APIs on hosted sovereign paths."
+    )
+    .replace(
+      "| Component       | Incumbent vs ClawQL Dedicated                                     |",
+      "| Component       | Incumbent vs hosted ClawQL                                        |"
+    )
+    .replace(
+      "| Sovereign LLM   | Not available elsewhere → **included on Dedicated**               |",
+      "| Sovereign LLM   | Not available elsewhere → **included on hosted**                  |"
+    )
+    .replace(
+      "Hosted Dedicated/Enterprise run a sovereign fleet inside the tenant boundary.",
+      "Hosted deployments run a sovereign fleet inside the tenant boundary."
     );
 }
 

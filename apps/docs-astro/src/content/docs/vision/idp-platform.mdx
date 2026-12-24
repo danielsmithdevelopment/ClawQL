@@ -75,7 +75,7 @@ ClawQL is available in configurations that run identical pipeline logic.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | **Self-Hosted ($0)**            | Full OSS stack on your own infrastructure. All bundles self-managed via Helm. Apache 2.0 core. No license fee.           |
 | **Managed Hosted**              | Hosted pricing is not announced yet. Request access. |
-| **Enterprise** | Dedicated node, custom SLA, on-call, HITL, vertical fine-tune adapters, security review assistance, multi-region. Hosted pricing is not announced yet.        |
+| Hosted | Hosted pricing is not announced yet. Request access. |
 
 The GPL-3.0 Paperless-ngx dependency is **removed from the hosted stack**. The ClawQL-native archive layer (Nextcloud + Postgres + Onyx) replaces it. Self-hosted operators who prefer Paperless-ngx can enable it via feature toggle. See [Licensing Summary](#licensing-summary).
 
@@ -90,7 +90,7 @@ ClawQL's IDP platform automates the full document lifecycle: ingestion, classifi
 ### Core Architecture Principles
 
 - **Twelve-layer token efficiency:** Compounds across input, output, prose, caching, semantic deduplication, history, prompt trimming, model routing, structured-output hints, token budgets, optional prefill, and the fine-tune flywheel.
-- **Local-first:** Processing runs in the operator's environment (self-hosted) or a dedicated tenant (hosted). No document data sent to external SaaS LLM APIs on Dedicated/Enterprise sovereign paths.
+- **Local-first:** Processing runs in the operator's environment (self-hosted) or a dedicated tenant (hosted). No document data sent to external SaaS LLM APIs on hosted sovereign paths.
 - **Specification-driven:** Every service exposes an OpenAPI (or GraphQL) surface loaded into ClawQL for uniform `search()` / `execute()`. The **`mcp-api-adapter`** package exposes every MCP tool as `POST /\{toolName\}` (+ GraphQL, `/mcp`, gRPC, `gen-cli`) so HTTP clients and Workers can call tools without speaking MCP wire protocol. Production paths may use gRPC directly.
 - **Persistent memory:** Obsidian vault + `memory_ingest` / `memory_recall` for institutional knowledge across sessions.
 - **Sovereign AI inference:** Fine-tuned model fleet via vLLM inside the tenant boundary; Istio egress block at the mesh layer.
@@ -358,13 +358,13 @@ Compare gateways only with **measured, equal-arm** results ([`/benchmarks`](http
 
 Representative: 25 users, 25k docs/mo, VDR + compliance.
 
-| Component       | Incumbent vs ClawQL Dedicated                                     |
+| Component       | Incumbent vs hosted ClawQL                                        |
 | --------------- | ----------------------------------------------------------------- |
 | IDP             | Hyperscience / ABBYY five–six figures → **included**              |
 | VDR             | Intralinks/Datasite/Ansarada → **included**                       |
 | Semantic search | Algolia/Coveo/Glean → **included**                                |
 | Merkle audit    | Custom build → **included**                                       |
-| Sovereign LLM   | Not available elsewhere → **included on Dedicated**               |
+| Sovereign LLM   | Not available elsewhere → **included on hosted**                  |
 | **Total**       | Hosted pricing is not announced yet. |
 
 ### Verticals
@@ -449,7 +449,7 @@ Same Helm chart; feature flags (`ENABLE_ONYX`, `ENABLE_CONESHARE`, `ENABLE_ISTIO
 
 ## Sovereign AI: Multi-Model Fleet
 
-Hosted Dedicated/Enterprise run a sovereign fleet inside the tenant boundary. Harnesses call **one** OpenAI-compatible Gateway endpoint; routing, NSV/SGDOP, prompts, and Langfuse emission live in one place.
+Hosted deployments run a sovereign fleet inside the tenant boundary. Harnesses call **one** OpenAI-compatible Gateway endpoint; routing, NSV/SGDOP, prompts, and Langfuse emission live in one place.
 
 ### Role-Based Models
 
