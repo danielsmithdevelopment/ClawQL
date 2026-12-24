@@ -70,6 +70,29 @@ describe("applyStripeSubscriptionBilling", () => {
     expect((await getOrg("paying", env))?.stripeSubscriptionId).toBe("sub_paying");
   });
 
+  it("ignores a late cancel for an old subscription id even when clawql_org_id matches", async () => {
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_old",
+      customerId: "cus_paying",
+      status: "canceled",
+      priceId: "price_clock_small",
+      currentPeriodEnd: 100,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: 200,
+      orgIdHint: "paying",
+      metadata: { clawql_org_id: "paying" },
+      env,
+    });
+    const org = await getOrg("paying", env);
+    expect(org?.stripeSubscriptionStatus).toBe("active");
+    expect(org?.stripeSubscriptionId).toBe("sub_paying");
+    const access = await loadOrgBillingAccess("paying", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: "300",
+    });
+    expect(access.readOnly).toBe(false);
+  });
+
   it("uses ended_at for the read-only window start on deleted subscriptions", async () => {
     const endedAt = 1_700_000_000;
     const periodEnd = periodEndFromSubscription({
@@ -89,6 +112,57 @@ describe("applyStripeSubscriptionBilling", () => {
     });
     expect((await getOrg("acme", env))?.stripeCurrentPeriodEnd).toBe(endedAt);
     expect((await getOrg("acme", env))?.cancelAtPeriodEnd).toBe(false);
+  });
+
+  it("starts the 90-day window at ended_at when a canceled subscription is deleted", async () => {
+    const endedAt = 1_750_000_000;
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "canceled",
+      priceId: "price_clock_small",
+      currentPeriodEnd: endedAt,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: endedAt,
+      env,
+    });
+    const access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(endedAt + 10),
+    });
+    expect(access.readOnly).toBe(true);
+    expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
+  });
+
+  it("starts the 90-day window when unpaid yearly renewal omits ended_at", async () => {
+    const unpaidSince = 1_760_000_000;
+    const yearlyPeriodEnd = unpaidSince + 365 * 86400;
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "unpaid",
+      priceId: "price_clock_small",
+      currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: unpaidSince,
+      env,
+    });
+    const org = await getOrg("acme", env);
+    expect(org?.billingReadOnlySinceUnix).toBe(unpaidSince);
+    expect(org?.stripeCurrentPeriodEnd).toBe(unpaidSince);
+    expect(
+      periodEndFromSubscription({
+        status: "unpaid",
+        current_period_end: yearlyPeriodEnd,
+      })
+    ).toBeNull();
+    const access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(unpaidSince + 10),
+    });
+    expect(access.readOnly).toBe(true);
+    expect(access.deletionAtUnix).toBe(unpaidSince + 90 * 86400);
+    expect(access.deletionAtUnix).toBeLessThan(yearlyPeriodEnd + 90 * 86400);
   });
 
   it("honors cancel_at_period_end from Stripe on deleted events", async () => {

@@ -24,7 +24,12 @@ import {
   resolveExistingSessionIdentityEffect,
   supabaseSelfServeCheckoutEnabledEffect,
 } from "./checkout-identity.js";
-import { existingOrgIdForBillingAdminCheckout } from "./checkout-repayment-org.js";
+import {
+  listBillingAdminCheckoutOrgsWithStripeCustomer,
+  orgHasActiveStripeSubscription,
+  resolveSignedInCheckoutOrg,
+} from "./checkout-repayment-org.js";
+import { StripeBillingService } from "../stripe/stripe-billing-service.js";
 import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
@@ -124,6 +129,8 @@ function parseCheckoutSessionBody(
       successUrl: string;
       cancelUrl: string;
       billingMode?: CheckoutBillingMode;
+      existingOrgId?: string;
+      newCompany?: boolean;
     }
   | { error: string } {
   if (!body || typeof body !== "object") return { error: "JSON body required" };
@@ -147,8 +154,27 @@ function parseCheckoutSessionBody(
     }
     billingMode = b.billingMode;
   }
+  const existingOrgId =
+    typeof b.existingOrgId === "string" && b.existingOrgId.trim()
+      ? b.existingOrgId.trim().toLowerCase()
+      : undefined;
+  const newCompany = b.newCompany === true;
+  if (newCompany && existingOrgId) {
+    return {
+      error: 'Choose either an existing organization or "new company", not both.',
+    };
+  }
   // Intentionally ignore any client-supplied supabaseUserId / clawqlUserId.
-  return { plan, orgName, ownerEmail, successUrl, cancelUrl, billingMode };
+  return {
+    plan,
+    orgName,
+    ownerEmail,
+    successUrl,
+    cancelUrl,
+    billingMode,
+    existingOrgId,
+    newCompany: newCompany || undefined,
+  };
 }
 
 function parseProvisionBody(body: unknown): ProvisionOrgInput | { error: string } {
@@ -222,6 +248,55 @@ export function attachProvisioningRoutes(
   app.options(`${base}/checkout/session`, checkoutCors, (_req, res) => {
     res.status(204).end();
   });
+  app.options(`${base}/checkout/options`, checkoutCors, (_req, res) => {
+    res.status(204).end();
+  });
+  app.get(`${base}/checkout/options`, checkoutCors, (req, res) => {
+    void (async () => {
+      if (!isSelfServeCheckoutEnabled(env)) {
+        res.status(503).json({
+          error: "Self-serve Checkout disabled — set CLAWQL_SELF_SERVE_CHECKOUT=1",
+        });
+        return;
+      }
+      const supabaseOn = Effect.runSync(supabaseSelfServeCheckoutEnabledEffect(env));
+      if (!supabaseOn) {
+        res.status(503).json({
+          error: "Signed-in checkout org choice requires Supabase sign-in.",
+        });
+        return;
+      }
+      const token = bearerToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: "Authorization Bearer token required (Supabase access token)",
+        });
+        return;
+      }
+      try {
+        const identity = await Effect.runPromise(
+          resolveCheckoutSessionIdentityEffect(token, env, "").pipe(
+            Effect.provide(checkoutIdentityLayer(env))
+          )
+        );
+        const orgs = await listBillingAdminCheckoutOrgsWithStripeCustomer(
+          identity.user.userId,
+          env
+        );
+        res.status(200).json({
+          orgs,
+          newCompanyLabel: "new company",
+          message:
+            orgs.length > 0
+              ? "Choose an Ontologiql organization or start a new company."
+              : "No existing Stripe customer — checkout will start a new company.",
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        res.status(500).json({ error: message });
+      }
+    })();
+  });
   app.post(`${base}/checkout/session`, checkoutCors, (req, res) => {
     void (async () => {
       if (!isSelfServeCheckoutEnabled(env)) {
@@ -254,33 +329,72 @@ export function attachProvisioningRoutes(
               Effect.provide(checkoutIdentityLayer(env))
             )
           );
-          const existingOrgId = await existingOrgIdForBillingAdminCheckout(
-            identity.user.userId,
-            env
-          );
-          session = await runPaymentsEffect(
-            Effect.gen(function* () {
-              return yield* name(UserId(identity.claims.sub), (namedUser) =>
-                Effect.gen(function* () {
-                  const proof = yield* verifiedCheckoutSessionUserEffect(namedUser, {
-                    sub: identity.claims.sub,
-                  });
-                  if (!proof) {
-                    return yield* Effect.fail(
-                      new Error("VerifiedCheckoutSessionUser proof failed")
-                    );
-                  }
-                  return yield* createCheckoutSessionWithVerifiedUserEffect(namedUser, proof, {
-                    ...checkout,
-                    clawqlUserId: identity.user.userId,
-                    existingOrgId,
-                    env,
-                  });
-                })
-              );
-            }),
-            env
-          );
+          const resolved = await resolveSignedInCheckoutOrg({
+            userId: identity.user.userId,
+            existingOrgId: parsed.existingOrgId,
+            newCompany: parsed.newCompany,
+            env,
+          });
+          if (resolved.kind === "needs_choice") {
+            res.status(409).json({
+              needsOrgChoice: true,
+              orgs: resolved.orgs,
+              newCompanyLabel: "new company",
+              message: "Choose an Ontologiql organization or start a new company.",
+            });
+            return;
+          }
+          if (resolved.kind === "invalid") {
+            res.status(400).json({ error: resolved.message });
+            return;
+          }
+          if (resolved.kind === "existing" && orgHasActiveStripeSubscription(resolved.org)) {
+            const customerId = resolved.org.stripeCustomerId?.trim();
+            if (!customerId) {
+              res.status(400).json({ error: "That organization has no Stripe customer." });
+              return;
+            }
+            session = await runPaymentsEffect(
+              Effect.gen(function* () {
+                const billing = yield* StripeBillingService;
+                const portal = yield* billing.createPortalSession({
+                  customerId,
+                  returnUrl: checkout.successUrl,
+                  env,
+                });
+                return {
+                  kind: "billing_portal" as const,
+                  url: portal.url,
+                };
+              }),
+              env
+            );
+          } else {
+            const existingOrgId = resolved.kind === "existing" ? resolved.org.orgId : undefined;
+            session = await runPaymentsEffect(
+              Effect.gen(function* () {
+                return yield* name(UserId(identity.claims.sub), (namedUser) =>
+                  Effect.gen(function* () {
+                    const proof = yield* verifiedCheckoutSessionUserEffect(namedUser, {
+                      sub: identity.claims.sub,
+                    });
+                    if (!proof) {
+                      return yield* Effect.fail(
+                        new Error("VerifiedCheckoutSessionUser proof failed")
+                      );
+                    }
+                    return yield* createCheckoutSessionWithVerifiedUserEffect(namedUser, proof, {
+                      ...checkout,
+                      clawqlUserId: identity.user.userId,
+                      existingOrgId,
+                      env,
+                    });
+                  })
+                );
+              }),
+              env
+            );
+          }
         } else {
           session = await createStripeCheckoutSession({ ...checkout, env });
         }

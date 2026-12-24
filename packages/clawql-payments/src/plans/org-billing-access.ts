@@ -149,10 +149,14 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
   }
 
   if (ended || unpaid || (input.cancelAtPeriodEnd && periodEnd != null && now >= periodEnd)) {
+    const windowStart =
+      unpaid && input.readOnlySinceUnix != null
+        ? input.readOnlySinceUnix
+        : (periodEnd ?? input.readOnlySinceUnix);
     return readOnlyWindow({
       orgId: input.orgId,
       status,
-      periodEnd,
+      periodEnd: windowStart,
       readOnlySinceUnix: input.readOnlySinceUnix,
       now,
       reason:
@@ -251,6 +255,7 @@ export async function loadOrgBillingAccess(
     stripeSubscriptionStatus: org.stripeSubscriptionStatus,
     cancelAtPeriodEnd: org.cancelAtPeriodEnd,
     stripeCurrentPeriodEnd: org.stripeCurrentPeriodEnd,
+    readOnlySinceUnix: org.billingReadOnlySinceUnix ?? null,
     nowUnix: nowUnixFrom(env),
     hosted,
     env,

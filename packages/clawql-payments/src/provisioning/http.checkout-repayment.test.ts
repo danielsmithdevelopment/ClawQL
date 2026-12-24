@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { resetDefaultAuditRingBufferForTests } from "clawql-core";
 import { resetPaymentAuditStoreForTests } from "../audit/worm.js";
-import { createOrg, resetOrgCreditsForTests } from "../credits/org.js";
+import { createOrg, patchOrgBilling, resetOrgCreditsForTests } from "../credits/org.js";
 import { CreditsLedgerService } from "../credits/ledger.js";
 import {
   resetPaymentsEffectRuntimeForTests,
@@ -23,6 +23,12 @@ const mockCheckoutCreate = vi.hoisted(() =>
   }))
 );
 
+const mockPortalCreate = vi.hoisted(() =>
+  vi.fn(async () => ({
+    url: "https://billing.stripe.com/session/portal_http",
+  }))
+);
+
 const mockIdentity = vi.hoisted(() => ({
   claims: { sub: "sup-billing-admin", email: "admin@repay.co" },
   user: { userId: "usr_billing_admin" },
@@ -31,6 +37,7 @@ const mockIdentity = vi.hoisted(() => ({
 vi.mock("stripe", () => ({
   default: class StripeMock {
     checkout = { sessions: { create: mockCheckoutCreate } };
+    billingPortal = { sessions: { create: mockPortalCreate } };
   },
 }));
 
@@ -75,6 +82,7 @@ describe("checkout/session repayment (signed-in org)", () => {
 
   beforeEach(async () => {
     mockCheckoutCreate.mockClear();
+    mockPortalCreate.mockClear();
     home = await mkdtemp(join(tmpdir(), "clawql-http-repay-"));
     env = {
       ...process.env,
@@ -149,7 +157,16 @@ describe("checkout/session repayment (signed-in org)", () => {
     });
   });
 
-  it("sets Stripe Checkout customer to the billing-admin org customer", async () => {
+  it("requires org choice instead of picking the first Stripe customer", async () => {
+    await createOrg(
+      {
+        orgId: "second-org",
+        billingAdminTenantId: "usr_billing_admin",
+        stripeCustomerId: "cus_other",
+        displayName: "Second Org",
+      },
+      env
+    );
     await withApp(env, async (base) => {
       const res = await fetch(`${base}/payments/checkout/session`, {
         method: "POST",
@@ -165,6 +182,34 @@ describe("checkout/session repayment (signed-in org)", () => {
           cancelUrl: "https://example.com/cancel",
         }),
       });
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as {
+        needsOrgChoice?: boolean;
+        orgs?: Array<{ orgId: string }>;
+      };
+      expect(body.needsOrgChoice).toBe(true);
+      expect(body.orgs?.map((row) => row.orgId).sort()).toEqual(["repay-http", "second-org"]);
+      expect(mockCheckoutCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  it("sets Stripe Checkout customer when the buyer chooses an existing org", async () => {
+    await withApp(env, async (base) => {
+      const res = await fetch(`${base}/payments/checkout/session`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer fake-supabase-jwt",
+        },
+        body: JSON.stringify({
+          plan: "clock-small",
+          orgName: "Repay HTTP",
+          ownerEmail: "admin@repay.co",
+          successUrl: "https://example.com/ok",
+          cancelUrl: "https://example.com/cancel",
+          existingOrgId: "repay-http",
+        }),
+      });
       expect(res.status).toBe(201);
       const body = (await res.json()) as { id: string; url: string };
       expect(body.id).toBe("cs_http_repay");
@@ -173,6 +218,43 @@ describe("checkout/session repayment (signed-in org)", () => {
       expect(params.customer).toBe("cus_http_reuse");
       expect(params).not.toHaveProperty("customer_email");
       expect(params.metadata).toMatchObject({ clawql_org_id: "repay-http" });
+    });
+  });
+
+  it("sends active customers to the Stripe billing portal instead of Checkout", async () => {
+    await resetOrgCreditsForTests(env);
+    await createOrg(
+      {
+        orgId: "active-http",
+        billingAdminTenantId: "usr_billing_admin",
+        stripeCustomerId: "cus_active",
+        displayName: "Active HTTP",
+      },
+      env
+    );
+    await patchOrgBilling({ orgId: "active-http", stripeSubscriptionStatus: "active" }, env);
+    await withApp(env, async (base) => {
+      const res = await fetch(`${base}/payments/checkout/session`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer fake-supabase-jwt",
+        },
+        body: JSON.stringify({
+          plan: "clock-small",
+          orgName: "Active HTTP",
+          ownerEmail: "admin@repay.co",
+          successUrl: "https://example.com/ok",
+          cancelUrl: "https://example.com/cancel",
+          existingOrgId: "active-http",
+        }),
+      });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { kind?: string; url: string };
+      expect(body.kind).toBe("billing_portal");
+      expect(body.url).toContain("billing.stripe.com");
+      expect(mockPortalCreate).toHaveBeenCalledOnce();
+      expect(mockCheckoutCreate).not.toHaveBeenCalled();
     });
   });
 });

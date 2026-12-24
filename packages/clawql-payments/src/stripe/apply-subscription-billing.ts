@@ -40,12 +40,12 @@ export function periodEndFromSubscription(subscription: unknown): number | null 
     .trim()
     .toLowerCase();
   const endedAt = finiteUnix(record.ended_at);
+  if (status === "unpaid") {
+    return endedAt;
+  }
   if (
     endedAt != null &&
-    (status === "canceled" ||
-      status === "cancelled" ||
-      status === "unpaid" ||
-      status === "incomplete_expired")
+    (status === "canceled" || status === "cancelled" || status === "incomplete_expired")
   ) {
     return endedAt;
   }
@@ -108,6 +108,8 @@ function isVerifiedSubscriptionReplacement(input: {
 }): boolean {
   const current = input.org.stripeSubscriptionId?.trim() || "";
   if (!current || current === input.subscriptionId) return true;
+  // A late cancel/update for an old subscription must never replace a different current one.
+  if (subscriptionEnded(input.status)) return false;
   const hint = input.orgIdHint?.trim().toLowerCase();
   if (hint && hint === input.org.orgId.trim().toLowerCase()) return true;
   const customer = input.customerId?.trim() || "";
@@ -172,10 +174,23 @@ export async function applyStripeSubscriptionBilling(input: {
   const priceId = input.priceId?.trim() || "";
   const mappedPlan = priceId ? planIdFromStripePriceId(priceId, env) : undefined;
   const ended = subscriptionEnded(input.status);
-  const periodEnd =
-    input.currentPeriodEnd ??
-    (ended ? (org.stripeCurrentPeriodEnd ?? input.eventCreatedUnix) : null);
+  const statusNormalized = input.status.trim().toLowerCase();
+  const unpaid = statusNormalized === "unpaid";
   const paidAgain = subscriptionPaidAgain(input.status);
+  let billingReadOnlySinceUnix = org.billingReadOnlySinceUnix ?? null;
+  if (unpaid) {
+    if (billingReadOnlySinceUnix == null) {
+      billingReadOnlySinceUnix = input.eventCreatedUnix;
+    }
+  } else if (paidAgain || (ended && !unpaid)) {
+    billingReadOnlySinceUnix = null;
+  }
+  let periodEnd =
+    input.currentPeriodEnd ??
+    (ended && !unpaid ? (org.stripeCurrentPeriodEnd ?? input.eventCreatedUnix) : null);
+  if (unpaid) {
+    periodEnd = input.currentPeriodEnd ?? billingReadOnlySinceUnix ?? input.eventCreatedUnix;
+  }
 
   await patchOrgBilling(
     {
@@ -187,6 +202,7 @@ export async function applyStripeSubscriptionBilling(input: {
       ...(priceId ? { stripePriceId: priceId } : {}),
       ...(periodEnd != null ? { stripeCurrentPeriodEnd: periodEnd } : {}),
       ...(input.cancelAtPeriodEnd != null ? { cancelAtPeriodEnd: input.cancelAtPeriodEnd } : {}),
+      ...(unpaid || paidAgain ? { billingReadOnlySinceUnix: billingReadOnlySinceUnix } : {}),
       ...(paidAgain
         ? { reminderDaysSent: null, reminder83Failed: null, reminder83SentAtUnix: null }
         : {}),
