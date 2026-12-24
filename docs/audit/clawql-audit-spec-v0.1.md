@@ -27,7 +27,7 @@ This document is the source of truth for implementers. Decisions below are close
 | Construction         | `WORMAuditTrail.create()` only.                                                                                                                                                                    |
 | Event types          | Closed union + `VENDOR_EXTENSION` / `metadata.vendorType`.                                                                                                                                         |
 | QR                   | Keys from env/KMS. ECC **M**.                                                                                                                                                                      |
-| Pricing              | Standalone list price not announced. Not encoded in `clawql-payments` until published.                                                                                                              |
+| Pricing              | Standalone list price not announced. Not encoded in `clawql-payments` until published.                                                                                                             |
 
 **Locked DAG**
 
