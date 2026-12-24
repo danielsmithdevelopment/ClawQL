@@ -98,6 +98,11 @@
       "import": "./dist/plugin/index.js",
       "require": "./dist/plugin/index.cjs"
     },
+    "./retention": {
+      "types": "./dist/retention/index.d.ts",
+      "import": "./dist/retention/index.js",
+      "require": "./dist/retention/index.cjs"
+    },
     "./package.json": "./package.json"
   },
   "bin": {

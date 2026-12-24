@@ -17,7 +17,7 @@ export async function register(): Promise<void> {
   }
   try {
     const { startCancelledOrgRetentionDailyJob } = await import(
-      /* webpackIgnore: true */ "clawql-payments"
+      /* webpackIgnore: true */ "clawql-payments/retention"
     );
     startCancelledOrgRetentionDailyJob();
   } catch {
