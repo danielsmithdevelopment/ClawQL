@@ -162,6 +162,70 @@ export function decideDocumentRelease(input: {
   return { release: true };
 }
 
+/** Pull IFC labels and document markers out of note or prompt text. */
+export function labelsFromNoteText(text: string): string[] {
+  const labels = new Set<string>();
+  const block = text.match(/ifc_labels:\s*(\[[^\]]*\]|"[^"]+"|[^\n]+)/i);
+  if (block?.[1]) {
+    const raw = block[1].trim();
+    if (raw.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(raw.replace(/'/g, '"')) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === "string" && item.trim()) labels.add(item.trim());
+          }
+        }
+      } catch {
+        // Fall through to marker scan.
+      }
+    } else {
+      labels.add(raw.replace(/^["']|["']$/g, ""));
+    }
+  }
+  const lower = text.toLowerCase();
+  for (const marker of [DOCUMENT_UPLOAD_LABEL, DOCUMENT_TOOL_LABEL, DATA_LOCAL_ONLY_LABEL]) {
+    if (lower.includes(marker)) labels.add(marker);
+  }
+  return [...labels];
+}
+
+export function decideReleaseForText(input: {
+  readonly text: string;
+  readonly path?: string | null;
+  readonly policy: DocumentDataPolicy;
+  readonly destination: DocumentReleaseDestination;
+}): DocumentReleaseDecision {
+  const labels = labelsFromNoteText(input.text);
+  return decideDocumentRelease({
+    policy: input.policy,
+    labels,
+    isDocument: isDocumentNote({ path: input.path, labels }),
+    destination: input.destination,
+  });
+}
+
+export function threadUsedLocalOnlyDocumentText(input: {
+  readonly texts: readonly string[];
+  readonly policy: DocumentDataPolicy;
+}): boolean {
+  for (const text of input.texts) {
+    const labels = labelsFromNoteText(text);
+    if (labels.some((label) => normalizeLabel(label) === DATA_LOCAL_ONLY_LABEL)) return true;
+    const pathMatch = text.match(/Memory\/uploads\/[^\s"'`]+/i);
+    const isDocument = isDocumentNote({ path: pathMatch?.[0], labels });
+    if (!isDocument) continue;
+    const decision = decideDocumentRelease({
+      policy: input.policy,
+      labels,
+      isDocument: true,
+      destination: { kind: "third-party", provider: null },
+    });
+    if (!decision.release) return true;
+  }
+  return false;
+}
+
 export function parseDocumentDataPolicy(raw: unknown): DocumentDataPolicy | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;

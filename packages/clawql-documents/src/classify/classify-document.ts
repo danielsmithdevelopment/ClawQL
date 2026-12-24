@@ -1,4 +1,9 @@
 import { logMcpToolShape } from "clawql-api/mcp/tool-shape-log";
+import {
+  decideDocumentRelease,
+  DOCUMENT_UPLOAD_LABEL,
+  loadDocumentDataPolicyEffect,
+} from "clawql-core";
 import { Effect } from "effect";
 import { classifierBaseUrl, classifierMinConfidence, idpClassifierToolEnabled } from "./env.js";
 import { classifyDocumentToolZodShape, decodeClassifyDocumentInput } from "../schema/index.js";
@@ -154,7 +159,15 @@ async function classifyDocumentImpl(input: ClassifyDocumentInput): Promise<Class
   if (!baseUrl) {
     return heuristicClassify(input);
   }
-  if (!classifierUrlIsLocal(baseUrl)) {
+  const local = classifierUrlIsLocal(baseUrl);
+  const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
+  const decision = decideDocumentRelease({
+    policy,
+    labels: [DOCUMENT_UPLOAD_LABEL],
+    isDocument: true,
+    destination: local ? { kind: "org-computer" } : { kind: "third-party", provider: null },
+  });
+  if (!local || !decision.release) {
     return {
       ok: false,
       error:

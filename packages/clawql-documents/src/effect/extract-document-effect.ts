@@ -4,6 +4,11 @@
  * No nested {@link runDocumentsEffect} / single-shot tryPromise wrapper.
  */
 
+import {
+  decideDocumentRelease,
+  DOCUMENT_UPLOAD_LABEL,
+  loadDocumentDataPolicyEffect,
+} from "clawql-core";
 import { Effect } from "effect";
 import {
   heuristicExtract,
@@ -31,12 +36,34 @@ export function executeExtractDocumentEffect(
     if (!baseUrl) {
       return heuristicExtract(input);
     }
+    const backend = resolveLangextractBackend(input.backend);
     try {
-      assertLangextractBackendAllowed(resolveLangextractBackend(input.backend));
+      assertLangextractBackendAllowed(backend);
     } catch (cause) {
+      const policy = yield* loadDocumentDataPolicyEffect({});
+      decideDocumentRelease({
+        policy,
+        labels: [DOCUMENT_UPLOAD_LABEL],
+        isDocument: true,
+        destination: { kind: "third-party", provider: backend },
+      });
       return {
         ok: false,
         error: cause instanceof Error ? cause.message : String(cause),
+      };
+    }
+    const policy = yield* loadDocumentDataPolicyEffect({});
+    const decision = decideDocumentRelease({
+      policy,
+      labels: [DOCUMENT_UPLOAD_LABEL],
+      isDocument: true,
+      destination: { kind: "org-computer" },
+    });
+    if (!decision.release) {
+      return {
+        ok: false,
+        error:
+          "Document reading refuses a remote LangExtract backend; use a local backend (ollama/local).",
       };
     }
     const response = yield* postLangextractHttpEffect(input, baseUrl).pipe(

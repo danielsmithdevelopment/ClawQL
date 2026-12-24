@@ -1,3 +1,8 @@
+import {
+  decideReleaseForText,
+  destinationFromAiProvider,
+  loadDocumentDataPolicyEffect,
+} from "clawql-core";
 import { Effect } from "effect";
 import type { ModelEscalationDecision } from "./routing/types.js";
 import type { FallbackAttempt } from "./fallback/types.js";
@@ -108,15 +113,18 @@ export class ConfiguredInferenceGateway implements InferenceGateway {
     const { assertInferenceModelAllowed, isLocalInferenceModelId } =
       await import("./policy/local-only.js");
     assertInferenceModelAllowed(modelId, this.env);
-    const documentText = request.messages.some((message) =>
-      /\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i.test(
-        typeof message.content === "string" ? message.content : ""
-      )
-    );
-    if (documentText && !isLocalInferenceModelId(modelId)) {
-      throw new Error(
-        "Your company has not allowed cloud AI models to read documents, so this answer did not use them."
-      );
+    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ env: this.env }));
+    const destination = isLocalInferenceModelId(modelId)
+      ? ({ kind: "org-computer" } as const)
+      : destinationFromAiProvider(parseModelId(modelId).provider);
+    for (const message of request.messages) {
+      const text = typeof message.content === "string" ? message.content : "";
+      const decision = decideReleaseForText({ text, policy, destination });
+      if (!decision.release) {
+        throw new Error(
+          "Your company has not allowed cloud AI models to read documents, so this answer did not use them."
+        );
+      }
     }
 
     const { provider, model } = parseModelId(modelId);

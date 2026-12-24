@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   decideDocumentRelease,
+  decideReleaseForText,
   destinationFromAiProvider,
   isDocumentNote,
+  labelsFromNoteText,
+  threadUsedLocalOnlyDocumentText,
   type DocumentDataPolicy,
 } from "./index.js";
 
@@ -137,6 +140,24 @@ describe("document note detection and key destination", () => {
     expect(isDocumentNote({ path: "Memory/handbook.md", labels: ["source:untrusted-web"] })).toBe(
       false
     );
+  });
+
+  it("reads document markers from text and ignores ordinary words like secret", () => {
+    expect(labelsFromNoteText("this is a secret recipe")).toEqual([]);
+    expect(labelsFromNoteText("source:untrusted-upload body")).toEqual(["source:untrusted-upload"]);
+    expect(
+      decideReleaseForText({
+        text: "ordinary hello",
+        policy: localPolicy,
+        destination: { kind: "third-party", provider: "openai" },
+      })
+    ).toEqual({ release: true });
+    expect(
+      threadUsedLocalOnlyDocumentText({
+        texts: ['ifc_labels: ["source:untrusted-upload"] Memory/uploads/contract.md'],
+        policy: localPolicy,
+      })
+    ).toBe(true);
   });
 
   it("maps aiProvider local, named, and unset without reading caller input", () => {

@@ -34,6 +34,14 @@ function sampleRecord(overrides: Partial<ReturnType<typeof buildInferenceRecord>
 }
 
 describe("export filter", () => {
+  it("drops a training record that contains local-only document text", () => {
+    const record = sampleRecord({
+      messages: [{ role: "user", content: "source:untrusted-upload uniqDocWordT24aEx" }],
+      response: "uniqDocWordT24aEx",
+    });
+    expect(matchesExportFilter(record, {})).toBe(false);
+  });
+
   it("filters by verdict and score", () => {
     const passed = sampleRecord();
     const failed = sampleRecord({ evaluatorVerdict: "failed", evaluatorScore: 0.2 });

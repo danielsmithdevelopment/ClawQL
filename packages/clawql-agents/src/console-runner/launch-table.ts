@@ -65,13 +65,50 @@ export function isConsoleRunnerAgentId(value: string): value is ConsoleRunnerAge
   return (CONSOLE_RUNNER_AGENT_IDS as readonly string[]).includes(value);
 }
 
+/** Session journals store the display label, for example "Claude Code". */
+export const CONSOLE_RUNNER_AGENT_LABEL_TO_ID: Readonly<Record<string, ConsoleRunnerAgentId>> = {
+  "claude code": "claude",
+  claude: "claude",
+  codex: "codex",
+  cursor: "cursor",
+  opencode: "opencode",
+  pi: "pi",
+  "grok build": "grok",
+  grok: "grok",
+  antigravity: "antigravity",
+  "gemini cli": "gemini",
+  gemini: "gemini",
+  kiro: "kiro",
+  "copilot cli": "copilot",
+  copilot: "copilot",
+  goose: "goose",
+  cline: "cline",
+  "qwen code": "qwen",
+  qwen: "qwen",
+  "muse code": "muse",
+  muse: "muse",
+  fx: "fx",
+  droid: "droid",
+  hermes: "hermes",
+  openclaw: "openclaw",
+};
+
+export function consoleRunnerAgentIdFromStored(
+  value: string | null | undefined
+): ConsoleRunnerAgentId | null {
+  const raw = value?.trim().toLowerCase() ?? "";
+  if (!raw) return null;
+  if (isConsoleRunnerAgentId(raw)) return raw;
+  return CONSOLE_RUNNER_AGENT_LABEL_TO_ID[raw] ?? null;
+}
+
 export function aiProviderForConsoleAgent(input: {
   readonly agentId: string | null | undefined;
   readonly localModel?: boolean;
 }): ConsoleRunnerAiProvider {
   if (input.localModel) return "local";
-  const id = input.agentId?.trim().toLowerCase() ?? "";
-  if (!id || !isConsoleRunnerAgentId(id)) return "unknown";
+  const id = consoleRunnerAgentIdFromStored(input.agentId);
+  if (!id) return "unknown";
   return CONSOLE_RUNNER_AGENT_AI_PROVIDER[id];
 }
 

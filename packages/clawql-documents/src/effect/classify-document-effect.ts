@@ -4,6 +4,11 @@
  * No nested {@link runDocumentsEffect} / single-shot tryPromise wrapper.
  */
 
+import {
+  decideDocumentRelease,
+  DOCUMENT_UPLOAD_LABEL,
+  loadDocumentDataPolicyEffect,
+} from "clawql-core";
 import { Effect } from "effect";
 import {
   heuristicClassify,
@@ -36,7 +41,15 @@ export function executeClassifyDocumentEffect(
     if (!baseUrl) {
       return heuristicClassify(input);
     }
-    if (!classifierHostIsLocal(baseUrl)) {
+    const local = classifierHostIsLocal(baseUrl);
+    const policy = yield* loadDocumentDataPolicyEffect({});
+    const decision = decideDocumentRelease({
+      policy,
+      labels: [DOCUMENT_UPLOAD_LABEL],
+      isDocument: true,
+      destination: local ? { kind: "org-computer" } : { kind: "third-party", provider: null },
+    });
+    if (!local || !decision.release) {
       return {
         ok: false,
         error:

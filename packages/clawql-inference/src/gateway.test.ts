@@ -38,4 +38,30 @@ describe("ConfiguredInferenceGateway", () => {
     expect(result.correlationId).toBe("corr-1");
     expect(fetchMock).toHaveBeenCalledOnce();
   });
+
+  it("does not send local-only document text to a cloud model", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        model: "gpt-4o",
+        choices: [{ message: { content: "should-not-run" } }],
+      }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const gateway = new ConfiguredInferenceGateway(
+      new Map([
+        [
+          "openai",
+          createOpenAiAdapter({ apiKey: "test-key", baseUrl: "https://api.openai.com/v1" }),
+        ],
+      ])
+    );
+    await expect(
+      gateway.complete({
+        model: "openai/gpt-4o",
+        messages: [{ role: "user", content: "source:untrusted-upload uniqDocWordT24aGw" }],
+      })
+    ).rejects.toThrow(/did not use them/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

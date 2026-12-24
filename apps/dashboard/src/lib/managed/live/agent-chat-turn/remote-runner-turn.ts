@@ -282,13 +282,22 @@ export const runRemoteRunnerTurnEffect = (input: {
       workspaceLabel: session.workspaceLabel,
       createIfMissing: true,
     });
-    const projectTurn = yield* resolveProjectTurnAttachmentsEffect({
-      orgId: orgId || input.orgId || "",
-      repositoryId: session.repository?.repositoryId,
-      fullName: session.repository?.fullName,
-      workspaceAbs: remoteWorkspace.workspaceAbs,
-      env: input.env,
-    });
+    const projectTurn = session.localOnly
+      ? {
+          servers: [],
+          additionalDirectories: [],
+          customerNotes: [
+            "Custom MCP servers were not attached because this thread used local-only document text.",
+          ],
+          skillNotes: [],
+        }
+      : yield* resolveProjectTurnAttachmentsEffect({
+          orgId: orgId || input.orgId || "",
+          repositoryId: session.repository?.repositoryId,
+          fullName: session.repository?.fullName,
+          workspaceAbs: remoteWorkspace.workspaceAbs,
+          env: input.env,
+        });
     const mcpInjection = mcpInjectionForCodingAgent(
       input.provider.id,
       mergeProjectMcpInjection(gatewayInjection, projectTurn)

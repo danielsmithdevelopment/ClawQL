@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  decideReleaseForText,
+  destinationFromAiProvider,
+  LOCAL_ONLY_DOCUMENT_POLICY,
+} from "clawql-core";
 import type { InferenceRecord } from "../store/types.js";
 import type { ExportFilter } from "./types.js";
 
@@ -62,12 +67,29 @@ export function matchesExportFilter(
     return false;
   }
 
-  const localOnlyMarker =
-    /\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i;
+  const exportDestination = destinationFromAiProvider(null);
   for (const m of record.messages) {
-    if (typeof m.content === "string" && localOnlyMarker.test(m.content)) return false;
+    if (typeof m.content !== "string") continue;
+    if (
+      !decideReleaseForText({
+        text: m.content,
+        policy: LOCAL_ONLY_DOCUMENT_POLICY,
+        destination: exportDestination,
+      }).release
+    ) {
+      return false;
+    }
   }
-  if (record.response && localOnlyMarker.test(record.response)) return false;
+  if (
+    record.response &&
+    !decideReleaseForText({
+      text: record.response,
+      policy: LOCAL_ONLY_DOCUMENT_POLICY,
+      destination: exportDestination,
+    }).release
+  ) {
+    return false;
+  }
 
   if (filter.modelId && record.modelId !== filter.modelId) return false;
   if (filter.provider && record.provider !== filter.provider) return false;

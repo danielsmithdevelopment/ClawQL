@@ -117,6 +117,7 @@ export {
   CONSOLE_RUNNER_AGENT_IDS,
   KNOWN_API_KEY_AI_PROVIDERS,
   aiProviderForConsoleAgent,
+  consoleRunnerAgentIdFromStored,
   isConsoleRunnerAgentId,
   isKnownApiKeyAiProvider,
 } from "./launch-table.js";

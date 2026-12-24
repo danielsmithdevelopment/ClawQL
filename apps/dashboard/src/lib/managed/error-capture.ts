@@ -13,6 +13,11 @@
  * - optional `OTEL_SERVICE_NAME` / `CLAWQL_OTEL_SERVICE_NAME` (default `clawql-dashboard`)
  */
 import { Effect } from "effect";
+import {
+  decideReleaseForText,
+  destinationFromAiProvider,
+  LOCAL_ONLY_DOCUMENT_POLICY,
+} from "clawql-core";
 
 function envTruthy(v: string | undefined): boolean {
   if (v === undefined) return false;
@@ -48,7 +53,13 @@ export function redactErrorMessage(raw: string): string {
     "[redacted-jwt]"
   );
   out = out.replace(/\b(?:sk|rk|pk|cqk)_[A-Za-z0-9]{8,}\b/g, "[redacted-key]");
-  if (/\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i.test(out)) {
+  if (
+    !decideReleaseForText({
+      text: out,
+      policy: LOCAL_ONLY_DOCUMENT_POLICY,
+      destination: destinationFromAiProvider(null),
+    }).release
+  ) {
     return "[local-only document text omitted]";
   }
   out = out.replace(/password[=:]\s*\S+/gi, "password=[redacted]");

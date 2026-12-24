@@ -9,6 +9,7 @@ import {
 describe("launch-table", () => {
   it("names Claude Code anthropic and Codex openai", () => {
     expect(aiProviderForConsoleAgent({ agentId: "claude" })).toBe("anthropic");
+    expect(aiProviderForConsoleAgent({ agentId: "Claude Code" })).toBe("anthropic");
     expect(aiProviderForConsoleAgent({ agentId: "codex" })).toBe("openai");
   });
 

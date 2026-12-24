@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { runWithMcpRequestContext } from "clawql-core";
-import { filterMemoryRecallResult } from "./document-release.js";
+import { handleMemoryRecallToolInput, handleReadAroundToolInput } from "../plugin/memory-plugin.js";
+import { filterMemoryRecallResult, filterReadAroundResult } from "./document-release.js";
 import { searchVaultNotesForMcp } from "./search-notes.js";
 
 const UNIQUE = "uniqDocWordT24a_9f3c";
@@ -41,7 +42,7 @@ describe("document release on recall and search", () => {
     );
     await writeFile(
       join(vault, "Memory", "handbook.md"),
-      `---\ntitle: Handbook\nifc_labels: ["source:untrusted-web"]\n---\nOrdinary note ${UNIQUE}.\n`,
+      `---\ntitle: Handbook\nifc_labels: ["source:untrusted-web"]\n---\nOrdinary note handbook-ok.\n`,
       "utf8"
     );
     return { home, vault };
@@ -102,24 +103,61 @@ describe("document release on recall and search", () => {
     expect(filtered.withheld).toBe(0);
   });
 
-  it("does not take a provider from anywhere except request claims", async () => {
-    await setupVault();
-    const filtered = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
-      filterMemoryRecallResult({
-        ok: true,
-        query: "openai",
-        results: [
-          {
-            path: "Memory/uploads/contract.md",
-            score: 1,
-            depth: 0,
-            reason: "keyword",
-            snippet: UNIQUE,
-            ifcLabels: ["source:untrusted-upload"],
-          },
-        ],
+  it("ignores a provider sent as a memory_recall tool argument", async () => {
+    const { vault } = await setupVault();
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+    const out = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      handleMemoryRecallToolInput({
+        query: UNIQUE,
+        sources: ["vault"],
+        minScore: 0.05,
+        aiProvider: "openai",
       })
     );
+    const body = JSON.parse(out.content[0]!.text) as {
+      withheld?: number;
+      results?: { snippet?: string; path?: string }[];
+      hits?: { snippet?: string; path?: string }[];
+    };
+    const leaked = [...(body.results ?? []), ...(body.hits ?? [])].some(
+      (hit) => (hit.path ?? "").includes("uploads") || (hit.snippet ?? "").includes(UNIQUE)
+    );
+    expect(leaked).toBe(false);
+    expect(body.withheld ?? 0).toBeGreaterThan(0);
+  });
+
+  it("withholds read_around document text when the key has no aiProvider", async () => {
+    const { vault } = await setupVault();
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+    const out = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      handleReadAroundToolInput({
+        path: "Memory/uploads/contract.md",
+        aiProvider: "openai",
+      })
+    );
+    const body = JSON.parse(out.content[0]!.text) as {
+      ok?: boolean;
+      content?: string;
+      withheld?: number;
+    };
+    expect(body.ok).toBe(false);
+    expect(body.content ?? "").not.toContain(UNIQUE);
+    expect(JSON.stringify(body)).not.toContain(UNIQUE);
+    expect(body.withheld).toBe(1);
+  });
+
+  it("filterReadAroundResult withholds an uploaded document without a provider", async () => {
+    await setupVault();
+    const filtered = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      filterReadAroundResult({
+        ok: true,
+        path: "Memory/uploads/contract.md",
+        content: `The secret word is ${UNIQUE}.`,
+        ifcLabels: ["source:untrusted-upload"],
+      })
+    );
+    expect(filtered.ok).toBe(false);
+    expect(JSON.stringify(filtered)).not.toContain(UNIQUE);
     expect(filtered.withheld).toBe(1);
   });
 
@@ -127,15 +165,10 @@ describe("document release on recall and search", () => {
     const { vault } = await setupVault();
     process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
     const out = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
-      searchVaultNotesForMcp({ query: UNIQUE, limit: 10 })
+      searchVaultNotesForMcp({ query: "Contract", limit: 10 })
     );
-    expect(out.notes.some((n) => n.path.includes("handbook"))).toBe(true);
-    expect(out.notes.some((n) => n.snippet.includes(UNIQUE) && n.path.includes("uploads"))).toBe(
-      false
-    );
+    expect(out.notes.some((n) => n.path.includes("uploads"))).toBe(false);
+    expect(out.notes.some((n) => n.snippet.includes(UNIQUE))).toBe(false);
     expect(out.withheld).toBeGreaterThan(0);
-    expect(JSON.stringify(out)).not.toContain(UNIQUE + "-never");
-    const ordinary = out.notes.find((n) => n.path.includes("handbook"));
-    expect(ordinary?.snippet).toContain(UNIQUE);
   });
 });

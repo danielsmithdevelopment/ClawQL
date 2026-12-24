@@ -388,22 +388,26 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       ? `${resolved.provider}/${resolved.model}`
       : gatewayModelId;
 
-    const documentPrompt = messages.some((message) =>
-      /\bsource:untrusted-upload\b|\bdata:local-only\b|\bsource:document-tool\b/i.test(
-        typeof message.content === "string" ? message.content : ""
-      )
-    );
-    if (documentPrompt) {
-      const { isLocalInferenceModelId } = await import("../policy/local-only.js");
-      if (!isLocalInferenceModelId(gatewayCompleteModel)) {
-        sendOpenAiError(
-          res,
-          403,
-          "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
-          "invalid_request_error"
-        );
-        return;
-      }
+    const { isLocalInferenceModelId } = await import("../policy/local-only.js");
+    const { decideReleaseForText, destinationFromAiProvider, loadDocumentDataPolicyEffect } =
+      await import("clawql-core");
+    const { Effect } = await import("effect");
+    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
+    const destination = isLocalInferenceModelId(gatewayCompleteModel)
+      ? ({ kind: "org-computer" } as const)
+      : destinationFromAiProvider(resolved?.provider ?? null);
+    const blocked = messages.some((message) => {
+      const text = typeof message.content === "string" ? message.content : "";
+      return !decideReleaseForText({ text, policy, destination }).release;
+    });
+    if (blocked) {
+      sendOpenAiError(
+        res,
+        403,
+        "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
+        "invalid_request_error"
+      );
+      return;
     }
 
     if (registry && !resolved) {

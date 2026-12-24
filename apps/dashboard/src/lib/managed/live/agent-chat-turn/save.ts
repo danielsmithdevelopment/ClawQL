@@ -5,7 +5,14 @@ import { randomBytes } from "node:crypto";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { readJsonObjectFile, updateJsonObject, withWxFileLock } from "clawql-core";
+import {
+  labelsFromNoteText,
+  loadDocumentDataPolicyEffect,
+  readJsonObjectFile,
+  threadUsedLocalOnlyDocumentText,
+  updateJsonObject,
+  withWxFileLock,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -22,6 +29,7 @@ import {
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import { notifyAgentChatTurnCompleteEffect } from "@/lib/managed/live/agent-chat-push";
 import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
@@ -66,7 +74,7 @@ export async function saveSession(
   session: AgentChatSession,
   replaceQueue = false
 ): Promise<AgentChatSession> {
-  return Effect.runPromise(
+  const saved = await Effect.runPromise(
     mutateAgentChatJournalEffect({
       orgId,
       env,
@@ -89,12 +97,40 @@ export async function saveSession(
           (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
             ? (session.changes ?? current?.changes ?? [])
             : (current?.changes ?? []);
-        const next = current ? { ...session, messages, queued, activity, changes } : session;
+        const merged = current ? { ...session, messages, queued, activity, changes } : session;
+        const next = {
+          ...merged,
+          localOnly: merged.localOnly === true || current?.localOnly === true,
+        };
         return {
           sessions: replaceAgentChatSession(sessions, next),
           result: next,
         };
       },
+    })
+  );
+  if (saved.localOnly) return saved;
+  const texts = [
+    ...saved.messages.map((message) => message.text),
+    ...(saved.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+  ];
+  const maybeDocument = texts.some(
+    (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
+  );
+  if (!maybeDocument) return saved;
+  const policy = orgId?.trim()
+    ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
+    : await Effect.runPromise(loadDocumentDataPolicyEffect({ env }));
+  if (!threadUsedLocalOnlyDocumentText({ texts, policy })) return saved;
+  const locked = { ...saved, localOnly: true };
+  return Effect.runPromise(
+    mutateAgentChatJournalEffect({
+      orgId,
+      env,
+      mutate: (sessions) => ({
+        sessions: replaceAgentChatSession(sessions, locked),
+        result: locked,
+      }),
     })
   );
 }

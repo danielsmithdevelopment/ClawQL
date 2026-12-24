@@ -79,7 +79,13 @@ import {
   handleAgentChatWaitChildToolInput,
 } from "./agent-chat-env-tools.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
-import { noteProcessRegisteredCapabilityTools } from "clawql-core";
+import {
+  decideDocumentRelease,
+  destinationFromAiProvider,
+  isDocumentNote,
+  loadDocumentDataPolicyEffect,
+  noteProcessRegisteredCapabilityTools,
+} from "clawql-core";
 import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
 
 /** Lazily loaded when INSTANCE_SPEC/tier enables the matching surface (§11.1 zero-import). */
@@ -294,7 +300,18 @@ export async function handleClawqlExecuteToolInput(
       if (sessionId) {
         const { getSessionLabelsSync } = yield* Effect.promise(() => import("clawql-api"));
         const labels = getSessionLabelsSync(sessionId);
-        if ([...labels].some((l) => l.trim().toLowerCase() === "data:local-only")) {
+        const policy = yield* loadDocumentDataPolicyEffect({
+          orgId: mcpCtx?.orgId ?? mcpCtx?.tenantId,
+        });
+        const destination = destinationFromAiProvider(mcpCtx?.aiProvider);
+        const labelList = [...labels];
+        const decision = decideDocumentRelease({
+          policy,
+          labels: labelList,
+          isDocument: isDocumentNote({ labels: labelList }),
+          destination,
+        });
+        if (!decision.release && destination.kind === "third-party") {
           return {
             content: [
               {
