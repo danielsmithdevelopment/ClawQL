@@ -10,13 +10,13 @@ type CheckoutOrgChoiceProps = {
   className?: string
 }
 
-/** Ontologiql org picker for signed-in checkout (existing org or new company). */
+/** ClawQL org picker for signed-in checkout (existing org or new company). */
 export function CheckoutOrgChoice({ orgs, value, onChange, className }: CheckoutOrgChoiceProps) {
   if (orgs.length === 0) return null
   return (
     <fieldset className={clsx('flex flex-col gap-3 text-sm/7', className)}>
       <legend className="font-medium text-mist-950 dark:text-white">
-        Choose an Ontologiql organization or start a new company
+        Choose a ClawQL organization or start a new company
       </legend>
       {orgs.map((org) => (
         <label key={org.orgId} className="flex cursor-pointer items-start gap-2">

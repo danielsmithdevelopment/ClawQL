@@ -21,7 +21,7 @@ export function SelfServeCheckoutForm({
   ...props
 }: ComponentProps<'form'> & {
   checkoutPlan?: SelfServeCheckoutPlan
-  /** When set, load Ontologiql org options and follow billing portal for active customers. */
+  /** When set, load ClawQL org options and follow billing portal for active customers. */
   signedInAccessToken?: string
 }) {
   const [orgName, setOrgName] = useState('')
@@ -159,7 +159,7 @@ export function SelfServeCheckoutForm({
         {pending
           ? 'Redirecting…'
           : choosingOrg
-            ? 'Continue to Ontologiql billing'
+            ? 'Continue to billing'
             : 'Checkout is off until hosted pricing is announced'}
       </Button>
     </form>

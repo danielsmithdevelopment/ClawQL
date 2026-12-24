@@ -1,4 +1,4 @@
-/** Signed-in Ontologiql checkout: org choice + Stripe Checkout or billing portal handoff. */
+/** Signed-in ClawQL checkout: org choice + Stripe Checkout or billing portal handoff. */
 
 import type { SelfServeCheckoutPlan } from './checkout-plan'
 
@@ -47,7 +47,7 @@ export async function fetchCheckoutOrgOptions(
   })
   const body = (await res.json().catch(() => ({}))) as CheckoutOptionsResponse & { error?: string }
   if (!res.ok) {
-    throw new Error(body.error || `Could not load Ontologiql billing organizations (${res.status})`)
+    throw new Error(body.error || `Could not load billing organizations (${res.status})`)
   }
   return {
     orgs: Array.isArray(body.orgs) ? body.orgs : [],
@@ -108,7 +108,7 @@ export class CheckoutOrgChoiceRequiredError extends Error {
   readonly orgs: CheckoutOrgOption[]
 
   constructor(orgs: CheckoutOrgOption[]) {
-    super('Choose an Ontologiql organization or start a new company.')
+    super('Choose a ClawQL organization or start a new company.')
     this.name = 'CheckoutOrgChoiceRequiredError'
     this.orgs = orgs
   }
