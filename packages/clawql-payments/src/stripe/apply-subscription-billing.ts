@@ -179,8 +179,10 @@ export async function applyStripeSubscriptionBilling(input: {
   const paidAgain = subscriptionPaidAgain(input.status);
   let billingReadOnlySinceUnix = org.billingReadOnlySinceUnix ?? null;
   if (unpaid) {
-    if (billingReadOnlySinceUnix == null) {
-      billingReadOnlySinceUnix = input.eventCreatedUnix;
+    if (input.currentPeriodEnd == null) {
+      if (billingReadOnlySinceUnix == null) {
+        billingReadOnlySinceUnix = input.eventCreatedUnix;
+      }
     }
   } else if (paidAgain || (ended && !unpaid)) {
     billingReadOnlySinceUnix = null;
@@ -189,7 +191,10 @@ export async function applyStripeSubscriptionBilling(input: {
     input.currentPeriodEnd ??
     (ended && !unpaid ? (org.stripeCurrentPeriodEnd ?? input.eventCreatedUnix) : null);
   if (unpaid) {
-    periodEnd = input.currentPeriodEnd ?? billingReadOnlySinceUnix ?? input.eventCreatedUnix;
+    periodEnd =
+      input.currentPeriodEnd != null
+        ? input.currentPeriodEnd
+        : (billingReadOnlySinceUnix ?? input.eventCreatedUnix);
   }
 
   await patchOrgBilling(

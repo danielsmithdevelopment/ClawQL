@@ -134,6 +134,59 @@ describe("applyStripeSubscriptionBilling", () => {
     expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
   });
 
+  it("moves the 90-day window to ended_at when a later unpaid event includes it", async () => {
+    const firstUnpaid = 1_760_000_000;
+    const endedAt = 1_761_728_000;
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "unpaid",
+      priceId: "price_clock_small",
+      currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: firstUnpaid,
+      env,
+    });
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "unpaid",
+      priceId: "price_clock_small",
+      currentPeriodEnd: endedAt,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: endedAt + 100,
+      env,
+    });
+    const access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(endedAt + 10),
+    });
+    expect((await getOrg("acme", env))?.stripeCurrentPeriodEnd).toBe(endedAt);
+    expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
+    expect(access.deletionAtUnix).not.toBe(firstUnpaid + 90 * 86400);
+  });
+
+  it("starts the 90-day window at ended_at on the first unpaid event even when the event is later", async () => {
+    const endedAt = 1_770_000_000;
+    const eventTime = 1_770_259_200;
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "unpaid",
+      priceId: "price_clock_small",
+      currentPeriodEnd: endedAt,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: eventTime,
+      env,
+    });
+    const access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(eventTime + 10),
+    });
+    expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
+    expect(access.deletionAtUnix).not.toBe(eventTime + 90 * 86400);
+  });
+
   it("starts the 90-day window when unpaid yearly renewal omits ended_at", async () => {
     const unpaidSince = 1_760_000_000;
     const yearlyPeriodEnd = unpaidSince + 365 * 86400;

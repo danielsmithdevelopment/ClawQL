@@ -157,6 +157,14 @@ describe("checkout/session repayment (signed-in org)", () => {
     });
   });
 
+  it("advertises GET on checkout CORS preflight for options", async () => {
+    await withApp(env, async (base) => {
+      const res = await fetch(`${base}/payments/checkout/options`, { method: "OPTIONS" });
+      expect(res.status).toBe(204);
+      expect(res.headers.get("access-control-allow-methods")).toMatch(/GET/);
+    });
+  });
+
   it("requires org choice instead of picking the first Stripe customer", async () => {
     await createOrg(
       {

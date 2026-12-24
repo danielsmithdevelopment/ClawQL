@@ -149,10 +149,8 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
   }
 
   if (ended || unpaid || (input.cancelAtPeriodEnd && periodEnd != null && now >= periodEnd)) {
-    const windowStart: number | null =
-      unpaid && input.readOnlySinceUnix != null
-        ? input.readOnlySinceUnix
-        : (periodEnd ?? input.readOnlySinceUnix ?? null);
+    // Prefer stripeCurrentPeriodEnd (ended_at when Stripe sent it); first-unpaid only when ended_at is absent.
+    const windowStart: number | null = periodEnd ?? input.readOnlySinceUnix ?? null;
     return readOnlyWindow({
       orgId: input.orgId,
       status,
