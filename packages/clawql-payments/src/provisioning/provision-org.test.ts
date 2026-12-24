@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuditLive, resetDefaultAuditRingBufferForTests } from "clawql-core";
-import { identityStoreLayerForPath } from "clawql-auth";
+import { identityStoreLayerForPath, IssuedApiKeyStoreService } from "clawql-auth";
 import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
 import { lokiPushLiveLayer } from "../audit/loki.js";
 import { getOrg, orgCreditsLiveLayer, resetOrgCreditsForTests } from "../credits/org.js";
@@ -211,10 +211,10 @@ describe("ProvisionOrgService", () => {
   });
 
   it("does not let a stranger reuse another org's slug display name", async () => {
-    await runPaymentsEffect(
+    const acmeKeysBefore = await runPaymentsEffect(
       Effect.gen(function* () {
         const svc = yield* ProvisionOrgService;
-        return yield* svc.provisionOrg({
+        const provisioned = yield* svc.provisionOrg({
           orgName: "Acme",
           orgId: "acme",
           ownerEmail: "owner@acme.com",
@@ -224,8 +224,13 @@ describe("ProvisionOrgService", () => {
           stripeCustomerId: "cus_real_acme",
           stripeSubscriptionId: "sub_real_acme",
         });
+        const keys = yield* IssuedApiKeyStoreService;
+        const active = yield* keys.listActive({ orgId: "acme" });
+        return { provisioned, keyIds: active.map((k) => k.id).sort() };
       })
     );
+    expect(acmeKeysBefore.keyIds.length).toBeGreaterThan(0);
+    expect(acmeKeysBefore.provisioned.apiKeyId).toBeTruthy();
 
     const stranger = await runPaymentsEffect(
       Effect.gen(function* () {
@@ -252,6 +257,19 @@ describe("ProvisionOrgService", () => {
     expect(real?.stripeSubscriptionId).toBe("sub_real_acme");
     expect(real?.members).toHaveLength(1);
     expect(real?.members[0]?.email).toBe("owner@acme.com");
+
+    const acmeKeysAfter = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const keys = yield* IssuedApiKeyStoreService;
+        return yield* keys.listActive({ orgId: "acme" });
+      })
+    );
+    expect(acmeKeysAfter.map((k) => k.id).sort()).toEqual(acmeKeysBefore.keyIds);
+    expect(acmeKeysAfter).toHaveLength(acmeKeysBefore.keyIds.length);
+    expect(stranger.apiKeyId).toBeTruthy();
+    expect(acmeKeysAfter.some((k) => k.id === stranger.apiKeyId)).toBe(false);
+    expect(acmeKeysAfter.every((k) => k.orgId === "acme")).toBe(true);
+    expect(acmeKeysAfter.every((k) => k.subjectId !== stranger.ownerMemberTenantId)).toBe(true);
   });
 
   it("replays the same checkout session without a second org or API key", async () => {
