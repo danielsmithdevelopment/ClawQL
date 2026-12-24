@@ -31,13 +31,16 @@ import {
 const REMOVED = "The local inference endpoint was removed.";
 
 function envFor(home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const surface =
+    extra.CLAWQL_CONSOLE_SURFACE ?? extra.NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE ?? "managed";
   return {
     ...process.env,
+    ...extra,
     CLAWQL_HOME: home,
     CLAWQL_MANAGED_MULTI_TENANT: "1",
-    CLAWQL_CONSOLE_SURFACE: "managed",
+    CLAWQL_CONSOLE_SURFACE: surface,
+    NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE: surface,
     CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET: "test-local-inference-pairing-secret",
-    ...extra,
   };
 }
 
@@ -272,6 +275,29 @@ describe("remove local inference endpoint", () => {
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
+  });
+
+  it("on self-hosted console returns to the default local address after remove", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-local-inf-remove-selfhost-"));
+    const env = envFor(home, {
+      CLAWQL_CONSOLE_SURFACE: "self-hosted",
+      CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: "http://127.0.0.1:11434",
+    });
+    await seedRegistered({ orgId: "org_local", env });
+    await Effect.runPromise(
+      removeLocalInferenceEndpointEffect({
+        orgId: "org_local",
+        actor: "admin@example.test",
+        env,
+      })
+    );
+    const resolved = await Effect.runPromise(
+      resolveLocalChatBaseUrlEffect({ env, orgId: "org_local" })
+    );
+    expect(resolved.registeredHttpsUrl).toBeNull();
+    expect(resolved.base).toBe(env.CLAWQL_AGENT_CHAT_LOCAL_BASE_URL ?? "http://127.0.0.1:11434");
+    const provider = await Effect.runPromise(probeLocalModelProviderEffect(env, "org_local"));
+    expect(provider.reason).not.toBe(REMOVED);
   });
 
   it("lets a later register restore local turns", async () => {

@@ -5,6 +5,7 @@
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
+import { isManagedConsole } from "@/lib/console-surface";
 import {
   assertRegisterableLocalInferenceUrl,
   isLocalInferenceCertTier,
@@ -352,6 +353,10 @@ export function registeredLocalInferenceUrl(stored: StoredLocalInference): strin
 /** Customer-facing copy for a local turn after an admin removes the endpoint. */
 export const LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE = "The local inference endpoint was removed.";
 
-export function localInferenceEndpointWasRemoved(stored: StoredLocalInference): boolean {
+export function localInferenceEndpointWasRemoved(
+  stored: StoredLocalInference,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (!isManagedConsole(env)) return false;
   return Boolean(stored.removedAt?.trim()) && !registeredLocalInferenceUrl(stored);
 }

@@ -78,7 +78,7 @@ export const resolveLocalChatBaseUrlEffect = (input: {
     let registeredHttpsUrl: string | null = null;
     if (orgId) {
       const stored = yield* loadLocalInferenceEffect({ orgId, env });
-      if (localInferenceEndpointWasRemoved(stored)) {
+      if (localInferenceEndpointWasRemoved(stored, env)) {
         return yield* Effect.fail(new Error(LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE));
       }
       registeredHttpsUrl = registeredLocalInferenceUrl(stored);

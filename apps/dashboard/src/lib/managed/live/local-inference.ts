@@ -3,6 +3,7 @@
  */
 import { Effect } from "effect";
 
+import { isManagedConsole } from "@/lib/console-surface";
 import {
   assertRegisterableLocalInferenceUrl,
   isLocalInferenceCertTier,
@@ -216,7 +217,7 @@ export const removeLocalInferenceEndpointEffect = (input: {
       ...stored,
       httpsUrl: null,
       pairingIssued: [],
-      removedAt: new Date().toISOString(),
+      removedAt: isManagedConsole(env) ? new Date().toISOString() : null,
     };
     const saved = yield* saveLocalInferenceEffect({ orgId, next, env });
     const { appendManagedAuditRuntimeEffect } = yield* Effect.promise(

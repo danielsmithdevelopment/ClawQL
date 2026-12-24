@@ -56,7 +56,7 @@ export const meshLocalHandoffIfVerifiedEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    if (localInferenceEndpointWasRemoved(stored)) {
+    if (localInferenceEndpointWasRemoved(stored, env)) {
       return yield* Effect.fail(new Error(LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE));
     }
     const url = registeredLocalInferenceUrl(stored);
