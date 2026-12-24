@@ -9,7 +9,11 @@ import { mkdirSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
-import { getMcpRequestContext, isPrivateOrLoopbackIp, resolveContainedOrgHomeEffect } from "clawql-core";
+import {
+  getMcpRequestContext,
+  isPrivateOrLoopbackIp,
+  resolveContainedOrgHomeEffect,
+} from "clawql-core";
 import { Effect, Exit } from "effect";
 import initSqlJs, { type Database } from "sql.js";
 import { z } from "zod";
@@ -157,8 +161,7 @@ function resolveScheduleRequestOrgId(env: NodeJS.ProcessEnv = process.env): stri
   const fromCtx = ctx?.orgId?.trim() || ctx?.tenantId?.trim();
   if (fromCtx) return fromCtx;
   if (isHostedMultiTenantSchedule(env)) return undefined;
-  const bound =
-    env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim();
+  const bound = env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim();
   return bound || undefined;
 }
 
@@ -181,7 +184,7 @@ function resolveMultiTenantScheduleDatabasePath(): string {
 
 export function getScheduleDatabasePath(): string {
   if (isHostedMultiTenantSchedule()) {
-  // A single absolute schedule.db shared across orgs is not allowed on the hosted gateway.
+    // A single absolute schedule.db shared across orgs is not allowed on the hosted gateway.
     return resolveMultiTenantScheduleDatabasePath();
   }
   const raw = process.env.CLAWQL_SCHEDULE_DB_PATH?.trim();

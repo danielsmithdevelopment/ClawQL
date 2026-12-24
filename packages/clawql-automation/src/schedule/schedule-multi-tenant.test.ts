@@ -6,7 +6,9 @@ import { runWithMcpRequestContext } from "clawql-core";
 
 import { executeScheduleToolCore, resetScheduleSqlJsForTests } from "./schedule.js";
 
-function parseToolJson(out: { content: { type: string; text: string }[] }): Record<string, unknown> {
+function parseToolJson(out: {
+  content: { type: string; text: string }[];
+}): Record<string, unknown> {
   return JSON.parse(out.content[0]!.text) as Record<string, unknown>;
 }
 
