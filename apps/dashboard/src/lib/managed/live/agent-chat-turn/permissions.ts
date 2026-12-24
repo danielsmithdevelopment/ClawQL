@@ -1,0 +1,250 @@
+/**
+ * Agent Chat permission prompt and decide path.
+ */
+import { type AcpPermissionOutcome } from "clawql-agents";
+import { Effect } from "effect";
+
+import {
+  isHighTierAgentChatPermission,
+  resolveAgentPermission,
+} from "@/lib/managed/live/agent-chat-permissions";
+import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
+import {
+  executeOpenAgentChatPullRequestEffect,
+  parseOpenPullRequestArgs,
+} from "@/lib/managed/live/agent-chat-pr";
+import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
+import { surfaceChildApprovalOnParentEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  appendAgentChatActivity,
+  appendAgentChatMessage,
+  listAgentChatSessionsEffect,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+  type AgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
+
+import { audit } from "./save";
+
+export function permissionPrompt(params: Record<string, unknown> | undefined): string {
+  if (!params) return "The coding agent asked for permission.";
+  const tool = params.toolCall ?? params.tool ?? params.title ?? params.reason;
+  if (typeof tool === "string" && tool.trim()) return tool.trim();
+  if (tool && typeof tool === "object" && "title" in tool) {
+    const title = (tool as { title?: unknown }).title;
+    if (typeof title === "string" && title.trim()) return title.trim();
+  }
+  return "The coding agent asked for permission.";
+}
+
+export const decideAgentChatPermissionEffect = (input: {
+  readonly permissionId: string;
+  readonly decision: "allow-once" | "reject-once";
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly argumentDigest?: string | null;
+  readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
+  /** Set by the API route after WebAuthn / e2e proof verify (Track B3). */
+  readonly approvalProofVerified?: boolean;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const listed = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
+    const current = listed.find((row) => row.pendingPermission?.id === input.permissionId);
+    if (!current || !current.pendingPermission) {
+      return yield* Effect.fail(new Error("No parked permission with that id"));
+    }
+    const pending = current.pendingPermission;
+
+    if (
+      input.argumentDigest &&
+      pending.argumentDigest &&
+      input.argumentDigest !== pending.argumentDigest
+    ) {
+      return yield* Effect.fail(
+        new Error(
+          "Permission arguments changed since park (digest mismatch). Request stays parked."
+        )
+      );
+    }
+
+    const highTier = isHighTierAgentChatPermission({
+      prompt: pending.prompt,
+      argumentsJson: pending.argumentsJson,
+    });
+    if (input.decision === "allow-once" && highTier) {
+      // Match isE2eApprovalProof: skip flag is never enough alone in production.
+      const skipVerifyAllowed =
+        env.NODE_ENV !== "production" &&
+        env.CLAWQL_E2E_HARNESS === "1" &&
+        env.CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY === "1";
+      const verified =
+        input.approvalProofVerified === true || (skipVerifyAllowed && Boolean(input.approvalProof));
+      if (!verified) {
+        return yield* Effect.fail(
+          new Error("Passkey required for this high-tier Agent Chat approval.")
+        );
+      }
+      if (!pending.argumentDigest) {
+        return yield* Effect.fail(
+          new Error("High-tier permission is missing an argument digest; refuse allow.")
+        );
+      }
+    }
+
+    if (current.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: current.id,
+        orgId: input.orgId,
+        event: {
+          type: "permission.decide",
+          permissionId: input.permissionId,
+          outcome: input.decision,
+          argumentDigest: pending.argumentDigest ?? null,
+          highTierProof: null,
+        },
+        env,
+      });
+    }
+
+    const parentId = current.parentSessionId?.trim() || "";
+    const wormEntryId = yield* Effect.promise(() =>
+      audit(
+        input.orgId,
+        input.actor,
+        "agent_chat.permission_decided",
+        parentId
+          ? `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}; parent=${parentId}; child=${current.id}`
+          : `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
+        input.decision === "allow-once" ? "ok" : "warn",
+        env
+      )
+    );
+
+    const decidedAt = new Date().toISOString();
+    const withDecision = yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (rows) => {
+        const row = rows.find((session) => session.pendingPermission?.id === input.permissionId);
+        if (!row || !row.pendingPermission) {
+          throw new Error("No parked permission with that id");
+        }
+        const next = {
+          ...row,
+          pendingPermission: {
+            ...row.pendingPermission,
+            decision: input.decision,
+            decidedBy: input.actor,
+            decidedAt,
+            wormEntryId: wormEntryId ?? row.pendingPermission.wormEntryId,
+          },
+          updatedAt: decidedAt,
+        };
+        return { sessions: replaceAgentChatSession(rows, next), result: next };
+      },
+    });
+
+    const outcome: AcpPermissionOutcome = {
+      outcome: "selected",
+      optionId: input.decision,
+    };
+    const resumed = resolveAgentPermission(input.permissionId, outcome);
+
+    const decisionText =
+      input.decision === "allow-once"
+        ? `A person (${input.actor}) allowed this action once` +
+          (pending.argumentDigest ? ` against ${pending.argumentDigest}.` : ".")
+        : `A person (${input.actor}) rejected this action` +
+          (pending.argumentDigest ? ` against ${pending.argumentDigest}.` : ".");
+
+    const nextStatus = resumed
+      ? ("working" as const)
+      : input.decision === "allow-once"
+        ? ("idle" as const)
+        : current.codingAgent
+          ? ("idle" as const)
+          : ("blocked" as const);
+
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (rows) => {
+        const row = rows.find((session) => session.id === withDecision.id) ?? withDecision;
+        const withMessage = appendAgentChatMessage(
+          {
+            ...row,
+            status: nextStatus,
+            reason:
+              input.decision === "reject-once"
+                ? (row.reason ?? "A person rejected this permission.")
+                : resumed
+                  ? null
+                  : (row.reason ??
+                    "Decision recorded. The coding agent is no longer waiting on this process."),
+            pendingPermission: null,
+            lastPermissionDecision: {
+              id: input.permissionId,
+              decision: input.decision,
+              decidedBy: input.actor,
+              decidedAt,
+              argumentDigest: pending.argumentDigest,
+            },
+            updatedAt: new Date().toISOString(),
+          },
+          "system",
+          decisionText
+        );
+        const decided = appendAgentChatActivity(
+          withMessage,
+          "status",
+          input.decision === "allow-once" ? "Permission allowed" : "Permission rejected",
+          decisionText,
+          {
+            policyDecision: {
+              outcome: input.decision === "allow-once" ? "allowed" : "blocked",
+              ruleId:
+                input.decision === "allow-once"
+                  ? AGENT_CHAT_RULE.permissionAllow
+                  : AGENT_CHAT_RULE.permissionReject,
+            },
+            wormEntryId,
+          }
+        );
+        return {
+          sessions: replaceAgentChatSession(rows, decided),
+          result: decided,
+        };
+      },
+    }).pipe(
+      Effect.flatMap((decided) => {
+        if (!decided.parentSessionId) return Effect.succeed(decided);
+        return surfaceChildApprovalOnParentEffect({
+          orgId: input.orgId,
+          child: decided,
+          kind: "decided",
+          permissionId: input.permissionId,
+          decision: input.decision,
+          wormEntryId,
+          env,
+        }).pipe(Effect.map(() => decided));
+      }),
+      Effect.flatMap((decided) => {
+        if (input.decision !== "allow-once") return Effect.succeed(decided);
+        const openPrArgs = parseOpenPullRequestArgs(pending.argumentsJson);
+        if (!openPrArgs) return Effect.succeed(decided);
+        return executeOpenAgentChatPullRequestEffect({
+          session: decided,
+          args: openPrArgs,
+          orgId: input.orgId,
+          actor: input.actor,
+          env,
+        });
+      })
+    );
+  });

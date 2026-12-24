@@ -22,17 +22,47 @@ const FILES = [
   "lib/managed/agent-chat-diff-view.ts",
   "lib/managed/live/agent-chat-permissions.ts",
   "lib/managed/live/agent-chat-turn.ts",
+  "lib/managed/live/agent-chat-turn/browser-local.ts",
+  "lib/managed/live/agent-chat-turn/coding-agent-permission.ts",
+  "lib/managed/live/agent-chat-turn/coding-agent-prompt.ts",
+  "lib/managed/live/agent-chat-turn/coding-agent-turn.ts",
+  "lib/managed/live/agent-chat-turn/local-turn.ts",
+  "lib/managed/live/agent-chat-turn/permissions.ts",
+  "lib/managed/live/agent-chat-turn/providers.ts",
+  "lib/managed/live/agent-chat-turn/recovery.ts",
+  "lib/managed/live/agent-chat-turn/remote-runner-turn.ts",
+  "lib/managed/live/agent-chat-turn/save.ts",
+  "lib/managed/live/agent-chat-turn/send.ts",
   "lib/managed/live/agent-chat-automations.ts",
   "lib/managed/live/agent-chat-governance.ts",
   "lib/managed/agent-chat-governance-view.ts",
   "lib/managed/live/agent-session-journal.ts",
   "lib/managed/live/sessions.ts",
   "components/managed/AgentChatPage.tsx",
+  "components/managed/agent-chat/AgentChatComposer.tsx",
+  "components/managed/agent-chat/AgentChatDialogs.tsx",
+  "components/managed/agent-chat/AgentChatMessageList.tsx",
+  "components/managed/agent-chat/AgentChatSidePanes.tsx",
+  "components/managed/agent-chat/AgentChatThreadList.tsx",
+  "components/managed/agent-chat/model.tsx",
+  "components/managed/agent-chat/widgets.tsx",
   "components/managed/AgentChatSetupPage.tsx",
   "components/managed/AgentChatAutomationsPanel.tsx",
   "app/agent-chat/page.tsx",
   "app/agent-chat/setup/page.tsx",
   "app/api/managed/agent-chat/route.ts",
+  "lib/managed/agent-chat-actions/browser.ts",
+  "lib/managed/agent-chat-actions/guest-links.ts",
+  "lib/managed/agent-chat-actions/index.ts",
+  "lib/managed/agent-chat-actions/local-replies.ts",
+  "lib/managed/agent-chat-actions/permissions.ts",
+  "lib/managed/agent-chat-actions/pull-requests.ts",
+  "lib/managed/agent-chat-actions/repositories.ts",
+  "lib/managed/agent-chat-actions/send.ts",
+  "lib/managed/agent-chat-actions/sessions.ts",
+  "lib/managed/agent-chat-actions/terminal.ts",
+  "lib/managed/agent-chat-actions/types.ts",
+  "lib/managed/agent-chat-actions/workspace.ts",
   "app/api/managed/agent-chat/automations/route.ts",
   "app/api/agent-chat/hooks/[automationId]/route.ts",
 ];
@@ -82,11 +112,23 @@ describe("cloud agent chat privacy guard", () => {
   });
 
   it("does not stop turns when Agent Chat page effects clean up (Track D4)", () => {
-    const page = readFileSync(join(root, "components/managed/AgentChatPage.tsx"), "utf8");
-    // Cleanup may cancel fetches; it must not call stopManagedAgentChat.
-    const cleanups = [...page.matchAll(/return \(\) => \{([\s\S]*?)\};/g)].map((m) => m[1] ?? "");
-    for (const body of cleanups) {
-      expect(body).not.toMatch(/stopManagedAgentChat/);
+    const pageFiles = [
+      "components/managed/AgentChatPage.tsx",
+      "components/managed/agent-chat/AgentChatComposer.tsx",
+      "components/managed/agent-chat/AgentChatDialogs.tsx",
+      "components/managed/agent-chat/AgentChatMessageList.tsx",
+      "components/managed/agent-chat/AgentChatSidePanes.tsx",
+      "components/managed/agent-chat/AgentChatThreadList.tsx",
+      "components/managed/agent-chat/model.tsx",
+      "components/managed/agent-chat/widgets.tsx",
+    ];
+    for (const rel of pageFiles) {
+      const page = readFileSync(join(root, rel), "utf8");
+      // Cleanup may cancel fetches; it must not call stopManagedAgentChat.
+      const cleanups = [...page.matchAll(/return \(\) => \{([\s\S]*?)\};/g)].map((m) => m[1] ?? "");
+      for (const body of cleanups) {
+        expect(body, rel).not.toMatch(/stopManagedAgentChat/);
+      }
     }
   });
 
@@ -115,7 +157,7 @@ describe("cloud agent chat privacy guard", () => {
     expect(gitCkpt).toContain("update-ref");
     expect(gitCkpt).toContain("load-bearing");
     expect(gitCkpt).toContain("isLinkedGitWorktree");
-    const turn = readFileSync(join(root, "lib/managed/live/agent-chat-turn.ts"), "utf8");
+    const turn = readFileSync(join(root, "lib/managed/live/agent-chat-turn/save.ts"), "utf8");
     expect(turn).toContain("anchorGitCheckpointRef");
   });
 });
