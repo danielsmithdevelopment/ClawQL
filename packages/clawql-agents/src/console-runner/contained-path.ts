@@ -3,7 +3,8 @@
  * cannot leave the workspace root. Open the returned path with O_NOFOLLOW
  * where the platform has it. Regular-file reads also check the type before
  * opening, open with O_NONBLOCK, and check the type again after opening so a
- * named pipe cannot hang the caller.
+ * named pipe cannot hang the caller. Regular-file writes apply the same checks,
+ * open with O_NONBLOCK, and truncate only after the post-open type check.
  */
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
@@ -27,6 +28,10 @@ function nonBlockFlag(): number {
 
 function regularFileReadFlags(): number {
   return constants.O_RDONLY | noFollowFlag() | nonBlockFlag();
+}
+
+function regularFileWriteFlags(): number {
+  return constants.O_WRONLY | constants.O_CREAT | noFollowFlag() | nonBlockFlag();
 }
 
 function isInsideRoot(rootReal: string, candidateReal: string): boolean {
@@ -192,12 +197,43 @@ async function lstatRegularCandidate(path: string): Promise<Awaited<ReturnType<t
   }
 }
 
+async function lstatWriteCandidate(path: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (err?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 async function openRegularFileNoFollow(path: string): Promise<Awaited<ReturnType<typeof open>>> {
   const before = await lstatRegularCandidate(path);
   if (!before.isFile()) {
     throw new ContainedPathError("Not a file.");
   }
   const handle = await openNoFollow(path, regularFileReadFlags());
+  try {
+    const after = await handle.stat();
+    if (!after.isFile()) {
+      throw new ContainedPathError("Not a file.");
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+async function openRegularFileForWrite(
+  path: string,
+  mode: number
+): Promise<Awaited<ReturnType<typeof open>>> {
+  const before = await lstatWriteCandidate(path);
+  if (before !== null && !before.isFile()) {
+    throw new ContainedPathError("Not a file.");
+  }
+  const handle = await openNoFollow(path, regularFileWriteFlags(), mode);
   try {
     const after = await handle.stat();
     if (!after.isFile()) {
@@ -246,12 +282,9 @@ export async function writeContainedUtf8File(
   const target = await resolveContainedWritePath(root, relativePath);
   await mkdir(dirname(target), { recursive: true });
   const afterMkdir = await resolveContainedWritePath(root, relativePath);
-  const handle = await openNoFollow(
-    afterMkdir,
-    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollowFlag(),
-    0o644
-  );
+  const handle = await openRegularFileForWrite(afterMkdir, 0o644);
   try {
+    await handle.truncate(0);
     await handle.writeFile(content, "utf8");
   } finally {
     await handle.close();

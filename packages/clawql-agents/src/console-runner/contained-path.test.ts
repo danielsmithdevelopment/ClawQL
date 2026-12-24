@@ -184,6 +184,33 @@ describe("contained workspace paths", () => {
     );
   }, 4000);
 
+  it("refuses to write a named pipe without hanging", async () => {
+    const { root } = await roots();
+    await mkfifo(join(root, "pipe"));
+    await expect(settleWithin(writeContainedUtf8File(root, "pipe", "nope\n"), 2000)).rejects.toThrow(
+      /Not a file|workspace|pipe/i
+    );
+  }, 4000);
+
+  it("keeps file writes available after four named-pipe writes", async () => {
+    const { root } = await roots();
+    await writeFile(join(root, "ok.txt"), "STILL_WRITABLE\n", "utf8");
+    await Promise.all([0, 1, 2, 3].map((i) => mkfifo(join(root, `pipe-${i}`))));
+    const blocked = [0, 1, 2, 3].map((i) =>
+      writeContainedUtf8File(root, `pipe-${i}`, "nope\n").then(
+        () => undefined,
+        () => undefined
+      )
+    );
+    await settleWithin(
+      writeContainedUtf8File(root, "fresh.txt", "NEW_OK\n"),
+      2000
+    );
+    expect(await readContainedUtf8File(root, "fresh.txt")).toBe("NEW_OK\n");
+    expect(await readContainedUtf8File(root, "ok.txt")).toBe("STILL_WRITABLE\n");
+    await Promise.all(blocked.map((pending) => settleWithin(pending, 2000).catch(() => undefined)));
+  }, 6000);
+
   it("keeps file access available after four named-pipe stats", async () => {
     const { root } = await roots();
     await writeFile(join(root, "ok.txt"), "STILL_READABLE\n", "utf8");
