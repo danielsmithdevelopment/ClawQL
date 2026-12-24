@@ -1861,6 +1861,7 @@ export type ManagedLocalInferenceState = {
   nodeName: string | null;
   certTier: "own-domain" | "internal-acme" | "airgap" | null;
   registeredAt: string | null;
+  removedAt?: string | null;
   lastVerify: {
     status: "ok" | "failed";
     at: string;
@@ -1964,6 +1965,10 @@ export async function registerManagedLocalInference(input: {
   nodeName?: string;
 }): Promise<ManagedLocalInferenceState> {
   return postLocalInference({ action: "register", ...input });
+}
+
+export async function removeManagedLocalInference(): Promise<ManagedLocalInferenceState> {
+  return postLocalInference({ action: "remove" });
 }
 
 export async function verifyManagedLocalInference(report: {

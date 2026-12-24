@@ -64,6 +64,7 @@ export type StoredLocalInference = {
   readonly nodeName: string | null;
   readonly certTier: LocalInferenceCertTier | null;
   readonly registeredAt: string | null;
+  readonly removedAt: string | null;
   readonly lastVerify: LocalInferenceLastVerify | null;
   readonly phoneVerify: LocalInferenceLastVerify | null;
   readonly meshControlPlane: LocalInferenceMeshControlPlane | null;
@@ -83,6 +84,7 @@ export const EMPTY_LOCAL_INFERENCE: StoredLocalInference = {
   nodeName: null,
   certTier: null,
   registeredAt: null,
+  removedAt: null,
   lastVerify: null,
   phoneVerify: null,
   meshControlPlane: null,
@@ -145,8 +147,7 @@ function parsePairingIssued(value: unknown, path: string): LocalInferencePairing
     if (typeof rec.expiresAt !== "string" || !rec.expiresAt.trim()) {
       throw new Error(`corrupt local-inference file (pairingIssued.expiresAt): ${path}`);
     }
-    const usedAt =
-      typeof rec.usedAt === "string" && rec.usedAt.trim() ? rec.usedAt.trim() : null;
+    const usedAt = typeof rec.usedAt === "string" && rec.usedAt.trim() ? rec.usedAt.trim() : null;
     if (typeof rec.intentId === "string" && rec.intentId.trim()) {
       const qrJti = typeof rec.qrJti === "string" && rec.qrJti.trim() ? rec.qrJti.trim() : null;
       const linkJti =
@@ -267,6 +268,7 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredLocal
     nodeName: asNullableString(parsed.nodeName),
     certTier,
     registeredAt: asNullableString(parsed.registeredAt),
+    removedAt: asNullableString(parsed.removedAt),
     lastVerify: parseLastVerify(parsed.lastVerify, path),
     phoneVerify: parseLastVerify(parsed.phoneVerify, path),
     meshControlPlane,
@@ -331,7 +333,7 @@ export const saveLocalInferenceEffect = (input: {
 
 export function withCompletedStep(
   stored: StoredLocalInference,
-  step: string,
+  step: string
 ): StoredLocalInference {
   if (stored.stepsCompleted.includes(step)) return stored;
   return { ...stored, stepsCompleted: [...stored.stepsCompleted, step] };
@@ -345,4 +347,11 @@ export function registeredLocalInferenceUrl(stored: StoredLocalInference): strin
   } catch {
     return null;
   }
+}
+
+/** Customer-facing copy for a local turn after an admin removes the endpoint. */
+export const LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE = "The local inference endpoint was removed.";
+
+export function localInferenceEndpointWasRemoved(stored: StoredLocalInference): boolean {
+  return Boolean(stored.removedAt?.trim()) && !registeredLocalInferenceUrl(stored);
 }

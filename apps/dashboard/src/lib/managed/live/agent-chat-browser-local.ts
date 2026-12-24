@@ -8,7 +8,9 @@ import { Effect } from "effect";
 import { isLoopbackHostname } from "@/lib/managed/local-inference-url";
 import { resolveLocalChatBaseUrlEffect } from "@/lib/managed/live/agent-chat-local";
 import {
+  LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE,
   loadLocalInferenceEffect,
+  localInferenceEndpointWasRemoved,
   registeredLocalInferenceUrl,
 } from "@/lib/managed/live/local-inference-store";
 
@@ -54,6 +56,9 @@ export const meshLocalHandoffIfVerifiedEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    if (localInferenceEndpointWasRemoved(stored)) {
+      return yield* Effect.fail(new Error(LOCAL_INFERENCE_ENDPOINT_REMOVED_MESSAGE));
+    }
     const url = registeredLocalInferenceUrl(stored);
     if (!url || !isMeshLocalEndpoint(url)) return null;
     if (stored.phoneVerify?.status !== "ok" && stored.lastVerify?.status !== "ok") return null;
