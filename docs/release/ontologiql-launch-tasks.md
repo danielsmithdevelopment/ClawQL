@@ -1323,6 +1323,7 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 6. Records kept on purpose, such as audit and invoices, hold no document text. Show the customer this list before they confirm.
 7. Deleting your own account when you are the only admin must be handled clearly.
 8. Update the export so it can be read by a person: Markdown, JSON and the original files.
+9. Events stay in the `CLAWQL_EVENTS` stream for 7 days. Deleting an org must remove that org's events, or the deletion text must say that those events remain until the 7 days end.
 
 **Done when:** step 3's test passes and fails when a new store is added without an entry.
 

@@ -43,6 +43,11 @@
       "import": "./dist/nats/env.js",
       "require": "./dist/nats/env.cjs"
     },
+    "./nats/client": {
+      "types": "./dist/nats/client.d.ts",
+      "import": "./dist/nats/client.js",
+      "require": "./dist/nats/client.cjs"
+    },
     "./nats/publish-hooks": {
       "types": "./dist/nats/publish-hooks.d.ts",
       "import": "./dist/nats/publish-hooks.js",
