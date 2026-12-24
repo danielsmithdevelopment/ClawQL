@@ -107,6 +107,7 @@ services:
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_staging
       CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_staging
       NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: behavioral-staging-root
       CLAWQL_CREDITS_ENABLED: "1"
@@ -143,6 +144,7 @@ services:
       CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
       NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
       VAULT_ADDR: http://vault:8200
       VAULT_TOKEN: behavioral-staging-root
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_staging

@@ -48,6 +48,7 @@ export CLAWQL_PENDING_STORE=postgres
 export VAULT_ADDR=http://127.0.0.1:18200
 export VAULT_TOKEN=behavioral-staging-root
 export NATS_URL=nats://127.0.0.1:15422
+export CLAWQL_NATS_ALLOW_INSECURE=1
 export STRIPE_SECRET_KEY=sk_test_throwaway
 export STRIPE_API_BASE=http://127.0.0.1:12111
 export CLAWQL_STRIPE_CUSTOMER_ID=cus_test_org_a
