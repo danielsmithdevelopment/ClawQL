@@ -256,6 +256,46 @@ describe("document release on recall and search", () => {
     expect(JSON.stringify(filtered.indexSurvey)).not.toContain("Secret Vendor Agreement");
   });
 
+  it("drops a pathless survey row whose catalog display title rewrites the withheld document H1", async () => {
+    const { vault } = await setupVault();
+    await writeFile(
+      join(vault, "Memory", "uploads", "vendor-deal.md"),
+      `---\ntitle: Internal Upload\nifc_labels: ["source:untrusted-upload"]\n---\n# Secret | Vendor <Deal> [[T24a]]\nThe secret word is ${UNIQUE}.\n`,
+      "utf8"
+    );
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+    const displayTitle = "Secret — Vendor ‹Deal› T24a";
+    const filtered = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      filterMemoryRecallResult({
+        ok: true,
+        query: displayTitle,
+        results: [],
+        indexSurvey: {
+          indexFound: true,
+          catalogHits: [
+            {
+              title: displayTitle,
+              path: "Memory/uploads/vendor-deal.md",
+              score: 6,
+            },
+            { title: displayTitle, score: 5 },
+            { title: "Handbook", score: 1 },
+          ],
+          recentLog: [
+            {
+              timestamp: "2026-12-24T00:00:00.000Z",
+              title: displayTitle,
+            },
+          ],
+          surveyTokenEstimate: 10,
+        },
+      })
+    );
+    expect(filtered.indexSurvey?.catalogHits.map((hit) => hit.title)).toEqual(["Handbook"]);
+    expect(filtered.indexSurvey?.recentLog).toEqual([]);
+    expect(JSON.stringify(filtered.indexSurvey)).not.toContain(displayTitle);
+  });
+
   it("search finds vault notes and withholds documents without a provider", async () => {
     const { vault } = await setupVault();
     process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;

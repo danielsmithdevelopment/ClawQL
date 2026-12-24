@@ -16,6 +16,7 @@ import {
 } from "clawql-core";
 import { Effect } from "effect";
 import { getObsidianVaultPath } from "clawql-memory/vault/config";
+import { safeWikilinkDisplay } from "clawql-memory/vault/provider-index";
 import {
   listVaultMarkdownRelPaths,
   readVaultTextFile,
@@ -165,7 +166,9 @@ async function notesNamedByTitle(
   for (const path of await listVaultMarkdownRelPaths(vault, "", 0)) {
     try {
       const markdown = await readVaultTextFile(vault, path);
-      if (noteTitleFromMarkdown(path, markdown).toLowerCase() !== want) continue;
+      const rawTitle = noteTitleFromMarkdown(path, markdown);
+      const displayTitle = safeWikilinkDisplay(rawTitle);
+      if (rawTitle.toLowerCase() !== want && displayTitle.toLowerCase() !== want) continue;
       matches.push({ path, labels: labelsFromNoteText(markdown), markdown });
     } catch {
       // Skip unreadable notes.

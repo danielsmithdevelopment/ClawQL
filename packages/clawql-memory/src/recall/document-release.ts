@@ -17,7 +17,7 @@ import { Effect } from "effect";
 
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
 import { getObsidianVaultPath } from "../vault/config.js";
-import { noteTitleFromMarkdown } from "../vault/provider-index.js";
+import { noteTitleFromMarkdown, safeWikilinkDisplay } from "../vault/provider-index.js";
 import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
 import { readVaultTextFile } from "../vault/utils.js";
 import type { MemoryRecallResult, RecallHit } from "./recall.js";
@@ -158,7 +158,9 @@ async function notesNamedByTitle(
   for (const path of await listVaultMarkdownRelPaths(vault, "", 0)) {
     try {
       const markdown = await readVaultTextFile(vault, path);
-      if (noteTitleFromMarkdown(path, markdown).toLowerCase() !== want) continue;
+      const rawTitle = noteTitleFromMarkdown(path, markdown);
+      const displayTitle = safeWikilinkDisplay(rawTitle);
+      if (rawTitle.toLowerCase() !== want && displayTitle.toLowerCase() !== want) continue;
       matches.push({ path, labels: readIfcLabelsFromMarkdown(markdown) });
     } catch {
       // Skip unreadable notes; a missing match is handled by the caller.

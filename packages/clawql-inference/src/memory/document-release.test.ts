@@ -100,4 +100,50 @@ describe("inference memory indexSurvey document filter", () => {
     expect(filtered.indexSurvey?.recentLog).toEqual([]);
     expect(JSON.stringify(filtered.indexSurvey)).not.toContain("Secret Vendor Agreement");
   });
+
+  it("drops a pathless survey row whose catalog display title rewrites the withheld document H1", async () => {
+    for (const key of envKeys) saved[key] = process.env[key];
+    const home = await mkdtemp(join(tmpdir(), "clawql-t24a-inf-display-"));
+    const vault = join(home, "orgs", "org-a");
+    await mkdir(join(vault, "Memory", "uploads"), { recursive: true });
+    await writeFile(
+      join(vault, "Memory", "uploads", "vendor-deal.md"),
+      `---\ntitle: Internal Upload\nifc_labels: ["source:untrusted-upload"]\n---\n# Secret | Vendor <Deal> [[T24a]]\nSecret upload.\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(vault, "Memory", "handbook.md"),
+      `---\ntitle: Handbook\nifc_labels: ["source:untrusted-web"]\n---\n# Handbook\nOrdinary handbook.\n`,
+      "utf8"
+    );
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+    const displayTitle = "Secret — Vendor ‹Deal› T24a";
+
+    const filtered = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      filterInferenceMemoryRecall({
+        ok: true,
+        query: displayTitle,
+        results: [],
+        indexSurvey: {
+          indexFound: true,
+          catalogHits: [
+            {
+              title: displayTitle,
+              path: "Memory/uploads/vendor-deal.md",
+              score: 6,
+            },
+            { title: displayTitle, score: 5 },
+            { title: "Handbook", score: 1 },
+          ],
+          recentLog: [{ timestamp: "2026-12-24T00:00:00.000Z", title: displayTitle }],
+          surveyTokenEstimate: 10,
+        },
+      })
+    );
+    expect(filtered.indexSurvey?.catalogHits.map((hit) => hit.title)).toEqual(["Handbook"]);
+    expect(filtered.indexSurvey?.recentLog).toEqual([]);
+    expect(JSON.stringify(filtered.indexSurvey)).not.toContain(displayTitle);
+  });
 });
