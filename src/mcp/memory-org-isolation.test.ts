@@ -4,7 +4,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { resolveContainedOrgHomeEffect, runWithMcpRequestContext } from "clawql-core";
 import {
@@ -32,6 +32,7 @@ import {
   handleClawqlSearchToolInput,
   handleSourcesProposeToolInput,
   resetOptionalToolDepsForTests,
+  setSourcesProposeFetchForTests,
   wireOptionalToolDeps,
 } from "./tools.js";
 
@@ -161,7 +162,6 @@ describe("memory org isolation (T02)", () => {
     resetClawqlApiForTests();
     resetOptionalToolDepsForTests();
     resetScheduleSqlJsForTests();
-    vi.unstubAllGlobals();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -421,11 +421,11 @@ describe("memory org isolation (T02)", () => {
   });
 
   it("sources_propose parks under org A home; org B cannot read the pending proposal", async () => {
-    vi.stubGlobal("fetch", stubFetchOpenApi(MINIMAL_OPENAPI_FOR_PROPOSE));
     process.env.CLAWQL_SOURCES_ALLOW_HTTP = "1";
     process.env.CLAWQL_WORM_ENABLED = "0";
     setLoadSpecForTests(async () => MINIMAL_SPEC);
     resetOptionalToolDepsForTests();
+    setSourcesProposeFetchForTests(stubFetchOpenApi(MINIMAL_OPENAPI_FOR_PROPOSE));
     await ensureClawqlApi();
     await wireOptionalToolDeps();
 
