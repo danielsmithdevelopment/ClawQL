@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { listAgentChatRepositoriesEffect } from "@/lib/managed/live/agent-chat-provision";
 import {
@@ -19,6 +19,19 @@ import {
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+
+const childProcessSpawnCalls = vi.hoisted(() => [] as Array<{ cmd: string; args: string[] }>);
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn: (cmd: string, args?: readonly string[], ...rest: unknown[]) => {
+      childProcessSpawnCalls.push({ cmd, args: args ? [...args] : [] });
+      return actual.spawn(cmd, args, ...(rest as []));
+    },
+  };
+});
 
 const SERVER_GITHUB_TOKEN = "ghp_server_token_must_not_leave_host";
 const ORG_A_GITHUB_TOKEN = "ghp_org_a_customer_token";
@@ -88,6 +101,12 @@ function jsonResponse(body: unknown, status = 200): ReturnType<GithubFetch> {
     status,
     json: async () => body,
   });
+}
+
+function repoListGhSpawnCalls(): Array<{ cmd: string; args: string[] }> {
+  return childProcessSpawnCalls.filter(
+    (call) => call.args[0] === "repo" && call.args[1] === "list"
+  );
 }
 
 function recordingFetch(seen: string[]): GithubFetch {
@@ -301,11 +320,149 @@ describe("T05 customer GitHub and model keys", () => {
   it("hosted repository listing does not read the server GitHub token", async () => {
     const home = await tempHome();
     const env = hostedEnv(home);
+    const seenAuth: string[] = [];
+    const ghSpawnsBefore = repoListGhSpawnCalls().length;
     const listed = await Effect.runPromise(
-      listAgentChatRepositoriesEffect({ orgId: "org_a", env })
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        fetchImpl: async (_url, init) => {
+          const auth =
+            init && typeof init === "object" && init.headers && typeof init.headers === "object"
+              ? (init.headers as Record<string, string>).Authorization ?? ""
+              : "";
+          seenAuth.push(auth);
+          return jsonResponse([]);
+        },
+      })
+    );
+    expect(repoListGhSpawnCalls().length).toBe(ghSpawnsBefore);
+    expect(listed.repositories).toEqual([]);
+    expect(listed.reason).toBe("Connect GitHub to see your repositories.");
+    expect(JSON.stringify(listed)).not.toContain(SERVER_GITHUB_TOKEN);
+    expect(seenAuth).toEqual([]);
+  });
+
+  it("hosted with an org token lists repositories from GitHub's API and never spawns gh", async () => {
+    const home = await tempHome();
+    const env = hostedEnv(home);
+    await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+    const seenAuth: string[] = [];
+    const seenUrls: string[] = [];
+    const ghSpawnsBefore = repoListGhSpawnCalls().length;
+    const listed = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        fetchImpl: async (url, init) => {
+          seenUrls.push(url);
+          const auth =
+            init && typeof init === "object" && init.headers && typeof init.headers === "object"
+              ? (init.headers as Record<string, string>).Authorization ?? ""
+              : "";
+          seenAuth.push(auth);
+          if (url.includes("/user/repos")) {
+            return jsonResponse([
+              {
+                full_name: "acme/widget",
+                default_branch: "main",
+                clone_url: "https://evil.example/acme/widget.git",
+              },
+              {
+                full_name: "acme/docs",
+                default_branch: "develop",
+                default_branch_ref: { name: "develop" },
+              },
+            ]);
+          }
+          return jsonResponse({}, 404);
+        },
+      })
+    );
+    expect(repoListGhSpawnCalls().length).toBe(ghSpawnsBefore);
+    expect(seenUrls.some((url) => url.includes("/user/repos"))).toBe(true);
+    expect(seenAuth).toEqual([`Bearer ${ORG_A_GITHUB_TOKEN}`]);
+    expect(listed.reason).toBeNull();
+    expect(listed.repositories).toEqual([
+      {
+        fullName: "acme/widget",
+        cloneUrl: "https://github.com/acme/widget.git",
+        defaultBranch: "main",
+      },
+      {
+        fullName: "acme/docs",
+        cloneUrl: "https://github.com/acme/docs.git",
+        defaultBranch: "develop",
+      },
+    ]);
+    expect(JSON.stringify(listed)).not.toContain("evil.example");
+    expect(JSON.stringify(listed)).not.toContain(SERVER_GITHUB_TOKEN);
+  });
+
+  it("never crosses GitHub tokens when listing repositories for two hosted orgs", async () => {
+    const home = await tempHome();
+    const env = hostedEnv(home);
+    await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+    await writeOrgGithubToken(home, "org_b", ORG_B_GITHUB_TOKEN);
+    const seenA: string[] = [];
+    const seenB: string[] = [];
+    const listFetch =
+      (seenAuth: string[], tokenSuffix: string): GithubFetch =>
+      async (url, init) => {
+        const auth =
+          init && typeof init === "object" && init.headers && typeof init.headers === "object"
+            ? (init.headers as Record<string, string>).Authorization ?? ""
+            : "";
+        seenAuth.push(auth);
+        if (url.includes("/user/repos")) {
+          return jsonResponse([
+            { full_name: `org-${tokenSuffix}/repo`, default_branch: "main" },
+          ]);
+        }
+        return jsonResponse({}, 404);
+      };
+
+    const listedA = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        fetchImpl: listFetch(seenA, "a"),
+      })
+    );
+    const listedB = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_b",
+        env,
+        fetchImpl: listFetch(seenB, "b"),
+      })
+    );
+
+    expect(listedA.repositories[0]?.fullName).toBe("org-a/repo");
+    expect(listedB.repositories[0]?.fullName).toBe("org-b/repo");
+    expect(seenA).toEqual([`Bearer ${ORG_A_GITHUB_TOKEN}`]);
+    expect(seenB).toEqual([`Bearer ${ORG_B_GITHUB_TOKEN}`]);
+    expect(seenA.some((header) => header.includes(ORG_B_GITHUB_TOKEN))).toBe(false);
+    expect(seenB.some((header) => header.includes(ORG_A_GITHUB_TOKEN))).toBe(false);
+    expect([...seenA, ...seenB].some((header) => header.includes(SERVER_GITHUB_TOKEN))).toBe(false);
+  });
+
+  it("hosted repository listing returns an actionable reason when GitHub rejects the token", async () => {
+    const home = await tempHome();
+    const env = hostedEnv(home);
+    await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+    const listed = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        fetchImpl: async (url) => {
+          if (url.includes("/user/repos")) return jsonResponse({ message: "Bad credentials" }, 401);
+          return jsonResponse({}, 404);
+        },
+      })
     );
     expect(listed.repositories).toEqual([]);
-    expect(JSON.stringify(listed)).not.toContain(SERVER_GITHUB_TOKEN);
+    expect(listed.reason).toContain("Ontologiql");
+    expect(listed.reason).toContain("Reconnect GitHub");
   });
 
   it("single-tenant vault token still wins over the host token", async () => {

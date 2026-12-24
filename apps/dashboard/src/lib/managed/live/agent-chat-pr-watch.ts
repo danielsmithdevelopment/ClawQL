@@ -186,7 +186,7 @@ function unreadChecks(detail: string, sha: string | null = null): AgentChatPullR
   };
 }
 
-async function githubGetJson(
+export async function githubGetJson(
   fetchImpl: GithubFetch,
   url: string,
   token: string
