@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Cause, Context, Effect, Layer } from "effect";
 import { EventPayloadId, name } from "clawql-gdp";
 import { defaultMcpEventsAccessCheck } from "./access-check.js";
 import { BUILTIN_MCP_EVENT_CATALOG, findEventDefinition } from "./catalog.js";
@@ -452,22 +452,33 @@ export function makeMcpEventsService(
             const subject = yield* natsEventSubjectEffect(screened.name, tenant);
             const msgId = yield* natsMsgIdEffect(screened.eventId);
             const publisher = eventStreamPublisher;
-            yield* publishEventStreamEffect(namedEvent, prepared.proof, publisher, {
-              event: screened,
-              cloudEvent: streamRecord.cloudEvent,
-              tenant,
-              seq: streamRecord.seq,
-            }).pipe(
-              Effect.catch(() => Effect.void),
-              Effect.tap(() =>
-                audit("mcp_events.stream_publish", {
-                  eventId: screened.eventId,
-                  subject,
-                  msgId,
-                  seq: streamRecord.seq,
-                })
-              )
+            const published = yield* Effect.exit(
+              publishEventStreamEffect(namedEvent, prepared.proof, publisher, {
+                event: screened,
+                cloudEvent: streamRecord.cloudEvent,
+                tenant,
+                seq: streamRecord.seq,
+              })
             );
+            if (published._tag === "Failure") {
+              const squashed = Cause.squash(published.cause);
+              const reason =
+                squashed instanceof Error ? squashed.message : "JetStream publish failed";
+              yield* audit("mcp_events.stream_publish_failed", {
+                eventId: screened.eventId,
+                subject,
+                msgId,
+                seq: streamRecord.seq,
+                reason,
+              });
+            } else {
+              yield* audit("mcp_events.stream_publish", {
+                eventId: screened.eventId,
+                subject,
+                msgId,
+                seq: streamRecord.seq,
+              });
+            }
           }
           const all = yield* store.list();
           const matches: StoredSubscription[] = [];

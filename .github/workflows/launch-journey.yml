@@ -11,6 +11,8 @@ on:
       - ".github/workflows/launch-journey.yml"
       - "apps/dashboard/Dockerfile"
       - "docker/Dockerfile"
+      - "src/mcp/mcp-events-jetstream.ts"
+      - "src/mcp/mcp-events-host.ts"
   workflow_dispatch:
 
 permissions:

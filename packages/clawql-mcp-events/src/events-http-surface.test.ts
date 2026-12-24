@@ -355,6 +355,72 @@ describe("HTTP / MCP subscription store parity", () => {
     ]);
   });
 
+  it("still delivers webhooks when the stream publisher rejects", async () => {
+    process.env.CLAWQL_MCP_EVENTS_ALLOW_LOCALHOST = "1";
+    process.env.CLAWQL_MCP_EVENTS_OPEN_ACCESS = "1";
+    const { createServer } = await import("node:http");
+    const events: unknown[] = [];
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+          type?: string;
+          challenge?: string;
+        };
+        if (parsed.type === "verification") {
+          res.statusCode = 200;
+          res.end(JSON.stringify({ challenge: parsed.challenge }));
+          return;
+        }
+        events.push(parsed);
+        res.statusCode = 200;
+        res.end("ok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const audits: string[] = [];
+    try {
+      const layer = McpEventsServiceLayer({
+        store: createMemorySubscriptionStore(),
+        eventStreamPublisher: () => Effect.fail(new Error("jetstream publish rejected")),
+        wormAppend: (entry) => {
+          audits.push(entry.type);
+        },
+      });
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const svc = yield* McpEventsService;
+          yield* svc.subscribe({
+            principal: "alice",
+            name: "budget.exhausted",
+            arguments: {},
+            delivery: {
+              mode: "webhook",
+              url: `http://127.0.0.1:${port}/hook`,
+              secret: generateWhsecSecretSync(),
+            },
+          });
+          return yield* svc.emit({
+            eventId: "evt_pub_fail_1",
+            name: "budget.exhausted",
+            timestamp: new Date().toISOString(),
+            data: { budget_id: "b1" },
+          });
+        }).pipe(Effect.provide(layer))
+      );
+      expect(events).toHaveLength(1);
+      expect(audits).toContain("mcp_events.stream_publish_failed");
+      expect(audits).not.toContain("mcp_events.stream_publish");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
   it("requires EventStreamPublisher for managed / CLAWQL_EVENTS_REQUIRE_JETSTREAM", async () => {
     expect(CLAWQL_EVENTS_WEBHOOK_QUEUE_GROUP).toBe("clawql-events-webhook");
     expect(
