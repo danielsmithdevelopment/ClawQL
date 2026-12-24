@@ -1,0 +1,70 @@
+import type { ApprovalProofInput } from "@/lib/api-auth";
+import type { requireManagedOrgSession } from "@/lib/api-auth";
+
+export type AgentChatPostBody = {
+  action?: string;
+  prompt?: string;
+  reply?: string;
+  reason?: string;
+  sessionId?: string;
+  providerId?: string;
+  modelId?: string;
+  permissionId?: string;
+  decision?: "allow-once" | "reject-once";
+  changeAgent?: boolean;
+  argumentDigest?: string | null;
+  approvalProof?: ApprovalProofInput;
+  checkpointRef?: string;
+  /** ADR 0021: fullName + ref only — never accept client cloneUrl (token/file SSRF). */
+  repository?: { fullName?: string; ref?: string } | null;
+  /** ADR 0023: registered repository id. */
+  repositoryId?: string | null;
+  fullName?: string;
+  defaultRef?: string;
+  title?: string;
+  setupCommand?: string | null;
+  checkCommand?: string | null;
+  includePaths?: unknown;
+  startCommand?: string | null;
+  mcpServers?: unknown;
+  skillPaths?: unknown;
+  skillAllowlist?: unknown;
+  command?: string;
+  kind?: "setup" | "check" | "shell";
+  path?: string;
+  content?: string;
+  previewUrl?: string;
+  browserAction?: string;
+  url?: string;
+  port?: number;
+  input?: Record<string, unknown>;
+  x?: number;
+  y?: number;
+  frameWidth?: number;
+  frameHeight?: number;
+  runnerLabel?: string;
+  runnerUrl?: string;
+  handoff?: boolean;
+  data?: string;
+  cols?: number;
+  rows?: number;
+  afterSeq?: number;
+  acpAgentName?: string;
+  acpLaunchCommand?: string;
+  expiresAt?: string;
+  ttlHours?: number;
+  linkId?: string;
+};
+
+export type AgentChatOrgAuth = Extract<
+  Awaited<ReturnType<typeof requireManagedOrgSession>>,
+  { ok: true }
+>;
+
+export type AgentChatActionContext = {
+  readonly req: Request;
+  readonly auth: AgentChatOrgAuth;
+  readonly body: AgentChatPostBody;
+};
+
+export type AgentChatActionHandler = (ctx: AgentChatActionContext) => Promise<Response>;

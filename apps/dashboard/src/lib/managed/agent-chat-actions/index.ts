@@ -1,0 +1,111 @@
+import { handleHostedBrowser } from "./browser";
+import { handleCreateGuestLink, handleRevokeGuestLink } from "./guest-links";
+import { handleRecordLocalFailure, handleRecordLocalReply } from "./local-replies";
+import {
+  handleApproveChallenge,
+  handleDecidePermission,
+  handleRegisterAcpAgent,
+} from "./permissions";
+import { handleOpenPullRequest, handleWatchPullRequest } from "./pull-requests";
+import {
+  handleAddRepository,
+  handleAddRunnerHost,
+  handleEnsureRepositoryBase,
+  handleEvictRepositoryBase,
+  handleRemoveRepository,
+  handleSetRepositoryCommands,
+  handleSetRepositoryIncludePaths,
+  handleSetRepositoryMcp,
+} from "./repositories";
+import { handleSendAgentChatTurn } from "./send";
+import {
+  handleArchiveSession,
+  handleDelegateSession,
+  handleDeleteSession,
+  handleForkSession,
+  handleRenameSession,
+  handleRevertTurn,
+  handleStopTurn,
+} from "./sessions";
+import { handleAgentChatTerminalAction } from "./terminal";
+import type { AgentChatActionHandler } from "./types";
+import { handleStartDevServer, handleWorkspaceCommandOrWrite } from "./workspace";
+
+export const AGENT_CHAT_POST_ACTIONS = [
+  "register_acp_agent",
+  "create_guest_link",
+  "revoke_guest_link",
+  "add_repository",
+  "set_repository_commands",
+  "set_repository_include_paths",
+  "set_repository_mcp",
+  "pty_status",
+  "pty_decide",
+  "pty_create",
+  "pty_attach",
+  "pty_input",
+  "pty_resize",
+  "pty_read",
+  "start_dev_server",
+  "hosted_browser",
+  "run_workspace_command",
+  "write_workspace_file",
+  "add_runner_host",
+  "remove_repository",
+  "ensure_repository_base",
+  "evict_repository_base",
+  "rename_session",
+  "archive_session",
+  "delete_session",
+  "fork_session",
+  "delegate_session",
+  "revert_turn",
+  "stop_turn",
+  "approve_challenge",
+  "decide_permission",
+  "open_pull_request",
+  "watch_pull_request",
+  "record_local_reply",
+  "record_local_failure",
+] as const;
+
+export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = {
+  register_acp_agent: handleRegisterAcpAgent,
+  create_guest_link: handleCreateGuestLink,
+  revoke_guest_link: handleRevokeGuestLink,
+  add_repository: handleAddRepository,
+  set_repository_commands: handleSetRepositoryCommands,
+  set_repository_include_paths: handleSetRepositoryIncludePaths,
+  set_repository_mcp: handleSetRepositoryMcp,
+  pty_status: handleAgentChatTerminalAction,
+  pty_decide: handleAgentChatTerminalAction,
+  pty_create: handleAgentChatTerminalAction,
+  pty_attach: handleAgentChatTerminalAction,
+  pty_input: handleAgentChatTerminalAction,
+  pty_resize: handleAgentChatTerminalAction,
+  pty_read: handleAgentChatTerminalAction,
+  start_dev_server: handleStartDevServer,
+  hosted_browser: handleHostedBrowser,
+  run_workspace_command: handleWorkspaceCommandOrWrite,
+  write_workspace_file: handleWorkspaceCommandOrWrite,
+  add_runner_host: handleAddRunnerHost,
+  remove_repository: handleRemoveRepository,
+  ensure_repository_base: handleEnsureRepositoryBase,
+  evict_repository_base: handleEvictRepositoryBase,
+  rename_session: handleRenameSession,
+  archive_session: handleArchiveSession,
+  delete_session: handleDeleteSession,
+  fork_session: handleForkSession,
+  delegate_session: handleDelegateSession,
+  revert_turn: handleRevertTurn,
+  stop_turn: handleStopTurn,
+  approve_challenge: handleApproveChallenge,
+  decide_permission: handleDecidePermission,
+  open_pull_request: handleOpenPullRequest,
+  watch_pull_request: handleWatchPullRequest,
+  record_local_reply: handleRecordLocalReply,
+  record_local_failure: handleRecordLocalFailure,
+};
+
+export { handleSendAgentChatTurn };
+export type { AgentChatActionContext, AgentChatPostBody } from "./types";

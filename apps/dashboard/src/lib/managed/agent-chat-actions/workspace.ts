@@ -1,0 +1,94 @@
+/** Agent Chat workspace POST actions. */
+import { NextResponse } from "next/server";
+
+import { sessionIsAdmin } from "@/lib/api-auth";
+import {
+  runAgentChatWorkspaceCommand,
+  writeAgentChatWorkspaceFile,
+} from "@/lib/managed/live/agent-chat-workspace-tools";
+
+import type { AgentChatActionContext } from "./types";
+
+export async function handleStartDevServer(ctx: AgentChatActionContext): Promise<Response> {
+  const { req, auth, body } = ctx;
+  if (!body.sessionId?.trim()) {
+    return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+  }
+  try {
+    const { startAgentChatDevServer } = await import("@/lib/managed/live/agent-chat-dev-server");
+    const started = await startAgentChatDevServer({
+      orgId: auth.session.orgId,
+      sessionId: body.sessionId.trim(),
+      actor: auth.session.email || auth.session.userId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+      url: body.url ?? null,
+      command: body.command ?? null,
+    });
+    return NextResponse.json({
+      session: started.session,
+      ports: started.ports,
+      pid: started.pid,
+      source: "live",
+    });
+  } catch (error) {
+    const code =
+      error && typeof error === "object" && "code" in error && typeof error.code === "string"
+        ? error.code
+        : null;
+    const forbidden =
+      error instanceof Error &&
+      (error.name === "AgentChatSessionForbiddenError" ||
+        error.message.includes("Org admin role required"));
+    return NextResponse.json(
+      {
+        error: error instanceof Error ? error.message : "Could not start the managed dev server",
+        ...(code ? { code } : {}),
+      },
+      { status: forbidden ? 403 : 400 }
+    );
+  }
+}
+
+export async function handleWorkspaceCommandOrWrite(
+  ctx: AgentChatActionContext
+): Promise<Response> {
+  const { req, auth, body } = ctx;
+  if (!body.sessionId?.trim()) {
+    return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+  }
+  try {
+    if (body.action === "write_workspace_file") {
+      if (!body.path?.trim() || typeof body.content !== "string") {
+        return NextResponse.json({ error: "path and content are required" }, { status: 400 });
+      }
+      const file = await writeAgentChatWorkspaceFile({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        path: body.path.trim(),
+        content: body.content,
+      });
+      return NextResponse.json({ file, source: "live" });
+    }
+    const kind = body.kind === "setup" || body.kind === "check" ? body.kind : "shell";
+    const session = await runAgentChatWorkspaceCommand({
+      orgId: auth.session.orgId,
+      sessionId: body.sessionId.trim(),
+      command: body.command ?? "",
+      kind,
+      actor: auth.session.email || auth.session.userId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    });
+    return NextResponse.json({ session, source: "live" });
+  } catch (error) {
+    const forbidden =
+      error instanceof Error &&
+      (error.name === "AgentChatSessionForbiddenError" ||
+        error.message.includes("Org admin role required"));
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Workspace action failed" },
+      { status: forbidden ? 403 : 400 }
+    );
+  }
+}
