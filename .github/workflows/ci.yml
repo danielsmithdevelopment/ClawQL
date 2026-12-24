@@ -960,6 +960,13 @@ jobs:
       - name: Build clawql-core
         run: npm run build -w clawql-merkle -w clawql-core
 
+      - name: Bootstrap clawql_state as the admin role
+        run: |
+          node --input-type=module -e '
+            import { bootstrapStateSchemaAsAdmin } from "clawql-core";
+            await bootstrapStateSchemaAsAdmin();
+          '
+
       - name: Run JSON state Postgres helper tests
         run: |
           npx vitest run \

@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  acquireStatePostgresTestLock,
+  releaseStatePostgresTestLock,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
@@ -20,6 +22,14 @@ describe("clawql state migrate", () => {
 
 describe.skipIf(!dbUrl)("clawql state migrate --from-files", () => {
   const saved: Record<string, string | undefined> = {};
+
+  beforeAll(async () => {
+    await acquireStatePostgresTestLock();
+  }, 90_000);
+
+  afterAll(async () => {
+    await releaseStatePostgresTestLock();
+  });
 
   afterEach(async () => {
     await resetStatePostgresPoolForTests();

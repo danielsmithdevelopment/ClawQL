@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
   readJsonObjectFile,
@@ -16,8 +16,10 @@ import {
   writeJsonObjectFileAtomic,
 } from "./atomic-json-file.js";
 import {
+  acquireStatePostgresTestLock,
   dropStateTableForTests,
   queryStateAsRoleForTests,
+  releaseStatePostgresTestLock,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
@@ -73,6 +75,14 @@ function runTsWorker(script: string, args: string[]): Promise<void> {
 }
 
 describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
+  beforeAll(async () => {
+    await acquireStatePostgresTestLock();
+  }, 90_000);
+
+  afterAll(async () => {
+    await releaseStatePostgresTestLock();
+  });
+
   afterEach(async () => {
     await resetStatePostgresPoolForTests();
   });
@@ -97,11 +107,14 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       const paths = Array.from({ length: 6 }, (_, i) =>
         join(home, "orgs", "org-a", `boot-${i}.json`)
       );
-      await Promise.all([
-        ...paths.map((path) => runTsWorker(bootWorkerPath, [path])),
-        truncateStateTableForTests(),
-      ]);
-      await truncateStateTableForTests();
+      try {
+        await Promise.all([
+          ...paths.map((path) => runTsWorker(bootWorkerPath, [path])),
+          truncateStateTableForTests(),
+        ]);
+      } finally {
+        await truncateStateTableForTests();
+      }
       for (const path of paths) {
         await writeJsonObjectFileAtomic(path, { boot: true });
         expect(await readJsonObjectFile(path)).toEqual({ boot: true });

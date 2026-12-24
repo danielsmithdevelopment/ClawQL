@@ -45,6 +45,10 @@ let schemaApply: Promise<void> | null = null;
 
 /** Session lock so two processes cannot run schema DDL at the same time. */
 const SCHEMA_LOCK_KEY = 8729142901;
+/** Held for a whole Postgres helper test file so TRUNCATE/DROP cannot race another file. */
+const TEST_SUITE_LOCK_KEY = 8729142902;
+
+let testSuiteLockClient: pg.Client | null = null;
 
 export function stateDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   const url = env.CLAWQL_STATE_DATABASE_URL?.trim();
@@ -653,6 +657,42 @@ async function withAdminLock<T>(
     return await withSchemaLock(admin, fn);
   } finally {
     await admin.end().catch(() => undefined);
+  }
+}
+
+/**
+ * Hold a database lock for the rest of this test file.
+ * Vitest runs files in parallel; truncate and drop must not overlap another file.
+ */
+export async function acquireStatePostgresTestLock(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  if (testSuiteLockClient) return;
+  const url = stateAdminDatabaseUrl(env);
+  if (!url) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required for schema admin",
+    });
+  }
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [TEST_SUITE_LOCK_KEY]);
+    testSuiteLockClient = client;
+  } catch (cause) {
+    await client.end().catch(() => undefined);
+    throw cause;
+  }
+}
+
+export async function releaseStatePostgresTestLock(): Promise<void> {
+  const client = testSuiteLockClient;
+  testSuiteLockClient = null;
+  if (!client) return;
+  try {
+    await client.query("SELECT pg_advisory_unlock($1::bigint)", [TEST_SUITE_LOCK_KEY]);
+  } finally {
+    await client.end().catch(() => undefined);
   }
 }
 
