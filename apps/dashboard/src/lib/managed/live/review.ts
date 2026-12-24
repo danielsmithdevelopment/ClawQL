@@ -25,6 +25,7 @@ import {
 } from "@/lib/managed/fixtures-ops";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
+import { auditOrKeep, auditRequired } from "@/lib/managed/live/agent-chat-turn/save";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
 function relativeTime(iso: string): string {
@@ -254,10 +255,27 @@ export const decideManagedReviewEffect = (input: {
 > =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const orgId = input.orgId?.trim() || "";
+    if (!orgId) {
+      return yield* Effect.fail({
+        _tag: "ManagedReviewError" as const,
+        reason: "orgId required",
+      });
+    }
     const home = yield* resolveDashboardManagedHomeEffect({
-      orgId: input.orgId,
+      orgId,
       env,
     }).pipe(Effect.mapError(asReviewError));
+
+    const allowDecision = input.decision === "approve" || input.decision === "retry_with_key";
+    const auditAction = `review.${input.kind}_${input.decision}`;
+    const auditOutcome = `${input.id}:${input.decision}:by=${input.operatorId}`;
+    if (allowDecision) {
+      yield* Effect.tryPromise({
+        try: () => auditRequired(orgId, input.operatorId, auditAction, auditOutcome, "ok", env),
+        catch: asReviewError,
+      });
+    }
 
     if (input.kind === "change") {
       if (
@@ -274,6 +292,18 @@ export const decideManagedReviewEffect = (input: {
               : resolvePendingOutcomeUnknown(input.id, resolution, home),
           catch: asReviewError,
         });
+        if (!allowDecision) {
+          yield* Effect.promise(() =>
+            auditOrKeep({
+              orgId,
+              actor: input.operatorId,
+              action: auditAction,
+              outcome: auditOutcome,
+              tone: "warn",
+              env,
+            })
+          );
+        }
         return { ok: true as const, id: record.executionId, status: record.status };
       }
       if (input.decision !== "approve" && input.decision !== "decline") {
@@ -291,6 +321,18 @@ export const decideManagedReviewEffect = (input: {
           }),
         catch: asReviewError,
       });
+      if (decision === "decline") {
+        yield* Effect.promise(() =>
+          auditOrKeep({
+            orgId,
+            actor: input.operatorId,
+            action: auditAction,
+            outcome: auditOutcome,
+            tone: "warn",
+            env,
+          })
+        );
+      }
       return { ok: true as const, id: record.executionId, status: record.status };
     }
 
@@ -306,5 +348,17 @@ export const decideManagedReviewEffect = (input: {
       approvedBy: { kind: "operator", id: input.operatorId },
       home,
     }).pipe(Effect.mapError(asReviewError));
+    if (input.decision === "decline") {
+      yield* Effect.promise(() =>
+        auditOrKeep({
+          orgId,
+          actor: input.operatorId,
+          action: auditAction,
+          outcome: auditOutcome,
+          tone: "warn",
+          env,
+        })
+      );
+    }
     return { ok: true as const, id: result.proposalId, status: result.status };
   });

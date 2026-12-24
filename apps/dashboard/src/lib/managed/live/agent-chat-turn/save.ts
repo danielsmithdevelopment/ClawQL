@@ -4,9 +4,12 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { captureManagedServerError } from "@/lib/managed/error-capture";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { persistAgentChatTipSnapshotEffect } from "@/lib/managed/live/agent-chat-diff-modes";
 import {
   anchorGitCheckpointRef,
@@ -95,6 +98,155 @@ export async function saveSession(
   );
 }
 
+export const APPROVAL_AUDIT_FAILED =
+  "We could not record this approval, so nothing was run. Try again.";
+
+type MissedAuditRecord = {
+  readonly id: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly tone: "ok" | "warn" | "danger";
+  readonly time: string;
+};
+
+const MISSED_AUDIT_SEGMENTS = ["Dashboard", "audit-missed.json"] as const;
+
+async function missedAuditPath(orgId: string, env?: NodeJS.ProcessEnv): Promise<string> {
+  return Effect.runPromise(
+    resolveManagedStorePathEffect({
+      orgId,
+      segments: MISSED_AUDIT_SEGMENTS,
+      env,
+    }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)))
+  );
+}
+
+function asMissedRecords(raw: Record<string, unknown> | null): MissedAuditRecord[] {
+  if (!raw || !Array.isArray(raw.records)) return [];
+  const records: MissedAuditRecord[] = [];
+  for (const item of raw.records) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.id !== "string" || typeof row.orgId !== "string") continue;
+    if (typeof row.actor !== "string" || typeof row.action !== "string") continue;
+    if (typeof row.outcome !== "string" || typeof row.time !== "string") continue;
+    const tone =
+      row.tone === "ok" || row.tone === "warn" || row.tone === "danger" ? row.tone : "warn";
+    records.push({
+      id: row.id,
+      orgId: row.orgId,
+      actor: row.actor,
+      action: row.action,
+      outcome: row.outcome,
+      tone,
+      time: row.time,
+    });
+  }
+  return records;
+}
+
+async function appendAuditChain(input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly tone: "ok" | "warn" | "danger";
+  readonly env?: NodeJS.ProcessEnv;
+  readonly id?: string;
+  readonly time?: string;
+}): Promise<string> {
+  const row = await Effect.runPromise(
+    appendManagedAuditChainEntryEffect({
+      entry: {
+        id: input.id ?? `aud_${randomBytes(8).toString("hex")}`,
+        orgId: input.orgId,
+        time: input.time ?? clockTime(),
+        actor: input.actor,
+        action: input.action,
+        outcome: input.outcome,
+        tone: input.tone,
+      },
+      env: input.env,
+    })
+  );
+  if (!row.id.trim()) {
+    throw new Error("audit chain append returned an empty id");
+  }
+  return row.id;
+}
+
+export async function flushMissedAgentChatAudit(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const orgId = input.orgId.trim();
+  if (!orgId) return;
+  try {
+    const path = await missedAuditPath(orgId, input.env);
+    const pending = asMissedRecords(await readJsonObjectFile(path));
+    if (pending.length === 0) return;
+    const remaining: MissedAuditRecord[] = [];
+    for (const record of pending) {
+      try {
+        await appendAuditChain({
+          orgId: record.orgId,
+          actor: record.actor,
+          action: record.action,
+          outcome: record.outcome,
+          tone: record.tone,
+          env: input.env,
+          id: record.id,
+          time: record.time,
+        });
+      } catch {
+        remaining.push(record);
+      }
+    }
+    await updateJsonObject(path, () => ({ records: remaining }));
+  } catch {
+    // Flush is best-effort; the next successful audit tries again.
+  }
+}
+
+export async function keepMissedAgentChatAudit(input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly tone: "ok" | "warn" | "danger";
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const orgId = input.orgId.trim();
+  if (!orgId) return;
+  captureManagedServerError(new Error("Agent Chat audit record could not be saved"), {
+    route: "agent-chat-audit",
+    orgId,
+  });
+  try {
+    const path = await missedAuditPath(orgId, input.env);
+    await updateJsonObject(path, (current) => {
+      const records = asMissedRecords(current);
+      records.push({
+        id: `aud_${randomBytes(8).toString("hex")}`,
+        orgId,
+        actor: input.actor,
+        action: input.action,
+        outcome: input.outcome,
+        tone: input.tone,
+        time: clockTime(),
+      });
+      return { records };
+    });
+  } catch {
+    captureManagedServerError(new Error("Missed Agent Chat audit record could not be queued"), {
+      route: "agent-chat-audit",
+      orgId,
+    });
+  }
+}
+
 export async function audit(
   orgId: string,
   actor: string,
@@ -104,24 +256,57 @@ export async function audit(
   env?: NodeJS.ProcessEnv
 ): Promise<string | null> {
   try {
-    const row = await Effect.runPromise(
-      appendManagedAuditChainEntryEffect({
-        entry: {
-          id: `aud_${randomBytes(8).toString("hex")}`,
-          orgId,
-          time: clockTime(),
-          actor,
-          action,
-          outcome,
-          tone,
-        },
-        env,
-      })
-    );
-    return row.id.trim() ? row.id : null;
+    await flushMissedAgentChatAudit({ orgId, env });
+    return await appendAuditChain({ orgId, actor, action, outcome, tone, env });
   } catch {
     return null;
   }
+}
+
+/** Allow paths must stop when the audit record cannot be saved. */
+export async function auditRequired(
+  orgId: string,
+  actor: string,
+  action: string,
+  outcome: string,
+  tone: "ok" | "warn" | "danger",
+  env?: NodeJS.ProcessEnv
+): Promise<string> {
+  const id = await audit(orgId, actor, action, outcome, tone, env);
+  if (!id) {
+    captureManagedServerError(
+      new Error("Approval refused because the audit record could not be saved"),
+      {
+        route: "agent-chat-audit",
+        orgId,
+      }
+    );
+    throw new Error(APPROVAL_AUDIT_FAILED);
+  }
+  return id;
+}
+
+/** Reject and stop still apply when audit is down; keep the missing record. */
+export async function auditOrKeep(input: {
+  readonly orgId: string;
+  readonly actor: string;
+  readonly action: string;
+  readonly outcome: string;
+  readonly tone: "ok" | "warn" | "danger";
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<string | null> {
+  const id = await audit(
+    input.orgId,
+    input.actor,
+    input.action,
+    input.outcome,
+    input.tone,
+    input.env
+  );
+  if (!id) {
+    await keepMissedAgentChatAudit(input);
+  }
+  return id;
 }
 
 export function notifyTurnCompleteIfEnabled(input: {

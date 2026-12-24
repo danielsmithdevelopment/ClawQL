@@ -25,7 +25,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
-import { audit, saveSession } from "./save";
+import { audit, auditOrKeep, saveSession } from "./save";
 
 export function withRunnerHost(
   session: AgentChatSession,
@@ -405,6 +405,16 @@ export const stopAgentChatTurnEffect = (input: {
       orgId: input.orgId,
       env,
     });
+    yield* Effect.promise(() =>
+      auditOrKeep({
+        orgId: input.orgId,
+        actor: "agent-chat",
+        action: "agent_chat.turn_stopped",
+        outcome: input.sessionId,
+        tone: "warn",
+        env,
+      })
+    );
     if (existing?.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: input.sessionId,

@@ -206,10 +206,15 @@ export async function POST(req: Request) {
       method: "POST",
       orgId: session.orgId,
     });
+    const reason = effectExitFailureMessage(
+      exit,
+      "Decision failed — check pending id, outcome_unknown resolve rules, or operator two-party rules",
+    );
     return NextResponse.json(
       {
-        error:
-          "Decision failed — check pending id, outcome_unknown resolve rules, or operator two-party rules",
+        error: reason.includes("We could not record this approval")
+          ? reason
+          : "Decision failed — check pending id, outcome_unknown resolve rules, or operator two-party rules",
       },
       { status: 400 },
     );

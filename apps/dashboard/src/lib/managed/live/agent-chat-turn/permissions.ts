@@ -24,7 +24,22 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
-import { audit } from "./save";
+import { auditOrKeep, auditRequired } from "./save";
+
+const DECIDE_CLAIM_STALE_MS = 30_000;
+
+function permissionDecisionOutcome(input: {
+  readonly permissionId: string;
+  readonly decision: "allow-once" | "reject-once";
+  readonly actor: string;
+  readonly argumentDigest: string | null;
+  readonly parentId: string;
+  readonly childId: string;
+}): string {
+  return input.parentId
+    ? `${input.permissionId}:${input.decision}:digest=${input.argumentDigest ?? "none"}:by=${input.actor}; parent=${input.parentId}; child=${input.childId}`
+    : `${input.permissionId}:${input.decision}:digest=${input.argumentDigest ?? "none"}:by=${input.actor}`;
+}
 
 export function permissionPrompt(params: Record<string, unknown> | undefined): string {
   if (!params) return "The coding agent asked for permission.";
@@ -97,6 +112,94 @@ export const decideAgentChatPermissionEffect = (input: {
       }
     }
 
+    const claimedAt = new Date().toISOString();
+    yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (rows) => {
+        const row = rows.find((session) => session.pendingPermission?.id === input.permissionId);
+        if (!row || !row.pendingPermission) {
+          throw new Error("No parked permission with that id");
+        }
+        if (row.pendingPermission.decision) {
+          throw new Error("No parked permission with that id");
+        }
+        const existingClaim = row.pendingPermission.decidingAt
+          ? Date.parse(row.pendingPermission.decidingAt)
+          : NaN;
+        if (Number.isFinite(existingClaim) && Date.now() - existingClaim < DECIDE_CLAIM_STALE_MS) {
+          throw new Error("No parked permission with that id");
+        }
+        const next = {
+          ...row,
+          pendingPermission: {
+            ...row.pendingPermission,
+            decidingAt: claimedAt,
+          },
+          updatedAt: claimedAt,
+        };
+        return { sessions: replaceAgentChatSession(rows, next), result: next };
+      },
+    });
+
+    const parentId = current.parentSessionId?.trim() || "";
+    const auditOutcome = permissionDecisionOutcome({
+      permissionId: input.permissionId,
+      decision: input.decision,
+      actor: input.actor,
+      argumentDigest: pending.argumentDigest,
+      parentId,
+      childId: current.id,
+    });
+
+    const unclaim = mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (rows) => {
+        const row = rows.find((session) => session.pendingPermission?.id === input.permissionId);
+        if (!row || !row.pendingPermission || row.pendingPermission.decision) {
+          return { sessions: rows, result: row ?? current };
+        }
+        const next = {
+          ...row,
+          pendingPermission: {
+            ...row.pendingPermission,
+            decidingAt: null,
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        return { sessions: replaceAgentChatSession(rows, next), result: next };
+      },
+    });
+
+    let wormEntryId: string | null = null;
+    if (input.decision === "allow-once") {
+      const audited = yield* Effect.tryPromise({
+        try: () =>
+          auditRequired(
+            input.orgId,
+            input.actor,
+            "agent_chat.permission_decided",
+            auditOutcome,
+            "ok",
+            env
+          ),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.tapError(() => unclaim));
+      wormEntryId = audited;
+    } else {
+      wormEntryId = yield* Effect.promise(() =>
+        auditOrKeep({
+          orgId: input.orgId,
+          actor: input.actor,
+          action: "agent_chat.permission_decided",
+          outcome: auditOutcome,
+          tone: "warn",
+          env,
+        })
+      );
+    }
+
     if (current.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: current.id,
@@ -109,22 +212,8 @@ export const decideAgentChatPermissionEffect = (input: {
           highTierProof: null,
         },
         env,
-      });
+      }).pipe(Effect.tapError(() => (input.decision === "allow-once" ? unclaim : Effect.void)));
     }
-
-    const parentId = current.parentSessionId?.trim() || "";
-    const wormEntryId = yield* Effect.promise(() =>
-      audit(
-        input.orgId,
-        input.actor,
-        "agent_chat.permission_decided",
-        parentId
-          ? `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}; parent=${parentId}; child=${current.id}`
-          : `${input.permissionId}:${input.decision}:digest=${pending.argumentDigest ?? "none"}:by=${input.actor}`,
-        input.decision === "allow-once" ? "ok" : "warn",
-        env
-      )
-    );
 
     const decidedAt = new Date().toISOString();
     const withDecision = yield* mutateAgentChatJournalEffect({
@@ -135,6 +224,9 @@ export const decideAgentChatPermissionEffect = (input: {
         if (!row || !row.pendingPermission) {
           throw new Error("No parked permission with that id");
         }
+        if (row.pendingPermission.decision) {
+          throw new Error("No parked permission with that id");
+        }
         const next = {
           ...row,
           pendingPermission: {
@@ -142,6 +234,7 @@ export const decideAgentChatPermissionEffect = (input: {
             decision: input.decision,
             decidedBy: input.actor,
             decidedAt,
+            decidingAt: null,
             wormEntryId: wormEntryId ?? row.pendingPermission.wormEntryId,
           },
           updatedAt: decidedAt,

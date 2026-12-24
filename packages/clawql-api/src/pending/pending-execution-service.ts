@@ -259,11 +259,6 @@ export const PendingExecutionLive = Layer.succeed(
           );
         }
         const approvedByFormatted = yield* formatSourceProposalPrincipalEffect(approvedBy);
-        const approved = yield* updatePendingStatusEffect(
-          executionId,
-          { status: "approved", approvedAt: now },
-          home
-        );
         yield* appendProcessWormLazyEffect({
           type: "HUMAN_APPROVAL",
           timestamp: now,
@@ -275,6 +270,11 @@ export const PendingExecutionLive = Layer.succeed(
             approvedBy: approvedByFormatted,
           },
         });
+        const approved = yield* updatePendingStatusEffect(
+          executionId,
+          { status: "approved", approvedAt: now },
+          home
+        );
         return approved;
       }),
 
