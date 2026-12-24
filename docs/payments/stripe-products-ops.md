@@ -23,13 +23,14 @@ clawql payments stripe catalog validate
 
 Defaults (override by editing env after ensure, or recreate in Dashboard):
 
-| Object                | Default                             |
-| --------------------- | ----------------------------------- |
-| Pro recurring Price   | $29/mo USD → `STRIPE_PRO_PRICE_ID`  |
-| Team recurring Price  | $99/mo USD → `STRIPE_TEAM_PRICE_ID` |
-| Credit top-ups        | $20 / $100 / $500 one-time Prices   |
-| Billing Meter event   | `clawql_inference_overage`          |
-| Metered overage Price | → `STRIPE_OVERAGE_PRICE_ID`         |
+| Object               | Default                                        |
+| -------------------- | ---------------------------------------------- |
+| Pro recurring Price  | $29/mo USD → `STRIPE_PRO_PRICE_ID`             |
+| Team recurring Price | $99/mo USD → `STRIPE_TEAM_PRICE_ID`            |
+| Credit top-ups       | $20 / $100 / $500 one-time Prices              |
+| Model usage meter    | Not used. Customers bring their own model key. |
+
+Canonical prices: [`packages/clawql-payments/src/plans/stripe-prices.json`](../../packages/clawql-payments/src/plans/stripe-prices.json). Preview with `node scripts/ops/stripe-setup.mjs`. Live mode is Daniel only (`--live` plus typed confirmation).
 
 Idempotent: objects are tagged with metadata `clawql_catalog=1` and reused on re-run.
 

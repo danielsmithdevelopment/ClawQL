@@ -21,16 +21,35 @@ import {
   uploadManagedMemoryFileEffect,
 } from "./memory-upload";
 import { CLAWQL_TAINTED_TAG } from "./memory-vault";
+import { createOrg } from "clawql-payments";
+
+async function seedBillingOrg(
+  orgId: string,
+  env: NodeJS.ProcessEnv,
+  billingAdminTenantId = "user_1"
+) {
+  const next = { ...env, CLAWQL_CREDITS_ENABLED: "1" };
+  await createOrg(
+    {
+      orgId,
+      billingAdminTenantId,
+      planId: "team",
+    },
+    next
+  );
+}
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
-function mockSession(overrides: Partial<{
-  userId: string;
-  email: string;
-  displayName: string;
-  role: string;
-  orgId: string;
-}> = {}) {
+function mockSession(
+  overrides: Partial<{
+    userId: string;
+    email: string;
+    displayName: string;
+    role: string;
+    orgId: string;
+  }> = {}
+) {
   return {
     mode: "mock" as const,
     userId: overrides.userId ?? "user_1",
@@ -51,15 +70,15 @@ describe("memory console upload", () => {
     expect(classifyUploadFile({ filename: "a.txt" }).ok).toBe(true);
     expect(classifyUploadFile({ filename: "a.exe" }).ok).toBe(false);
     expect(
-      classifyUploadFile({ filename: "a.txt", contentType: "application/x-msdownload" }).ok,
+      classifyUploadFile({ filename: "a.txt", contentType: "application/x-msdownload" }).ok
     ).toBe(false);
   });
 
   it("caps upload size via env with MCP-aligned default", () => {
     expect(getMemoryConsoleUploadMaxBytes({})).toBe(MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT);
-    expect(
-      getMemoryConsoleUploadMaxBytes({ CLAWQL_CONSOLE_MEMORY_UPLOAD_MAX_BYTES: "2048" }),
-    ).toBe(2048);
+    expect(getMemoryConsoleUploadMaxBytes({ CLAWQL_CONSOLE_MEMORY_UPLOAD_MAX_BYTES: "2048" })).toBe(
+      2048
+    );
   });
 
   it("rejects oversized Content-Length before body parse (with multipart slack)", () => {
@@ -68,13 +87,13 @@ describe("memory console upload", () => {
     expect(isContentLengthOverUploadCap("", max)).toBe(false);
     expect(isContentLengthOverUploadCap("500", max)).toBe(false);
     expect(
-      isContentLengthOverUploadCap(String(max + MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES), max),
+      isContentLengthOverUploadCap(String(max + MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES), max)
     ).toBe(false);
     expect(
       isContentLengthOverUploadCap(
         String(max + MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES + 1),
-        max,
-      ),
+        max
+      )
     ).toBe(true);
   });
 
@@ -137,6 +156,7 @@ describe("memory console upload", () => {
       CLAWQL_MEMORY_DB: "0",
     };
     const session = mockSession({ orgId: "org_pdf" });
+    await seedBillingOrg("org_pdf", env);
 
     const wordPdf = await readFile(join(fixturesDir, "word-like-renewal.pdf"));
     const uploaded = await Effect.runPromise(
@@ -146,13 +166,13 @@ describe("memory console upload", () => {
         bytes: wordPdf,
         contentType: "application/pdf",
         env,
-      }),
+      })
     );
     expect(uploaded.ok).toBe(true);
     expect(uploaded.upload.uploaderUserId).toBe(session.userId);
 
     const found = await Effect.runPromise(
-      listManagedMemoryEffect({ query: "escrow holdback", orgId: "org_pdf", env }),
+      listManagedMemoryEffect({ query: "escrow holdback", orgId: "org_pdf", env })
     );
     expect(found.results.some((r) => r.id === uploaded.notePath)).toBe(true);
 
@@ -164,14 +184,14 @@ describe("memory console upload", () => {
         bytes: gdocPdf,
         contentType: "application/pdf",
         env,
-      }),
+      })
     );
     const foundGdoc = await Effect.runPromise(
       listManagedMemoryEffect({
         query: "googledocs-msa-confidentiality-clause-991",
         orgId: "org_pdf",
         env,
-      }),
+      })
     );
     expect(foundGdoc.results.some((r) => r.id === gdoc.notePath)).toBe(true);
   }, 60_000);
@@ -186,23 +206,24 @@ describe("memory console upload", () => {
       CLAWQL_MEMORY_DB: "0",
     };
     const session = mockSession();
+    await seedBillingOrg("org_upload", env);
 
     const uploaded = await Effect.runPromise(
       uploadManagedMemoryFileEffect({
         session,
         filename: "renewal-terms.md",
         bytes: new TextEncoder().encode(
-          "# Renewal terms\n\nNorthwind renewal before end of Q4 with escrow holdback.\n",
+          "# Renewal terms\n\nNorthwind renewal before end of Q4 with escrow holdback.\n"
         ),
         contentType: "text/markdown",
         env,
-      }),
+      })
     );
     expect(uploaded.ok).toBe(true);
     expect(uploaded.notePath).toMatch(/^Memory\/uploads\/.+\.md$/);
     expect(uploaded.upload.uploaderUserId).toBe("user_1");
     expect(uploaded.upload.labels).toEqual(
-      expect.arrayContaining(["source:untrusted-upload", CLAWQL_TAINTED_TAG]),
+      expect.arrayContaining(["source:untrusted-upload", CLAWQL_TAINTED_TAG])
     );
 
     const noteAbs = join(home, "orgs", "org_upload", uploaded.notePath);
@@ -212,14 +233,14 @@ describe("memory console upload", () => {
     expect(raw).toContain("escrow holdback");
 
     const found = await Effect.runPromise(
-      listManagedMemoryEffect({ query: "escrow holdback", orgId: "org_upload", env }),
+      listManagedMemoryEffect({ query: "escrow holdback", orgId: "org_upload", env })
     );
     expect(found.source).toBe("live");
     expect(found.results.some((r) => r.id === uploaded.notePath)).toBe(true);
     const hit = found.results.find((r) => r.id === uploaded.notePath);
     expect(hit?.badge).toBe("Tainted");
     expect(hit?.labels).toEqual(
-      expect.arrayContaining(["source:untrusted-upload", "source:untrusted", CLAWQL_TAINTED_TAG]),
+      expect.arrayContaining(["source:untrusted-upload", "source:untrusted", CLAWQL_TAINTED_TAG])
     );
 
     const erased = await Effect.runPromise(
@@ -231,7 +252,7 @@ describe("memory console upload", () => {
         actor: session.displayName,
         session,
         env,
-      }),
+      })
     );
     expect(erased.ok).toBe(true);
     expect(erased.certificateReady).toBe(true);
@@ -240,7 +261,7 @@ describe("memory console upload", () => {
     expect(erased.certificate.notePath).toBe(uploaded.notePath);
 
     const after = await Effect.runPromise(
-      listManagedMemoryEffect({ query: "escrow holdback", orgId: "org_upload", env }),
+      listManagedMemoryEffect({ query: "escrow holdback", orgId: "org_upload", env })
     );
     expect(after.results.some((r) => r.id === uploaded.notePath)).toBe(false);
   }, 60_000);
@@ -262,6 +283,7 @@ describe("memory console upload", () => {
       orgId: "org_acl",
       role: "Member",
     });
+    await seedBillingOrg("org_acl", env);
 
     const uploaded = await Effect.runPromise(
       uploadManagedMemoryFileEffect({
@@ -270,7 +292,7 @@ describe("memory console upload", () => {
         bytes: new TextEncoder().encode("# Secret\n\nonly uploader may erase.\n"),
         contentType: "text/markdown",
         env,
-      }),
+      })
     );
 
     await expect(
@@ -283,8 +305,8 @@ describe("memory console upload", () => {
           actor: other.displayName,
           session: other,
           env,
-        }),
-      ),
+        })
+      )
     ).rejects.toThrow(/erase_forbidden/);
   }, 60_000);
 
@@ -297,7 +319,11 @@ describe("memory console upload", () => {
       CLAWQL_MANAGED_DATA_SOURCE: "live",
       CLAWQL_MEMORY_DB: "0",
     };
-    const uploader = mockSession({ userId: "uploader_2", orgId: "org_admin_erase", role: "Member" });
+    const uploader = mockSession({
+      userId: "uploader_2",
+      orgId: "org_admin_erase",
+      role: "Member",
+    });
     const admin = mockSession({
       userId: "admin_1",
       email: "admin@example.com",
@@ -305,6 +331,7 @@ describe("memory console upload", () => {
       orgId: "org_admin_erase",
       role: "Billing admin",
     });
+    await seedBillingOrg("org_admin_erase", env, "admin_1");
 
     const uploaded = await Effect.runPromise(
       uploadManagedMemoryFileEffect({
@@ -313,7 +340,7 @@ describe("memory console upload", () => {
         bytes: new TextEncoder().encode("# Note\n\nbilling admin can erase.\n"),
         contentType: "text/markdown",
         env,
-      }),
+      })
     );
 
     const erased = await Effect.runPromise(
@@ -325,7 +352,7 @@ describe("memory console upload", () => {
         actor: admin.displayName,
         session: admin,
         env,
-      }),
+      })
     );
     expect(erased.ok).toBe(true);
     expect(erased.certificateReady).toBe(true);
@@ -340,16 +367,22 @@ describe("memory console upload", () => {
       CLAWQL_MANAGED_DATA_SOURCE: "live",
       CLAWQL_CONSOLE_MEMORY_UPLOAD_MAX_BYTES: "16",
     };
+    await seedBillingOrg("org_big", env);
     await expect(
       Effect.runPromise(
         uploadManagedMemoryFileEffect({
-          session: mockSession({ userId: "u", email: "a@b.co", displayName: "A", orgId: "org_big" }),
+          session: mockSession({
+            userId: "u",
+            email: "a@b.co",
+            displayName: "A",
+            orgId: "org_big",
+          }),
           filename: "big.txt",
           bytes: new TextEncoder().encode("x".repeat(64)),
           contentType: "text/plain",
           env,
-        }),
-      ),
+        })
+      )
     ).rejects.toThrow(/file_too_large/);
   });
 });

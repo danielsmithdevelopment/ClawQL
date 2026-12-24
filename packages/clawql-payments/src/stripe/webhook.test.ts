@@ -1,5 +1,8 @@
 import Stripe from "stripe";
 import { Effect } from "effect";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, beforeEach } from "vitest";
 import { resetDefaultAuditRingBufferForTests } from "clawql-core";
 import {
@@ -18,6 +21,7 @@ import { paymentsServicesLiveLayer } from "../runtime/payments-effect-runtime.js
 
 describe("stripe webhook verification", () => {
   beforeEach(async () => {
+    process.env.CLAWQL_HOME = await mkdtemp(join(tmpdir(), "clawql-webhook-"));
     resetDefaultAuditRingBufferForTests();
     await resetPaymentAuditStoreForTests();
     resetPaymentsEffectRuntimeForTests();
@@ -63,10 +67,13 @@ describe("stripe webhook verification", () => {
     const event = assertStripeWebhookSignature(payload, signature, secret);
     const result = await processStripeWebhookEvent(event, {
       tenantId: "default",
-      env: { CLAWQL_PAYMENTS_AUDIT_STORE: "memory" },
+      env: { CLAWQL_PAYMENTS_AUDIT_STORE: "memory", CLAWQL_HOME: process.env.CLAWQL_HOME },
     });
     expect(result.handled).toBe(true);
-    const entries = await listPaymentAuditEntries(10);
+    const entries = await listPaymentAuditEntries(10, {
+      CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      CLAWQL_HOME: process.env.CLAWQL_HOME,
+    });
     expect(entries.some((e) => e.action === "STRIPE_INVOICE_PAID")).toBe(true);
   });
 
@@ -97,10 +104,13 @@ describe("stripe webhook verification", () => {
     const event = assertStripeWebhookSignature(failPayload, signature, secret);
     const result = await processStripeWebhookEvent(event, {
       tenantId: "default",
-      env: { CLAWQL_PAYMENTS_AUDIT_STORE: "memory" },
+      env: { CLAWQL_PAYMENTS_AUDIT_STORE: "memory", CLAWQL_HOME: process.env.CLAWQL_HOME },
     });
     expect(result.handled).toBe(true);
-    const entries = await listPaymentAuditEntries(20);
+    const entries = await listPaymentAuditEntries(20, {
+      CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      CLAWQL_HOME: process.env.CLAWQL_HOME,
+    });
     const failed = entries.find((e) => e.action === "STRIPE_PAYMENT_FAILED");
     expect(failed).toBeTruthy();
     expect(failed?.payload.dunning_stage).toBe("retrying");
@@ -133,10 +143,13 @@ describe("stripe webhook verification", () => {
     const event = assertStripeWebhookSignature(subPayload, signature, secret);
     const result = await processStripeWebhookEvent(event, {
       tenantId: "default",
-      env: { CLAWQL_PAYMENTS_AUDIT_STORE: "memory" },
+      env: { CLAWQL_PAYMENTS_AUDIT_STORE: "memory", CLAWQL_HOME: process.env.CLAWQL_HOME },
     });
     expect(result.handled).toBe(true);
-    const entries = await listPaymentAuditEntries(20);
+    const entries = await listPaymentAuditEntries(20, {
+      CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      CLAWQL_HOME: process.env.CLAWQL_HOME,
+    });
     expect(entries.some((e) => e.action === "STRIPE_SUBSCRIPTION_PAST_DUE")).toBe(true);
   });
 

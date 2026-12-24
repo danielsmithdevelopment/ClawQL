@@ -242,6 +242,8 @@ export {
   createOrg,
   deleteOrg,
   findOrgByCheckoutSessionId,
+  findOrgByStripeCustomerId,
+  findOrgByStripeSubscriptionId,
   getOrg,
   inviteOrgMember,
   inviteOrgMemberEffect,

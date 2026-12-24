@@ -173,7 +173,7 @@ describe("ProvisionOrgService", () => {
     );
     expect(skipped.reported).toBe(false);
     if (!skipped.reported) {
-      expect(skipped.reason).toMatch(/credits_only/);
+      expect(skipped.reason).toMatch(/model usage is not billed/);
     }
 
     await runPaymentsEffect(
@@ -207,7 +207,7 @@ describe("ProvisionOrgService", () => {
     );
     expect(noFlag.reported).toBe(false);
     if (!noFlag.reported) {
-      expect(noFlag.reason).toMatch(/disabled/);
+      expect(noFlag.reason).toMatch(/model usage is not billed/);
     }
   });
 

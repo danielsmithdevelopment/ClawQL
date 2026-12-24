@@ -11,6 +11,7 @@ import {
   stripeTryPromise,
 } from "./stripe-client-service.js";
 import { StripeApiError, StripeNotConfigured } from "./stripe-errors.js";
+import { STRIPE_PRICES, assertStripePricesMatchPlans } from "../plans/stripe-prices.js";
 
 export type CatalogPlanId = "pro" | "team";
 
@@ -34,29 +35,38 @@ export type StripeCatalogDefaults = {
   readonly topUps: readonly CatalogTopUp[];
 };
 
-export const DEFAULT_STRIPE_CATALOG: StripeCatalogDefaults = {
-  currency: "usd",
-  meterEventName: "clawql_inference_overage",
-  plans: [
-    {
-      planId: "pro",
-      productName: "ClawQL Pro",
-      unitAmountCents: 2_900,
-      envVar: "STRIPE_PRO_PRICE_ID",
-    },
-    {
-      planId: "team",
-      productName: "ClawQL Team",
-      unitAmountCents: 9_900,
-      envVar: "STRIPE_TEAM_PRICE_ID",
-    },
-  ],
-  topUps: [
-    { label: "Credits $20", unitAmountCents: 2_000, envVar: "STRIPE_CREDITS_TOPUP_20_PRICE_ID" },
-    { label: "Credits $100", unitAmountCents: 10_000, envVar: "STRIPE_CREDITS_TOPUP_100_PRICE_ID" },
-    { label: "Credits $500", unitAmountCents: 50_000, envVar: "STRIPE_CREDITS_TOPUP_500_PRICE_ID" },
-  ],
-};
+function catalogFromPriceFile(): StripeCatalogDefaults {
+  assertStripePricesMatchPlans();
+  const plans: CatalogPricePlan[] = [];
+  for (const plan of STRIPE_PRICES.plans) {
+    if (!plan.checkout || plan.monthlyAmountCents == null) continue;
+    if (plan.id !== "pro" && plan.id !== "team") continue;
+    if (
+      plan.stripePriceEnv !== "STRIPE_PRO_PRICE_ID" &&
+      plan.stripePriceEnv !== "STRIPE_TEAM_PRICE_ID"
+    ) {
+      continue;
+    }
+    plans.push({
+      planId: plan.id,
+      productName: plan.name,
+      unitAmountCents: plan.monthlyAmountCents,
+      envVar: plan.stripePriceEnv,
+    });
+  }
+  return {
+    currency: STRIPE_PRICES.currency,
+    meterEventName: "clawql_inference_overage",
+    plans,
+    topUps: STRIPE_PRICES.topUps.map((t) => ({
+      label: t.label,
+      unitAmountCents: t.unitAmountCents,
+      envVar: t.envVar,
+    })),
+  };
+}
+
+export const DEFAULT_STRIPE_CATALOG: StripeCatalogDefaults = catalogFromPriceFile();
 
 export type CatalogResourceStatus = "planned" | "created" | "reused" | "missing_env";
 
@@ -245,13 +255,22 @@ const ensureSubscriptionPlan = (
       product = yield* stripeTryPromise(`create product ${plan.productName}`, () =>
         stripe.products.create({
           name: plan.productName,
+          statement_descriptor: STRIPE_PRICES.statementDescriptor,
           metadata: {
             clawql_catalog: "1",
             clawql_plan: plan.planId,
+            clawql_company: STRIPE_PRICES.company,
           },
         })
       );
       productStatus = "created";
+    } else if (product.name !== plan.productName) {
+      product = yield* stripeTryPromise(`rename product ${plan.productName}`, () =>
+        stripe.products.update(product!.id, {
+          name: plan.productName,
+          statement_descriptor: STRIPE_PRICES.statementDescriptor,
+        })
+      );
     }
 
     let price = yield* findRecurringPrice(stripe, product.id, plan.unitAmountCents, currency);
@@ -299,7 +318,8 @@ const ensureTopUp = (
     if (!product) {
       product = yield* stripeTryPromise(`create top-up product ${topUp.label}`, () =>
         stripe.products.create({
-          name: `ClawQL ${topUp.label}`,
+          name: topUp.label,
+          statement_descriptor: STRIPE_PRICES.statementDescriptor,
           metadata: {
             clawql_catalog: "1",
             clawql_topup_cents: String(topUp.unitAmountCents),
@@ -463,7 +483,7 @@ export const stripeCatalogLiveLayer = (
         const defaults = input.defaults ?? DEFAULT_STRIPE_CATALOG;
         const dryRun = input.dryRun === true;
         const includeTopUps = input.includeTopUps !== false;
-        const includeMeter = input.includeMeter !== false;
+        const includeMeter = input.includeMeter === true && STRIPE_PRICES.chargeModelUsage;
 
         if (dryRun) {
           return plannedResult(defaults, includeTopUps, includeMeter);

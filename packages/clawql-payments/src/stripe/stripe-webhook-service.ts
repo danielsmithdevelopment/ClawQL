@@ -25,6 +25,8 @@ import {
   toClassifyFailedInvoiceInput,
 } from "./dunning.js";
 import { StripeSignatureError } from "./stripe-errors.js";
+import { applyStripeSubscriptionBilling } from "./apply-subscription-billing.js";
+import { hasProcessedStripeEvent, markStripeEventProcessed } from "./webhook-event-store.js";
 
 export type StripeWebhookVerifyResult =
   { ok: true; event: Stripe.Event } | { ok: false; reason: string };
@@ -122,6 +124,11 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
         Effect.gen(function* () {
           const config = yield* configService.load();
           const tenantId = options.tenantId ?? config.tenantId ?? "default";
+          const runEnv = options.env ?? process.env;
+          const already = yield* Effect.promise(() => hasProcessedStripeEvent(event.id, runEnv));
+          if (already) {
+            return { handled: true, eventType: event.type, eventId: event.id };
+          }
 
           switch (event.type) {
             case "invoice.paid": {
@@ -140,6 +147,15 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   billingReason: paidSignal.billingReason,
                   isProration: paidSignal.isProration,
                   subscriptionId: paidSignal.subscriptionId ?? undefined,
+                })
+              );
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: paidSignal.subscriptionId,
+                  customerId: invoice.customer,
+                  status: "active",
+                  eventCreatedUnix: event.created,
+                  env: runEnv,
                 })
               );
               break;
@@ -162,6 +178,15 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   isProration: signal.isProration,
                   subscriptionId: signal.subscriptionId,
                   hostedInvoiceUrl: signal.hostedInvoiceUrl,
+                })
+              );
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: signal.subscriptionId,
+                  customerId: invoice.customer,
+                  status: "past_due",
+                  eventCreatedUnix: event.created,
+                  env: runEnv,
                 })
               );
               break;
@@ -188,12 +213,25 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   })
                 );
               }
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: subscription.id,
+                  customerId: subscription.customer,
+                  status: String(subscription.status ?? ""),
+                  eventCreatedUnix: event.created,
+                  env: runEnv,
+                })
+              );
               break;
             }
             case "checkout.session.completed": {
               // Converge with CF gateway: shared provisionOrg when CPC metadata present.
               // Gateway still owns D1 tenant upsert; Node owns org-credits + API key.
               const session = event.data.object as Stripe.Checkout.Session;
+              if (session.mode === "subscription" && session.payment_status === "unpaid") {
+                yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
+                return { handled: true, eventType: event.type, eventId: event.id };
+              }
               const handoff = provisionOrgInputFromCheckoutSession(session, {
                 correlationId: options.correlationId ?? event.id,
                 env: options.env,
@@ -230,6 +268,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                       })
                   )
                 );
+              yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
               return {
                 handled: true,
                 eventType: event.type,
@@ -241,6 +280,15 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               // Hosted edge tenants are provisioned by infra/cloudflare/gateway
               // POST /webhooks/stripe → D1. This path keeps WORM audit for Node/CLI.
               const subscription = event.data.object as Stripe.Subscription;
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: subscription.id,
+                  customerId: subscription.customer,
+                  status: String(subscription.status ?? "active"),
+                  eventCreatedUnix: event.created,
+                  env: runEnv,
+                })
+              );
               yield* audit.appendEntry(
                 buildPaymentWormEntry({
                   eventKind: "STRIPE_SUBSCRIPTION_CREATED",
@@ -407,7 +455,25 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               );
               break;
             }
+            case "charge.refunded": {
+              const charge = event.data.object as Stripe.Charge;
+              yield* audit.appendEntry(
+                buildPaymentWormEntry({
+                  eventKind: "STRIPE_INVOICE_PAID",
+                  summary: `Stripe charge refunded ${charge.id}; org access unchanged`,
+                  correlationId: options.correlationId ?? event.id,
+                  payload: {
+                    provider: "stripe",
+                    tenant_id: tenantFromEvent(event, tenantId),
+                    plan: config.plan,
+                    resource: charge.id,
+                  },
+                })
+              );
+              break;
+            }
             default:
+              yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
               return {
                 handled: false,
                 eventType: event.type,
@@ -415,6 +481,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               };
           }
 
+          yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
           return {
             handled: true,
             eventType: event.type,

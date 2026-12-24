@@ -8,7 +8,12 @@
  * shells, or approve from a separate device/session.
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { bindOrgMemberUserId, getOrg, memberHasNoStableUserId } from "clawql-payments";
+import {
+  bindOrgMemberUserId,
+  getOrg,
+  loadOrgBillingAccess,
+  memberHasNoStableUserId,
+} from "clawql-payments";
 import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
@@ -312,6 +317,32 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
         { status: 401 }
       ),
     };
+  }
+
+  const method = req.method.toUpperCase();
+  const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+  if (mutating && auth.session.orgId) {
+    const path = new URL(req.url).pathname;
+    const allowWhenReadOnly =
+      path === "/api/managed/billing/portal" ||
+      path === "/api/managed/auth/sign-out" ||
+      path === "/org/export";
+    if (!allowWhenReadOnly) {
+      const access = await loadOrgBillingAccess(auth.session.orgId);
+      if (access.readOnly) {
+        return {
+          ok: false,
+          response: jsonResponse(
+            {
+              error: access.reason ?? "Organization is read-only until payment is recovered",
+              code: "billing_unpaid",
+              export: "/org/export",
+            },
+            { status: 402 }
+          ),
+        };
+      }
+    }
   }
 
   return membership;

@@ -13,6 +13,7 @@ import { mkdir } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
+import { enforceOrgPlanResource, recordOrgPlanUsage } from "clawql-payments";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
@@ -39,12 +40,7 @@ export const MEMORY_CONSOLE_UPLOAD_IFC_LABELS = [
 
 export const MEMORY_CONSOLE_UPLOAD_FOLDER = "uploads";
 
-export const MEMORY_CONSOLE_UPLOAD_EXTENSIONS = new Set([
-  ".pdf",
-  ".md",
-  ".markdown",
-  ".txt",
-]);
+export const MEMORY_CONSOLE_UPLOAD_EXTENSIONS = new Set([".pdf", ".md", ".markdown", ".txt"]);
 
 export const MEMORY_CONSOLE_UPLOAD_MIME_TYPES = new Set([
   "application/pdf",
@@ -80,9 +76,7 @@ type UploadStore = {
   updatedAt: string;
 };
 
-export function getMemoryConsoleUploadMaxBytes(
-  env: NodeJS.ProcessEnv = process.env,
-): number {
+export function getMemoryConsoleUploadMaxBytes(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.CLAWQL_CONSOLE_MEMORY_UPLOAD_MAX_BYTES?.trim();
   if (!raw) return MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT;
   const n = Number.parseInt(raw, 10);
@@ -119,9 +113,7 @@ export const MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT = 500;
 /** Wall-clock budget for pdfjs extraction (ms). */
 export const MEMORY_CONSOLE_PDF_EXTRACT_TIMEOUT_MS_DEFAULT = 30_000;
 
-export function getMemoryConsolePdfMaxPages(
-  env: NodeJS.ProcessEnv = process.env
-): number {
+export function getMemoryConsolePdfMaxPages(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.CLAWQL_CONSOLE_MEMORY_PDF_MAX_PAGES?.trim();
   if (!raw) return MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT;
   const n = Number.parseInt(raw, 10);
@@ -129,9 +121,7 @@ export function getMemoryConsolePdfMaxPages(
   return Math.min(n, 5_000);
 }
 
-export function getMemoryConsolePdfExtractTimeoutMs(
-  env: NodeJS.ProcessEnv = process.env
-): number {
+export function getMemoryConsolePdfExtractTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.CLAWQL_CONSOLE_MEMORY_PDF_EXTRACT_TIMEOUT_MS?.trim();
   if (!raw) return MEMORY_CONSOLE_PDF_EXTRACT_TIMEOUT_MS_DEFAULT;
   const n = Number.parseInt(raw, 10);
@@ -181,7 +171,11 @@ export async function extractPdfPlaintext(
         .join(" ");
       if (line.trim()) parts.push(line);
     }
-    return parts.join("\n").replace(/[ \t]+\n/g, "\n").replace(/\s+/g, " ").trim();
+    return parts
+      .join("\n")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\s+/g, " ")
+      .trim();
   } finally {
     await pdf.destroy();
   }
@@ -203,7 +197,9 @@ export async function bytesToIngestText(input: {
     return [
       `PDF upload: ${input.filename}`,
       `Size: ${input.bytes.byteLength} bytes`,
-      extracted ? `Partial text: ${extracted}` : "No extractable text stream (scanned or image-only PDF).",
+      extracted
+        ? `Partial text: ${extracted}`
+        : "No extractable text stream (scanned or image-only PDF).",
     ].join("\n");
   }
   return new TextDecoder("utf-8", { fatal: false }).decode(input.bytes).replace(/^\uFEFF/, "");
@@ -213,7 +209,7 @@ export async function bytesToIngestText(input: {
 export function isContentLengthOverUploadCap(
   contentLengthHeader: string | null,
   maxBytes: number,
-  slackBytes: number = MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES,
+  slackBytes: number = MEMORY_CONSOLE_UPLOAD_MULTIPART_SLACK_BYTES
 ): boolean {
   if (contentLengthHeader == null || contentLengthHeader.trim() === "") return false;
   const n = Number.parseInt(contentLengthHeader, 10);
@@ -256,7 +252,7 @@ export function stampConsoleUploadIfcLabels(markdown: string): string {
       if (trimmed.startsWith("[")) {
         try {
           tags = (JSON.parse(trimmed.replace(/'/g, '"')) as unknown[]).filter(
-            (t): t is string => typeof t === "string",
+            (t): t is string => typeof t === "string"
           );
         } catch {
           tags = [];
@@ -301,13 +297,13 @@ export const readManagedMemoryUploadRecordsEffect = (input: {
         typeof u === "object" &&
         typeof (u as ManagedMemoryUploadRecord).id === "string" &&
         typeof (u as ManagedMemoryUploadRecord).file === "string" &&
-        typeof (u as ManagedMemoryUploadRecord).notePath === "string",
+        typeof (u as ManagedMemoryUploadRecord).notePath === "string"
     );
   });
 
 const writeUploadRecordsEffect = (
   records: readonly ManagedMemoryUploadRecord[],
-  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv },
+  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv }
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveUploadsStorePathEffect(input);
@@ -333,7 +329,7 @@ export const markManagedMemoryUploadErasedEffect = (input: {
     const next = existing.map((u) =>
       u.notePath === wanted || u.id === wanted
         ? { ...u, status: "Erased", tone: "neutral" as const, erased: true }
-        : u,
+        : u
     );
     yield* writeUploadRecordsEffect(next, input);
   });
@@ -356,7 +352,7 @@ export const assertConsoleMemoryEraseAuthorizedEffect = (input: {
       env,
     }).pipe(
       Effect.map(() => true as const),
-      Effect.catch(() => Effect.succeed(false as const)),
+      Effect.catch(() => Effect.succeed(false as const))
     );
     if (billing) return;
 
@@ -400,7 +396,7 @@ export type UploadManagedMemoryFileResult = {
 };
 
 export const uploadManagedMemoryFileEffect = (
-  input: UploadManagedMemoryFileInput,
+  input: UploadManagedMemoryFileInput
 ): Effect.Effect<UploadManagedMemoryFileResult, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -408,6 +404,25 @@ export const uploadManagedMemoryFileEffect = (
     if (!orgId) {
       return yield* Effect.fail(new Error("org_required"));
     }
+
+    const uploadMb = Math.max(1, Math.ceil(input.bytes.byteLength / (1024 * 1024)));
+    yield* Effect.tryPromise({
+      try: async () => {
+        await enforceOrgPlanResource({
+          orgId,
+          resource: "documents",
+          requested: 1,
+          env,
+        });
+        await enforceOrgPlanResource({
+          orgId,
+          resource: "memory_mb",
+          requested: uploadMb,
+          env,
+        });
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
 
     const classified = classifyUploadFile({
       filename: input.filename,
@@ -442,7 +457,7 @@ export const uploadManagedMemoryFileEffect = (
     }
 
     const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
-      Effect.mapError((e) => new Error(e.detail ?? e.reason)),
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
     );
 
     // Ensure org vault root exists before clawql-memory takes the write lock
@@ -519,6 +534,14 @@ export const uploadManagedMemoryFileEffect = (
       env,
     });
 
+    yield* Effect.tryPromise({
+      try: async () => {
+        await recordOrgPlanUsage({ orgId, resource: "documents", amount: 1, env });
+        await recordOrgPlanUsage({ orgId, resource: "memory_mb", amount: uploadMb, env });
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId,
@@ -527,7 +550,7 @@ export const uploadManagedMemoryFileEffect = (
         outcome: `Uploaded ${filename} → ${notePath}`,
         tone: "ok",
       },
-      env,
+      env
     );
 
     return {

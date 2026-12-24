@@ -605,9 +605,12 @@ async function loadStripeBillingOverlay(input: {
         timeZone: "UTC",
       })
     : null;
-  const billingAlert = failed
-    ? "Payment failed at renewal. Update the card in the Stripe portal. Console access stays available while the subscription is past due."
-    : null;
+  const billingAlert =
+    status === "unpaid"
+      ? "Payment is unpaid. The organization is read-only until payment is recovered. Data is kept and export remains available."
+      : failed
+        ? "Payment failed at renewal. Stripe is retrying. Update the card in the billing portal."
+        : null;
   return {
     invoices,
     planRenews: failed ? billingAlert : renewsAt ? `Billed monthly, renews ${renewsAt}` : null,

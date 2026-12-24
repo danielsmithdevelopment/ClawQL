@@ -1,11 +1,9 @@
 import Stripe from "stripe";
 import { Effect, Layer } from "effect";
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { AuditLive, resetDefaultAuditRingBufferForTests } from "clawql-core";
+import { resetDefaultAuditRingBufferForTests } from "clawql-core";
 import { paymentsConfigLiveLayer } from "../config/payments-config-service.js";
-import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
-import { paymentAuditLiveLayer } from "../plugin/payment-audit-service.js";
-import { lokiPushLiveLayer } from "../audit/loki.js";
+import { resetPaymentAuditStoreForTests } from "../audit/worm.js";
 import { resetPaymentsEffectRuntimeForTests } from "../runtime/payments-effect-runtime.js";
 import { StripeClientService } from "./stripe-client-service.js";
 import { StripeMeterService, stripeMeterLiveLayer } from "./stripe-meter-service.js";
@@ -55,7 +53,7 @@ describe("stripe meter reporting", () => {
     expect(result.reported).toBe(false);
   });
 
-  it("reportInferenceMeterUsageIfEnabled emits meter event and audit entry", async () => {
+  it("reportInferenceMeterUsageIfEnabled does not bill model usage", async () => {
     const meterCreate = vi.fn(async () => ({ identifier: "meter_evt_test" }));
     const env = {
       STRIPE_SECRET_KEY: "sk_test_xxx",
@@ -79,15 +77,7 @@ describe("stripe meter reporting", () => {
     );
 
     const layer = stripeMeterLiveLayer(env).pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          stubClientLayer,
-          paymentsConfigLiveLayer(env),
-          paymentAuditLiveLayer(env).pipe(
-            Layer.provide(Layer.mergeAll(AuditLive, lokiPushLiveLayer(env)))
-          )
-        )
-      )
+      Layer.provide(Layer.mergeAll(stubClientLayer, paymentsConfigLiveLayer(env)))
     );
 
     const program = Effect.gen(function* () {
@@ -101,23 +91,10 @@ describe("stripe meter reporting", () => {
 
     const result = await Effect.runPromise(program.pipe(Effect.provide(layer)));
 
-    expect(result.reported).toBe(true);
-    if (result.reported) {
-      expect(result.eventId).toBe("meter_evt_test");
+    expect(result.reported).toBe(false);
+    if (!result.reported) {
+      expect(result.reason).toMatch(/model usage is not billed/);
     }
-
-    expect(meterCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event_name: "clawql_inference_calls",
-        payload: expect.objectContaining({
-          stripe_customer_id: "cus_abc",
-          value: "1",
-        }),
-        identifier: "inference:tenant-a:corr-99",
-      })
-    );
-
-    const entries = await listPaymentAuditEntries(5, env);
-    expect(entries.some((e) => e.action === "STRIPE_METER_REPORTED")).toBe(true);
+    expect(meterCreate).not.toHaveBeenCalled();
   });
 });

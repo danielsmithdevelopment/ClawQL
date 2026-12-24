@@ -398,6 +398,8 @@ export function stripeBillingLiveLayer(
               success_url: validated.successUrl,
               cancel_url: validated.cancelUrl,
               metadata,
+              automatic_tax: { enabled: true },
+              payment_method_collection: "always",
               subscription_data: { metadata },
             })
           );

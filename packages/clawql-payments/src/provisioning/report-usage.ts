@@ -4,16 +4,12 @@
  */
 
 import { Context, Effect, Layer } from "effect";
-import { buildUsageReportedToBillingEntry } from "../audit/events.js";
 import { getOrg } from "../credits/org.js";
 import { PaymentError } from "../errors/payment-errors.js";
 import { getPlanDefinition, type ClawqlPlanId } from "../plans/tiers.js";
 import { UsageStoreService } from "../plans/usage-store-service.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
-import {
-  StripeMeterService,
-  isStripeMeterReportingActive,
-} from "../stripe/stripe-meter-service.js";
+import { StripeMeterService } from "../stripe/stripe-meter-service.js";
 import type { ConfigError } from "../errors/payment-errors.js";
 import type { StripeApiError, StripeNotConfigured } from "../stripe/stripe-errors.js";
 import { ProvisionOrgError } from "./provision-org-service.js";
@@ -70,6 +66,8 @@ export function reportUsageLiveLayer(
             );
           }
 
+          void meter;
+          void audit;
           const planId = (org.planId ?? "team") as ClawqlPlanId;
           const includedQuota = includedInferenceQuota(planId);
           const month = input.month?.trim() || currentMonthUtc();
@@ -94,81 +92,9 @@ export function reportUsageLiveLayer(
             totalUsage,
           };
 
-          if (org.billingMode === "credits_only") {
-            return {
-              reported: false as const,
-              reason: "billingMode credits_only never reports Stripe meters",
-              ...base,
-            };
-          }
-
-          if (org.billingMode === "store_iap") {
-            return {
-              reported: false as const,
-              reason: "billingMode store_iap settles via App Store / Play, not Stripe meters",
-              ...base,
-            };
-          }
-
-          if (overageUnits <= 0) {
-            return {
-              reported: false as const,
-              reason: "no overage to report",
-              ...base,
-            };
-          }
-
-          if (!isStripeMeterReportingActive(runEnv)) {
-            return {
-              reported: false as const,
-              reason: "stripe meter reporting is disabled",
-              ...base,
-            };
-          }
-
-          const customerId = org.stripeCustomerId?.trim();
-          if (!customerId) {
-            return {
-              reported: false as const,
-              reason: "org has no stripeCustomerId",
-              ...base,
-            };
-          }
-
-          const meterConfig = yield* meter.resolveMeterConfig(runEnv);
-          if (!meterConfig?.eventName) {
-            return {
-              reported: false as const,
-              reason: "stripe meter event name is not configured",
-              ...base,
-            };
-          }
-
-          const identifier =
-            input.identifier ?? `org-overage:${org.orgId}:${month}:${overageUnits}`;
-
-          const result = yield* meter.reportMeteredUsage({
-            eventName: meterConfig.eventName,
-            stripeCustomerId: customerId,
-            value: overageUnits,
-            identifier,
-            env: runEnv,
-          });
-
-          yield* audit.appendEntry(
-            buildUsageReportedToBillingEntry({
-              orgId: org.orgId,
-              tenantId: org.poolTenantId,
-              overageUnits,
-              eventName: meterConfig.eventName,
-              stripeCustomerId: customerId,
-              correlationId: input.correlationId,
-            })
-          );
-
           return {
-            reported: true as const,
-            eventId: result.id,
+            reported: false as const,
+            reason: "model usage is not billed; customers bring their own model key",
             ...base,
           };
         });

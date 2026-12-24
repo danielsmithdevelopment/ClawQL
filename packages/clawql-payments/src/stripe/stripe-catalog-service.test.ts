@@ -15,7 +15,10 @@ describe("StripeCatalogService", () => {
     expect(result.topUps).toHaveLength(DEFAULT_STRIPE_CATALOG.topUps.length);
     expect(result.meter.eventName).toBe("clawql_inference_overage");
     expect(result.envExports.some((l) => l.includes("STRIPE_PRO_PRICE_ID"))).toBe(true);
-    expect(result.envExports.some((l) => l.includes("STRIPE_METER_EVENT_NAME"))).toBe(true);
+    expect(DEFAULT_STRIPE_CATALOG.plans.map((p) => p.productName)).toEqual([
+      "Ontologiql Pro",
+      "Ontologiql Team",
+    ]);
   });
 
   it("dry-run can skip top-ups and meter", async () => {

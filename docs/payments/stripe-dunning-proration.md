@@ -50,7 +50,7 @@ See [stripe-products-ops.md §5](./stripe-products-ops.md) for CF gateway vs Nod
 
 ## Grace / access policy (ClawQL)
 
-**Default (current code):** first `invoice.payment_failed` **only** writes WORM — it does **not** suspend the org or revoke API keys. Access continues while Stripe retries.
+**Default (current code):** `invoice.payment_failed` writes WORM and marks the org `past_due` (warn, access continues while Stripe retries). When Stripe marks the subscription `unpaid`, the org is read-only. Data is never deleted for non-payment. Export stays available.
 
 | Stage                        | Typical meaning                    | Operator action                                                             |
 | ---------------------------- | ---------------------------------- | --------------------------------------------------------------------------- |

@@ -26,7 +26,8 @@ function metaString(metadata: Stripe.Metadata | null | undefined, key: string): 
 function mapPlan(raw: string | undefined): ClawqlPlanId {
   if (raw && isClawqlPlanId(raw)) return raw;
   const lower = raw?.trim().toLowerCase();
-  if (lower === "developer" || lower === "teams") return "pro";
+  if (lower === "developer") return "pro";
+  if (lower === "teams") return "team";
   if (lower === "trial") return "free";
   return "pro";
 }

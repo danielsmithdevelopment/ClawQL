@@ -118,6 +118,8 @@ export type OrgRecord = {
   stripeCustomerId?: string;
   /** Stripe Subscription id when linked. */
   stripeSubscriptionId?: string;
+  /** Last Stripe subscription status (`active`, `past_due`, `unpaid`, …). */
+  stripeSubscriptionStatus?: string;
   /** Stripe Checkout Session that provisioned this org (idempotent webhook replay). */
   stripeCheckoutSessionId?: string;
   /** App Store / Play product id when billingMode is store_iap / dual. */
@@ -320,6 +322,7 @@ export type PatchOrgBillingInput = {
   createdVia?: OrgCreatedVia;
   stripeCustomerId?: string | null;
   stripeSubscriptionId?: string | null;
+  stripeSubscriptionStatus?: string | null;
   stripeCheckoutSessionId?: string | null;
   storeProductId?: string | null;
   storeOriginalTransactionId?: string | null;
@@ -347,6 +350,10 @@ async function patchOrgBillingImpl(
   if (input.stripeSubscriptionId === null) delete org.stripeSubscriptionId;
   else if (input.stripeSubscriptionId !== undefined) {
     org.stripeSubscriptionId = input.stripeSubscriptionId.trim() || undefined;
+  }
+  if (input.stripeSubscriptionStatus === null) delete org.stripeSubscriptionStatus;
+  else if (input.stripeSubscriptionStatus !== undefined) {
+    org.stripeSubscriptionStatus = input.stripeSubscriptionStatus.trim() || undefined;
   }
   if (input.stripeCheckoutSessionId === null) delete org.stripeCheckoutSessionId;
   else if (input.stripeCheckoutSessionId !== undefined) {
@@ -473,6 +480,40 @@ export async function findOrgByCheckoutSessionId(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord | undefined> {
   return Effect.runPromise(findOrgByCheckoutSessionIdEffect(checkoutSessionId, env));
+}
+
+async function findOrgByStripeCustomerIdImpl(
+  stripeCustomerId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord | undefined> {
+  const id = stripeCustomerId.trim();
+  if (!id) return undefined;
+  const file = await loadOrgCreditsFile(env);
+  return Object.values(file.orgs).find((org) => org.stripeCustomerId === id);
+}
+
+export async function findOrgByStripeCustomerId(
+  stripeCustomerId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord | undefined> {
+  return findOrgByStripeCustomerIdImpl(stripeCustomerId, env);
+}
+
+async function findOrgByStripeSubscriptionIdImpl(
+  stripeSubscriptionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord | undefined> {
+  const id = stripeSubscriptionId.trim();
+  if (!id) return undefined;
+  const file = await loadOrgCreditsFile(env);
+  return Object.values(file.orgs).find((org) => org.stripeSubscriptionId === id);
+}
+
+export async function findOrgByStripeSubscriptionId(
+  stripeSubscriptionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OrgRecord | undefined> {
+  return findOrgByStripeSubscriptionIdImpl(stripeSubscriptionId, env);
 }
 
 async function deleteOrgImpl(
