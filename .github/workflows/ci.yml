@@ -162,8 +162,14 @@ jobs:
       - name: Agent claims (banned product phrases)
         run: npm run check:agent-claims
 
+      - name: Launch claims list and unpublished drafts
+        run: npm run check:launch-claims
+
       - name: Customer-facing wording (banned engineering tokens)
         run: npm run check:customer-facing-wording
+
+      - name: Unfinished console controls
+        run: npm run check:unfinished-console-controls
 
       - name: Skills mirror (skills/product ↔ docs-astro)
         run: npm run check:skills-mirror

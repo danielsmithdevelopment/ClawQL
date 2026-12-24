@@ -30,6 +30,11 @@ import {
   findConnectionCatalogEntry,
   type ConnectionCatalogAuthMethod,
 } from "@/lib/managed/live/connection-catalog";
+import {
+  GOOGLE_CONNECT_UNAVAILABLE_CODE,
+  GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+  isHostedGoogleConnectBlocked,
+} from "@/lib/managed/live/hosted-google-connect";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
@@ -422,6 +427,15 @@ export const addOrRotateConnectionAccountEffect = (
     yield* freshSignInOrFail(input.session, env, action);
 
     const providerId = input.providerId.trim().toLowerCase();
+    if (isHostedGoogleConnectBlocked(providerId, env)) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+          403,
+          GOOGLE_CONNECT_UNAVAILABLE_CODE,
+        ),
+      );
+    }
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog) {
       return yield* Effect.fail(
@@ -571,6 +585,15 @@ export const upsertOAuthConnectionAccountEffect = (input: {
     yield* requireBillingAdminEffect({ session: input.session, env });
     // Fresh sign-in already checked at oauth_start; still require billing admin here.
     const providerId = input.providerId.trim().toLowerCase();
+    if (isHostedGoogleConnectBlocked(providerId, env)) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+          403,
+          GOOGLE_CONNECT_UNAVAILABLE_CODE,
+        ),
+      );
+    }
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog) {
       return yield* Effect.fail(
@@ -763,6 +786,15 @@ export const enableConnectionProviderEffect = (input: {
     yield* freshSignInOrFail(input.session, env, "connection.add");
 
     const providerId = input.providerId.trim().toLowerCase();
+    if (isHostedGoogleConnectBlocked(providerId, env)) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+          403,
+          GOOGLE_CONNECT_UNAVAILABLE_CODE,
+        ),
+      );
+    }
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog) {
       return yield* Effect.fail(

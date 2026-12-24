@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -18,9 +17,6 @@ import { cn } from "@/lib/utils";
 
 type Tab = "usage" | "plan" | "payment";
 type Breakdown = "team" | "key" | "model" | "connection";
-
-const HARD_STOP_REASON = "Coming soon";
-const TEAM_BUDGET_REASON = "Coming soon";
 
 const EMPTY_USAGE: ManagedUsageSnapshot = {
   monthSpent: 0,
@@ -694,19 +690,6 @@ function PaymentLimitsPanel({
             </span>
           </div>
         </label>
-        <label
-          className="mt-3 flex cursor-not-allowed items-center gap-2 text-sm text-slate-400"
-          title={HARD_STOP_REASON}
-        >
-          <input
-            type="checkbox"
-            checked={false}
-            disabled
-            title={HARD_STOP_REASON}
-            data-testid="usage-hard-stop"
-          />
-          Hard stop at 100% (not available yet)
-        </label>
         <p className="mt-3 text-sm text-slate-600">
           Compared to forecast on the Usage tab. Does not pause spend or send notifications.
         </p>
@@ -728,39 +711,15 @@ function PaymentLimitsPanel({
             No team spend rows yet. Team budget edits need metering enforcement.
           </p>
         ) : (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <ul className="mt-4 grid gap-3 sm:grid-cols-2">
             {payment.teamBudgets.map((row) => (
-              <label
-                key={row.team}
-                className="block cursor-not-allowed text-sm"
-                title={TEAM_BUDGET_REASON}
-              >
+              <li key={row.team} className="text-sm">
                 <span className="font-medium text-slate-800">{row.team}</span>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <span className="text-slate-500">$</span>
-                  <input
-                    type="number"
-                    value={String(row.amount)}
-                    disabled
-                    title={TEAM_BUDGET_REASON}
-                    className="h-9 w-full cursor-not-allowed rounded-lg border border-slate-200 bg-slate-50 px-3 text-slate-500"
-                    data-testid={`usage-team-budget-${row.team}`}
-                  />
-                </div>
-              </label>
+                <p className="mt-1.5 text-slate-600">${row.amount}</p>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
-        <div className="mt-3">
-          <DisabledAction
-            size="sm"
-            variant="outline"
-            reason={TEAM_BUDGET_REASON}
-            data-testid="usage-team-budgets-edit"
-          >
-            Edit team budgets
-          </DisabledAction>
-        </div>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-slate-500">
             Saving the monthly budget records an entry in Audit for this console session.

@@ -3992,11 +3992,11 @@ paths:
               default:
                 value:
                   credentials:
-                  - ghp_1234567890abcdef1234567890abcdef12345678
-                  - github_pat_0A1B2C3D4E5F6G7H8I9J0K_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
-                  - gho_1234567890abcdef1234567890abcdef12345678
-                  - ghu_1234567890abcdef1234567890abcdef12345678
-                  - ghr_1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890ab
+                  - EXAMPLE_REDACTED
+                  - EXAMPLE_REDACTED
+                  - EXAMPLE_REDACTED
+                  - EXAMPLE_REDACTED
+                  - EXAMPLE_REDACTED
       responses:
         '202':
           "$ref": "#/components/responses/accepted"
@@ -222050,7 +222050,7 @@ components:
         suspended_by: 
     installation-token:
       value:
-        token: ghs_16C7e42F292c6912E7710c838347Ae178B4a
+        token: EXAMPLE_REDACTED
         expires_at: '2016-07-11T22:14:10Z'
         permissions:
           issues: write
@@ -222181,7 +222181,7 @@ components:
         scopes:
         - public_repo
         - user
-        token: ghu_16C7e42F292c6912E7710c838347Ae178B4a
+        token: EXAMPLE_REDACTED
         token_last_eight: Ae178B4a
         hashed_token: 25f94a2a5c7fbaf499c665bc73d67c1c87e496da8985131633ee0a95819db2e8
         app:
@@ -222218,7 +222218,7 @@ components:
         id: 1
         url: https://api.github.com/authorizations/1
         scopes: []
-        token: ghu_16C7e42F292c6912E7710c838347Ae178B4a
+        token: EXAMPLE_REDACTED
         token_last_eight: Ae178B4a
         hashed_token: 25f94a2a5c7fbaf499c665bc73d67c1c87e496da8985131633ee0a95819db2e8
         app:

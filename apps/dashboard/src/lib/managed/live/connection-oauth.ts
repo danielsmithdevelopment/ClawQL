@@ -30,6 +30,11 @@ import {
   upsertOAuthConnectionAccountEffect,
 } from "@/lib/managed/live/connection-accounts";
 import { findConnectionCatalogEntry } from "@/lib/managed/live/connection-catalog";
+import {
+  GOOGLE_CONNECT_UNAVAILABLE_CODE,
+  GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+  isHostedGoogleConnectBlocked,
+} from "@/lib/managed/live/hosted-google-connect";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -232,6 +237,15 @@ export const startConnectionOAuthEffect = (input: {
     }
 
     const providerId = input.providerId.trim().toLowerCase();
+    if (isHostedGoogleConnectBlocked(providerId, env)) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+          403,
+          GOOGLE_CONNECT_UNAVAILABLE_CODE,
+        ),
+      );
+    }
     const catalog = findConnectionCatalogEntry(providerId);
     if (!catalog || !catalog.authMethods.includes("oauth_code")) {
       return yield* Effect.fail(
@@ -353,6 +367,15 @@ export const completeConnectionOAuthEffect = (input: {
           403,
           "state_session_mismatch"
         )
+      );
+    }
+    if (isHostedGoogleConnectBlocked(flowState.providerId, env)) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          GOOGLE_CONNECT_UNAVAILABLE_MESSAGE,
+          403,
+          GOOGLE_CONNECT_UNAVAILABLE_CODE,
+        ),
       );
     }
 

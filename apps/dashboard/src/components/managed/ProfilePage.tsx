@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { Button } from "@/components/ui/button";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
@@ -265,9 +264,6 @@ export function ProfilePage() {
                       <p className="mt-1 text-xs text-slate-500">{key.detail}</p>
                     </div>
                     <div className="flex gap-2 text-xs">
-                      <DisabledAction asLink reason="Coming soon" className="text-sky-400">
-                        Rename
-                      </DisabledAction>
                       {key.id ? (
                         <button
                           type="button"
@@ -300,70 +296,9 @@ export function ProfilePage() {
                         >
                           {revokeBusyId === key.id ? "Removing…" : "Remove"}
                         </button>
-                      ) : (
-                        <DisabledAction asLink reason="Coming soon">
-                          Remove
-                        </DisabledAction>
-                      )}
+                      ) : null}
                     </div>
                   </div>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-4 rounded-lg bg-slate-50 px-3 py-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">Recovery codes</h3>
-                <DisabledAction
-                  size="sm"
-                  reason="Recovery code rotation is issued by the identity provider, not the console"
-                >
-                  Make new codes
-                </DisabledAction>
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                8 of 10 left. Each works once if you lose both keys.
-              </p>
-            </div>
-          </section>
-
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="text-sm font-semibold text-slate-900">When something needs you</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              How approval requests and alerts reach you.
-            </p>
-            <ul className="mt-4 space-y-3 text-sm">
-              {[
-                [
-                  "Push to the ClawQL app",
-                  "Approve from your phone by tapping your YubiKey to it.",
-                  true,
-                ],
-                [
-                  "Slack direct message",
-                  "A link to the request. Approving still happens with your key.",
-                  true,
-                ],
-                ["Email", "For requests still waiting after 30 minutes.", false],
-                [
-                  "Morning digest",
-                  "What your agents did overnight, at 8:00 in your time zone.",
-                  true,
-                ],
-              ].map(([label, help, on]) => (
-                <li key={String(label)}>
-                  <label className="flex items-start gap-2">
-                    <input
-                      type="checkbox"
-                      defaultChecked={Boolean(on)}
-                      className="mt-1"
-                      disabled
-                      title="Coming soon"
-                    />
-                    <span>
-                      <strong className="text-slate-800">{label}</strong>
-                      <span className="mt-0.5 block text-xs text-slate-500">{help}</span>
-                    </span>
-                  </label>
                 </li>
               ))}
             </ul>
@@ -468,34 +403,6 @@ export function ProfilePage() {
 
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Preferences</h2>
-            <label className="mt-3 block text-sm">
-              <span className="text-slate-700">Time zone</span>
-              <select
-                className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2"
-                disabled
-                title="Coming soon"
-              >
-                <option>Pacific Time (Los Angeles)</option>
-              </select>
-            </label>
-            <p className="mt-3 text-sm text-slate-700">Appearance</p>
-            <div className="mt-1.5 flex rounded-lg border border-slate-200 p-0.5 text-xs">
-              {["System", "Light", "Dark"].map((opt, i) => (
-                <button
-                  key={opt}
-                  type="button"
-                  disabled
-                  title="Coming soon"
-                  className={
-                    i === 0
-                      ? "flex-1 cursor-not-allowed rounded-md bg-slate-900 px-2 py-1.5 text-white"
-                      : "flex-1 cursor-not-allowed rounded-md px-2 py-1.5 text-slate-400"
-                  }
-                >
-                  {opt}
-                </button>
-              ))}
-            </div>
             <Link href="/audit" className="mt-3 inline-block text-xs text-sky-700 hover:underline">
               Your activity in the audit log
             </Link>
