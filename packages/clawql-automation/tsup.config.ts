@@ -9,6 +9,7 @@ export default defineConfig({
     "workflow/suspend-resume": "src/workflow/suspend-resume.ts",
     "argocd/argocd": "src/argocd/argocd.ts",
     "nats/env": "src/nats/env.ts",
+    "nats/client": "src/nats/client.ts",
     "nats/publish-hooks": "src/nats/publish-hooks.ts",
     "nats/cli": "src/nats/cli.ts",
     "nats/bootstrap-cli": "src/nats/bootstrap-cli.ts",

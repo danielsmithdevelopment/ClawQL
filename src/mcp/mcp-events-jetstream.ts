@@ -4,6 +4,7 @@
  */
 
 import { Effect } from "effect";
+import { buildNatsConnectOptions } from "clawql-automation/nats/client";
 import {
   CLAWQL_EVENTS_NATS_ROOT,
   eventsJetStreamRequiredEffect,
@@ -51,8 +52,22 @@ export function makeNatsJetStreamEventPublisher(
         try: () => js.publish(subject, encodeJson(input.cloudEvent), { msgID: msgId }),
         catch: (cause) =>
           cause instanceof Error ? cause : new Error("JetStream MCP Events publish failed"),
-      }).pipe(Effect.orDie);
+      });
     });
+}
+
+function logNatsStatus(connection: {
+  status: () => AsyncIterable<{ type: string; data?: unknown }>;
+}): void {
+  void (async () => {
+    for await (const status of connection.status()) {
+      if (status.type === "disconnect" || status.type === "reconnecting") {
+        console.warn(`MCP Events NATS ${status.type}`);
+      } else if (status.type === "reconnect") {
+        console.warn("MCP Events NATS reconnect");
+      }
+    }
+  })().catch(() => undefined);
 }
 
 export const connectMcpEventsJetStreamEffect = (
@@ -68,7 +83,13 @@ export const connectMcpEventsJetStreamEffect = (
   Effect.tryPromise({
     try: async () => {
       const nats = await import("nats");
-      const nc = await nats.connect({ servers: url, timeout: 5_000 });
+      const nc = await nats.connect({
+        ...buildNatsConnectOptions(url),
+        timeout: 5_000,
+        reconnect: true,
+        maxReconnectAttempts: -1,
+      });
+      logNatsStatus(nc);
       try {
         const jsm = await nc.jetstreamManager();
         const streamName = mcpEventsJetStreamStreamName(env);
