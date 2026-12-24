@@ -17,6 +17,7 @@ import { Effect } from "effect";
 
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
 import { getObsidianVaultPath } from "../vault/config.js";
+import { noteTitleFromMarkdown } from "../vault/provider-index.js";
 import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
 import { readVaultTextFile } from "../vault/utils.js";
 import type { MemoryRecallResult, RecallHit } from "./recall.js";
@@ -147,13 +148,6 @@ async function labelsForSurveyPath(path: string | undefined): Promise<string[]> 
   }
 }
 
-function titleFromMarkdown(markdown: string, path: string): string {
-  const match = markdown.match(/^title:\s*(.+)$/m);
-  if (match?.[1]) return match[1].replace(/^["']|["']$/g, "").trim();
-  const base = path.replace(/\\/g, "/").split("/").pop() ?? path;
-  return base.replace(/\.md$/i, "");
-}
-
 async function notesNamedByTitle(
   title: string
 ): Promise<Array<{ path: string; labels: string[] }>> {
@@ -164,7 +158,7 @@ async function notesNamedByTitle(
   for (const path of await listVaultMarkdownRelPaths(vault, "", 0)) {
     try {
       const markdown = await readVaultTextFile(vault, path);
-      if (titleFromMarkdown(markdown, path).toLowerCase() !== want) continue;
+      if (noteTitleFromMarkdown(path, markdown).toLowerCase() !== want) continue;
       matches.push({ path, labels: readIfcLabelsFromMarkdown(markdown) });
     } catch {
       // Skip unreadable notes; a missing match is handled by the caller.

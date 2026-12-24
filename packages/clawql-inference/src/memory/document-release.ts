@@ -19,6 +19,7 @@ import { getObsidianVaultPath } from "clawql-memory/vault/config";
 import {
   listVaultMarkdownRelPaths,
   readVaultTextFile,
+  stripVaultFrontmatter,
   type MemoryRecallResult,
   type NormalizedRecallHit,
   type RecallHit,
@@ -140,11 +141,18 @@ export async function filterInferenceMemoryRecall(
   };
 }
 
-function titleFromMarkdown(markdown: string, path: string): string {
-  const match = markdown.match(/^title:\s*(.+)$/m);
-  if (match?.[1]) return match[1].replace(/^["']|["']$/g, "").trim();
-  const base = path.replace(/\\/g, "/").split("/").pop() ?? path;
-  return base.replace(/\.md$/i, "");
+/** Same title rule as the vault index: first H1, else the filename. */
+function noteTitleFromMarkdown(rel: string, text: string): string {
+  const body = stripVaultFrontmatter(text);
+  for (const line of body.split("\n")) {
+    const t = line.trimStart();
+    if (t.startsWith("# ")) {
+      const title = t.slice(2).trim();
+      if (title) return title;
+    }
+  }
+  const base = rel.replace(/\\/g, "/").split("/").pop() ?? rel;
+  return base.replace(/\.md$/i, "").replace(/-/g, " ");
 }
 
 async function notesNamedByTitle(
@@ -157,7 +165,7 @@ async function notesNamedByTitle(
   for (const path of await listVaultMarkdownRelPaths(vault, "", 0)) {
     try {
       const markdown = await readVaultTextFile(vault, path);
-      if (titleFromMarkdown(markdown, path).toLowerCase() !== want) continue;
+      if (noteTitleFromMarkdown(path, markdown).toLowerCase() !== want) continue;
       matches.push({ path, labels: labelsFromNoteText(markdown), markdown });
     } catch {
       // Skip unreadable notes.
