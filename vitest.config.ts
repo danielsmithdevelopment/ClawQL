@@ -59,6 +59,7 @@ export default defineConfig({
       "packages/clawql-payments/src/**/*.test.ts",
       "packages/clawql-providers/src/**/*.test.ts",
       "scripts/ops/stripe-setup.test.mjs",
+      "scripts/launch-claims-limits.test.mjs",
       "packages/clawql-release/src/**/*.test.ts",
       "packages/panguard-mcp-bridge/src/**/*.test.ts",
       "packages/clawql-harness/src/**/*.test.ts",
