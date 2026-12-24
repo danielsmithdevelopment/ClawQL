@@ -91,6 +91,18 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/mcp-events/subscriptions.json", env)
     ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Payments/pending-actions/act_1.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Payments/pending-actions/act_1.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/pending-executions/pex_1.json", env)).toBe(
+      false
+    );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/pending-executions/pex_1.json", env)
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });
