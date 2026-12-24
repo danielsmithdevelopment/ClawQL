@@ -373,7 +373,10 @@ spec:
                   name: {{ include "clawql-mcp.ouroborosPostgresSecretName" . }}
                   key: password
             {{- end }}
+            {{- $skipChartNats := and .Values.dashboard.enabled ((.Values.dashboard.managed | default dict).enabled | default false) }}
+            {{- if not $skipChartNats }}
             {{- include "clawql-mcp.natsClientEnv" . | nindent 12 }}
+            {{- end }}
             {{- if and .Values.nats.enabled .Values.nats.jetStream.enabled }}
             - name: CLAWQL_NATS_JETSTREAM
               value: "1"

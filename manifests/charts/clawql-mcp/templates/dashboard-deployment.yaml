@@ -85,6 +85,22 @@
 {{- fail (printf "dashboard managed profile refuses extraEnv override of %s" .name) -}}
 {{- end -}}
 {{- end -}}
+{{- range concat (.Values.extraEnv | default list) (.Values.extraEnvAppend | default list) -}}
+{{- if eq .name "CLAWQL_NATS_ALLOW_INSECURE" -}}
+{{- fail "dashboard managed profile refuses to start: gateway must not receive CLAWQL_NATS_ALLOW_INSECURE from extraEnv or extraEnvAppend" -}}
+{{- end -}}
+{{- end -}}
+{{- if and (kindIs "bool" .Values.nats.allowInsecure) .Values.nats.allowInsecure -}}
+{{- fail "dashboard managed profile refuses to start: nats.allowInsecure would set CLAWQL_NATS_ALLOW_INSECURE on the gateway" -}}
+{{- end -}}
+{{- if .Values.nats.enabled -}}
+{{- fail "dashboard managed profile refuses to start: in-cluster nats:// would set CLAWQL_NATS_ALLOW_INSECURE on the gateway" -}}
+{{- end -}}
+{{- if .Values.nats.url -}}
+{{- if or (hasPrefix "nats://" .Values.nats.url) (hasPrefix "ws://" .Values.nats.url) -}}
+{{- fail "dashboard managed profile refuses to start: nats.url nats:// or ws:// would set CLAWQL_NATS_ALLOW_INSECURE on the gateway" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment

@@ -137,6 +137,16 @@ must_fail_managed "NATS credentials missing" \
 must_fail_managed "extraEnv sets CLAWQL_NATS_ALLOW_INSECURE" \
   --set "dashboard.extraEnv[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
   --set "dashboard.extraEnv[0].value=1"
+must_fail_managed "chart extraEnv sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnv[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnv[0].value=1"
+must_fail_managed "chart extraEnvAppend sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnvAppend[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnvAppend[0].value=1"
+must_fail_managed "nats.allowInsecure sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set nats.allowInsecure=true
+must_fail_managed "in-cluster nats:// listener sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set nats.enabled=true
 must_fail_managed "Vault address is loopback" \
   --set dashboard.managed.vaultAddr="http://127.0.0.1:8200"
 
