@@ -106,6 +106,37 @@ describe("T24a local-only thread lock", () => {
     expect(saved.localOnly).not.toBe(true);
   });
 
+  it("does not mark a local thread local-only when cloud documents are allowed", async () => {
+    const env = await liveEnv();
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    await mkdir(join(env.CLAWQL_HOME!, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(env.CLAWQL_HOME!, "Dashboard", "data-policy.json"),
+      JSON.stringify({
+        version: 1,
+        documents: "cloud_allowed",
+        allowedProviders: ["anthropic"],
+        changedBy: "admin",
+        changedAt: "2026-12-24T00:00:00.000Z",
+      }),
+      "utf8"
+    );
+    const created = createAgentChatSession({
+      title: "Local allowed upload",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local model",
+      modelId: "llama",
+    });
+    const withDoc = appendAgentChatMessage(
+      created,
+      "operator",
+      `Please read Memory/uploads/contract.md source:untrusted-upload ${UNIQUE}`
+    );
+    const saved = await saveSession("org_live", env, withDoc);
+    expect(saved.localOnly).not.toBe(true);
+  });
+
   it("refuses a cloud send after the org switches to local_only", async () => {
     const env = await liveEnv();
     const { mkdir, writeFile } = await import("node:fs/promises");

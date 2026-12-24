@@ -114,12 +114,11 @@ export async function saveSession(
           agentId: merged.providerId,
           localModel: merged.providerId === "local",
         });
-        const destination =
-          provider === "local"
-            ? ({ kind: "third-party", provider: null } as const)
-            : destinationFromAiProvider(provider === "unknown" ? null : provider);
+        const destination = destinationFromAiProvider(provider === "unknown" ? null : provider);
         const usedLocalOnly =
-          maybeDocument && threadUsedLocalOnlyDocumentText({ texts, policy, destination });
+          maybeDocument &&
+          (threadUsedLocalOnlyDocumentText({ texts, policy, destination }) ||
+            (destination.kind === "org-computer" && policy.documents !== "cloud_allowed"));
         const next = {
           ...merged,
           localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,

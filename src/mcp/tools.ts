@@ -81,6 +81,7 @@ import {
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import {
   decideDocumentRelease,
+  destinationFromAiProvider,
   isDocumentNote,
   loadDocumentDataPolicyEffect,
   noteProcessRegisteredCapabilityTools,
@@ -261,14 +262,19 @@ export async function handleClawqlExecuteToolInput(
           orgId: mcpCtx?.orgId ?? mcpCtx?.tenantId,
         });
         const labelList = [...labels];
+        const destination = destinationFromAiProvider(mcpCtx?.aiProvider);
+        const documentSession = isDocumentNote({ labels: labelList });
         const readLocalOnly =
           labelList.some((label) => label.trim().toLowerCase() === "data:local-only") ||
-          (isDocumentNote({ labels: labelList }) &&
+          (documentSession && policy.documents !== "cloud_allowed") ||
+          (documentSession &&
+            destination.kind === "third-party" &&
+            !!destination.provider &&
             !decideDocumentRelease({
               policy,
               labels: labelList,
               isDocument: true,
-              destination: { kind: "third-party", provider: null },
+              destination,
             }).release);
         if (readLocalOnly) {
           return {

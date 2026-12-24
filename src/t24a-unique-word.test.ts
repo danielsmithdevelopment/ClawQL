@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getSessionLabelsSync } from "clawql-api";
 import { clearAllSessionLabelsSync } from "../packages/clawql-api/src/ifc/session-label-store.js";
 import { runWithMcpRequestContext } from "clawql-core";
 import {
@@ -375,6 +376,41 @@ describe("T24a unique-word in-scope paths", () => {
     } finally {
       await closeHttpServer(server);
     }
+  });
+
+  it("allows execute after a session reads a document the policy allows", async () => {
+    await mkdir(join(home, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(home, "Dashboard", "data-policy.json"),
+      JSON.stringify({
+        version: 1,
+        documents: "cloud_allowed",
+        allowedProviders: ["openai"],
+        changedBy: "admin",
+        changedAt: "2026-12-24T00:00:00.000Z",
+      }),
+      "utf8"
+    );
+    const wrappedRecall = wrapRegisteredMcpToolHandler("memory_recall", (args) =>
+      handleMemoryRecallToolInput(args)
+    );
+    const recalled = await runWithMcpRequestContext(
+      { orgId: "org-local", sessionId: "sess-allowed-doc", aiProvider: "openai" },
+      async () => wrappedRecall({ query: "Contract", sources: ["vault"], minScore: 0.05 })
+    );
+    expect(recalled.content[0]!.text).toContain(UNIQUE);
+    expect([...getSessionLabelsSync("sess-allowed-doc")]).toEqual(
+      expect.arrayContaining(["source:untrusted-upload"])
+    );
+    const executed = await runWithMcpRequestContext(
+      { orgId: "org-local", sessionId: "sess-allowed-doc", aiProvider: "openai" },
+      () =>
+        handleClawqlExecuteToolInput({
+          operationId: "pets.list",
+          args: { note: "allowed" },
+        })
+    );
+    expect(executed.content[0]!.text).not.toMatch(/local-only document text/);
   });
 
   it("keeps the unique word off inference memory, enrichment, saved notes, and document-tool summaries", async () => {
