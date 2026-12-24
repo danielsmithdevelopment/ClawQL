@@ -1,27 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { CLAWQL_PLANS, getPlanDefinition, isClawqlPlanId } from "./tiers.js";
+import { clawqlPlans, getPlanDefinition, isClawqlPlanId } from "./tiers.js";
 
-describe("CLAWQL_PLANS", () => {
-  it("defines all managed tiers", () => {
-    expect(Object.keys(CLAWQL_PLANS).sort()).toEqual(["enterprise", "free", "pro", "team"]);
+describe("price-file plans", () => {
+  it("production catalog has only the internal plan until T48", () => {
+    expect(Object.keys(clawqlPlans({})).sort()).toEqual(["internal"]);
   });
 
-  it("free tier disables x402", () => {
-    expect(getPlanDefinition("free").x402_enabled).toBe(false);
+  it("internal plan is not a checkout plan", () => {
+    expect(getPlanDefinition("internal", {}).x402_enabled).toBe(false);
   });
 
-  it("pro tier enables x402", () => {
-    expect(getPlanDefinition("pro").x402_enabled).toBe(true);
-  });
-
-  it("marks MCP executions unlimited on every plan", () => {
-    for (const plan of Object.values(CLAWQL_PLANS)) {
+  it("marks MCP executions unlimited on every catalog plan", () => {
+    for (const plan of Object.values(clawqlPlans({}))) {
       expect(plan.mcp_executions_unlimited).toBe(true);
     }
   });
 
-  it("validates plan ids", () => {
-    expect(isClawqlPlanId("pro")).toBe(true);
-    expect(isClawqlPlanId("invalid")).toBe(false);
+  it("validates plan ids against the price file", () => {
+    expect(isClawqlPlanId("internal", {})).toBe(true);
+    expect(isClawqlPlanId("pro", {})).toBe(false);
+    expect(isClawqlPlanId("invalid", {})).toBe(false);
   });
 });

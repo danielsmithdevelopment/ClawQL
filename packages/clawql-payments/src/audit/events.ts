@@ -6,6 +6,7 @@ export type { PaymentAccounting };
 export type PaymentEventKind =
   | "STRIPE_SUBSCRIPTION_CREATED"
   | "STRIPE_INVOICE_PAID"
+  | "STRIPE_REFUND"
   | "STRIPE_PAYMENT_FAILED"
   | "STRIPE_SUBSCRIPTION_PAST_DUE"
   | "STRIPE_DUNNING_RECOVERED"
@@ -158,6 +159,27 @@ export function buildStripeInvoicePaidEntry(input: {
       billing_reason: input.billingReason,
       is_proration: input.isProration,
       subscription_id: input.subscriptionId,
+    },
+  });
+}
+
+export function buildStripeRefundEntry(input: {
+  tenantId: string;
+  amountUsd: number;
+  plan?: string;
+  correlationId?: string;
+  resource?: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "STRIPE_REFUND",
+    summary: `Stripe refund $${input.amountUsd.toFixed(2)} for tenant ${input.tenantId}`,
+    correlationId: input.correlationId,
+    payload: {
+      provider: "stripe",
+      amount_usd: input.amountUsd,
+      tenant_id: input.tenantId,
+      plan: input.plan,
+      resource: input.resource,
     },
   });
 }

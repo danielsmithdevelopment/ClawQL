@@ -389,6 +389,108 @@ describe("requireManagedOrgSession TEAM-14 (removed member + lingering token)", 
   });
 });
 
+describe("hosted org with no plan can export and delete", () => {
+  let stub: SupabaseStub;
+  let home: string;
+  const prevEnv: Record<string, string | undefined> = {};
+  const envKeys = [
+    "CLAWQL_HOME",
+    "CLAWQL_OBSIDIAN_VAULT_PATH",
+    "CLAWQL_CONSOLE_SURFACE",
+    "NEXT_PUBLIC_CLAWQL_CONSOLE_SURFACE",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_MANAGED_DATA_SOURCE",
+    "CLAWQL_CREDITS_ENABLED",
+    "CLAWQL_MANAGED_HOSTING",
+    "CLAWQL_HOSTED_MODE",
+    "CLAWQL_MANAGED_MULTI_TENANT",
+    "NODE_ENV",
+    "CLAWQL_E2E_HARNESS",
+    "CLAWQL_MANAGED_AUTH_MOCK",
+    "CLAWQL_DESKTOP_MANAGED_FIXTURE",
+    "CLAWQL_DESKTOP_MODE",
+    "CLAWQL_MANAGED_ORG_ID",
+    "CLAWQL_DASHBOARD_ALLOWED_HOSTS",
+    "CLAWQL_PRICE_FILE",
+  ] as const;
+
+  beforeEach(async () => {
+    for (const k of envKeys) prevEnv[k] = process.env[k];
+    stub = await startSupabaseStub();
+    home = await makeClawqlHome("clawql-noplan-export-");
+    applyManagedEnv({ home, stub });
+    process.env.CLAWQL_CREDITS_ENABLED = "1";
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    delete process.env.CLAWQL_MANAGED_HOSTING;
+    delete process.env.CLAWQL_HOSTED_MODE;
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost";
+    process.env.CLAWQL_PRICE_FILE = new URL(
+      "../../../../packages/clawql-payments/src/plans/stripe-prices.test.json",
+      import.meta.url
+    ).pathname;
+    await resetOrgCreditsForTests(process.env);
+    await createOrg(
+      {
+        orgId: "noplan",
+        billingAdminTenantId: "admin-1",
+        billingAdminEmail: "admin@noplan.test",
+      },
+      process.env
+    );
+    await addOrgMember(
+      {
+        orgId: "noplan",
+        actorTenantId: "admin-1",
+        memberTenantId: "admin-1",
+        email: "admin@noplan.test",
+        allocationRoleId: "employee",
+        orgRole: "billing_admin",
+      },
+      process.env
+    );
+  });
+
+  afterEach(async () => {
+    await stub.close();
+    for (const k of envKeys) {
+      if (prevEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = prevEnv[k];
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("allows export and delete when the hosted org has no plan", async () => {
+    const token = "tok-noplan-admin";
+    stub.users.set(token, {
+      id: "admin-1",
+      email: "admin@noplan.test",
+      app_metadata: {
+        org_id: "noplan",
+        org_name: "No Plan",
+        role: "Billing admin",
+      },
+    });
+    const headers = {
+      authorization: `Bearer ${token}`,
+      host: "127.0.0.1:3040",
+      "content-type": "application/json",
+    };
+    const exported = await requireManagedOrgSession(
+      new Request("http://127.0.0.1:3040/org/export", { method: "GET", headers })
+    );
+    const deleted = await requireManagedOrgSession(
+      new Request("http://127.0.0.1:3040/org/delete", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirm: true }),
+      })
+    );
+    expect(exported.ok).toBe(true);
+    expect(deleted.ok).toBe(true);
+  });
+});
+
 describe("accessTokenAuthTimeSec (CC2)", () => {
   it("prefers auth_time then amr timestamp and never iat", async () => {
     const { accessTokenAuthTimeSec } = await import("./managed/approve-webauthn");

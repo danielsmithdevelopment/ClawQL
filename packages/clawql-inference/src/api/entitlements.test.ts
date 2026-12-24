@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInferenceGateway } from "../gateway.js";
@@ -79,16 +80,20 @@ describe("inference entitlement enforcement HTTP", () => {
       const env = {
         CLAWQL_HOME: home,
         CLAWQL_PAYMENTS_ENFORCE_INFERENCE: "1",
+        CLAWQL_HOSTED_MODE: "1",
+        CLAWQL_PRICE_FILE: fileURLToPath(
+          new URL("../../../clawql-payments/src/plans/stripe-prices.test.json", import.meta.url)
+        ),
       };
       await mkdir(join(home, "Payments"), { recursive: true });
       await writeFile(
         join(home, "Payments", "payments.json"),
-        `${JSON.stringify({ plan: "free", tenantId: "default" }, null, 2)}\n`
+        `${JSON.stringify({ plan: "clock-small", tenantId: "default" }, null, 2)}\n`
       );
 
       const usageStore = createUsageStore(env);
-      for (let i = 0; i < 100; i++) {
-        await usageStore.increment("default", "inference_calls", 1, "free");
+      for (let i = 0; i < 5; i++) {
+        await usageStore.increment("default", "inference_calls", 1, "clock-small");
       }
 
       const gateway = createInferenceGateway({

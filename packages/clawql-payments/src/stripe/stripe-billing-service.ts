@@ -1,6 +1,13 @@
 import { Context, Effect, Layer } from "effect";
 import { type Named, type UserId } from "clawql-gdp";
 import { getPlanDefinition, type ClawqlPlanId } from "../plans/tiers.js";
+import {
+  checkoutIsOpen,
+  customerMayChoosePlan,
+  loadStripePrices,
+  paidCheckoutPlans,
+} from "../plans/stripe-prices.js";
+import { getOrg } from "../credits/org.js";
 import { PaymentsConfigService } from "../config/payments-config-service.js";
 import type { ConfigError } from "../errors/payment-errors.js";
 import type { VerifiedCheckoutSessionUser } from "../proofs/verified-checkout-session-user.js";
@@ -71,7 +78,7 @@ export type PortalSessionInput = {
   env?: NodeJS.ProcessEnv;
 };
 
-export type CheckoutSessionPlan = "pro" | "team";
+export type CheckoutSessionPlan = string;
 
 export type CheckoutBillingMode = "stripe_checkout" | "hybrid";
 
@@ -81,6 +88,8 @@ export type CheckoutSessionInput = {
   ownerEmail: string;
   successUrl: string;
   cancelUrl: string;
+  /** When set, Checkout reuses the org's Stripe customer (repayment). */
+  existingOrgId?: string;
   billingMode?: CheckoutBillingMode;
   /** Internal ClawQL user id (`usr_…`) — CPC tenant. Never a client-supplied supabase id. */
   clawqlUserId?: string;
@@ -109,6 +118,7 @@ export function buildCheckoutSessionMetadata(input: {
   ownerEmail: string;
   billingMode?: CheckoutBillingMode;
   clawqlUserId?: string;
+  existingOrgId?: string;
 }): Record<string, string> {
   const meta: Record<string, string> = {
     clawql_provision_org: "1",
@@ -117,6 +127,10 @@ export function buildCheckoutSessionMetadata(input: {
     clawql_billing_mode: input.billingMode ?? "stripe_checkout",
     clawql_owner_email: input.ownerEmail.trim(),
   };
+  const existingOrgId = input.existingOrgId?.trim();
+  if (existingOrgId) {
+    meta.clawql_org_id = existingOrgId;
+  }
   const clawqlUserId = input.clawqlUserId?.trim();
   if (clawqlUserId) {
     meta.clawql_user_id = clawqlUserId;
@@ -137,6 +151,7 @@ export function buildCheckoutSessionMetadataWithVerifiedUser<U>(
     ownerEmail: string;
     billingMode?: CheckoutBillingMode;
     clawqlUserId?: string;
+    existingOrgId?: string;
   }
 ): Record<string, string> {
   return {
@@ -149,15 +164,16 @@ function resolvePriceId(
   plan: ClawqlPlanId,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string, StripeNotConfigured> {
-  const fromPlan = getPlanDefinition(plan).stripe_price_id?.trim();
-  const envKey =
-    plan === "pro" ? "STRIPE_PRO_PRICE_ID" : plan === "team" ? "STRIPE_TEAM_PRICE_ID" : null;
+  const catalogPlan = paidCheckoutPlans(loadStripePrices(env)).find((p) => p.id === plan);
+  const fromPlan =
+    catalogPlan?.stripePriceId?.trim() || getPlanDefinition(plan, env).stripe_price_id?.trim();
+  const envKey = catalogPlan?.stripePriceEnv?.trim();
   const fromEnv = envKey ? env[envKey]?.trim() : undefined;
   const priceId = fromPlan || fromEnv || null;
   if (!priceId) {
     return Effect.fail(
       new StripeNotConfigured({
-        reason: `Stripe price id not configured for plan "${plan}" — set STRIPE_${plan.toUpperCase()}_PRICE_ID`,
+        reason: `Stripe price id not configured for plan "${plan}"`,
       })
     );
   }
@@ -349,9 +365,19 @@ export function stripeBillingLiveLayer(
               new StripeApiError({ reason: "cancelUrl is required for Checkout Session" })
             );
           }
-          if (input.plan !== "pro" && input.plan !== "team") {
+          const runEnv = input.env ?? env;
+          if (!checkoutIsOpen(loadStripePrices(runEnv))) {
             return yield* Effect.fail(
-              new StripeApiError({ reason: 'plan must be "pro" or "team"' })
+              new StripeApiError({
+                reason: "Checkout is off until hosted pricing is announced.",
+              })
+            );
+          }
+          if (!customerMayChoosePlan(input.plan, runEnv)) {
+            return yield* Effect.fail(
+              new StripeApiError({
+                reason: "That plan cannot be chosen.",
+              })
             );
           }
           const billingMode = input.billingMode ?? "stripe_checkout";
@@ -362,6 +388,26 @@ export function stripeBillingLiveLayer(
               })
             );
           }
+          const existingOrgId = input.existingOrgId?.trim().toLowerCase() || undefined;
+          let stripeCustomerId: string | undefined;
+          if (existingOrgId) {
+            const existing = yield* Effect.tryPromise({
+              try: () => getOrg(existingOrgId, runEnv),
+              catch: (cause) =>
+                new StripeApiError({
+                  reason: `Failed to load org ${existingOrgId} for repayment checkout`,
+                  cause,
+                }),
+            });
+            stripeCustomerId = existing?.stripeCustomerId?.trim();
+            if (!stripeCustomerId) {
+              return yield* Effect.fail(
+                new StripeApiError({
+                  reason: `Org ${existingOrgId} has no Stripe customer to reuse for repayment checkout`,
+                })
+              );
+            }
+          }
           return {
             orgName,
             ownerEmail,
@@ -370,6 +416,8 @@ export function stripeBillingLiveLayer(
             plan: input.plan,
             billingMode,
             clawqlUserId: input.clawqlUserId?.trim() || undefined,
+            existingOrgId,
+            stripeCustomerId,
             runEnv: input.env ?? env,
           } as const;
         });
@@ -383,6 +431,8 @@ export function stripeBillingLiveLayer(
           plan: CheckoutSessionPlan;
           billingMode: CheckoutBillingMode;
           clawqlUserId?: string;
+          existingOrgId?: string;
+          stripeCustomerId?: string;
           runEnv: NodeJS.ProcessEnv;
         },
         metadata: Record<string, string>
@@ -393,11 +443,15 @@ export function stripeBillingLiveLayer(
           const session = yield* stripeTryPromise("stripe checkout session create failed", () =>
             client.checkout.sessions.create({
               mode: "subscription",
-              customer_email: validated.ownerEmail,
+              ...(validated.stripeCustomerId
+                ? { customer: validated.stripeCustomerId }
+                : { customer_email: validated.ownerEmail }),
               line_items: [{ price: priceId, quantity: 1 }],
               success_url: validated.successUrl,
               cancel_url: validated.cancelUrl,
               metadata,
+              automatic_tax: { enabled: true },
+              payment_method_collection: "always",
               subscription_data: { metadata },
             })
           );
@@ -426,6 +480,7 @@ export function stripeBillingLiveLayer(
             ownerEmail: validated.ownerEmail,
             billingMode: validated.billingMode,
             clawqlUserId: validated.clawqlUserId,
+            existingOrgId: validated.existingOrgId,
           });
           return yield* createCheckoutWithMetadata(validated, metadata);
         });
@@ -447,6 +502,7 @@ export function stripeBillingLiveLayer(
             ownerEmail: validated.ownerEmail,
             billingMode: validated.billingMode,
             clawqlUserId: validated.clawqlUserId,
+            existingOrgId: validated.existingOrgId,
           });
           return yield* createCheckoutWithMetadata(validated, metadata);
         });

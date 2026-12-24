@@ -65,7 +65,7 @@ describe("StoreIapVerifyService", () => {
       })
     );
     expect(result.fixture).toBe(true);
-    expect(result.entitlements.planId).toBe("pro");
+    expect(result.entitlements.planId).toBe("internal");
     expect(result.entitlements.billingMode).toBe("store_iap");
     expect(result.entitlements.productId).toBe("clawql_pro_monthly");
     const org = await getOrg(result.entitlements.orgId, process.env);
@@ -93,7 +93,7 @@ describe("StoreIapVerifyService", () => {
         return yield* svc.entitlements(verified.entitlements.orgId);
       })
     );
-    expect(ent?.planId).toBe("team");
+    expect(ent?.planId).toBe("internal");
     expect(ent?.billingMode).toBe("store_iap");
   });
 

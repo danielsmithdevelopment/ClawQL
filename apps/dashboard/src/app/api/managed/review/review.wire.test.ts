@@ -10,6 +10,8 @@ import {
   managedRequest,
   mintAccessTokenJwt,
   parkHighRiskChange,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -53,6 +55,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     stub = await startSupabaseStub();
     home = await makeClawqlHome();
     applyManagedEnv({ home, stub });
+    await provisionInternalWireOrg(ORG_A, ORG_B);
   });
 
   afterEach(async () => {
@@ -63,7 +66,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     }
   });
 
-  function register(
+  async function register(
     token: string,
     user: {
       id: string;
@@ -71,18 +74,22 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
       app_metadata?: Record<string, unknown>;
       user_metadata?: Record<string, unknown>;
     }
-  ): void {
+  ): Promise<void> {
     stub.users.set(token, {
       id: user.id,
       email: user.email,
       app_metadata: user.app_metadata ?? {},
       user_metadata: user.user_metadata ?? {},
     });
+    const orgId = typeof user.app_metadata?.org_id === "string" ? user.app_metadata.org_id : "";
+    if (orgId) {
+      await ensureInternalWireMember({ orgId, userId: user.id, email: user.email });
+    }
   }
 
   it("DB1) role/org only in user_metadata → 403 (AA1 + BB1)", async () => {
     const token = "tok-db1";
-    register(token, {
+    await register(token, {
       id: "user-db1",
       email: "forge@example.com",
       app_metadata: {},
@@ -111,7 +118,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
 
   it("DB2) Member (not Approver) → 403 Approver role required", async () => {
     const token = "tok-db2";
-    register(token, {
+    await register(token, {
       id: "user-db2",
       email: "member@example.com",
       app_metadata: { role: "Member", org_id: ORG_A, org_name: "A" },
@@ -139,7 +146,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
 
   it("DB3) Approver without approvalProof → 403 Passkey required", async () => {
     const token = "tok-db3";
-    register(token, {
+    await register(token, {
       id: "user-db3",
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
@@ -165,7 +172,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
 
   it("DB4) AA2 — NFC / string / signature-only proofs → 403", async () => {
     const token = "tok-db4";
-    register(token, {
+    await register(token, {
       id: "user-db4",
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
@@ -199,7 +206,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
   it("DB5) Approver org A vs deploy CLAWQL_MANAGED_ORG_ID=B → 403", async () => {
     process.env.CLAWQL_MANAGED_ORG_ID = ORG_B;
     const token = "tok-db5";
-    register(token, {
+    await register(token, {
       id: "user-db5",
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
@@ -224,7 +231,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
   it("DB8) Approver + software-authenticator WebAuthn assertion → approve succeeds (Y2)", async () => {
     const token = "tok-db8";
     const userId = "user-db8";
-    register(token, {
+    await register(token, {
       id: userId,
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },
@@ -286,7 +293,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
   it("DB10) well-formed assertion with bad signature → 403; still pending (Y2)", async () => {
     const token = "tok-db10";
     const userId = "user-db10";
-    register(token, {
+    await register(token, {
       id: userId,
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG_A, org_name: "A" },

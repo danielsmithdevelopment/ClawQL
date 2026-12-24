@@ -64,6 +64,14 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
+import {
+  grpcBillingClaimsFromAuthContext,
+  hostedGrpcMetadataBillingAllows,
+  hostedGrpcSessionJsonRpcAllows,
+  hostedGrpcToolCallBillingAllows,
+  refuseHostedOrgWriteBilling,
+  refuseMcpBilling,
+} from "./mcp-http-billing-gate.js";
 
 /** Inbound MCP OAuth / ID-JAG runtime — loaded only when env enables AS routes. */
 type McpOAuthRuntime = import("clawql-auth").McpOAuthRuntime;
@@ -523,7 +531,21 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   const enableGraphql = await Effect.runPromise(httpGraphqlEnabledEffect(process.env));
   if (!options.skipGraphqlAttach && enableGraphql) {
     const { attachGraphqlHttpToMcpApp } = await import("./graphql-http-attach.js");
-    await attachGraphqlHttpToMcpApp(app, { auth: applyGatewayAuth });
+    await attachGraphqlHttpToMcpApp(app, {
+      auth: (req, res, next) => {
+        applyGatewayAuth(req, res, () => {
+          void (async () => {
+            const claims = (
+              req as import("express").Request & {
+                clawqlClaims?: { tenantId?: string; orgId?: string };
+              }
+            ).clawqlClaims;
+            if (await refuseHostedOrgWriteBilling(res, claims)) return;
+            next();
+          })();
+        });
+      },
+    });
   }
 
   // Y1: outbound approve uses dedicated operator key / OIDC — not MCP gateway auth.
@@ -765,6 +787,12 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   // WebMCP draft bound execute — browser publish scripts POST here (§6).
   // Audit 2.03: never accept caller-supplied bindings (SSRF via formAction).
   app.post("/webmcp-draft/bound-execute", applyGatewayAuth, async (req, res) => {
+    const claims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; orgId?: string };
+      }
+    ).clawqlClaims;
+    if (await refuseHostedOrgWriteBilling(res, claims)) return;
     try {
       const body = (req.body ?? {}) as {
         toolName?: string;
@@ -845,6 +873,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
+
+    const billingClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; orgId?: string };
+      }
+    ).clawqlClaims;
+    if (await refuseMcpBilling(req, res, billingClaims)) return;
 
     // MCP 2026-07-28 capability discovery — no session required.
     if (isDiscoverJsonRpc(req.body)) {
@@ -1263,8 +1298,25 @@ export async function startMcpHttpServer(): Promise<void> {
           })),
           Effect.catch(() => Effect.succeed(false as const))
         )
-      );
+      ).then(async (result) => {
+        if (result === false) return false;
+        const billingOk = await hostedGrpcMetadataBillingAllows(
+          { orgId: result.orgId, tenantId: result.tenantId },
+          process.env
+        );
+        if (!billingOk) return false;
+        return result;
+      });
     },
+    authorizeToolCall: async (ctx, { toolName, arguments: toolArguments }) =>
+      hostedGrpcToolCallBillingAllows(
+        grpcBillingClaimsFromAuthContext(ctx),
+        toolName,
+        toolArguments,
+        process.env
+      ),
+    authorizeSessionJsonRpc: async (ctx, body) =>
+      hostedGrpcSessionJsonRpcAllows(grpcBillingClaimsFromAuthContext(ctx), body, process.env),
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });
 

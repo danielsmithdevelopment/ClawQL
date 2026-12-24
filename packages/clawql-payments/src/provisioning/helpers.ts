@@ -33,19 +33,9 @@ export function ownerTenantIdForOrg(orgId: string, email: string): string {
   return `${orgId.trim().toLowerCase()}:${localSlug}`;
 }
 
-/** Default API key scopes derived from plan tier. */
-export function apiKeyScopesForPlan(planId: ClawqlPlanId): string[] {
-  switch (planId) {
-    case "free":
-      return ["search", "memory"];
-    case "pro":
-      return ["execute", "search", "memory"];
-    case "team":
-    case "enterprise":
-      return ["execute", "search", "memory", "audit"];
-    default:
-      return ["execute", "search", "memory"];
-  }
+/** Default API key scopes. Plan ids come from the price file. */
+export function apiKeyScopesForPlan(_planId: ClawqlPlanId): string[] {
+  return ["execute", "search", "memory", "audit"];
 }
 
 /** Seed SSO domains from owner email when caller did not pass domains. */

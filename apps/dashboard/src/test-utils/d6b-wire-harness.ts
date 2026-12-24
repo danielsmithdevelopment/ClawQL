@@ -79,6 +79,56 @@ export async function makeClawqlHome(prefix = "clawql-d6b-"): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
 }
 
+/**
+ * D6b suites bind a managed org id, which turns hosted billing rules on.
+ * Those test orgs use the internal plan. Customers cannot get that plan.
+ */
+export async function provisionInternalWireOrg(...orgIds: string[]): Promise<void> {
+  const { createOrg, getOrg } = await import("clawql-payments");
+  const previousCredits = process.env.CLAWQL_CREDITS_ENABLED;
+  process.env.CLAWQL_CREDITS_ENABLED = "1";
+  try {
+    for (const orgId of orgIds) {
+      if (await getOrg(orgId)) continue;
+      await createOrg({
+        orgId,
+        billingAdminTenantId: "wire-admin",
+        billingAdminEmail: "wire-admin@example.test",
+        planId: "internal",
+      });
+    }
+  } finally {
+    if (previousCredits === undefined) delete process.env.CLAWQL_CREDITS_ENABLED;
+    else process.env.CLAWQL_CREDITS_ENABLED = previousCredits;
+  }
+}
+
+/** Once a wire org record exists, console auth requires an active membership. */
+export async function ensureInternalWireMember(input: {
+  orgId: string;
+  userId: string;
+  email: string;
+  orgRole?: "billing_admin" | "manager" | "member";
+}): Promise<void> {
+  const { addOrgMember } = await import("clawql-payments");
+  const previousCredits = process.env.CLAWQL_CREDITS_ENABLED;
+  process.env.CLAWQL_CREDITS_ENABLED = "1";
+  try {
+    await addOrgMember({
+      orgId: input.orgId,
+      actorTenantId: "wire-admin",
+      memberTenantId: input.userId,
+      allocationRoleId: "staff",
+      orgRole: input.orgRole ?? "member",
+      email: input.email,
+      bypassSeatCheck: true,
+    });
+  } finally {
+    if (previousCredits === undefined) delete process.env.CLAWQL_CREDITS_ENABLED;
+    else process.env.CLAWQL_CREDITS_ENABLED = previousCredits;
+  }
+}
+
 export function applyManagedEnv(input: {
   home: string;
   stub: SupabaseStub;

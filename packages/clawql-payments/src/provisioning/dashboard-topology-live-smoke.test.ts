@@ -99,7 +99,7 @@ describe("§5 live topology smoke", () => {
           orgName: "Smoke Co",
           orgId: "smoke",
           ownerEmail: "owner@smoke.test",
-          planId: "pro",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
         });

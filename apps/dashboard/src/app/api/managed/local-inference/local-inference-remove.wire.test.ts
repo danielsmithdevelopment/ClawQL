@@ -8,9 +8,11 @@ import {
 } from "@/lib/managed/live/local-inference-store";
 import {
   applyManagedEnv,
+  ensureInternalWireMember,
   makeClawqlHome,
   managedRequest,
   mintAccessTokenJwt,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -43,6 +45,7 @@ describe("POST /api/managed/local-inference remove", () => {
     applyManagedEnv({ home, stub });
     process.env.CLAWQL_MANAGED_ORG_ID = ORG;
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    await provisionInternalWireOrg(ORG);
   });
 
   afterEach(async () => {
@@ -53,19 +56,26 @@ describe("POST /api/managed/local-inference remove", () => {
     }
   });
 
-  function registerUser(
+  async function registerUser(
     token: string,
     input: { userId?: string; role?: string; orgId?: string } = {}
-  ): void {
+  ): Promise<void> {
+    const userId = input.userId ?? "user-local-inf";
+    const orgId = input.orgId ?? ORG;
     stub.users.set(token, {
-      id: input.userId ?? "user-local-inf",
+      id: userId,
       email: "admin@example.com",
       app_metadata: {
         role: input.role ?? "Org admin",
-        org_id: input.orgId ?? ORG,
+        org_id: orgId,
         org_name: "Local Inference Remove Org",
       },
       user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId,
+      userId,
+      email: "admin@example.com",
     });
   }
 
@@ -99,7 +109,7 @@ describe("POST /api/managed/local-inference remove", () => {
       sub: "user-member",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token, { userId: "user-member", role: "Member" });
+    await registerUser(token, { userId: "user-member", role: "Member" });
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -121,7 +131,7 @@ describe("POST /api/managed/local-inference remove", () => {
       sub: "user-admin",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    registerUser(token, { userId: "user-admin", role: "Org admin" });
+    await registerUser(token, { userId: "user-admin", role: "Org admin" });
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
