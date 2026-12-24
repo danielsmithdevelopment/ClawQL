@@ -45,10 +45,7 @@ describe("applyStripeSubscriptionBilling", () => {
       },
       env
     );
-    await patchOrgBilling(
-      { orgId: "paying", stripeSubscriptionStatus: "active" },
-      env
-    );
+    await patchOrgBilling({ orgId: "paying", stripeSubscriptionStatus: "active" }, env);
   });
 
   it("ignores a late cancel for an old subscription id", async () => {

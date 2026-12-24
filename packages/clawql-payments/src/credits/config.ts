@@ -42,7 +42,7 @@ export const isManagedHosting = (env: NodeJS.ProcessEnv = process.env): Effect.E
 export const billingRulesEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
   Effect.sync(() => {
     if (truthy(env.CLAWQL_LOCAL_ONLY)) return false;
-  /** Primary hosted-billing switch (Ontologiql Cloud). Legacy flags below still enable rules. */
+    /** Primary hosted-billing switch (Ontologiql Cloud). Legacy flags below still enable rules. */
     if (truthy(env.CLAWQL_HOSTED_BILLING)) return true;
     if (
       truthy(env.CLAWQL_MANAGED_HOSTING) ||

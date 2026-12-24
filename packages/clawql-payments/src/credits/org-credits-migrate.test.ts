@@ -24,10 +24,7 @@ describe("org-credits migration", () => {
   });
 
   it("moves Daniel test orgs from legacy team onto the internal plan on load", async () => {
-    await createOrg(
-      { orgId: "daniel-test", billingAdminTenantId: "admin", planId: "team" },
-      env
-    );
+    await createOrg({ orgId: "daniel-test", billingAdminTenantId: "admin", planId: "team" }, env);
     await createOrg({ orgId: "wire-org", billingAdminTenantId: "admin", planId: "pro" }, env);
     await createOrg({ orgId: "customer-x", billingAdminTenantId: "admin", planId: "team" }, env);
 

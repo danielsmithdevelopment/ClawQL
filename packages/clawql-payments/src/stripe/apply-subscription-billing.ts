@@ -36,7 +36,9 @@ export function periodEndFromSubscription(subscription: unknown): number | null 
     ended_at?: unknown;
     items?: { data?: ReadonlyArray<{ current_period_end?: unknown }> };
   };
-  const status = String(record.status ?? "").trim().toLowerCase();
+  const status = String(record.status ?? "")
+    .trim()
+    .toLowerCase();
   const endedAt = finiteUnix(record.ended_at);
   if (
     endedAt != null &&
@@ -93,7 +95,12 @@ function orgIdFromMetadata(metadata: unknown): string | undefined {
 }
 
 function isVerifiedSubscriptionReplacement(input: {
-  readonly org: { readonly orgId: string; readonly stripeSubscriptionId?: string; readonly stripeSubscriptionStatus?: string; readonly stripeCustomerId?: string };
+  readonly org: {
+    readonly orgId: string;
+    readonly stripeSubscriptionId?: string;
+    readonly stripeSubscriptionStatus?: string;
+    readonly stripeCustomerId?: string;
+  };
   readonly subscriptionId: string;
   readonly customerId?: string;
   readonly status: string;
@@ -131,9 +138,7 @@ export async function applyStripeSubscriptionBilling(input: {
   const subscriptionId = input.subscriptionId?.trim() || "";
   const customerId = customerIdOf(input.customerId);
   const orgIdHint =
-    input.orgIdHint?.trim().toLowerCase() ||
-    orgIdFromMetadata(input.metadata) ||
-    undefined;
+    input.orgIdHint?.trim().toLowerCase() || orgIdFromMetadata(input.metadata) || undefined;
 
   let org =
     (subscriptionId ? await findOrgByStripeSubscriptionId(subscriptionId, env) : undefined) ??
@@ -141,7 +146,11 @@ export async function applyStripeSubscriptionBilling(input: {
     (orgIdHint ? await getOrg(orgIdHint, env) : undefined);
   if (!org) return { applied: false };
 
-  if (subscriptionId && org.stripeSubscriptionId?.trim() && org.stripeSubscriptionId !== subscriptionId) {
+  if (
+    subscriptionId &&
+    org.stripeSubscriptionId?.trim() &&
+    org.stripeSubscriptionId !== subscriptionId
+  ) {
     if (
       !isVerifiedSubscriptionReplacement({
         org,
@@ -178,7 +187,9 @@ export async function applyStripeSubscriptionBilling(input: {
       ...(priceId ? { stripePriceId: priceId } : {}),
       ...(periodEnd != null ? { stripeCurrentPeriodEnd: periodEnd } : {}),
       ...(input.cancelAtPeriodEnd != null ? { cancelAtPeriodEnd: input.cancelAtPeriodEnd } : {}),
-      ...(paidAgain ? { reminderDaysSent: null, reminder83Failed: null, reminder83SentAtUnix: null } : {}),
+      ...(paidAgain
+        ? { reminderDaysSent: null, reminder83Failed: null, reminder83SentAtUnix: null }
+        : {}),
     },
     env
   );

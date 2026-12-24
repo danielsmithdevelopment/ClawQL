@@ -23,11 +23,7 @@ async function loadAccess(orgId: string): Promise<OrgBillingAccess> {
   return loadOrgBillingAccess(orgId);
 }
 
-function sendBillingRefusal(
-  res: Response,
-  access: OrgBillingAccess,
-  id: unknown = null
-): void {
+function sendBillingRefusal(res: Response, access: OrgBillingAccess, id: unknown = null): void {
   res.status(402).json({
     jsonrpc: "2.0",
     error: {

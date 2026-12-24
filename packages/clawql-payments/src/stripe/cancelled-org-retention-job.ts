@@ -140,10 +140,7 @@ export function startCancelledOrgRetentionDailyJob(input?: {
       })
       .catch((cause) => {
         const message = cause instanceof Error ? cause.message : String(cause);
-        return alertDanielBilling(
-          [`Cancelled-org retention job failed: ${message}`],
-          env
-        );
+        return alertDanielBilling([`Cancelled-org retention job failed: ${message}`], env);
       });
   };
   tick();
