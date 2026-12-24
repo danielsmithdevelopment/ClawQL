@@ -107,5 +107,6 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   record_local_failure: handleRecordLocalFailure,
 };
 
+export { resolveAgentChatPostHandler } from "./resolve-post-handler";
 export { handleSendAgentChatTurn };
 export type { AgentChatActionContext, AgentChatPostBody } from "./types";

@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  AGENT_CHAT_POST_ACTIONS,
-  AGENT_CHAT_POST_HANDLERS,
-} from "@/lib/managed/agent-chat-actions";
+import { AGENT_CHAT_POST_ACTIONS, AGENT_CHAT_POST_HANDLERS } from "@/lib/managed/agent-chat-actions";
 
 /** Action names the Agent Chat POST route accepted before the T00 split. */
 const PREVIOUSLY_ACCEPTED_ACTIONS = [

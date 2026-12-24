@@ -38,7 +38,7 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 import {
   AGENT_CHAT_POST_HANDLERS,
-  handleSendAgentChatTurn,
+  resolveAgentChatPostHandler,
   type AgentChatPostBody,
 } from "@/lib/managed/agent-chat-actions";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
@@ -347,6 +347,6 @@ export async function POST(req: Request) {
   });
   if (limited) return limited;
 
-  const handler = (body.action && AGENT_CHAT_POST_HANDLERS[body.action]) || handleSendAgentChatTurn;
+  const handler = resolveAgentChatPostHandler(body.action, AGENT_CHAT_POST_HANDLERS);
   return handler({ req, auth, body });
 }
