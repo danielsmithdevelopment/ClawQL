@@ -8,12 +8,18 @@ import { randomBytes } from "node:crypto";
 export type SoftAuthenticator = {
   credentialId: string;
   publicKeyCoseBase64Url: string;
-  signAssertion: (input: {
-    challenge: string;
-    rpId: string;
-    origin: string;
-    counter?: number;
-  }) => {
+  createRegistration: (input: { challenge: string; rpId: string; origin: string }) => {
+    id: string;
+    rawId: string;
+    type: "public-key";
+    response: {
+      clientDataJSON: string;
+      attestationObject: string;
+      transports: string[];
+    };
+    clientExtensionResults: Record<string, never>;
+  };
+  signAssertion: (input: { challenge: string; rpId: string; origin: string; counter?: number }) => {
     id: string;
     rawId: string;
     type: "public-key";
@@ -47,6 +53,33 @@ function b64url(buf: Buffer): string {
   return buf.toString("base64url");
 }
 
+function cborText(value: string): Buffer {
+  const bytes = Buffer.from(value, "utf8");
+  if (bytes.length > 23) throw new Error("cbor text too long for this helper");
+  return Buffer.concat([Buffer.from([0x60 + bytes.length]), bytes]);
+}
+
+function cborBytes(value: Buffer): Buffer {
+  if (value.length < 24) return Buffer.concat([Buffer.from([0x40 + value.length]), value]);
+  if (value.length < 256) return Buffer.concat([Buffer.from([0x58, value.length]), value]);
+  const len = Buffer.alloc(2);
+  len.writeUInt16BE(value.length, 0);
+  return Buffer.concat([Buffer.from([0x59]), len, value]);
+}
+
+/** `{ fmt: "none", attStmt: {}, authData }` */
+function cborAttestationNone(authData: Buffer): Buffer {
+  return Buffer.concat([
+    Buffer.from([0xa3]),
+    cborText("fmt"),
+    cborText("none"),
+    cborText("attStmt"),
+    Buffer.from([0xa0]),
+    cborText("authData"),
+    cborBytes(authData),
+  ]);
+}
+
 export function createSoftAuthenticator(): SoftAuthenticator {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const jwk = publicKey.export({ format: "jwk" }) as { x?: string; y?: string };
@@ -59,6 +92,42 @@ export function createSoftAuthenticator(): SoftAuthenticator {
   return {
     credentialId,
     publicKeyCoseBase64Url: b64url(cose),
+    createRegistration(input) {
+      const clientData = {
+        type: "webauthn.create",
+        challenge: input.challenge,
+        origin: input.origin,
+        crossOrigin: false,
+      };
+      const clientDataJSON = Buffer.from(JSON.stringify(clientData), "utf8");
+      const rpIdHash = createHash("sha256").update(input.rpId, "utf8").digest();
+      const flags = Buffer.from([0x45]); // UP | UV | AT
+      const counter = Buffer.alloc(4);
+      const credId = Buffer.from(credentialId, "base64url");
+      const credIdLen = Buffer.alloc(2);
+      credIdLen.writeUInt16BE(credId.length, 0);
+      const authData = Buffer.concat([
+        rpIdHash,
+        flags,
+        counter,
+        Buffer.alloc(16),
+        credIdLen,
+        credId,
+        cose,
+      ]);
+      const attestationObject = cborAttestationNone(authData);
+      return {
+        id: credentialId,
+        rawId: credentialId,
+        type: "public-key",
+        response: {
+          clientDataJSON: b64url(clientDataJSON),
+          attestationObject: b64url(attestationObject),
+          transports: ["internal"],
+        },
+        clientExtensionResults: {},
+      };
+    },
     signAssertion(input) {
       const clientData = {
         type: "webauthn.get",
