@@ -31,6 +31,7 @@ import {
   periodEndFromSubscription,
   priceIdFromSubscription,
 } from "./apply-subscription-billing.js";
+import { applyBillingFromCheckoutSession } from "./checkout-session-apply.js";
 import { hasProcessedStripeEvent, markStripeEventProcessed } from "./webhook-event-store.js";
 
 export type StripeWebhookVerifyResult =
@@ -211,6 +212,8 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   currentPeriodEnd: periodEndFromSubscription(subscription),
                   cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
                   eventCreatedUnix: event.created,
+                  orgIdHint: subscription.metadata?.clawql_org_id,
+                  metadata: subscription.metadata ?? undefined,
                   env: runEnv,
                 })
               );
@@ -225,20 +228,22 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   status: String(subscription.status ?? "canceled"),
                   priceId: priceIdFromSubscription(subscription),
                   currentPeriodEnd: periodEndFromSubscription(subscription) ?? event.created,
-                  cancelAtPeriodEnd: true,
+                  cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
                   eventCreatedUnix: event.created,
+                  orgIdHint: subscription.metadata?.clawql_org_id,
+                  metadata: subscription.metadata ?? undefined,
                   env: runEnv,
                 })
               );
               break;
             }
-            case "checkout.session.completed": {
+            case "checkout.session.completed":
+            case "checkout.session.async_payment_succeeded": {
               // Converge with CF gateway: shared provisionOrg when CPC metadata present.
               // Gateway still owns D1 tenant upsert; Node owns org-credits + API key.
               const session = event.data.object as Stripe.Checkout.Session;
               if (session.mode === "subscription" && session.payment_status === "unpaid") {
-                yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
-                return { handled: true, eventType: event.type, eventId: event.id };
+                break;
               }
               const handoff = provisionOrgInputFromCheckoutSession(session, {
                 correlationId: options.correlationId ?? event.id,
@@ -258,6 +263,11 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     },
                   })
                 );
+                if (session.mode === "subscription") {
+                  yield* Effect.promise(() =>
+                    applyBillingFromCheckoutSession(session, event.created, runEnv)
+                  );
+                }
                 break;
               }
               const provisioned = yield* provisioning
@@ -276,6 +286,9 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                       })
                   )
                 );
+              yield* Effect.promise(() =>
+                applyBillingFromCheckoutSession(session, event.created, runEnv)
+              );
               yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
               return {
                 handled: true,
@@ -283,6 +296,23 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                 eventId: event.id,
                 provisionedOrgId: provisioned.orgId,
               };
+            }
+            case "checkout.session.async_payment_failed": {
+              const session = event.data.object as Stripe.Checkout.Session;
+              yield* audit.appendEntry(
+                buildPaymentWormEntry({
+                  eventKind: "STRIPE_PAYMENT_FAILED",
+                  summary: `checkout.session.async_payment_failed ${session.id}`,
+                  correlationId: options.correlationId ?? event.id,
+                  payload: {
+                    provider: "stripe",
+                    tenant_id: tenantFromEvent(event, tenantId),
+                    plan: config.plan,
+                    resource: session.id,
+                  },
+                })
+              );
+              break;
             }
             case "customer.subscription.created": {
               // Hosted edge tenants are provisioned by infra/cloudflare/gateway
@@ -297,6 +327,8 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   currentPeriodEnd: periodEndFromSubscription(subscription),
                   cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
                   eventCreatedUnix: event.created,
+                  orgIdHint: subscription.metadata?.clawql_org_id,
+                  metadata: subscription.metadata ?? undefined,
                   env: runEnv,
                 })
               );

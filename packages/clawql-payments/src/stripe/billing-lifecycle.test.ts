@@ -572,6 +572,37 @@ describe("billing lifecycle (test clock model)", () => {
     expect((await getOrg("acme", env))?.stripeSubscriptionStatus).toBe("unpaid");
   });
 
+  it("waits at least seven days after the day 83 email before deletion may run", async () => {
+    const periodEnd = clock.frozenTime;
+    await processStripeWebhookEvent(
+      event(
+        "evt_del_gap",
+        "customer.subscription.deleted",
+        periodEnd,
+        subscriptionObject({
+          status: "canceled",
+          priceId: "price_clock_small",
+          periodEnd,
+        })
+      ),
+      { env }
+    );
+    const day83 = periodEnd + 83 * 86400;
+    await runCancelledOrgRetention({
+      env,
+      nowUnix: day83,
+      sendEmail: async () => ({ ok: true }),
+    });
+    const at90 = periodEnd + 90 * 86400;
+    const result = await runCancelledOrgRetention({
+      env,
+      nowUnix: at90,
+      sendEmail: async () => ({ ok: true }),
+    });
+    expect(result.deletedOrgIds).toEqual([]);
+    expect(await getOrg("acme", env)).toBeTruthy();
+  });
+
   it("automatic tax and extra card checks are requested on Checkout", async () => {
     const { readFileSync } = await import("node:fs");
     const src = readFileSync(new URL("./stripe-billing-service.ts", import.meta.url), "utf8");

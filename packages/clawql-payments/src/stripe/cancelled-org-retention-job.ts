@@ -14,6 +14,7 @@ import {
   type CancelledOrgRetentionResult,
   type RetentionEmailSender,
 } from "./cancelled-org-retention.js";
+import { alertDanielBilling } from "./billing-alerts.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -129,7 +130,21 @@ export function startCancelledOrgRetentionDailyJob(input?: {
 
   const tick = () => {
     const nowUnix = input?.nowUnix?.() ?? Math.floor(Date.now() / 1000);
-    void run({ env, nowUnix, sendEmail }).catch(() => undefined);
+    void run({ env, nowUnix, sendEmail })
+      .then((result) => {
+        const alerts = [...result.alerts];
+        if (alerts.length > 0) {
+          return alertDanielBilling(alerts, env);
+        }
+        return undefined;
+      })
+      .catch((cause) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        return alertDanielBilling(
+          [`Cancelled-org retention job failed: ${message}`],
+          env
+        );
+      });
   };
   tick();
   const timer = setInterval(tick, intervalMs);

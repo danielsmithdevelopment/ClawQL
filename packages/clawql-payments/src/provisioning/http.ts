@@ -16,6 +16,7 @@ import { Effect } from "effect";
 import { name, UserId } from "clawql-gdp";
 import { runPaymentsEffect } from "../runtime/payments-effect-runtime.js";
 import { isClawqlPlanId } from "../plans/tiers.js";
+import { customerMayChoosePlan } from "../plans/stripe-prices.js";
 import { provisionOrgInputFromCheckoutSession } from "./checkout-handoff.js";
 import {
   checkoutIdentityLayer,
@@ -111,7 +112,10 @@ function isSelfServeCheckoutEnabled(env: NodeJS.ProcessEnv): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
-function parseCheckoutSessionBody(body: unknown):
+function parseCheckoutSessionBody(
+  body: unknown,
+  env: NodeJS.ProcessEnv = process.env
+):
   | {
       plan: CheckoutSessionPlan;
       orgName: string;
@@ -124,7 +128,9 @@ function parseCheckoutSessionBody(body: unknown):
   if (!body || typeof body !== "object") return { error: "JSON body required" };
   const b = body as Record<string, unknown>;
   const plan = typeof b.plan === "string" ? b.plan.trim() : "";
-  if (plan !== "pro" && plan !== "team") return { error: "plan must be pro|team" };
+  if (!plan || !isClawqlPlanId(plan, env) || !customerMayChoosePlan(plan, env)) {
+    return { error: "plan must be a customer-checkout plan from the price file" };
+  }
   const orgName = typeof b.orgName === "string" ? b.orgName.trim() : "";
   const ownerEmail = typeof b.ownerEmail === "string" ? b.ownerEmail.trim() : "";
   const successUrl = typeof b.successUrl === "string" ? b.successUrl.trim() : "";
@@ -223,7 +229,7 @@ export function attachProvisioningRoutes(
         });
         return;
       }
-      const parsed = parseCheckoutSessionBody(req.body);
+      const parsed = parseCheckoutSessionBody(req.body, env);
       if ("error" in parsed) {
         res.status(400).json({ error: parsed.error });
         return;

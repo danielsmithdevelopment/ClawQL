@@ -14,6 +14,8 @@ import {
 } from "../runtime/payments-effect-runtime.js";
 import { attachProvisioningRoutes } from "./http.js";
 
+const TEST_PRICE_FILE = new URL("../plans/stripe-prices.test.json", import.meta.url).pathname;
+
 async function withApp(
   env: NodeJS.ProcessEnv,
   run: (base: string) => Promise<void>
@@ -48,6 +50,7 @@ describe("attachProvisioningRoutes", () => {
       CLAWQL_CREDITS_ENABLED: "1",
       CLAWQL_MANAGED_HOSTING: "1",
       CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      CLAWQL_PRICE_FILE: TEST_PRICE_FILE,
       CLAWQL_CPC_PROVISION_TOKEN: "test-cpc-token",
     };
     process.env.CLAWQL_HOME = home;
@@ -151,7 +154,7 @@ describe("attachProvisioningRoutes", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          plan: "pro",
+          plan: "clock-small",
           orgName: "Acme",
           ownerEmail: "a@acme.com",
           successUrl: "https://example.com/ok",
@@ -170,7 +173,7 @@ describe("attachProvisioningRoutes", () => {
       const res = await fetch(`${base}/payments/checkout/session`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ plan: "pro" }),
+        body: JSON.stringify({ plan: "clock-small" }),
       });
       expect(res.status).toBe(400);
       const body = (await res.json()) as { error: string };
@@ -229,7 +232,7 @@ describe("attachProvisioningRoutes", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          plan: "pro",
+          plan: "clock-small",
           orgName: "Acme",
           ownerEmail: "a@acme.com",
           successUrl: "https://example.com/ok",

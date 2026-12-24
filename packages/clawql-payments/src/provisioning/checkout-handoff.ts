@@ -58,12 +58,15 @@ export function provisionOrgInputFromCheckoutSession(
   const metadata = session.metadata;
   const flag = metaString(metadata, "clawql_provision_org");
   const orgName = metaString(metadata, "clawql_org_name") || metaString(metadata, "org_name");
-  const wantsProvision = flag === "1" || flag === "true" || Boolean(orgName);
+  const existingOrgId = metaString(metadata, "clawql_org_id");
+  const wantsProvision =
+    flag === "1" || flag === "true" || Boolean(orgName) || Boolean(existingOrgId);
 
   if (!wantsProvision) {
     return {
       ok: false,
-      reason: "checkout session missing clawql_provision_org / clawql_org_name metadata",
+      reason:
+        "checkout session missing clawql_provision_org / clawql_org_name / clawql_org_id metadata",
     };
   }
 

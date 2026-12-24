@@ -20,6 +20,7 @@ import {
   isManagedHosting,
 } from "./config.js";
 import { getPlanDefinition, isClawqlPlanId } from "../plans/tiers.js";
+import { migrateOrgCreditsFile } from "./org-credits-migrate.js";
 
 export { isCreditsOrgTransferEnabled, assertCreditsOrgTransferEnabled };
 export type OrgRoleId = "intern" | "employee" | "senior" | "staff" | (string & {});
@@ -126,6 +127,8 @@ export type OrgRecord = {
   stripeCurrentPeriodEnd?: number;
   cancelAtPeriodEnd?: boolean;
   reminderDaysSent?: number[];
+  /** Unix seconds when the day-83 reminder was successfully sent. */
+  reminder83SentAtUnix?: number;
   reminder83Failed?: boolean;
   /** Stripe Checkout Session that provisioned this org (idempotent webhook replay). */
   stripeCheckoutSessionId?: string;
@@ -164,7 +167,12 @@ async function loadOrgCreditsFileImpl(
   if (!parsed.orgs || typeof parsed.orgs !== "object" || Array.isArray(parsed.orgs)) {
     throw new Error(`corrupt org credits store (expected orgs object): ${path}`);
   }
-  return { version: 1, orgs: parsed.orgs as OrgCreditsFile["orgs"] };
+  const file: OrgCreditsFile = { version: 1, orgs: parsed.orgs as OrgCreditsFile["orgs"] };
+  const migrated = migrateOrgCreditsFile(file, env);
+  if (migrated.changed) {
+    await saveOrgCreditsFile(migrated.file, env);
+  }
+  return migrated.file;
 }
 
 export function loadOrgCreditsFileEffect(
@@ -334,6 +342,7 @@ export type PatchOrgBillingInput = {
   stripeCurrentPeriodEnd?: number | null;
   cancelAtPeriodEnd?: boolean | null;
   reminderDaysSent?: number[] | null;
+  reminder83SentAtUnix?: number | null;
   reminder83Failed?: boolean | null;
   stripeCheckoutSessionId?: string | null;
   storeProductId?: string | null;
@@ -382,6 +391,10 @@ async function patchOrgBillingImpl(
   if (input.reminderDaysSent === null) delete org.reminderDaysSent;
   else if (input.reminderDaysSent !== undefined) {
     org.reminderDaysSent = [...input.reminderDaysSent];
+  }
+  if (input.reminder83SentAtUnix === null) delete org.reminder83SentAtUnix;
+  else if (input.reminder83SentAtUnix !== undefined) {
+    org.reminder83SentAtUnix = input.reminder83SentAtUnix;
   }
   if (input.reminder83Failed === null) delete org.reminder83Failed;
   else if (input.reminder83Failed !== undefined) {

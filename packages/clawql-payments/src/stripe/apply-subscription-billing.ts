@@ -6,6 +6,7 @@
 import {
   findOrgByStripeCustomerId,
   findOrgByStripeSubscriptionId,
+  getOrg,
   patchOrgBilling,
 } from "../credits/org.js";
 import { planIdFromStripePriceId } from "../plans/stripe-prices.js";
@@ -30,16 +31,29 @@ function finiteUnix(value: unknown): number | null {
 export function periodEndFromSubscription(subscription: unknown): number | null {
   if (!subscription || typeof subscription !== "object") return null;
   const record = subscription as {
+    status?: unknown;
     current_period_end?: unknown;
+    ended_at?: unknown;
     items?: { data?: ReadonlyArray<{ current_period_end?: unknown }> };
   };
+  const status = String(record.status ?? "").trim().toLowerCase();
+  const endedAt = finiteUnix(record.ended_at);
+  if (
+    endedAt != null &&
+    (status === "canceled" ||
+      status === "cancelled" ||
+      status === "unpaid" ||
+      status === "incomplete_expired")
+  ) {
+    return endedAt;
+  }
   const fromSubscription = finiteUnix(record.current_period_end);
   if (fromSubscription != null) return fromSubscription;
   for (const item of record.items?.data ?? []) {
     const fromItem = finiteUnix(item?.current_period_end);
     if (fromItem != null) return fromItem;
   }
-  return null;
+  return endedAt;
 }
 
 function subscriptionEnded(status: string): boolean {
@@ -72,6 +86,35 @@ export function priceIdFromSubscription(subscription: {
   return undefined;
 }
 
+function orgIdFromMetadata(metadata: unknown): string | undefined {
+  if (!metadata || typeof metadata !== "object") return undefined;
+  const raw = (metadata as Record<string, unknown>).clawql_org_id;
+  return typeof raw === "string" && raw.trim() ? raw.trim().toLowerCase() : undefined;
+}
+
+function isVerifiedSubscriptionReplacement(input: {
+  readonly org: { readonly orgId: string; readonly stripeSubscriptionId?: string; readonly stripeSubscriptionStatus?: string; readonly stripeCustomerId?: string };
+  readonly subscriptionId: string;
+  readonly customerId?: string;
+  readonly status: string;
+  readonly orgIdHint?: string;
+}): boolean {
+  const current = input.org.stripeSubscriptionId?.trim() || "";
+  if (!current || current === input.subscriptionId) return true;
+  const hint = input.orgIdHint?.trim().toLowerCase();
+  if (hint && hint === input.org.orgId.trim().toLowerCase()) return true;
+  const customer = input.customerId?.trim() || "";
+  if (
+    customer &&
+    input.org.stripeCustomerId?.trim() === customer &&
+    subscriptionEnded(input.org.stripeSubscriptionStatus ?? "") &&
+    subscriptionPaidAgain(input.status)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function applyStripeSubscriptionBilling(input: {
   readonly subscriptionId?: string | null;
   readonly customerId?: unknown;
@@ -80,15 +123,37 @@ export async function applyStripeSubscriptionBilling(input: {
   readonly currentPeriodEnd?: number | null;
   readonly cancelAtPeriodEnd?: boolean | null;
   readonly eventCreatedUnix: number;
+  readonly orgIdHint?: string | null;
+  readonly metadata?: Record<string, string> | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ applied: boolean; orgId?: string }> {
   const env = input.env ?? process.env;
   const subscriptionId = input.subscriptionId?.trim() || "";
   const customerId = customerIdOf(input.customerId);
-  const org =
+  const orgIdHint =
+    input.orgIdHint?.trim().toLowerCase() ||
+    orgIdFromMetadata(input.metadata) ||
+    undefined;
+
+  let org =
     (subscriptionId ? await findOrgByStripeSubscriptionId(subscriptionId, env) : undefined) ??
-    (customerId ? await findOrgByStripeCustomerId(customerId, env) : undefined);
+    (customerId ? await findOrgByStripeCustomerId(customerId, env) : undefined) ??
+    (orgIdHint ? await getOrg(orgIdHint, env) : undefined);
   if (!org) return { applied: false };
+
+  if (subscriptionId && org.stripeSubscriptionId?.trim() && org.stripeSubscriptionId !== subscriptionId) {
+    if (
+      !isVerifiedSubscriptionReplacement({
+        org,
+        subscriptionId,
+        customerId,
+        status: input.status,
+        orgIdHint,
+      })
+    ) {
+      return { applied: false, orgId: org.orgId };
+    }
+  }
 
   if (subscriptionId) {
     const apply = await shouldApplySubscriptionEvent(subscriptionId, input.eventCreatedUnix, env);
@@ -113,7 +178,7 @@ export async function applyStripeSubscriptionBilling(input: {
       ...(priceId ? { stripePriceId: priceId } : {}),
       ...(periodEnd != null ? { stripeCurrentPeriodEnd: periodEnd } : {}),
       ...(input.cancelAtPeriodEnd != null ? { cancelAtPeriodEnd: input.cancelAtPeriodEnd } : {}),
-      ...(paidAgain ? { reminderDaysSent: null, reminder83Failed: null } : {}),
+      ...(paidAgain ? { reminderDaysSent: null, reminder83Failed: null, reminder83SentAtUnix: null } : {}),
     },
     env
   );

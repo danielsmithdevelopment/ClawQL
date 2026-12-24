@@ -25,6 +25,9 @@ export type CancelledOrgRetentionResult = {
 
 const REMINDER_DAYS = [1, 60, 83] as const;
 
+/** Minimum days after the day-83 email before deletion may run (T35 still gates deletion). */
+export const DELETION_MIN_DAYS_AFTER_DAY_83_REMINDER = 7;
+
 function reminderDayDue(elapsedDays: number, sent: readonly number[]): 1 | 60 | 83 | null {
   for (const day of REMINDER_DAYS) {
     if (elapsedDays >= day && !sent.includes(day)) return day;
@@ -67,7 +70,12 @@ export async function runCancelledOrgRetention(input: {
       });
       if (result.ok) {
         await patchOrgBilling(
-          { orgId: org.orgId, reminderDaysSent: [...sent, due], reminder83Failed: false },
+          {
+            orgId: org.orgId,
+            reminderDaysSent: [...sent, due],
+            reminder83Failed: false,
+            ...(due === 83 ? { reminder83SentAtUnix: input.nowUnix } : {}),
+          },
           env
         );
         remindersSent.push({ orgId: org.orgId, day: due });
@@ -80,7 +88,14 @@ export async function runCancelledOrgRetention(input: {
     }
 
     const refreshed = await getOrg(org.orgId, env);
-    const readyToDelete = input.nowUnix >= access.deletionAtUnix;
+    let readyToDelete = input.nowUnix >= access.deletionAtUnix;
+    const day83SentAt = refreshed?.reminder83SentAtUnix;
+    if (day83SentAt != null) {
+      const earliestDelete = day83SentAt + DELETION_MIN_DAYS_AFTER_DAY_83_REMINDER * 86400;
+      if (input.nowUnix < earliestDelete) {
+        readyToDelete = false;
+      }
+    }
     if (!readyToDelete) continue;
     if (refreshed?.reminder83Failed || !(refreshed?.reminderDaysSent ?? []).includes(83)) {
       alerts.push(

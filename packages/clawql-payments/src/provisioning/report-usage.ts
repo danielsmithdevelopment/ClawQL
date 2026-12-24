@@ -6,7 +6,7 @@
 import { Context, Effect, Layer } from "effect";
 import { getOrg } from "../credits/org.js";
 import { PaymentError } from "../errors/payment-errors.js";
-import { getPlanDefinition, type ClawqlPlanId } from "../plans/tiers.js";
+import { getPlanDefinition, isClawqlPlanId, type ClawqlPlanId } from "../plans/tiers.js";
 import { UsageStoreService } from "../plans/usage-store-service.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { StripeMeterService } from "../stripe/stripe-meter-service.js";
@@ -68,7 +68,14 @@ export function reportUsageLiveLayer(
 
           void meter;
           void audit;
-          const planId = (org.planId ?? "team") as ClawqlPlanId;
+          if (!org.planId?.trim() || !isClawqlPlanId(org.planId)) {
+            return yield* Effect.fail(
+              new ProvisionOrgError({
+                reason: `Org ${input.orgId} has no price-file plan for usage reporting`,
+              })
+            );
+          }
+          const planId = org.planId as ClawqlPlanId;
           const includedQuota = includedInferenceQuota(planId);
           const month = input.month?.trim() || currentMonthUtc();
 

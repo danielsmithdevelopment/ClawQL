@@ -1,13 +1,29 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 describe("dashboard boot starts cancelled-org retention", () => {
-  it("registers the daily retention job from instrumentation", () => {
-    const src = readFileSync(new URL("./instrumentation.ts", import.meta.url), "utf8");
-    expect(src).toContain("startCancelledOrgRetentionDailyJob");
-    expect(src).toContain("clawql-payments/retention");
-    expect(src).not.toMatch(
-      /import\(\s*(?:\/\* webpackIgnore: true \*\/\s*)?"clawql-payments"\s*\)/
-    );
+  afterEach(() => {
+    vi.resetModules();
+    vi.doUnmock("clawql-payments/retention");
+  });
+
+  it("starts the retention job when the retention module loads", async () => {
+    const start = vi.fn(() => () => undefined);
+    vi.doMock("clawql-payments/retention", () => ({
+      startCancelledOrgRetentionDailyJob: start,
+    }));
+    const { register } = await import("./instrumentation.js");
+    await register();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs when the retention module fails to import", async () => {
+    vi.doMock("clawql-payments/retention", () => {
+      throw new Error("retention entry missing");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { register } = await import("./instrumentation.js");
+    await register();
+    expect(errorSpy.mock.calls.some((c) => /retention job failed/i.test(String(c[0])))).toBe(true);
+    errorSpy.mockRestore();
   });
 });

@@ -20,8 +20,8 @@ export async function register(): Promise<void> {
       /* webpackIgnore: true */ "clawql-payments/retention"
     );
     startCancelledOrgRetentionDailyJob();
-  } catch {
-    // fail-open — retention must never block boot
+  } catch (err) {
+    console.error("[dashboard] cancelled-org retention job failed to start:", err);
   }
 }
 

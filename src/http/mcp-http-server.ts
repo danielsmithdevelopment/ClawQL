@@ -64,7 +64,7 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
-import { billingRulesEnabled, mcpBillingAllowsBody, loadOrgBillingAccess } from "clawql-payments";
+import { refuseHostedOrgWriteBilling, refuseMcpBilling } from "./mcp-http-billing-gate.js";
 
 /** Inbound MCP OAuth / ID-JAG runtime — loaded only when env enables AS routes. */
 type McpOAuthRuntime = import("clawql-auth").McpOAuthRuntime;
@@ -520,7 +520,21 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   const enableGraphql = await Effect.runPromise(httpGraphqlEnabledEffect(process.env));
   if (!options.skipGraphqlAttach && enableGraphql) {
     const { attachGraphqlHttpToMcpApp } = await import("./graphql-http-attach.js");
-    await attachGraphqlHttpToMcpApp(app, { auth: applyGatewayAuth });
+    await attachGraphqlHttpToMcpApp(app, {
+      auth: (req, res, next) => {
+        applyGatewayAuth(req, res, () => {
+          void (async () => {
+            const claims = (
+              req as import("express").Request & {
+                clawqlClaims?: { tenantId?: string; orgId?: string };
+              }
+            ).clawqlClaims;
+            if (await refuseHostedOrgWriteBilling(res, claims)) return;
+            next();
+          })();
+        });
+      },
+    });
   }
 
   // Y1: outbound approve uses dedicated operator key / OIDC — not MCP gateway auth.
@@ -762,6 +776,12 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   // WebMCP draft bound execute — browser publish scripts POST here (§6).
   // Audit 2.03: never accept caller-supplied bindings (SSRF via formAction).
   app.post("/webmcp-draft/bound-execute", applyGatewayAuth, async (req, res) => {
+    const claims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; orgId?: string };
+      }
+    ).clawqlClaims;
+    if (await refuseHostedOrgWriteBilling(res, claims)) return;
     try {
       const body = (req.body ?? {}) as {
         toolName?: string;
@@ -843,32 +863,12 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 
-    if (Effect.runSync(billingRulesEnabled(process.env))) {
-      const claims = (
-        req as import("express").Request & {
-          clawqlClaims?: { tenantId?: string; orgId?: string };
-        }
-      ).clawqlClaims;
-      const orgId = claims?.orgId?.trim() || claims?.tenantId?.trim() || "";
-      if (orgId) {
-        const access = await loadOrgBillingAccess(orgId);
-        if (!mcpBillingAllowsBody(req.body, access)) {
-          res.status(402).json({
-            jsonrpc: "2.0",
-            error: {
-              code: -32000,
-              message:
-                access.reason ??
-                (access.refused
-                  ? "Organization has no plan"
-                  : "Organization is read-only. Export stays available."),
-            },
-            id: Array.isArray(req.body) ? null : ((req.body as { id?: unknown })?.id ?? null),
-          });
-          return;
-        }
+    const billingClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: { tenantId?: string; orgId?: string };
       }
-    }
+    ).clawqlClaims;
+    if (await refuseMcpBilling(req, res, billingClaims)) return;
 
     // MCP 2026-07-28 capability discovery — no session required.
     if (isDiscoverJsonRpc(req.body)) {
@@ -1275,6 +1275,7 @@ export async function startMcpHttpServer(): Promise<void> {
               ? value.toString("utf8")
               : String(value);
       }
+      const { billingRulesEnabled, loadOrgBillingAccess } = await import("clawql-payments");
       return Effect.runPromise(
         resolveAtrClaimsFromHeadersEffect(headers, grpcAuthConfig).pipe(
           Effect.map((claims) => ({
@@ -1286,7 +1287,15 @@ export async function startMcpHttpServer(): Promise<void> {
           })),
           Effect.catch(() => Effect.succeed(false as const))
         )
-      );
+      ).then(async (result) => {
+        if (!result || result === false) return false;
+        if (!Effect.runSync(billingRulesEnabled(process.env))) return result;
+        const orgId = result.orgId?.trim() || result.tenantId?.trim() || "";
+        if (!orgId) return false;
+        const access = await loadOrgBillingAccess(orgId);
+        if (access.refused) return false;
+        return result;
+      });
     },
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });

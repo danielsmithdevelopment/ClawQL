@@ -101,4 +101,28 @@ describe("cancelled org retention daily job", () => {
     expect(runs.length).toBeGreaterThanOrEqual(2);
     stop();
   });
+
+  it("alerts Daniel when the daily job returns retention alerts", async () => {
+    const { startCancelledOrgRetentionDailyJob } = await import("./cancelled-org-retention-job.js");
+    const home = await mkdtemp(join(tmpdir(), "clawql-retention-alert-"));
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: home,
+      CLAWQL_HOSTED_BILLING: "1",
+    };
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const stop = startCancelledOrgRetentionDailyJob({
+      env,
+      nowUnix: () => 1,
+      intervalMs: 60_000,
+      run: async () => ({
+        remindersSent: [],
+        deletedOrgIds: [],
+        alerts: ["Day 83 reminder failed for org acme: smtp down"],
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(errorSpy.mock.calls.some((c) => /billing-alert/i.test(String(c[0])))).toBe(true);
+    errorSpy.mockRestore();
+    stop();
+  });
 });

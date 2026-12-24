@@ -68,6 +68,18 @@ describe("hosted org billing access", () => {
     expect(access.deletionAtUnix).toBe(periodEnd + 90 * 86400);
   });
 
+  it("turns billing rules on when CLAWQL_HOSTED_BILLING is set", async () => {
+    const hosted = {
+      CLAWQL_HOME: env.CLAWQL_HOME,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_HOSTED_BILLING: "1",
+      CLAWQL_PRICE_FILE: env.CLAWQL_PRICE_FILE,
+    };
+    await createOrg({ orgId: "hosted-flag", billingAdminTenantId: "admin" }, hosted);
+    const access = await loadOrgBillingAccess("hosted-flag", hosted);
+    expect(access.refused).toBe(true);
+  });
+
   it("turns billing rules on when only CLAWQL_MANAGED_MULTI_TENANT is set", async () => {
     const hosted = {
       CLAWQL_HOME: env.CLAWQL_HOME,
@@ -110,6 +122,28 @@ describe("hosted org billing access", () => {
     });
     expect(later.deletionAtUnix).toBe(began + 90 * 86400);
     expect(later.deletionAtUnix).toBeLessThanOrEqual(laterNow);
+  });
+
+  it("allows full access for the internal plan without Stripe status", () => {
+    const access = billingAccessFromOrg({
+      orgId: "daniel-test",
+      planId: "internal",
+      stripeSubscriptionStatus: null,
+      hosted: true,
+    });
+    expect(access.readOnly).toBe(false);
+    expect(access.refused).toBe(false);
+  });
+
+  it("does not give full access to a paid plan without Stripe status", () => {
+    const access = billingAccessFromOrg({
+      orgId: "acme",
+      planId: "clock-small",
+      stripeSubscriptionStatus: null,
+      hosted: true,
+    });
+    expect(access.readOnly).toBe(true);
+    expect(access.refused).toBe(false);
   });
 
   it("allows access only for known good subscription statuses", () => {

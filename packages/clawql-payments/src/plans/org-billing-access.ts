@@ -97,6 +97,8 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
   }
 
   const planId = input.planId?.trim() || "";
+  const catalog = loadStripePrices(input.env ?? process.env);
+  const isInternalPlan = planId === catalog.internalPlan.id;
   if (!planId || !isCatalogPlanId(planId, input.env ?? process.env)) {
     return {
       orgId: input.orgId,
@@ -156,6 +158,34 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
       reason:
         "Paid access has ended. The organization is read-only for 90 days. Export stays available.",
     });
+  }
+
+  if (!status) {
+    if (isInternalPlan) {
+      return {
+        orgId: input.orgId,
+        status,
+        readOnly: false,
+        refused: false,
+        warn: false,
+        allowExport: true,
+        reason: null,
+        deletionAtUnix: null,
+        readOnlySinceUnix: null,
+      };
+    }
+    return {
+      orgId: input.orgId,
+      status,
+      readOnly: true,
+      refused: false,
+      warn: true,
+      allowExport: true,
+      reason:
+        "This organization has no Stripe subscription status. Paid plans need a known good status.",
+      deletionAtUnix: null,
+      readOnlySinceUnix: null,
+    };
   }
 
   if (status && !FULL_ACCESS_STATUSES.has(status)) {
