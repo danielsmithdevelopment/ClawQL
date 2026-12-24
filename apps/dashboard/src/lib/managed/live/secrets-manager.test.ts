@@ -516,8 +516,9 @@ describe("secrets manager Connect import", () => {
         env,
       })
     );
-    expect(resolved.localFallbackEnv.OPENAI_API_KEY).toBe(HOST_FALLBACK);
-    expect(resolved.credentialSource).toBe("host_env");
+    expect(resolved.localFallbackEnv.OPENAI_API_KEY).toBeUndefined();
+    expect(resolved.credentialSource).toBe("none");
+    expect(JSON.stringify(resolved.localFallbackEnv)).not.toContain(HOST_FALLBACK);
   });
 
   it("does not persist a connection when the manager is unreachable at configure time", async () => {
