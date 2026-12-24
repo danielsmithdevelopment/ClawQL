@@ -130,6 +130,8 @@ services:
       PORT: "8080"
       MCP_HOST: "0.0.0.0"
       MCP_PATH: /mcp
+      CLAWQL_AUTH_MODE: apiKey
+      CLAWQL_API_KEY: journey-gateway-root-key
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
