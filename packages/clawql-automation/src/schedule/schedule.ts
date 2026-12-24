@@ -5,11 +5,12 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, resolve as resolvePath } from "node:path";
-import { isPrivateOrLoopbackIp } from "clawql-core";
-import { Effect } from "effect";
+import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
+import { getMcpRequestContext, isPrivateOrLoopbackIp, resolveContainedOrgHomeEffect } from "clawql-core";
+import { Effect, Exit } from "effect";
 import initSqlJs, { type Database } from "sql.js";
 import { z } from "zod";
 import { startScheduleWorkerFiberEffect } from "../effect/schedule-worker-effect.js";
@@ -139,7 +140,50 @@ function toMinuteKey(date: Date): string {
   return `${date.getUTCFullYear()}-${date.getUTCMonth() + 1}-${date.getUTCDate()}-${date.getUTCHours()}-${date.getUTCMinutes()}`;
 }
 
+export class ScheduleOrgIsolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScheduleOrgIsolationError";
+  }
+}
+
+function isHostedMultiTenantSchedule(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env.CLAWQL_MANAGED_MULTI_TENANT ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function resolveScheduleRequestOrgId(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const ctx = getMcpRequestContext();
+  const fromCtx = ctx?.orgId?.trim() || ctx?.tenantId?.trim();
+  if (fromCtx) return fromCtx;
+  if (isHostedMultiTenantSchedule(env)) return undefined;
+  const bound =
+    env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim();
+  return bound || undefined;
+}
+
+function resolveMultiTenantScheduleDatabasePath(): string {
+  const home = process.env.CLAWQL_HOME?.trim();
+  const orgId = resolveScheduleRequestOrgId();
+  if (!home || !orgId) {
+    throw new ScheduleOrgIsolationError(
+      "schedule: organization context and CLAWQL_HOME are required in multi-tenant mode"
+    );
+  }
+  const exit = Effect.runSyncExit(resolveContainedOrgHomeEffect({ home, orgId }));
+  if (Exit.isFailure(exit)) {
+    throw new ScheduleOrgIsolationError("schedule: invalid organization id");
+  }
+  const orgHome = exit.value;
+  mkdirSync(orgHome, { recursive: true });
+  return join(orgHome, "schedule.db");
+}
+
 export function getScheduleDatabasePath(): string {
+  if (isHostedMultiTenantSchedule()) {
+  // A single absolute schedule.db shared across orgs is not allowed on the hosted gateway.
+    return resolveMultiTenantScheduleDatabasePath();
+  }
   const raw = process.env.CLAWQL_SCHEDULE_DB_PATH?.trim();
   if (!raw) return resolvePath(process.cwd(), ".clawql", "schedule.db");
   if (isAbsolute(raw)) return raw;

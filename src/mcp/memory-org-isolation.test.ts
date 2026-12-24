@@ -14,13 +14,21 @@ import {
   handleReadAroundToolInput,
 } from "clawql-memory/plugin";
 import { getObsidianVaultPath } from "clawql-memory/vault/config";
+import type { Operation } from "clawql-api";
 import {
   ensureClawqlApi,
   getClawqlApi,
   resetClawqlApiForTests,
+  setLoadSpecForTests,
 } from "../composition/clawql-api-adapters.js";
 import { handleAuditToolInput, resetClawqlAuditBufferForTests } from "./clawql-audit.js";
 import { handleCacheToolInput, resetClawqlCacheForTests } from "./clawql-cache.js";
+import {
+  handleClawqlExecuteToolInput,
+  handleClawqlSearchToolInput,
+  resetOptionalToolDepsForTests,
+  wireOptionalToolDeps,
+} from "./tools.js";
 
 const ORG_A_TOKEN = "t02-org-a-secret-token-isolation-proof";
 const ORG_B_TOKEN = "t02-org-b-secret-token-isolation-proof";
@@ -37,6 +45,27 @@ const ENV_KEYS = [
   "CLAWQL_EXTERNAL_INGEST",
   "CLAWQL_MEMORY_INDEX_PAGE",
 ] as const;
+
+const MINIMAL_SPEC = {
+  operations: [
+    {
+      id: "pets.list",
+      method: "GET",
+      path: "/pets",
+      flatPath: "/pets",
+      description: "List pets",
+      resource: "pets",
+      parameters: {},
+    } as Operation,
+  ],
+  openapi: {
+    openapi: "3.0.0",
+    info: { title: "x", version: "1" },
+    paths: {},
+    components: { schemas: {} },
+  },
+  rawSource: {},
+};
 
 type ToolOut = { content: { type: string; text: string }[] };
 
@@ -100,6 +129,7 @@ describe("memory org isolation (T02)", () => {
     resetClawqlCacheForTests();
     resetClawqlAuditBufferForTests();
     resetClawqlApiForTests();
+    resetOptionalToolDepsForTests();
     await rm(dir, { recursive: true, force: true });
   });
 
@@ -293,6 +323,41 @@ describe("memory org isolation (T02)", () => {
     expect(leaked).toBe(false);
     const own = recallLeaked(parseToolJson(await recallAs("org-a", token)), token);
     expect(own).toBe(true);
+  });
+
+  it("search as org B does not surface org A vault note text", async () => {
+    await ingestAs("org-a", "Org A search secret", ORG_A_TOKEN);
+    setLoadSpecForTests(async () => MINIMAL_SPEC);
+    resetOptionalToolDepsForTests();
+    await ensureClawqlApi();
+    await wireOptionalToolDeps();
+    const searchOut = parseToolJson(
+      await runWithMcpRequestContext({ orgId: "org-b" }, () =>
+        handleClawqlSearchToolInput({ query: ORG_A_TOKEN, limit: 10 })
+      )
+    );
+    expect(JSON.stringify(searchOut)).not.toContain(ORG_A_TOKEN);
+  });
+
+  it("execute errors for org B do not include org A cache markers", async () => {
+    const marker = "t02-org-a-execute-cache-marker";
+    await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      handleCacheToolInput({ operation: "set", key: "execute-marker", value: marker })
+    );
+    setLoadSpecForTests(async () => MINIMAL_SPEC);
+    resetOptionalToolDepsForTests();
+    await ensureClawqlApi();
+    await wireOptionalToolDeps();
+    await runWithMcpRequestContext({ orgId: "org-b" }, () =>
+      handleClawqlExecuteToolInput({ operationId: "missing.op", args: {} })
+    );
+    const cacheB = parseToolJson(
+      await runWithMcpRequestContext({ orgId: "org-b" }, () =>
+        handleCacheToolInput({ operation: "get", key: "execute-marker" })
+      )
+    ) as { hit?: boolean; value?: string };
+    expect(cacheB.hit).toBe(false);
+    expect(cacheB.value).toBeUndefined();
   });
 
   it("lists plugin MCP tools for the per-tool isolation table", async () => {
