@@ -11,7 +11,7 @@
  */
 
 import { Effect } from "effect";
-import { getObsidianVaultPath } from "../vault/config.js";
+import { getObsidianVaultPath, isMemoryMultiTenantMode } from "../vault/config.js";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import {
@@ -87,6 +87,10 @@ let warnedEmbeddingProvider = false;
 export function effectiveVectorBackend(): VectorBackend {
   const b = vectorBackend();
   if (b === "off") return "off";
+  // pgvector queries key only by vault-relative document_path, with no org column.
+  if (b === "postgres" && isMemoryMultiTenantMode()) {
+    return "sqlite";
+  }
   if (b === "postgres" && !process.env.CLAWQL_VECTOR_DATABASE_URL?.trim()) {
     if (!warnedPostgresFallbackToSqlite) {
       warnedPostgresFallbackToSqlite = true;

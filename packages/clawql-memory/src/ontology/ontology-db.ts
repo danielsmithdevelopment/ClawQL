@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
-import { getObsidianVaultPath } from "../vault/config.js";
+import { getObsidianVaultPath, isMemoryMultiTenantMode } from "../vault/config.js";
 import { resolveVaultPath } from "../vault/utils.js";
 import type {
   ExtractedMatter,
@@ -62,8 +62,10 @@ export function ontologyDbExplicitlyDisabled(): boolean {
 
 export function resolveOntologyDatabasePath(vaultRoot: string): string {
   const raw = process.env.CLAWQL_ONTOLOGY_DB_PATH?.trim();
-  if (raw && isAbsolute(raw)) return raw;
-  const rel = (raw || "ontology.db").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!isMemoryMultiTenantMode() && raw && isAbsolute(raw)) return raw;
+  const source =
+    isMemoryMultiTenantMode() && raw && isAbsolute(raw) ? "ontology.db" : raw || "ontology.db";
+  const rel = source.replace(/\\/g, "/").replace(/^\/+/, "");
   return resolveVaultPath(vaultRoot, rel);
 }
 
