@@ -101,7 +101,7 @@ Start a task as soon as everything under "Needs merged first" is on `main`. Run 
 | ---- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | T41  | The new name and one web address                | T28, because both change the same pages. T41a before T07                                                   | **Start now** (T41a)                                       |
 | T00  | Split the large files, agree on shared types    | nothing                                                                                                    | **Done**                                                   |
-| T01  | Block code on hosted servers                    | T00, T04                                                                                                   | **In review:** #1869                                       |
+| T01  | Block code on hosted servers                    | T00, T04                                                                                                   | **Done** (#1869)                                           |
 | T02  | Separate memory per org on the gateway          | nothing                                                                                                    | **Done**                                                   |
 | T03  | New orgs' keys work at once                     | nothing                                                                                                    | **Done**                                                   |
 | T04  | File access stays in the workspace              | nothing                                                                                                    | **Done**                                                   |
@@ -351,7 +351,7 @@ Do this as two PRs.
 
 ### T01. Block all code execution on hosted servers
 
-**Status: in review** in #1869. Not done until it is merged.
+**Status: done.** Merged in #1869.
 
 **Priority:** highest. Nothing goes live without this.
 
@@ -1225,7 +1225,7 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 **T30a. Fix and complete the chart.**
 
 1. Move `spec:` to the start of the line. Add a CI step that renders the chart with the dashboard **on** and checks the output with `kubeconform` against the Kubernetes schema. Prove the check fails on the old file.
-2. The template does not set the hosted-mode settings. Add values, and set in production: `CLAWQL_CONSOLE_SURFACE=managed`, `CLAWQL_MANAGED_MULTI_TENANT=1`, `CLAWQL_HOME`, `CLAWQL_CONSOLE_ORIGIN`, `CLAWQL_MANAGED_GATEWAY_URL`, `CLAWQL_PUBLIC_GATEWAY_URL`, `CLAWQL_CLIENT_IP_SOURCE`, the Supabase address, the state database (T29), `CLAWQL_PASSKEY_RP_ID` (T41), `CLAWQL_PENDING_DATABASE_URL`, NATS, and later the push keys (T17). Secrets come from `secretKeyRef` or Vault, never from values files.
+2. The template does not set the hosted-mode settings. Add values, and set in production: `CLAWQL_CONSOLE_SURFACE=managed`, `CLAWQL_MANAGED_MULTI_TENANT=1`, `CLAWQL_HOME`, `CLAWQL_CONSOLE_ORIGIN`, `CLAWQL_MANAGED_GATEWAY_URL`, `CLAWQL_PUBLIC_GATEWAY_URL`, `CLAWQL_CLIENT_IP_SOURCE`, the Supabase address, the state database (T29), `CLAWQL_PASSKEY_RP_ID` (T41), `CLAWQL_PENDING_DATABASE_URL`, `CLAWQL_HOSTED_BILLING=1`, NATS, and later the push keys (T17). For NATS in production: use credentials and a `tls://` or `wss://` URL (`NATS_URL` or `CLAWQL_NATS_URL`). Do not use insecure NATS in production — no plain `nats://` without TLS and credentials, and never `CLAWQL_NATS_ALLOW_INSECURE=1`. Secrets come from `secretKeyRef` or Vault, never from values files.
 3. In the managed profile, **refuse to start** if `CLAWQL_MANAGED_MULTI_TENANT`, `CLAWQL_CONSOLE_ORIGIN` or `CLAWQL_PASSKEY_RP_ID` is missing. Forgetting it would switch off T01's protection and mix customers' data. Do this in the app and in the chart.
 4. Set `dashboard.allowSync` to false in production. Add a non-root security context, read-only system files, network policies, a disruption budget, and enough time on shutdown for long polls to finish.
 5. New packages must be added to the image build. T14 adds `clawql-inference` to the console, so `apps/dashboard/Dockerfile` must copy and build it in every stage. Check the same for T16, T18, T26 and T44. T44 also adds the document reading container.
