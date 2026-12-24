@@ -69,9 +69,9 @@ export default function Page() {
               </td>
               <td>Name, email, company, billing details (cards are handled by Stripe, never stored by us)</td>
               <td>
-                GA region(s) not published. Marketing/docs on Cloudflare. Managed Dev/Teams design uses Cloudflare edge
+                GA region(s) not published. Marketing/docs on Cloudflare. Managed hosted design uses Cloudflare edge
                 (Workers/R2/KV/D1). AWS EKS is IDP-tier scaffolding/planned — not confirmed as customer production
-                residency today. EU residency for Enterprise is planned, not configured in open evidence.
+                residency today. EU residency for hosted deployments is planned, not configured in open evidence.
               </td>
               <td>Life of the account, plus what law requires</td>
             </tr>
@@ -95,7 +95,7 @@ export default function Page() {
               <td>
                 <strong>Memory and documents</strong>
               </td>
-              <td>What you or your agents ingest, and documents processed on IDP tiers</td>
+              <td>What you or your agents ingest, and documents processed on hosted plans</td>
               <td>Your tenant&apos;s storage, under your tenant&apos;s key on paid tiers</td>
               <td>Until you delete them</td>
             </tr>
@@ -109,8 +109,8 @@ export default function Page() {
                 regulated profile when configured
               </td>
               <td>
-                Retention window is not published as an SLA. Key
-                destruction makes retained entries unreadable. See Deletion.
+                Retention window is not published as an SLA. Key destruction makes retained entries unreadable. See
+                Deletion.
               </td>
             </tr>
             <tr>
@@ -118,8 +118,8 @@ export default function Page() {
                 <strong>Telemetry</strong>
               </td>
               <td>Operational metrics and logs about your workloads</td>
-              <td>Your tenant&apos;s storage on paid tiers; logical isolation on free/trial</td>
-              <td>Tier-dependent; short on free/trial — exact windows published with each tier</td>
+              <td>Your tenant&apos;s storage on paid tiers; logical isolation on early-access tiers</td>
+              <td>Tier-dependent; retention windows are published with each tier</td>
             </tr>
           </tbody>
         </table>
@@ -145,14 +145,14 @@ export default function Page() {
         When an agent calls a model through ClawQL using your own API key, that provider processes the request under its
         own terms. If your requests include protected health information, each provider that receives it needs its own
         business associate agreement with you; ClawQL can redact protected health information before it reaches any
-        provider without one. With sovereign inference on IDP tiers, model calls stay inside your tenant boundary.
+        provider without one. With sovereign inference on hosted plans, model calls stay inside your tenant boundary.
       </p>
 
       <h2>Isolation</h2>
       <p>
         On paid tiers, your data is stored under your own encryption key and read only by processes holding your
-        credentials, so a bug cannot expose it to another customer. Any free or trial tier uses shared infrastructure
-        with logical isolation, says so, and does not accept regulated data. See{' '}
+        credentials, so a bug cannot expose it to another customer. Early-access hosted tiers use shared infrastructure
+        with logical isolation, say so, and do not accept regulated data. See{' '}
         <Link href={site.urls.security}>/security</Link> and <Link href={site.urls.cloud}>/cloud</Link>.
       </p>
 
@@ -171,16 +171,16 @@ export default function Page() {
       <h2>Where your data lives</h2>
       <p>
         Managed GA region(s) are <strong>not published</strong>. Repo-documented design: Cloudflare for the public sites
-        and Dev/Teams edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
-        not a confirmed customer residency claim today. EU residency for Enterprise is planned, not configured in open
-        evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no FedRAMP
-        authorization today.
+        and hosted edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
+        not a confirmed customer residency claim today. EU residency for hosted deployments is planned, not configured
+        in open evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no
+        FedRAMP authorization today.
       </p>
 
       <h2>Service providers</h2>
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Derived from shipped deps / documented managed surfaces only. We do not invent vendors. Enterprise DPA
-        available on request.
+        Derived from shipped deps / documented managed surfaces only. We do not invent vendors. Enterprise DPA available
+        on request.
       </p>
       <div className="overflow-x-auto">
         <table>
@@ -201,7 +201,7 @@ export default function Page() {
             </tr>
             <tr>
               <td>Cloudflare</td>
-              <td>Site hosting/CDN; edge Workers + R2/KV/D1 for Dev/Teams managed design</td>
+              <td>Site hosting/CDN; edge Workers + R2/KV/D1 for hosted managed design</td>
             </tr>
             <tr>
               <td>AWS</td>
@@ -216,15 +216,15 @@ export default function Page() {
             <tr>
               <td>PostHog (optional)</td>
               <td>
-                Product/docs pageviews only when analytics is explicitly enabled — pseudonymous session id after consent;
-                not a third-party ad cookie; not “anonymous”
+                Product/docs pageviews only when analytics is explicitly enabled — pseudonymous session id after
+                consent; not a third-party ad cookie; not “anonymous”
               </td>
             </tr>
             <tr>
               <td>Transactional email</td>
               <td>
                 <strong>Resend</strong> sends managed <strong>team invite</strong> email when live delivery is enabled
-                (dry-run by default; invitee email + accept link). Account/security notices beyond team invites remain{" "}
+                (dry-run by default; invitee email + accept link). Account/security notices beyond team invites remain{' '}
                 <strong>not configured</strong> (no published delivery SLA). Credits money-request invite email stays an
                 optional self-host adapter.
               </td>
@@ -243,11 +243,11 @@ export default function Page() {
       <p>
         <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
         data after a fresh sign-in (same 5-minute window as org delete). The download is a zip of that org&apos;s home
-        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never
-        raw secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in
-        the export manifest rather than copied raw. Self-serve exports are capped at 5,000 files and 100 MiB
-        uncompressed; larger orgs use a support-assisted export. Path resolution uses the same org-id sanitization and
-        containment checks as deletion. Support-assisted export remains available by emailing{' '}
+        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never raw
+        secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in the
+        export manifest rather than copied raw. Self-serve exports are capped at 5,000 files and 100 MiB uncompressed;
+        larger orgs use a support-assisted export. Path resolution uses the same org-id sanitization and containment
+        checks as deletion. Support-assisted export remains available by emailing{' '}
         <a href={site.urls.contactEmail}>hello@clawql.com</a>.
       </p>
 
@@ -264,9 +264,9 @@ export default function Page() {
       <p>
         <strong>Support-assisted:</strong> Email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject
         “Account deletion request.” We acknowledge verified requests and share next steps. A{' '}
-        <strong>5 business days</strong> acknowledgment target remains{' '}
-        <strong>pending Human confirmation</strong> — aspirational only, not measured, and not a contractual SLA.
-        Self-hosted deployments delete data on your infrastructure — ClawQL does not hold a copy by default.
+        <strong>5 business days</strong> acknowledgment target remains <strong>pending Human confirmation</strong> —
+        aspirational only, not measured, and not a contractual SLA. Self-hosted deployments delete data on your
+        infrastructure — ClawQL does not hold a copy by default.
       </p>
     </DocumentCentered>
   )

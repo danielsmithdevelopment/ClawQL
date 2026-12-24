@@ -31,7 +31,7 @@ Until a measured availability program is published:
 4. The public **`/status`** page probes the edge gateway for informational component health. It is **not** an SLA calculator and does not generate credits.
 5. Planned maintenance, force majeure, Customer misconfiguration, third-party model/provider outages, Customer VPC/DNS failures, and abuse mitigations are **exclusions** once a lawyer formalizes an SLA (placeholder list only).
 
-The pricing page SLA cells stay **None published** or **Order Form only**. Keep it that way.
+The pricing page SLA wording stays **None published** or **Order Form only**. Keep it that way.
 
 Enterprise “custom SLA” language on marketing pages means **negotiated in an Order Form**, not a default public uptime %.
 

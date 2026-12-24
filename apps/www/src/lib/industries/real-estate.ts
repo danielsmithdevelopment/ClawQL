@@ -64,7 +64,7 @@ export const realEstateIndustry: Industry = {
       overview:
         'For Sale By Owner sellers receive competing offers and title commitments with no transaction coordinator. ClawQL extracts price, earnest money, and contingencies with citations so you can compare offers side by side — complementary to Houzeo or Beycome for MLS and forms.',
       demoPitch:
-        'Selling your home without an agent? When buyer offers arrive, ClawQL reads each PDF and surfaces price, closing date, and contingencies in plain language — "Offer 2 is cash with no appraisal contingency." Same engine brokerages use for title commitments. Per-transaction pricing fits one sale; no $299/mo coordinator seat required.',
+        'Selling your home without an agent? When buyer offers arrive, ClawQL reads each PDF and surfaces price, closing date, and contingencies in plain language — "Offer 2 is cash with no appraisal contingency." Same engine brokerages use for title commitments. Per-transaction pricing fits one sale. Hosted pricing is not announced yet.',
       stackPlacement: [
         {
           system: 'Flat-fee / FSBO platform',
@@ -129,7 +129,7 @@ export const realEstateIndustry: Industry = {
       body: 'Title commitments arrive with exceptions that require curative review. classify_document and extract_document surface Schedule B items; hitl_enqueue_label_studio routes ambiguous exceptions to coordinators (or seller advisors) before they enter the vault.',
     },
     {
-      title: 'Cross-deal memory lives in someone\'s head',
+      title: "Cross-deal memory lives in someone's head",
       body: '"How did we handle this utility easement last time?" has no answer in CRM or storage. memory_recall threads title exceptions, cleared conditions, and party notes across sessions with wikilinks per deal_id.',
     },
   ],
@@ -142,12 +142,30 @@ export const realEstateIndustry: Industry = {
     'Coneshare VDR share links with viewer activity webhooks for external legal teams and lenders',
   ],
   domainTools: [
-    { name: 'classify_document', description: 'Route PSA vs buyer_offer vs title commitment vs appraisal before extraction schema selection.' },
-    { name: 'extract_document', description: 'Grounded fields: purchase_price, contingencies (buyer_offer), Schedule B exceptions (title).' },
-    { name: 'workflow', description: 'Submit clawql-realestate-title-ingest or clawql-realestate-psa-ingest with deal_id.' },
-    { name: 'hitl_enqueue_label_studio', description: 'Schedule B exception review or PSA field confirmation with auto-resume.' },
-    { name: 'memory_recall / memory_ingest', description: 'Thread deal notes — [[Deal {id}]], [[FSBO — {address}]], [[Offer N — {buyer}]].' },
-    { name: 'loan_archive', description: 'Financed purchases: tag transaction packages when mortgage module is enabled.' },
+    {
+      name: 'classify_document',
+      description: 'Route PSA vs buyer_offer vs title commitment vs appraisal before extraction schema selection.',
+    },
+    {
+      name: 'extract_document',
+      description: 'Grounded fields: purchase_price, contingencies (buyer_offer), Schedule B exceptions (title).',
+    },
+    {
+      name: 'workflow',
+      description: 'Submit clawql-realestate-title-ingest or clawql-realestate-psa-ingest with deal_id.',
+    },
+    {
+      name: 'hitl_enqueue_label_studio',
+      description: 'Schedule B exception review or PSA field confirmation with auto-resume.',
+    },
+    {
+      name: 'memory_recall / memory_ingest',
+      description: 'Thread deal notes — [[Deal {id}]], [[FSBO — {address}]], [[Offer N — {buyer}]].',
+    },
+    {
+      name: 'loan_archive',
+      description: 'Financed purchases: tag transaction packages when mortgage module is enabled.',
+    },
   ],
   documentTypes: [
     'Purchase and sale agreements',
@@ -176,7 +194,7 @@ export const realEstateIndustry: Industry = {
     },
     {
       title: 'Secure external sharing',
-      body: 'After redaction, Coneshare VDR share links with viewer webhooks notify Slack when buyer\'s attorney or lender opens the title package — coordinators follow up in real time.',
+      body: "After redaction, Coneshare VDR share links with viewer webhooks notify Slack when buyer's attorney or lender opens the title package — coordinators follow up in real time.",
     },
   ],
   examples: [
@@ -188,8 +206,16 @@ export const realEstateIndustry: Industry = {
       steps: [
         { label: 'Parse layout', detail: 'execute docling_convert_file on fixtures/synthetic-title-commitment.txt.' },
         { label: 'Classify', detail: 'classify_document routes title_commitment — threshold 0.90 for HITL gate.' },
-        { label: 'Extract', detail: 'extract_document schema_preset title_commitment — property_address, policy_amount, schedule_b_exception with char_interval.' },
-        { label: 'HITL + vault', detail: 'Low confidence → hitl_enqueue_label_studio (Schedule B UI) → memory_ingest "Title — {deal_id}" with wikilinks.' },
+        {
+          label: 'Extract',
+          detail:
+            'extract_document schema_preset title_commitment — property_address, policy_amount, schedule_b_exception with char_interval.',
+        },
+        {
+          label: 'HITL + vault',
+          detail:
+            'Low confidence → hitl_enqueue_label_studio (Schedule B UI) → memory_ingest "Title — {deal_id}" with wikilinks.',
+        },
       ],
     },
     {
@@ -198,10 +224,23 @@ export const realEstateIndustry: Industry = {
       body: 'The real-estate-psa pack extracts contract fields and links vault notes to the title commitment note for the same deal_id.',
       tools: ['execute', 'classify_document', 'extract_document', 'workflow', 'memory_recall'],
       steps: [
-        { label: 'Parse + classify', detail: 'classify_document label purchase_agreement on synthetic-psa.txt fixture.' },
-        { label: 'Extract', detail: 'schema_preset purchase_agreement — purchase_price, earnest_money, closing_date, buyer_name, seller_name.' },
-        { label: 'Submit workflow', detail: 'workflow submits clawql-realestate-psa-ingest with deal_id demo-deal-123-main.' },
-        { label: 'Cross-check', detail: 'memory_recall "purchase price and title policy for {deal_id}" — verify PSA vs title alignment.' },
+        {
+          label: 'Parse + classify',
+          detail: 'classify_document label purchase_agreement on synthetic-psa.txt fixture.',
+        },
+        {
+          label: 'Extract',
+          detail:
+            'schema_preset purchase_agreement — purchase_price, earnest_money, closing_date, buyer_name, seller_name.',
+        },
+        {
+          label: 'Submit workflow',
+          detail: 'workflow submits clawql-realestate-psa-ingest with deal_id demo-deal-123-main.',
+        },
+        {
+          label: 'Cross-check',
+          detail: 'memory_recall "purchase price and title policy for {deal_id}" — verify PSA vs title alignment.',
+        },
       ],
     },
     {
@@ -210,10 +249,21 @@ export const realEstateIndustry: Industry = {
       body: 'The real-estate-fsbo pack extracts competing offers so sellers (or advisors) compare price, closing date, and contingencies from grounded fields — not manual PDF review.',
       tools: ['execute', 'classify_document', 'extract_document', 'memory_ingest', 'memory_recall'],
       steps: [
-        { label: 'Parse offers', detail: 'docling_convert_file on synthetic-buyer-offer.txt and synthetic-buyer-offer-alt.txt.' },
+        {
+          label: 'Parse offers',
+          detail: 'docling_convert_file on synthetic-buyer-offer.txt and synthetic-buyer-offer-alt.txt.',
+        },
         { label: 'Classify', detail: 'classify_document label buyer_offer on FSBO offer text.' },
-        { label: 'Extract', detail: 'schema_preset buyer_offer — purchase_price, financing_contingency, inspection_contingency, sale_of_home_contingency.' },
-        { label: 'Compare', detail: 'memory_ingest [[FSBO — 456 Oak Lane]] + per-offer notes → memory_recall "which offer is cash and closes soonest?"' },
+        {
+          label: 'Extract',
+          detail:
+            'schema_preset buyer_offer — purchase_price, financing_contingency, inspection_contingency, sale_of_home_contingency.',
+        },
+        {
+          label: 'Compare',
+          detail:
+            'memory_ingest [[FSBO — 456 Oak Lane]] + per-offer notes → memory_recall "which offer is cash and closes soonest?"',
+        },
       ],
     },
     {
@@ -222,10 +272,19 @@ export const realEstateIndustry: Industry = {
       body: 'Same pattern as lending W-2: workflow hits suspend at hitl-review; coordinators complete Label Studio; webhook auto-resumes.',
       tools: ['workflow', 'hitl_enqueue_label_studio', 'audit'],
       steps: [
-        { label: 'Submit', detail: 'clawql-realestate-title-ingest or clawql-realestate-psa-ingest with confidence_threshold.' },
+        {
+          label: 'Submit',
+          detail: 'clawql-realestate-title-ingest or clawql-realestate-psa-ingest with confidence_threshold.',
+        },
         { label: 'Suspend', detail: 'Template waits at hitl-gate — deal state preserved in Argo, not chat context.' },
-        { label: 'Review', detail: 'Coordinator completes Label Studio task; CLAWQL_HITL_WEBHOOK_TOKEN validates webhook.' },
-        { label: 'Finalize', detail: 'workflow resume writes title-result.json or psa-result.json artifact with deal_id.' },
+        {
+          label: 'Review',
+          detail: 'Coordinator completes Label Studio task; CLAWQL_HITL_WEBHOOK_TOKEN validates webhook.',
+        },
+        {
+          label: 'Finalize',
+          detail: 'workflow resume writes title-result.json or psa-result.json artifact with deal_id.',
+        },
       ],
     },
     {
@@ -234,10 +293,19 @@ export const realEstateIndustry: Industry = {
       body: 'Point agents at synthetic fixtures; bootstrap Label Studio with real-estate-title or real-estate-psa label-studio-config.xml.',
       tools: ['search', 'execute', 'classify_document'],
       steps: [
-        { label: 'Bootstrap', detail: 'docker compose -f lending.compose.yml up -d — see docker/compose/README.md real estate section.' },
-        { label: 'Label Studio', detail: 'Paste label-studio-config.xml from docs/examples/idp/real-estate-title/ or real-estate-psa/.' },
+        {
+          label: 'Bootstrap',
+          detail: 'docker compose -f lending.compose.yml up -d — see docker/compose/README.md real estate section.',
+        },
+        {
+          label: 'Label Studio',
+          detail: 'Paste label-studio-config.xml from docs/examples/idp/real-estate-title/ or real-estate-psa/.',
+        },
         { label: 'Connect agent', detail: 'Cursor or OpenClaw at http://localhost:8080/mcp.' },
-        { label: 'Smoke flow', detail: 'Run title, PSA, or FSBO offer path from docs/examples/idp/real-estate/README.md.' },
+        {
+          label: 'Smoke flow',
+          detail: 'Run title, PSA, or FSBO offer path from docs/examples/idp/real-estate/README.md.',
+        },
       ],
     },
   ],
@@ -249,11 +317,26 @@ export const realEstateIndustry: Industry = {
     'VDR viewer webhooks for external access audit alongside broker compliance workflows',
   ],
   relatedResources: [
-    { label: 'Real estate workflow overview', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate' },
-    { label: 'Title commitment sample pack', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate-title' },
-    { label: 'PSA sample pack', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate-psa' },
-    { label: 'FSBO buyer offer sample pack', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate-fsbo' },
-    { label: 'Lending W-2 pack (same pattern)', href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/lending-w2' },
+    {
+      label: 'Real estate workflow overview',
+      href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate',
+    },
+    {
+      label: 'Title commitment sample pack',
+      href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate-title',
+    },
+    {
+      label: 'PSA sample pack',
+      href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate-psa',
+    },
+    {
+      label: 'FSBO buyer offer sample pack',
+      href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate-fsbo',
+    },
+    {
+      label: 'Lending W-2 pack (same pattern)',
+      href: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/lending-w2',
+    },
     { label: 'IDP pipeline reference', href: 'https://docs.clawql.com/providers/idp-pipeline' },
   ],
   docsHref: 'https://github.com/danielsmithdevelopment/ClawQL/tree/main/docs/examples/idp/real-estate',

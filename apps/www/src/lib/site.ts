@@ -8,7 +8,7 @@ export const site = {
     summary:
       'ClawQL is agentic infrastructure for production work in regulated industries — Protocol Fabric, Streams, structured memory, optional hardware attestation (clawql-tee; software-simulated today), and hash-chained WORM audit. Self-host free on Apache 2.0, or request early access for managed hosting.',
     pricingNote:
-      'Self-host free forever on Apache 2.0, or request early access for managed hosting. One MCP endpoint on every tier — same URL when you upgrade. Gateway tiers include vault memory; Teams adds Onyx; IDP tiers (Starter $299+) activate document processing on a dedicated tenant.',
+      'Self-hosting the open source code is free. Hosted pricing is not announced yet. Request access at /signup.',
   },
   waitlistPromise: 'Request early access or self-host free with npx or Helm — full Apache 2.0 stack, no license fee.',
   urls: {

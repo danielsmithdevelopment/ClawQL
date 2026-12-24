@@ -1,5 +1,34 @@
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { Effect, Exit } from "effect";
+import { getMcpRequestContext, resolveContainedOrgHomeEffect } from "clawql-core";
+
+const truthy = (raw: string | undefined): boolean => {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+};
+
+function isHostedMultiTenant(env: NodeJS.ProcessEnv): boolean {
+  return (
+    truthy(env.CLAWQL_MANAGED_MULTI_TENANT) ||
+    Boolean(env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim())
+  );
+}
+
+function hostedOrgVaultRoot(env: NodeJS.ProcessEnv): string | null {
+  if (!isHostedMultiTenant(env)) return null;
+  const ctx = getMcpRequestContext();
+  const orgId =
+    ctx?.orgId?.trim() ||
+    ctx?.tenantId?.trim() ||
+    (!truthy(env.CLAWQL_MANAGED_MULTI_TENANT)
+      ? env.CLAWQL_MANAGED_ORG_ID?.trim() || env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim()
+      : undefined);
+  const home = env.CLAWQL_HOME?.trim();
+  if (!orgId || !home) return null;
+  const exit = Effect.runSyncExit(resolveContainedOrgHomeEffect({ home, orgId }));
+  return Exit.isFailure(exit) ? null : exit.value;
+}
 
 export type MentionItem = {
   readonly type: "resource_link";
@@ -59,7 +88,10 @@ export function searchMentions(
 export function loadVaultMentionSources(
   env: NodeJS.ProcessEnv = process.env
 ): MentionSearchSource[] {
+  const hosted = hostedOrgVaultRoot(env);
+  if (isHostedMultiTenant(env) && !hosted) return [];
   const root =
+    hosted ||
     env.CLAWQL_OBSIDIAN_VAULT_PATH?.trim() ||
     (env.CLAWQL_HOME?.trim() ? join(env.CLAWQL_HOME.trim(), "Memory") : "");
   if (!root || !existsSync(root)) return [];
@@ -140,7 +172,10 @@ export function readVaultNoteAsData(
   if (!uri.startsWith("clawql://vault/")) return null;
   const rel = uri.slice("clawql://vault/".length);
   if (rel.includes("..")) return null;
+  const hosted = hostedOrgVaultRoot(env);
+  if (isHostedMultiTenant(env) && !hosted) return null;
   const root =
+    hosted ||
     env.CLAWQL_OBSIDIAN_VAULT_PATH?.trim() ||
     (env.CLAWQL_HOME?.trim() ? join(env.CLAWQL_HOME.trim(), "Memory") : "");
   if (!root) return null;

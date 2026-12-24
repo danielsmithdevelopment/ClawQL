@@ -1,24 +1,17 @@
 'use client'
 
-import { clsx } from 'clsx/lite'
-import { useState, type ComponentProps, type FormEvent } from 'react'
-import { Button } from './button'
-import {
-  checkoutPlanLabel,
-  type SelfServeCheckoutPlan,
-} from '@/lib/checkout-plan'
-import { pricing } from '@/lib/pricing'
+import { type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
 import { managedConsoleLoginUrl } from '@/lib/managed-console'
+import { hostedPricingCopy } from '@/lib/pricing'
 import {
-  isSelfServeCheckoutConfigured,
+  isSignupStripeCheckoutActive,
   selfServeCheckoutApiUrl,
   selfServeCheckoutRedirectUrls,
 } from '@/lib/self-serve-checkout'
 import { supabaseSignUpWithPassword } from '@/lib/supabase-auth'
-
-function planPrice(plan: SelfServeCheckoutPlan): string {
-  return plan === 'team' ? pricing.teams.monthlyPrice : pricing.developer.monthlyPrice
-}
+import { clsx } from 'clsx/lite'
+import { useState, type ComponentProps, type FormEvent } from 'react'
+import { Button } from './button'
 
 /** Managed account signup via Supabase Auth; optional Stripe Checkout handoff. */
 export function SupabaseSignupForm({
@@ -32,9 +25,7 @@ export function SupabaseSignupForm({
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [createdMessage, setCreatedMessage] = useState<string | null>(null)
-  const checkoutReady = isSelfServeCheckoutConfigured()
-  const planLabel = checkoutPlanLabel(checkoutPlan)
-  const price = planPrice(checkoutPlan)
+  const checkoutReady = isSignupStripeCheckoutActive()
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -96,9 +87,7 @@ export function SupabaseSignupForm({
     >
       <p className="text-sm/7 text-mist-700 dark:text-mist-300">
         Create your ClawQL account
-        {checkoutReady
-          ? ` — then start ${planLabel} (${price}${pricing.developer.period}) with Stripe Checkout.`
-          : ' — managed hosting waitlist Checkout will attach after you sign up.'}
+        {checkoutReady ? ` — ${hostedPricingCopy.body}` : ` — ${hostedPricingCopy.body}`}
       </p>
       <label className="flex flex-col gap-1.5 text-sm/7">
         <span className="font-medium text-mist-950 dark:text-white">Organization name</span>
@@ -140,9 +129,7 @@ export function SupabaseSignupForm({
         />
       </label>
       {error ? <p className="text-sm text-red-600 dark:text-red-400">{error}</p> : null}
-      {createdMessage ? (
-        <p className="text-sm text-emerald-700 dark:text-emerald-400">{createdMessage}</p>
-      ) : null}
+      {createdMessage ? <p className="text-sm text-emerald-700 dark:text-emerald-400">{createdMessage}</p> : null}
       <Button type="submit" disabled={pending} className="w-full">
         {pending ? 'Creating account…' : checkoutReady ? 'Create account & checkout' : 'Create account'}
       </Button>

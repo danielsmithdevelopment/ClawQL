@@ -4,14 +4,12 @@ import {
   eraseAuthorizedEffect,
   executeMemoryEraseAuthorizedEffect,
 } from "clawql-memory/erase/erase";
+import { runWithVaultRoot } from "clawql-memory/vault/config";
 import { Effect } from "effect";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
-import {
-  readManagedDataSource,
-  resolveWithFallbackEffect,
-} from "@/lib/managed/data-source";
+import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
 import {
   ERASURE_PREVIEW,
   MEMORY_FIELDS,
@@ -133,7 +131,7 @@ const writeErasedSubjectsEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  },
+  }
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveErasePathEffect(input);
@@ -143,7 +141,7 @@ const writeErasedSubjectsEffect = (
         await writeFile(
           path,
           `${JSON.stringify({ version: 1, subjects, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-          "utf8",
+          "utf8"
         );
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -151,7 +149,7 @@ const writeErasedSubjectsEffect = (
   });
 
 function withEmptyLabels(
-  rows: readonly (Omit<ManagedMemoryResult, "labels"> & { readonly labels?: readonly string[] })[],
+  rows: readonly (Omit<ManagedMemoryResult, "labels"> & { readonly labels?: readonly string[] })[]
 ): ManagedMemoryResult[] {
   return rows.map((row) => ({
     ...row,
@@ -174,7 +172,7 @@ function filterFixtureResults(input?: {
         row.summary.toLowerCase().includes(q) ||
         row.id.toLowerCase().includes(q)
       );
-    }),
+    })
   );
 }
 
@@ -195,7 +193,7 @@ const listLiveVaultResultsEffect = (input: {
       capped: listed.capped,
     })),
     // Missing / unreadable Memory/ → honest empty live list (not fixture bleed).
-    Effect.catch(() => Effect.succeed({ results: [] as ManagedMemoryResult[], capped: false })),
+    Effect.catch(() => Effect.succeed({ results: [] as ManagedMemoryResult[], capped: false }))
   );
 
 export const listManagedMemoryEffect = (
@@ -204,7 +202,7 @@ export const listManagedMemoryEffect = (
     readonly kind?: string;
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<{
   readonly results: readonly ManagedMemoryResult[];
   readonly source: "live" | "fixture";
@@ -226,7 +224,7 @@ export const listManagedMemoryEffect = (
       source,
       capped: data.capped,
       capMessage: data.capped ? MEMORY_VIEWER_CAP_MESSAGE : null,
-    })),
+    }))
   );
 };
 
@@ -235,7 +233,7 @@ export const getManagedMemoryEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<{
   readonly result: ManagedMemoryResult | null;
   readonly fields: readonly ManagedMemoryField[];
@@ -247,9 +245,7 @@ export const getManagedMemoryEffect = (
     readonly fields: readonly ManagedMemoryField[];
   };
   const fixtureHit = MEMORY_RESULTS.find((r) => r.id === id) ?? null;
-  const fixtureResult = fixtureHit
-    ? withEmptyLabels([fixtureHit])[0] ?? null
-    : null;
+  const fixtureResult = fixtureHit ? (withEmptyLabels([fixtureHit])[0] ?? null) : null;
   const fixtureDetail: Detail = {
     result: fixtureResult,
     fields: fixtureResult ? MEMORY_FIELDS : [],
@@ -259,11 +255,9 @@ export const getManagedMemoryEffect = (
     env,
   }).pipe(
     Effect.map((note): Detail =>
-      note
-        ? { result: vaultToResult(note), fields: [] }
-        : { result: null, fields: [] },
+      note ? { result: vaultToResult(note), fields: [] } : { result: null, fields: [] }
     ),
-    Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail)),
+    Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail))
   );
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
@@ -279,7 +273,7 @@ export const listManagedMemoryUploadsEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<{
   readonly uploads: readonly ManagedMemoryUpload[];
   readonly erasedSubjects: readonly string[];
@@ -307,7 +301,7 @@ export const listManagedMemoryUploadsEffect = (
         } satisfies Bundle;
       }
       const uploads = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
-        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[])),
+        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
       );
       return {
         uploads: uploads.filter((u) => !u.erased),
@@ -359,18 +353,16 @@ function normalizeEraseNotePath(subject: string): string {
  * certificate (opaque pathId + contentHash). Subject must be a vault-relative
  * Memory/ path (console explorer note id).
  */
-export const eraseManagedMemorySubjectEffect = (
-  input: {
-    readonly subject: string;
-    readonly acceptIrreversible: boolean;
-    readonly acceptAuditKept: boolean;
-    readonly orgId?: string | null;
-    readonly actor?: string | null;
-    /** Required for vault-note erase ACL (billing admin OR uploader). */
-    readonly session?: ManagedSession | null;
-    readonly env?: NodeJS.ProcessEnv;
-  },
-): Effect.Effect<
+export const eraseManagedMemorySubjectEffect = (input: {
+  readonly subject: string;
+  readonly acceptIrreversible: boolean;
+  readonly acceptAuditKept: boolean;
+  readonly orgId?: string | null;
+  readonly actor?: string | null;
+  /** Required for vault-note erase ACL (billing admin OR uploader). */
+  readonly session?: ManagedSession | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
   {
     readonly ok: true;
     readonly subject: string;
@@ -442,7 +434,7 @@ export const eraseManagedMemorySubjectEffect = (
     });
 
     const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
-      Effect.mapError((e) => new Error(e.detail ?? e.reason)),
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
     );
 
     yield* Effect.tryPromise({
@@ -454,10 +446,8 @@ export const eraseManagedMemorySubjectEffect = (
 
     const eraseResult = yield* Effect.tryPromise({
       try: async () => {
-        const prevVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
-        process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
-        try {
-          return await Effect.runPromise(
+        return await runWithVaultRoot(vault, () =>
+          Effect.runPromise(
             name(PrincipalId(principalId), VaultPath(notePath), (namedPrincipal, namedPath) =>
               Effect.gen(function* () {
                 const proof = yield* eraseAuthorizedEffect(namedPrincipal, namedPath, {
@@ -469,19 +459,14 @@ export const eraseManagedMemorySubjectEffect = (
                 if (!proof) {
                   return { ok: false as const, error: "erase_unauthorized" };
                 }
-                return yield* executeMemoryEraseAuthorizedEffect(
-                  namedPrincipal,
-                  namedPath,
-                  proof,
-                  { path: notePath, correlationId: jobId },
-                );
-              }),
-            ),
-          );
-        } finally {
-          if (prevVault === undefined) delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
-          else process.env.CLAWQL_OBSIDIAN_VAULT_PATH = prevVault;
-        }
+                return yield* executeMemoryEraseAuthorizedEffect(namedPrincipal, namedPath, proof, {
+                  path: notePath,
+                  correlationId: jobId,
+                });
+              })
+            )
+          )
+        );
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -516,7 +501,7 @@ export const eraseManagedMemorySubjectEffect = (
         outcome: `Erased note pathId=${certificate.pathId}`,
         tone: "ok",
       },
-      env,
+      env
     );
 
     return {
@@ -530,10 +515,12 @@ export const eraseManagedMemorySubjectEffect = (
   });
 
 /** Test helper — clears durable erase list for a temp CLAWQL_HOME. */
-export const resetManagedMemoryEraseEffect = (input: {
-  readonly orgId?: string | null;
-  readonly env?: NodeJS.ProcessEnv;
-} = {}): Effect.Effect<void, Error> =>
+export const resetManagedMemoryEraseEffect = (
+  input: {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {}
+): Effect.Effect<void, Error> =>
   writeErasedSubjectsEffect([], {
     orgId: input.orgId,
     env: input.env ?? process.env,

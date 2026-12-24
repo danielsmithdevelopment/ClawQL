@@ -24,8 +24,7 @@ export default function Page() {
       }
     >
       <p className="text-sm text-mist-600 dark:text-mist-400">
-        Related:{' '}
-        <Link href={site.urls.governance}>/governance</Link>
+        Related: <Link href={site.urls.governance}>/governance</Link>
         {' · '}
         <Link href={site.urls.dataHandling}>/data-handling</Link>
         {' · '}
@@ -84,14 +83,14 @@ export default function Page() {
       <h2>Isolation</h2>
       <ul>
         <li>
-          <strong>Shared (early access):</strong> your own data, keys, and credentials on shared infrastructure.
+          <strong>Early access:</strong> your own data, keys, and credentials on shared infrastructure.
         </li>
         <li>
-          <strong>Dedicated / bring-your-own-cloud / hardware TEE:</strong> planned. We do not claim production
-          multi-tenant GA or FedRAMP authorization today.
+          <strong>Bring-your-own-cloud / hardware TEE:</strong> planned. We do not claim production multi-tenant GA or
+          FedRAMP authorization today.
         </li>
         <li>
-          <strong>Free or trial:</strong> logical isolation only; does not accept regulated data.
+          Hosted pricing is not announced yet. Request access. Logical isolation only; does not accept regulated data.
         </li>
       </ul>
 
@@ -99,14 +98,13 @@ export default function Page() {
       <p>
         Bring your own keys, stored in the vault. ClawQL never handles model providers&apos; consumer-subscription
         credentials. Policy-routed model selection and sovereign inference inside the tenant boundary are available on
-        IDP tiers or as design where marked on <Link href={site.urls.pricing}>/pricing</Link>.
+        hosted plans or as design where marked on <Link href={site.urls.pricing}>/pricing</Link>.
       </p>
 
       <h2>Same stack, self-hosted</h2>
       <p>
         Self-host the Apache 2.0 packages with <code>{site.installCommand}</code> or Helm — no license fee for those
-        packages. Managed list prices are early-access figures, subject to change. Request access on{' '}
-        <Link href={site.urls.signup}>/signup</Link>.
+        packages. Hosted pricing is not announced yet. Request access on <Link href={site.urls.signup}>/signup</Link>.
       </p>
     </DocumentCentered>
   )

@@ -51,7 +51,7 @@ export default function Page() {
       <h2>Documents (IDP)</h2>
       <p>
         The IDP path (ingest → convert → redact → classify/extract → archive / VDR) is available when you activate the
-        IDP plugin bundle — self-host or managed Starter+. See <Link href={site.urls.idp}>/idp</Link>.
+        IDP plugin bundle — self-host or request hosted access. See <Link href={site.urls.idp}>/idp</Link>.
       </p>
 
       <h2>Inference and models</h2>

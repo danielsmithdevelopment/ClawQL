@@ -1,5 +1,7 @@
 IDP-first GTM · July 2026
 
+> Old prices in this document are a **placeholder, not current**. Hosted pricing is not announced yet.
+
 # Document Processing That Doesn't Stop at Extraction
 
 Standalone Intelligent Document Processing motion for ops, compliance, legal, lending, and M&A — full lifecycle from ingest to secure distribution, Merkle audit trails, MCP-native agents, Starter at $299/mo. Developer / enterprise GTM strategy lives under `docs/gtm/` (internal — not published on clawql.com). Live gateway/memory A/B: [OpenBench results ledger](../benchmarks/openbench-results-ledger.md). Dataset protocol: [OpenBench dataset product](../benchmarks/openbench-dataset-product.md).

@@ -1,5 +1,7 @@
 # ClawQL Intelligent Document Processing Platform
 
+> Old prices in this document are a **placeholder, not current**. Hosted pricing is not announced yet.
+
 **Version:** July 2026 (7.2.0+)  
 **Tagline:** Sovereign • Modular • Production-Ready • Hosted & Self-Hosted
 
@@ -74,7 +76,7 @@ ClawQL is available in configurations that run identical pipeline logic.
 
 The GPL-3.0 Paperless-ngx dependency is **removed from the hosted stack**. The ClawQL-native archive layer (Nextcloud + Postgres + Onyx) replaces it. Self-hosted operators who prefer Paperless-ngx can enable it via feature toggle. See [Licensing Summary](#licensing-summary).
 
-Plugin-bundle pricing detail (Developer/Teams/Starter/…): see [Hosted plan pricing](#hosted-plan-pricing-july-2026--plugin-bundles). Internal GTM notes live under `docs/gtm/` (not published on the docs site).
+Hosted plan pricing is not announced yet. See [Hosted plan pricing](#hosted-plan-pricing-july-2026--plugin-bundles). Internal GTM notes live under `docs/gtm/` (not published on the docs site).
 
 ---
 
@@ -223,7 +225,7 @@ All stages run as Kubernetes workers. Argo Workflows can enforce per-tenant conc
 
 ### Stage 4: Stirling-PDF — Redaction and Audit
 
-**License:** Open-core. PII redaction, Merkle roots to Postgres, OCR fallback. Sovereign Security Pack adds WORM + Cosign-signed commits.
+**License:** Open-core. PII redaction, Merkle roots to Postgres, OCR fallback. Optional hosted extras add WORM + Cosign-signed commits.
 
 ### Stage 5: LangExtract — Schema-Enforced Field Extraction
 
@@ -366,7 +368,7 @@ Representative: 25 users, 25k docs/mo, VDR + compliance.
 
 ### Verticals
 
-**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx at Teams price; Coneshare for disclosure packages; classify/extract for TC workflows.
+**Real estate / Keller Williams Command + Drive:** MCP + memory + Onyx; Coneshare for disclosure packages; classify/extract for TC workflows.
 
 **Software / technology:** One gateway for GitHub/Linear/Jira/Sentry/Slack; vault for eng decisions; Onyx over Notion/Confluence; Panguard + audit for governed tool use.
 
@@ -413,7 +415,7 @@ ClawQL's MCP-native architecture benefits from improvements in frontier model ca
 
 ## Deployment Architecture
 
-Hybrid: **Cloudflare edge** (Developer/Teams) → **AWS K3s** (first IDP customers) → **EKS + Karpenter** (scale). Customer endpoint: `gateway.clawql.app` Worker routes by tenant tier.
+Hybrid: **Cloudflare edge** (hosted gateway) → **AWS K3s** (first IDP customers) → **EKS + Karpenter** (scale). Customer endpoint: `gateway.clawql.app` Worker routes by tenant tier.
 
 ### Shared vs Per-Tenant Services
 
@@ -552,7 +554,7 @@ Hosted plan avoids GPL dependencies. Legal review of AGPL network clauses recomm
 
 ### Near-term (1–3 months)
 
-- Hosted beta: Developer/Teams on Cloudflare Workers; 14-day trial.
+- Hosted beta on Cloudflare Workers. Hosted pricing is not announced yet.
 - Inference Gateway v1 + pdf-inspector Stage 0 + Docling + LangExtract + HITL Label Studio.
 - Open-model ClawQL-general fine-tune v1 + Istio egress + Presidio.
 - `mcp-api-adapter` 0.5.x line (shipped).
@@ -560,7 +562,7 @@ Hosted plan avoids GPL dependencies. Legal review of AGPL network clauses recomm
 
 ### Medium-term (3–6 months)
 
-- Privacy filter [#245], document-type classifier, See The Greens vertical FT, observability [#252], Argo HITL suspend/resume [#254], HITL→few-shot feedback, Business/Enterprise hosted, EU multi-region.
+- Privacy filter [#245], document-type classifier, See The Greens vertical FT, observability [#252], Argo HITL suspend/resume [#254], HITL→few-shot feedback, hosted enterprise, EU multi-region.
 
 ### Longer-term (6–12 months)
 
