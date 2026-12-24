@@ -5,6 +5,8 @@
 import { listBundledProviderIds } from "clawql-api";
 import { PROVIDER_AUTH_METHOD, type OutboundAuthMethod } from "clawql-auth";
 
+import { hostedGoogleConnectHidden } from "@/lib/managed/live/hosted-google-connect";
+
 export type ConnectionCatalogAuthMethod = "api_key" | "oauth_code" | "oauth_client_credentials";
 
 export type ConnectionCatalogEntry = {
@@ -185,4 +187,13 @@ export function listConnectionCatalog(): readonly ConnectionCatalogEntry[] {
 export function findConnectionCatalogEntry(providerId: string): ConnectionCatalogEntry | undefined {
   const id = providerId.trim().toLowerCase();
   return listConnectionCatalog().find((e) => e.id === id);
+}
+
+/** Catalog shown to customers. Hosted mode hides Google until T20. */
+export function listConnectionCatalogForConsole(
+  env: NodeJS.ProcessEnv = process.env,
+): readonly ConnectionCatalogEntry[] {
+  const catalog = listConnectionCatalog();
+  if (!hostedGoogleConnectHidden(env)) return catalog;
+  return catalog.filter((entry) => entry.id !== "google");
 }

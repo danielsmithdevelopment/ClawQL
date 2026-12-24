@@ -1,7 +1,7 @@
-import { AutomationsPage } from '@/components/managed/AutomationsPage'
-import { requireManagedConsole } from '@/lib/managed/require-managed'
+import { UnavailableLaunchPage } from "@/components/managed/UnavailableLaunchPage";
+import { requireManagedConsole } from "@/lib/managed/require-managed";
 
 export default function AutomationsPageRoute() {
-  requireManagedConsole()
-  return <AutomationsPage />
+  requireManagedConsole();
+  return <UnavailableLaunchPage title="Automations" />;
 }
