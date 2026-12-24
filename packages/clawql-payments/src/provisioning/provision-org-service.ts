@@ -24,11 +24,12 @@ import { CreditsLedgerService, type LedgerError } from "../credits/ledger.js";
 import { PaymentError } from "../errors/payment-errors.js";
 import { isClawqlPlanId } from "../plans/tiers.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
+import { isOrgBillingAdmin } from "../credits/team-invites.js";
 import {
   apiKeyScopesForPlan,
   defaultAllowedEmailDomains,
+  generateRandomOrgId,
   ownerTenantIdForOrg,
-  slugifyOrgId,
 } from "./helpers.js";
 import type { ProvisionOrgInput, ProvisionOrgResult } from "./types.js";
 
@@ -51,7 +52,7 @@ export class ProvisionOrgService extends Context.Service<
 
 function parseProvisionInput(input: ProvisionOrgInput): Effect.Effect<
   {
-    orgId: string;
+    explicitOrgId?: string;
     ownerEmail: string;
     ownerMemberTenantId: string;
     displayName: string;
@@ -74,17 +75,41 @@ function parseProvisionInput(input: ProvisionOrgInput): Effect.Effect<
         new ProvisionOrgError({ reason: `Invalid planId: ${input.planId}` })
       );
     }
-    const orgId = (input.orgId?.trim() || slugifyOrgId(displayName)).toLowerCase();
-    if (!orgId) {
+    const explicitOrgId = input.orgId?.trim().toLowerCase() || undefined;
+    const ownerMemberTenantId =
+      input.ownerMemberTenantId?.trim() || input.clawqlUserId?.trim() || "";
+    return { explicitOrgId, ownerEmail, ownerMemberTenantId, displayName };
+  });
+}
+
+function resolveProvisionOrgId(
+  parsed: {
+    explicitOrgId?: string;
+    ownerMemberTenantId: string;
+  },
+  input: ProvisionOrgInput,
+  existing: OrgRecord | undefined
+): Effect.Effect<string, ProvisionOrgError> {
+  return Effect.gen(function* () {
+    const hinted = parsed.explicitOrgId;
+    if (existing && hinted) {
+      const actor = { userId: parsed.ownerMemberTenantId };
+      if (isOrgBillingAdmin(existing, actor)) {
+        return hinted;
+      }
+      if (input.createdVia === "self_serve") {
+        return generateRandomOrgId();
+      }
       return yield* Effect.fail(
-        new ProvisionOrgError({ reason: "orgId could not be derived from orgName" })
+        new ProvisionOrgError({
+          reason: `Org ${hinted} exists — billing admin required to attach billing`,
+        })
       );
     }
-    const ownerMemberTenantId =
-      input.ownerMemberTenantId?.trim() ||
-      input.clawqlUserId?.trim() ||
-      ownerTenantIdForOrg(orgId, ownerEmail);
-    return { orgId, ownerEmail, ownerMemberTenantId, displayName };
+    if (hinted) {
+      return hinted;
+    }
+    return generateRandomOrgId();
   });
 }
 
@@ -171,17 +196,27 @@ export function provisionOrgLiveLayer(
             }
           }
 
-          const existing = yield* orgs
-            .get(parsed.orgId)
-            .pipe(
-              Effect.mapError((cause) => mapOrgCreditsError(cause, "Failed to load org store"))
-            );
+          const hintedExisting = parsed.explicitOrgId
+            ? yield* orgs
+                .get(parsed.explicitOrgId)
+                .pipe(
+                  Effect.mapError((cause) => mapOrgCreditsError(cause, "Failed to load org store"))
+                )
+            : undefined;
+
+          const orgId = yield* resolveProvisionOrgId(parsed, input, hintedExisting);
+          const ownerMemberTenantId =
+            parsed.ownerMemberTenantId.trim() || ownerTenantIdForOrg(orgId, parsed.ownerEmail);
+          parsed = { ...parsed, ownerMemberTenantId };
+
+          const existing =
+            hintedExisting && orgId === parsed.explicitOrgId ? hintedExisting : undefined;
 
           let org: OrgRecord;
           if (existing) {
             org = yield* orgs
               .patchBilling({
-                orgId: parsed.orgId,
+                orgId,
                 planId: input.planId,
                 billingMode: input.billingMode,
                 createdVia: input.createdVia,
@@ -200,7 +235,7 @@ export function provisionOrgLiveLayer(
             );
             org = yield* orgs
               .create({
-                orgId: parsed.orgId,
+                orgId,
                 displayName: parsed.displayName,
                 billingAdminTenantId: parsed.ownerMemberTenantId,
                 billingAdminEmail: parsed.ownerEmail,
