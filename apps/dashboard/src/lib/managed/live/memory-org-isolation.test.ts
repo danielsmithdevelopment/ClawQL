@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runWithMcpRequestContext } from "clawql-core";
 import { handleMemoryIngestToolInput, handleMemoryRecallToolInput } from "clawql-memory/plugin";
 
+import { createOrg } from "clawql-payments";
+
 import { eraseManagedMemorySubjectEffect } from "./memory";
 import { uploadManagedMemoryFileEffect } from "./memory-upload";
 
@@ -56,6 +58,18 @@ describe("T02 console memory isolation", () => {
     process.env.CLAWQL_OBSIDIAN_VAULT_PATH = home;
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
     process.env.CLAWQL_MEMORY_DB = "0";
+    const seedEnv = { ...process.env, CLAWQL_CREDITS_ENABLED: "1" };
+    for (const orgId of ["org-a", "org-b"]) {
+      await createOrg(
+        {
+          orgId,
+          billingAdminTenantId: `user_${orgId}`,
+          billingAdminEmail: `${orgId}@example.com`,
+          planId: "internal",
+        },
+        seedEnv
+      );
+    }
   });
 
   afterEach(() => {
