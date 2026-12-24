@@ -197,7 +197,9 @@ async function lstatRegularCandidate(path: string): Promise<Awaited<ReturnType<t
   }
 }
 
-async function lstatWriteCandidate(path: string): Promise<Awaited<ReturnType<typeof lstat>> | null> {
+async function lstatWriteCandidate(
+  path: string
+): Promise<Awaited<ReturnType<typeof lstat>> | null> {
   try {
     return await lstat(path);
   } catch (error) {
