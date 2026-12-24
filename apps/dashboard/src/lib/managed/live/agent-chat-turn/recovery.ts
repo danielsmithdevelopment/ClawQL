@@ -396,6 +396,7 @@ export const reattachAgentChatSessionEffect = (input: {
 export const stopAgentChatTurnEffect = (input: {
   readonly sessionId: string;
   readonly orgId: string;
+  readonly actor: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
@@ -405,16 +406,6 @@ export const stopAgentChatTurnEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    yield* Effect.promise(() =>
-      auditOrKeep({
-        orgId: input.orgId,
-        actor: "agent-chat",
-        action: "agent_chat.turn_stopped",
-        outcome: input.sessionId,
-        tone: "warn",
-        env,
-      })
-    );
     if (existing?.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: input.sessionId,
@@ -439,8 +430,18 @@ export const stopAgentChatTurnEffect = (input: {
         session.status === "waiting_approval" ? ("waiting_approval" as const) : session.status,
       updatedAt: new Date().toISOString(),
     };
-    return yield* Effect.tryPromise({
+    const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, next),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Act first: the stop is already applied. Do not wait on the audit log.
+    void auditOrKeep({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.turn_stopped",
+      outcome: `${input.sessionId}:by=${input.actor}`,
+      tone: "warn",
+      env,
+    });
+    return saved;
   });

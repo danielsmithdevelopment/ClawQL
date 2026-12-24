@@ -177,36 +177,62 @@ async function appendAuditChain(input: {
   return row.id;
 }
 
+const flushByOrg = new Map<string, Promise<void>>();
+
+/** Test helper — drop in-flight per-org flush chains between cases. */
+export const resetMissedAgentChatAuditFlushForTests = (): void => {
+  flushByOrg.clear();
+};
+
+async function flushMissedAgentChatAuditUnlocked(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const path = await missedAuditPath(input.orgId, input.env);
+  const pending = asMissedRecords(await readJsonObjectFile(path));
+  if (pending.length === 0) return;
+  const savedIds = new Set<string>();
+  for (const record of pending) {
+    try {
+      await appendAuditChain({
+        orgId: record.orgId,
+        actor: record.actor,
+        action: record.action,
+        outcome: record.outcome,
+        tone: record.tone,
+        env: input.env,
+        id: record.id,
+        time: record.time,
+      });
+      savedIds.add(record.id);
+    } catch {
+      // Leave unsaved ids in the queue.
+    }
+  }
+  if (savedIds.size === 0) return;
+  await updateJsonObject(path, (current) => ({
+    records: asMissedRecords(current).filter((record) => !savedIds.has(record.id)),
+  }));
+}
+
 export async function flushMissedAgentChatAudit(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   const orgId = input.orgId.trim();
   if (!orgId) return;
+  const path = await missedAuditPath(orgId, input.env);
+  const previous = flushByOrg.get(path) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(() => flushMissedAgentChatAuditUnlocked({ orgId, env: input.env }));
+  flushByOrg.set(path, run);
   try {
-    const path = await missedAuditPath(orgId, input.env);
-    const pending = asMissedRecords(await readJsonObjectFile(path));
-    if (pending.length === 0) return;
-    const remaining: MissedAuditRecord[] = [];
-    for (const record of pending) {
-      try {
-        await appendAuditChain({
-          orgId: record.orgId,
-          actor: record.actor,
-          action: record.action,
-          outcome: record.outcome,
-          tone: record.tone,
-          env: input.env,
-          id: record.id,
-          time: record.time,
-        });
-      } catch {
-        remaining.push(record);
-      }
-    }
-    await updateJsonObject(path, () => ({ records: remaining }));
+    await run;
   } catch {
     // Flush is best-effort; the next successful audit tries again.
+  } finally {
+    if (flushByOrg.get(path) === run) flushByOrg.delete(path);
   }
 }
 

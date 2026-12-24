@@ -187,17 +187,6 @@ export const decideAgentChatPermissionEffect = (input: {
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }).pipe(Effect.tapError(() => unclaim));
       wormEntryId = audited;
-    } else {
-      wormEntryId = yield* Effect.promise(() =>
-        auditOrKeep({
-          orgId: input.orgId,
-          actor: input.actor,
-          action: "agent_chat.permission_decided",
-          outcome: auditOutcome,
-          tone: "warn",
-          env,
-        })
-      );
     }
 
     if (current.runnerKind === "remote") {
@@ -212,7 +201,25 @@ export const decideAgentChatPermissionEffect = (input: {
           highTierProof: null,
         },
         env,
-      }).pipe(Effect.tapError(() => (input.decision === "allow-once" ? unclaim : Effect.void)));
+      }).pipe(
+        Effect.tapError(() =>
+          Effect.gen(function* () {
+            yield* unclaim;
+            if (input.decision === "allow-once") {
+              yield* Effect.promise(() =>
+                auditOrKeep({
+                  orgId: input.orgId,
+                  actor: input.actor,
+                  action: "agent_chat.permission_not_delivered",
+                  outcome: `${auditOutcome}:not_delivered`,
+                  tone: "danger",
+                  env,
+                })
+              );
+            }
+          })
+        )
+      );
     }
 
     const decidedAt = new Date().toISOString();
@@ -338,6 +345,19 @@ export const decideAgentChatPermissionEffect = (input: {
           actor: input.actor,
           env,
         });
+      }),
+      Effect.tap(() => {
+        if (input.decision !== "reject-once") return Effect.void;
+        // Act first: the reject is already applied. Do not wait on the audit log.
+        void auditOrKeep({
+          orgId: input.orgId,
+          actor: input.actor,
+          action: "agent_chat.permission_decided",
+          outcome: auditOutcome,
+          tone: "warn",
+          env,
+        });
+        return Effect.void;
       })
     );
   });

@@ -181,6 +181,7 @@ export async function handleStopTurn(ctx: AgentChatActionContext): Promise<Respo
     stopAgentChatTurnEffect({
       sessionId: body.sessionId.trim(),
       orgId: auth.session.orgId,
+      actor: auth.session.email || auth.session.userId,
     })
   );
   if (exit._tag === "Failure") {

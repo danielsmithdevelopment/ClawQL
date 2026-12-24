@@ -1,11 +1,13 @@
+import { execFileSync } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { loadPendingExecution, parkMandateExecute } from "clawql-api";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 
@@ -18,7 +20,10 @@ import {
   decideAgentChatPermissionEffect,
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
-import { loadManagedAuditChainRecordsEffect } from "@/lib/managed/live/audit-chain";
+import {
+  loadManagedAuditChainRecordsEffect,
+  resetManagedAuditChainAppendGatesForTests,
+} from "@/lib/managed/live/audit-chain";
 import {
   createAgentChatSession,
   getAgentChatSessionEffect,
@@ -27,6 +32,11 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import { decideManagedReviewEffect } from "@/lib/managed/live/review";
+import {
+  flushMissedAgentChatAudit,
+  keepMissedAgentChatAudit,
+  resetMissedAgentChatAuditFlushForTests,
+} from "@/lib/managed/live/agent-chat-turn/save";
 
 const APPROVAL_AUDIT_FAILED = "We could not record this approval, so nothing was run. Try again.";
 
@@ -64,18 +74,97 @@ async function restoreAuditStore(home: string, orgId: string): Promise<void> {
   await rm(auditChainPath(home, orgId), { recursive: true, force: true });
 }
 
+async function hangAuditStore(home: string, orgId: string): Promise<void> {
+  await mkdir(join(home, "orgs", orgId, "Dashboard"), { recursive: true });
+  execFileSync("mkfifo", [auditChainPath(home, orgId)]);
+}
+
+/**
+ * Unblock a FIFO audit store. Opening for read in the append path waits for a
+ * writer; the later appendFile waits for a reader that actually consumes.
+ */
+async function unblockHungAuditStore(home: string, orgId: string): Promise<() => Promise<void>> {
+  const path = auditChainPath(home, orgId);
+  const reader = createReadStream(path);
+  reader.resume();
+  const writer = await open(path, "w");
+  return async () => {
+    reader.destroy();
+    await writer.close();
+  };
+}
+
+async function waitUntil(predicate: () => Promise<boolean>, timeoutMs = 1000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error("condition was not met in time");
+}
+
+function missedAuditPath(home: string, orgId: string): string {
+  return join(home, "orgs", orgId, "Dashboard", "audit-missed.json");
+}
+
+async function waitForMissedOutcome(
+  home: string,
+  orgId: string,
+  needle: string,
+  timeoutMs = 1000
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const raw = await readFile(missedAuditPath(home, orgId), "utf8");
+      if (raw.includes(needle)) return;
+    } catch {
+      // Queue file is not written yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`missed audit queue did not record ${needle}`);
+}
+
+async function waitForAudit(
+  env: NodeJS.ProcessEnv,
+  predicate: (records: Awaited<ReturnType<typeof readAudit>>) => boolean,
+  timeoutMs = 1000
+): Promise<Awaited<ReturnType<typeof readAudit>>> {
+  const deadline = Date.now() + timeoutMs;
+  let records = await readAudit(env);
+  while (Date.now() < deadline) {
+    if (predicate(records)) return records;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    records = await readAudit(env);
+  }
+  return records;
+}
+
+async function readMissedIds(home: string, orgId: string): Promise<string[]> {
+  try {
+    const parsed = JSON.parse(await readFile(missedAuditPath(home, orgId), "utf8")) as {
+      records?: Array<{ id?: string; outcome?: string }>;
+    };
+    return (parsed.records ?? []).map((row) => row.id ?? "").filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 async function parkPermission(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly sessionId: string;
   readonly permissionId: string;
   readonly runnerKind?: "remote" | null;
   readonly prompt?: string;
+  readonly orgId?: string;
 }): Promise<void> {
   const prompt = input.prompt ?? "Read README.md";
   const args = { path: "README.md" };
   await Effect.runPromise(
     mutateAgentChatJournalEffect({
-      orgId: "org_live",
+      orgId: input.orgId ?? "org_live",
       env: input.env,
       mutate: (sessions) => {
         const created = createAgentChatSession({
@@ -118,6 +207,11 @@ function auditPermissionId(outcome: string): string {
 }
 
 describe("T45 no approval without an audit record", () => {
+  afterEach(() => {
+    resetManagedAuditChainAppendGatesForTests();
+    resetMissedAgentChatAuditFlushForTests();
+  });
+
   it("refuses allow for a local agent when the audit store fails and the agent does nothing", async () => {
     const home = await tempHome();
     const env = liveEnv(home);
@@ -284,6 +378,7 @@ describe("T45 no approval without an audit record", () => {
       stopAgentChatTurnEffect({
         sessionId,
         orgId: "org_live",
+        actor: "dana@example.test",
         env,
       })
     );
@@ -308,6 +403,7 @@ describe("T45 no approval without an audit record", () => {
         env,
       })
     );
+    await waitForMissedOutcome(home, "org_live", permissionId);
 
     await restoreAuditStore(home, "org_live");
     await parkPermission({
@@ -325,7 +421,13 @@ describe("T45 no approval without an audit record", () => {
       })
     );
 
-    const records = await readAudit(env);
+    const records = await waitForAudit(env, (rows) =>
+      rows.some(
+        (row) =>
+          row.action === "agent_chat.permission_decided" &&
+          auditPermissionId(row.outcome) === permissionId
+      )
+    );
     const recovered = records.filter(
       (row) =>
         row.action === "agent_chat.permission_decided" &&
@@ -458,5 +560,295 @@ describe("T45 no approval without an audit record", () => {
 
     const still = await loadPendingExecution(parked.executionId, orgHome);
     expect(still?.status).toBe("pending");
+  });
+
+  it("records a missed queue entry once when two flushes run together", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await keepMissedAgentChatAudit({
+      orgId: "org_live",
+      actor: "dana@example.test",
+      action: "agent_chat.permission_decided",
+      outcome: "perm_double_flush:reject-once:digest=none:by=dana@example.test",
+      tone: "warn",
+      env,
+    });
+    const queuedIds = await readMissedIds(home, "org_live");
+    expect(queuedIds).toHaveLength(1);
+    const missedId = queuedIds[0]!;
+
+    await Promise.all([
+      flushMissedAgentChatAudit({ orgId: "org_live", env }),
+      flushMissedAgentChatAudit({ orgId: "org_live", env }),
+    ]);
+
+    const records = await readAudit(env);
+    expect(records.filter((row) => row.id === missedId)).toHaveLength(1);
+    expect(await readMissedIds(home, "org_live")).toEqual([]);
+  });
+
+  it("keeps a queue entry added while a flush is in progress", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    await mkdir(join(home, "orgs", "org_live", "Dashboard"), { recursive: true });
+    await keepMissedAgentChatAudit({
+      orgId: "org_live",
+      actor: "dana@example.test",
+      action: "agent_chat.permission_decided",
+      outcome: "perm_flush_first:reject-once:digest=none:by=dana@example.test",
+      tone: "warn",
+      env,
+    });
+    await hangAuditStore(home, "org_live");
+    const flushing = flushMissedAgentChatAudit({ orgId: "org_live", env });
+    await waitUntil(async () => {
+      const remaining = await readFile(missedAuditPath(home, "org_live"), "utf8");
+      return remaining.includes("perm_flush_first");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await keepMissedAgentChatAudit({
+      orgId: "org_live",
+      actor: "dana@example.test",
+      action: "agent_chat.permission_decided",
+      outcome: "perm_added_during_flush:reject-once:digest=none:by=dana@example.test",
+      tone: "warn",
+      env,
+    });
+    const closeHung = await unblockHungAuditStore(home, "org_live");
+    await flushing;
+    await closeHung();
+
+    const remaining = await readFile(missedAuditPath(home, "org_live"), "utf8");
+    expect(remaining).toContain("perm_added_during_flush");
+    expect(remaining).not.toContain("perm_flush_first");
+  });
+
+  it("rejects without waiting when the audit store never answers", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const sessionId = "acs_reject_hang";
+    const permissionId = "perm_reject_hang";
+    const orgId = "org_reject_hang";
+    await parkPermission({ env, sessionId, permissionId, orgId });
+    await hangAuditStore(home, orgId);
+
+    const decided = await Promise.race([
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId,
+          decision: "reject-once",
+          orgId,
+          actor: "dana@example.test",
+          env,
+        })
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("reject waited for the audit log")), 800);
+      }),
+    ]);
+    expect(decided.lastPermissionDecision?.decision).toBe("reject-once");
+  });
+
+  it("stops without waiting when the audit store never answers", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const sessionId = "acs_stop_hang";
+    const orgId = "org_stop_hang";
+    await parkPermission({ env, sessionId, permissionId: "perm_stop_hang", orgId });
+    await hangAuditStore(home, orgId);
+
+    const stopped = await Promise.race([
+      Effect.runPromise(
+        stopAgentChatTurnEffect({
+          sessionId,
+          orgId,
+          actor: "dana@example.test",
+          env,
+        })
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("stop waited for the audit log")), 800);
+      }),
+    ]);
+    expect(stopped.messages.some((message) => message.text === "Stop requested.")).toBe(true);
+  });
+
+  it("records who pressed Stop", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const sessionId = "acs_stop_actor";
+    await parkPermission({ env, sessionId, permissionId: "perm_stop_actor" });
+    await Effect.runPromise(
+      stopAgentChatTurnEffect({
+        sessionId,
+        orgId: "org_live",
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    const records = await waitForAudit(
+      env,
+      (rows) =>
+        rows.some(
+          (row) =>
+            row.action === "agent_chat.turn_stopped" &&
+            row.actor === "dana@example.test" &&
+            row.outcome.includes(sessionId)
+        ),
+      2000
+    );
+    expect(
+      records.some(
+        (row) =>
+          row.action === "agent_chat.turn_stopped" &&
+          row.actor === "dana@example.test" &&
+          row.outcome.includes(sessionId)
+      )
+    ).toBe(true);
+  });
+
+  it("accepts a retry after a remote reject fails to send", async () => {
+    const home = await tempHome();
+    let failSend = true;
+    const runner = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, hostLabel: "runner-host-1" }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/session") {
+        if (failSend) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "send failed" }));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            sessionId: string;
+            seq: number;
+          };
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify([
+              {
+                protocolVersion: 1,
+                direction: "runner_to_console",
+                sessionId: body.sessionId,
+                seq: (body.seq ?? 0) + 1,
+                at: new Date().toISOString(),
+                event: { type: "session.status", status: "idle", reason: null },
+              },
+            ])
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => runner.listen(0, "127.0.0.1", resolve));
+    const address = runner.address();
+    if (!address || typeof address === "string") throw new Error("no runner port");
+    const env = {
+      ...liveEnv(home),
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+    };
+    const sessionId = "acs_remote_reject_retry";
+    const permissionId = "perm_remote_reject_retry";
+    try {
+      await parkPermission({ env, sessionId, permissionId, runnerKind: "remote" });
+      await expect(
+        Effect.runPromise(
+          decideAgentChatPermissionEffect({
+            permissionId,
+            decision: "reject-once",
+            orgId: "org_live",
+            actor: "dana@example.test",
+            env,
+          })
+        )
+      ).rejects.toThrow(/Runner HTTP 500/);
+
+      failSend = false;
+      const retried = await Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId,
+          decision: "reject-once",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      );
+      expect(retried.lastPermissionDecision?.decision).toBe("reject-once");
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        runner.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
+  });
+
+  it("records that an allow was not delivered when the remote runner cannot be reached", async () => {
+    const home = await tempHome();
+    const runner = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, hostLabel: "runner-host-1" }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/session") {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "unreachable" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => runner.listen(0, "127.0.0.1", resolve));
+    const address = runner.address();
+    if (!address || typeof address === "string") throw new Error("no runner port");
+    const env = {
+      ...liveEnv(home),
+      CLAWQL_AGENT_CHAT_RUNNER_URL: `http://127.0.0.1:${address.port}`,
+    };
+    const sessionId = "acs_allow_undelivered";
+    const permissionId = "perm_allow_undelivered";
+    try {
+      await parkPermission({ env, sessionId, permissionId, runnerKind: "remote" });
+      await expect(
+        Effect.runPromise(
+          decideAgentChatPermissionEffect({
+            permissionId,
+            decision: "allow-once",
+            orgId: "org_live",
+            actor: "dana@example.test",
+            env,
+          })
+        )
+      ).rejects.toThrow(/Runner HTTP 500/);
+
+      const records = await readAudit(env);
+      expect(
+        records.some(
+          (row) =>
+            row.action === "agent_chat.permission_decided" &&
+            auditPermissionId(row.outcome) === permissionId
+        )
+      ).toBe(true);
+      expect(
+        records.some(
+          (row) =>
+            row.action === "agent_chat.permission_not_delivered" &&
+            row.outcome.includes(permissionId) &&
+            row.outcome.includes("not_delivered")
+        )
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        runner.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
   });
 });
