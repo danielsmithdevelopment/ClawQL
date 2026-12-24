@@ -16,6 +16,7 @@ import {
   writeJsonObjectFileAtomic,
 } from "./atomic-json-file.js";
 import {
+  dropStateTableForTests,
   queryStateAsRoleForTests,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
@@ -25,6 +26,7 @@ import { hashJsonObject, migrateJsonStateFromFiles } from "./state-migrate.js";
 
 const dbUrl = stateDatabaseUrl();
 const workerPath = fileURLToPath(new URL("./state-update-worker.ts", import.meta.url));
+const bootWorkerPath = fileURLToPath(new URL("./state-schema-boot-worker.ts", import.meta.url));
 
 async function withHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
   const home = await mkdtemp(join(tmpdir(), "clawql-state-home-"));
@@ -45,9 +47,9 @@ async function withHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
   }
 }
 
-function runWorker(path: string, times: number): Promise<void> {
+function runTsWorker(script: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", workerPath, path, String(times)], {
+    const child = spawn(process.execPath, ["--import", "tsx", script, ...args], {
       env: { ...process.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -67,6 +69,38 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
   afterEach(async () => {
     await resetStatePostgresPoolForTests();
   });
+
+  it("concurrent schema setup from separate pools does not race", async () => {
+    await withHome(async (home) => {
+      await resetStatePostgresPoolForTests();
+      const paths = Array.from({ length: 8 }, (_, i) =>
+        join(home, "orgs", "org-a", `race-${i}.json`)
+      );
+      await Promise.all(paths.map((path, i) => writeJsonObjectFileAtomic(path, { i })));
+      for (const [i, path] of paths.entries()) {
+        expect(await readJsonObjectFile(path)).toEqual({ i });
+      }
+    });
+  });
+
+  it("two processes can start schema setup together without racing TRUNCATE", async () => {
+    await withHome(async (home) => {
+      await dropStateTableForTests();
+      await resetStatePostgresPoolForTests();
+      const paths = Array.from({ length: 6 }, (_, i) =>
+        join(home, "orgs", "org-a", `boot-${i}.json`)
+      );
+      await Promise.all([
+        ...paths.map((path) => runTsWorker(bootWorkerPath, [path])),
+        truncateStateTableForTests(),
+      ]);
+      await truncateStateTableForTests();
+      for (const path of paths) {
+        await writeJsonObjectFileAtomic(path, { boot: true });
+        expect(await readJsonObjectFile(path)).toEqual({ boot: true });
+      }
+    });
+  }, 30_000);
 
   it("round-trips an object as a row and returns null when the row is missing", async () => {
     await withHome(async (home) => {
@@ -97,6 +131,46 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       });
       expect(asA.rows).toHaveLength(1);
       expect((asA.rows[0] as { org_id: string }).org_id).toBe("org-a");
+    });
+  });
+
+  it("the login role without an org setting returns no rows", async () => {
+    await withHome(async (home) => {
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "store.json"), { org: "b" });
+      await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
+      const login = await queryStateAsRoleForTests({
+        role: "login",
+        sql: "SELECT path, org_id FROM clawql_state",
+      });
+      expect(login.rows).toHaveLength(0);
+    });
+  });
+
+  it("a login-role query for org A cannot return org B or empty-org rows", async () => {
+    await withHome(async (home) => {
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "store.json"), { org: "b" });
+      await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
+      const asA = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: "SELECT org_id FROM clawql_state",
+      });
+      expect(asA.rows).toHaveLength(1);
+      expect((asA.rows[0] as { org_id: string }).org_id).toBe("org-a");
+    });
+  });
+
+  it("refuses a superuser or BYPASSRLS login role", async () => {
+    const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+    if (!adminUrl) return;
+    await withHome(async (home) => {
+      await resetStatePostgresPoolForTests();
+      process.env.CLAWQL_STATE_DATABASE_URL = adminUrl;
+      await expect(
+        writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" })
+      ).rejects.toThrow(/must not be a superuser or BYPASSRLS/);
     });
   });
 
@@ -147,7 +221,10 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     await withHome(async (home) => {
       const path = join(home, "orgs", "org-a", "counter.json");
       await updateJsonObject(path, () => ({ n: 0 }));
-      await Promise.all([runWorker(path, 500), runWorker(path, 500)]);
+      await Promise.all([
+        runTsWorker(workerPath, [path, "500"]),
+        runTsWorker(workerPath, [path, "500"]),
+      ]);
       expect(await readJsonObjectFile(path)).toEqual({ n: 1000 });
     });
   }, 60_000);
@@ -196,7 +273,29 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       const result = await migrateJsonStateFromFiles({ home });
       expect(result.stores.some((row) => row.skipped && row.path === secret)).toBe(true);
       await chmod(secret, 0o600);
-      expect(await readJsonObjectFile(secret)).toBeNull();
+      expect(await readJsonObjectFile(secret)).toEqual({ githubToken: "not-a-real-secret" });
+    });
+  });
+
+  it("helper writes of vault secret files stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const files = [
+        join(home, "vault", "providers.json"),
+        join(home, "vault", "connection-secrets.json"),
+        join(home, "vault", "secrets-manager.json"),
+        join(home, "orgs", "org-a", "vault", "connection-secrets.json"),
+      ];
+      for (const file of files) {
+        await mkdir(join(file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(file, { kept: "on-disk" });
+        expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ kept: "on-disk" });
+        expect(await readJsonObjectFile(file)).toEqual({ kept: "on-disk" });
+      }
+      const rows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT path FROM clawql_state WHERE path LIKE '%/vault/%'",
+      });
+      expect(rows.rows).toHaveLength(0);
     });
   });
 });

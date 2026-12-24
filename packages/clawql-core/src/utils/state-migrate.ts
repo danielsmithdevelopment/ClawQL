@@ -6,10 +6,11 @@
 
 import { createHash } from "node:crypto";
 import { chmod, readdir, readFile } from "node:fs/promises";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 
 import {
   canonicalStatePath,
+  isDiskOnlySecretStatePath,
   orgIdFromStatePath,
   readPostgresJsonStateRow,
   resolveStateHome,
@@ -32,12 +33,8 @@ export type StateMigrateResult = {
 
 const SKIP_DIR_NAMES = new Set(["agent-workspaces", "node_modules", ".git"]);
 
-function isSecretStorePath(relPosix: string): boolean {
-  const base = relPosix.split("/").pop() ?? "";
-  if (base === "providers.json") return true;
-  if (base === "connection-secrets.json") return true;
-  if (relPosix.includes("/vault/") && base.endsWith(".json")) return true;
-  return false;
+function isSecretStorePath(home: string, file: string): boolean {
+  return isDiskOnlySecretStatePath(file, home);
 }
 
 function canonicalJson(value: Record<string, unknown>): string {
@@ -115,8 +112,7 @@ export async function migrateJsonStateFromFiles(options?: {
 
   const stores: StateMigrateStoreResult[] = [];
   for (const file of files) {
-    const rel = relative(home, file).split(sep).join("/");
-    if (isSecretStorePath(rel)) {
+    if (isSecretStorePath(home, file)) {
       stores.push({
         path: canonicalStatePath(file),
         orgId: orgIdFromStatePath(file, home),

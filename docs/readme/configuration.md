@@ -153,7 +153,7 @@ That lets you keep **`CLAWQL_*`** (and tokens) in a repo or project **`.env`** f
 
 **Use `CLAWQL_*` only** (7.0.0+). Legacy aliases **`API_BASE_URL`**, **`OPENAPI_SPEC_URL`**, **`GOOGLE_DISCOVERY_URL`**, and merged preset **`google-top50`** were removed — use **`CLAWQL_API_BASE_URL`**, **`CLAWQL_SPEC_URL`**, **`CLAWQL_DISCOVERY_URL`**, and **`CLAWQL_PROVIDER=google`**.
 
-**JSON state database.** When **`CLAWQL_STATE_DATABASE_URL`** is set, `readJsonObjectFile`, `writeJsonObjectFileAtomic`, and `updateJsonObject` store a path inside **`CLAWQL_HOME`** as a row in `clawql_state`. Unset keeps files. Copy existing files with `clawql state migrate --from-files` (`--dry-run` reports count and hash). Connection secret files stay on disk.
+**JSON state database.** When **`CLAWQL_STATE_DATABASE_URL`** is set, `readJsonObjectFile`, `writeJsonObjectFileAtomic`, and `updateJsonObject` store a path inside **`CLAWQL_HOME`** as a row in `clawql_state`. Unset keeps files. The login role must be `NOSUPERUSER` and `NOBYPASSRLS`, and must be allowed to create and own `clawql_state`. A superuser login is refused. Vault secret files (`vault/*.json`) stay on disk. Copy existing files with `clawql state migrate --from-files` (`--dry-run` reports count and hash).
 
 ## Full References
 

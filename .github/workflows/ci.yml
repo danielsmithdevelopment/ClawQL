@@ -916,7 +916,8 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      CLAWQL_STATE_DATABASE_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_state
+      CLAWQL_STATE_DATABASE_ADMIN_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_state
+      CLAWQL_STATE_DATABASE_URL: postgres://clawql_state_app:clawql_state_app@127.0.0.1:5432/clawql_state
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -927,6 +928,26 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Create non-superuser state app role
+        run: |
+          node --input-type=module -e '
+            import pg from "pg";
+            const admin = new pg.Client({ connectionString: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL });
+            await admin.connect();
+            await admin.query(`
+              DO $$
+              BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '\''clawql_state_app'\'') THEN
+                  CREATE ROLE clawql_state_app LOGIN PASSWORD '\''clawql_state_app'\'' NOSUPERUSER NOBYPASSRLS;
+                END IF;
+              END
+              $$;
+            `);
+            await admin.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_app");
+            await admin.query("GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_app");
+            await admin.end();
+          '
 
       - name: Build clawql-core
         run: npm run build -w clawql-merkle -w clawql-core

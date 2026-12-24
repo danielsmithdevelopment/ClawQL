@@ -10,11 +10,13 @@ export {
   JsonStateStoreLive,
   JsonStateStoreService,
   StateDatabaseError,
+  isDiskOnlySecretStatePath,
   orgIdFromStatePath,
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  dropStateTableForTests,
 } from "./postgres-json-state.js";
 export {
   hashJsonObject,

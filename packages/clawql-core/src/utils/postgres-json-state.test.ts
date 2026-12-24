@@ -33,4 +33,20 @@ describe("postgres json state path helpers", () => {
       })
     ).toBe(false);
   });
+
+  it("keeps vault secret files on disk even when the database URL is set", () => {
+    const env = {
+      CLAWQL_HOME: "/home/clawql",
+      CLAWQL_STATE_DATABASE_URL: "postgres://clawql_state_app@127.0.0.1/clawql_state",
+    };
+    expect(shouldUsePostgresJsonState("/home/clawql/vault/providers.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/vault/connection-secrets.json", env)).toBe(
+      false
+    );
+    expect(shouldUsePostgresJsonState("/home/clawql/vault/secrets-manager.json", env)).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/vault/connection-secrets.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
+  });
 });

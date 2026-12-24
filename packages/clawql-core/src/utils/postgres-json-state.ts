@@ -39,6 +39,10 @@ type PgClient = pg.PoolClient;
 let pool: PgPool | null = null;
 let poolUrl: string | null = null;
 let schemaReady = false;
+let schemaApply: Promise<void> | null = null;
+
+/** Session lock so two processes cannot run schema DDL at the same time. */
+const SCHEMA_LOCK_KEY = 8729142901;
 
 export function stateDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   const url = env.CLAWQL_STATE_DATABASE_URL?.trim();
@@ -60,15 +64,31 @@ export function isPathInsideHome(path: string, home: string): boolean {
 }
 
 /**
- * True when the URL is set and `path` sits inside `$CLAWQL_HOME`
- * (or `~/.ClawQL` when the home env is unset).
+ * Vault JSON stays on disk. Connection secrets and provider keys must never
+ * enter `clawql_state`, including helper reads and writes.
+ */
+export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
+  if (!isPathInsideHome(path, home)) return false;
+  const rel = relative(resolve(home), resolve(path)).split(sep).join("/");
+  if (!rel || rel.startsWith("..")) return false;
+  const base = rel.split("/").pop() ?? "";
+  if (!base.endsWith(".json")) return false;
+  return rel === `vault/${base}` || rel.includes("/vault/");
+}
+
+/**
+ * True when the URL is set, `path` sits inside `$CLAWQL_HOME`, and the path is
+ * not a vault secret file.
  */
 export function shouldUsePostgresJsonState(
   path: string,
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (!stateDatabaseUrl(env)) return false;
-  return isPathInsideHome(path, resolveStateHome(env));
+  const home = resolveStateHome(env);
+  if (!isPathInsideHome(path, home)) return false;
+  if (isDiskOnlySecretStatePath(path, home)) return false;
+  return true;
 }
 
 function orgIdLooksValid(orgId: string): boolean {
@@ -153,6 +173,22 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
   return pool;
 }
 
+export const CLAWQL_STATE_ACCESS_SETTING = "clawql.state_access";
+
+const STATE_ROW_POLICY = `
+(
+  (
+    org_id IS NOT NULL
+    AND org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+    AND COALESCE(NULLIF(current_setting('${CLAWQL_STATE_ACCESS_SETTING}', true), ''), 'org') = 'org'
+  )
+  OR (
+    org_id IS NULL
+    AND current_setting('${CLAWQL_STATE_ACCESS_SETTING}', true) = 'system'
+  )
+)
+`;
+
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS ${CLAWQL_STATE_TABLE} (
   path text PRIMARY KEY,
@@ -164,51 +200,118 @@ CREATE TABLE IF NOT EXISTS ${CLAWQL_STATE_TABLE} (
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_TENANT_ROLE}') THEN
-    CREATE ROLE ${CLAWQL_STATE_TENANT_ROLE} NOLOGIN;
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_STATE_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_STATE_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_STATE_TABLE} FORCE ROW LEVEL SECURITY;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_SYSTEM_ROLE}') THEN
-    CREATE ROLE ${CLAWQL_STATE_SYSTEM_ROLE} NOLOGIN;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_STATE_TABLE}'
+      AND policyname = 'clawql_state_iso'
+  ) THEN
+    CREATE POLICY clawql_state_iso ON ${CLAWQL_STATE_TABLE}
+      FOR ALL
+      TO PUBLIC
+      USING ${STATE_ROW_POLICY}
+      WITH CHECK ${STATE_ROW_POLICY};
   END IF;
 END
 $$;
-
-GRANT ${CLAWQL_STATE_TENANT_ROLE} TO CURRENT_USER;
-GRANT ${CLAWQL_STATE_SYSTEM_ROLE} TO CURRENT_USER;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
-GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
-
-ALTER TABLE ${CLAWQL_STATE_TABLE} ENABLE ROW LEVEL SECURITY;
-ALTER TABLE ${CLAWQL_STATE_TABLE} FORCE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS clawql_state_tenant_iso ON ${CLAWQL_STATE_TABLE};
-CREATE POLICY clawql_state_tenant_iso ON ${CLAWQL_STATE_TABLE}
-  FOR ALL
-  TO ${CLAWQL_STATE_TENANT_ROLE}
-  USING (
-    org_id IS NOT NULL
-    AND org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
-  )
-  WITH CHECK (
-    org_id IS NOT NULL
-    AND org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
-  );
-
-DROP POLICY IF EXISTS clawql_state_system_iso ON ${CLAWQL_STATE_TABLE};
-CREATE POLICY clawql_state_system_iso ON ${CLAWQL_STATE_TABLE}
-  FOR ALL
-  TO ${CLAWQL_STATE_SYSTEM_ROLE}
-  USING (org_id IS NULL)
-  WITH CHECK (org_id IS NULL);
 `;
+
+async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
+  const result = await client.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+    `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`
+  );
+  const row = result.rows[0];
+  if (!row || row.rolsuper || row.rolbypassrls) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_URL login role must not be a superuser or BYPASSRLS role",
+    });
+  }
+}
+
+async function schemaIsCurrent(client: PgClient): Promise<boolean> {
+  const result = await client.query<{
+    has_table: boolean;
+    rls_forced: boolean;
+    has_policy: boolean;
+  }>(
+    `SELECT
+       to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL AS has_table,
+       EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_STATE_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AS rls_forced,
+       EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_STATE_TABLE}'
+           AND policyname = 'clawql_state_iso'
+       ) AS has_policy`
+  );
+  const row = result.rows[0];
+  return Boolean(row?.has_table && row.rls_forced && row.has_policy);
+}
+
+async function withSchemaLock<T>(p: PgPool, fn: (client: PgClient) => Promise<T>): Promise<T> {
+  const client = await p.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [SCHEMA_LOCK_KEY]);
+    try {
+      return await fn(client);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1::bigint)", [SCHEMA_LOCK_KEY]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+async function applySchema(p: PgPool): Promise<void> {
+  const client = await p.connect();
+  try {
+    await assertLoginCannotBypassRls(client);
+  } finally {
+    client.release();
+  }
+  await withSchemaLock(p, async (locked) => {
+    if (await schemaIsCurrent(locked)) return;
+    await locked.query(SCHEMA_SQL);
+  });
+}
 
 async function ensureSchema(env: NodeJS.ProcessEnv): Promise<PgPool> {
   const p = getPool(env);
   if (!schemaReady) {
+    if (!schemaApply) {
+      schemaApply = applySchema(p)
+        .then(() => {
+          schemaReady = true;
+        })
+        .finally(() => {
+          schemaApply = null;
+        });
+    }
     try {
-      await p.query(SCHEMA_SQL);
-      schemaReady = true;
+      await schemaApply;
     } catch (cause) {
+      if (cause instanceof StateDatabaseError) throw cause;
       throw wrapDbError(cause, "schema");
     }
   }
@@ -231,10 +334,13 @@ async function withRoleTransaction<T>(
   try {
     await client.query("BEGIN");
     if (orgId) {
-      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ACCESS_SETTING, "org"]);
       await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ORG_SETTING, orgId]);
     } else {
-      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [
+        CLAWQL_STATE_ACCESS_SETTING,
+        "system",
+      ]);
       await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ORG_SETTING, ""]);
     }
     const result = await fn(client);
@@ -387,13 +493,16 @@ export async function queryStateAsRoleForTests(input: {
   try {
     await client.query("BEGIN");
     if (input.role === "tenant") {
-      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ACCESS_SETTING, "org"]);
       await client.query(`SELECT set_config($1, $2, true)`, [
         CLAWQL_STATE_ORG_SETTING,
         input.orgId ?? "",
       ]);
     } else if (input.role === "system") {
-      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [
+        CLAWQL_STATE_ACCESS_SETTING,
+        "system",
+      ]);
       await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ORG_SETTING, ""]);
     }
     const result = await client.query(input.sql, input.params);
@@ -417,15 +526,27 @@ export async function resetStatePostgresPoolForTests(): Promise<void> {
     pool = null;
     poolUrl = null;
     schemaReady = false;
+    schemaApply = null;
   }
 }
 
-/** Superuser / table owner path for tests. Truncates every row. */
+/** Table owner path for tests. Truncates every row. */
 export async function truncateStateTableForTests(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const p = await ensureSchema(env);
-  await p.query(`TRUNCATE ${CLAWQL_STATE_TABLE}`);
+  await withSchemaLock(p, async (client) => {
+    await client.query(`TRUNCATE ${CLAWQL_STATE_TABLE}`);
+  });
+}
+
+/** Drop the state table so the next helper call must create schema again. */
+export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const p = getPool(env);
+  await withSchemaLock(p, async (client) => {
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
+  });
+  schemaReady = false;
 }
 
 export class JsonStateStoreService extends Context.Service<
