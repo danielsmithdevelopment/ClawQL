@@ -26,6 +26,12 @@ const KIND_MAP: Record<PaymentEventKind, Classified> = {
     taxTreatment: "taxable_revenue",
     counterpartyKind: "customer",
   },
+  STRIPE_REFUND: {
+    direction: "outflow",
+    category: "saas_revenue",
+    taxTreatment: "taxable_revenue",
+    counterpartyKind: "customer",
+  },
   STRIPE_PAYMENT_FAILED: {
     direction: "internal",
     category: "other",

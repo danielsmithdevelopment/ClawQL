@@ -1,9 +1,7 @@
 import { Context, Effect, Layer } from "effect";
 import { PaymentsConfigService } from "../config/payments-config-service.js";
-import { buildStripeMeterReportedEntry } from "../audit/events.js";
 import type { ConfigError } from "../errors/payment-errors.js";
 import type { PaymentError } from "../errors/payment-errors.js";
-import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { StripeApiError, StripeNotConfigured } from "./stripe-errors.js";
 import {
   StripeClientService,
@@ -77,17 +75,12 @@ export class StripeMeterService extends Context.Service<
 
 export function stripeMeterLiveLayer(
   env: NodeJS.ProcessEnv = process.env
-): Layer.Layer<
-  StripeMeterService,
-  never,
-  StripeClientService | PaymentsConfigService | PaymentAuditService
-> {
+): Layer.Layer<StripeMeterService, never, StripeClientService | PaymentsConfigService> {
   return Layer.effect(
     StripeMeterService,
     Effect.gen(function* () {
       const stripeClient = yield* StripeClientService;
       const configService = yield* PaymentsConfigService;
-      const audit = yield* PaymentAuditService;
 
       const resolveMeterConfig = (runEnv: NodeJS.ProcessEnv = env) =>
         Effect.gen(function* () {
@@ -120,48 +113,10 @@ export function stripeMeterLiveLayer(
           return { id: event.identifier, value: input.value };
         });
 
-      const reportInferenceUsageIfEnabled = (input: ReportInferenceMeterUsageInput) =>
-        Effect.gen(function* () {
-          const runEnv = input.env ?? env;
-          if (!isStripeMeterReportingActive(runEnv)) {
-            return { reported: false as const, reason: "stripe meter reporting is disabled" };
-          }
-
-          const meterConfig = yield* resolveMeterConfig(runEnv);
-          if (!meterConfig) {
-            return {
-              reported: false as const,
-              reason: "stripe customer id or meter event name is not configured",
-            };
-          }
-
-          const value = input.value ?? 1;
-          const identifier =
-            input.identifier ??
-            buildInferenceMeterIdentifier({
-              tenantId: input.tenantId,
-              correlationId: input.correlationId,
-            });
-
-          const result = yield* reportMeteredUsage({
-            eventName: meterConfig.eventName,
-            stripeCustomerId: meterConfig.customerId,
-            value,
-            identifier,
-            env: runEnv,
-          });
-
-          yield* audit.appendEntry(
-            buildStripeMeterReportedEntry({
-              tenantId: input.tenantId,
-              value,
-              eventName: meterConfig.eventName,
-              stripeCustomerId: meterConfig.customerId,
-              correlationId: input.correlationId,
-            })
-          );
-
-          return { reported: true as const, eventId: result.id, value: result.value };
+      const reportInferenceUsageIfEnabled = (_input: ReportInferenceMeterUsageInput) =>
+        Effect.succeed({
+          reported: false as const,
+          reason: "model usage is not billed; customers bring their own model key",
         });
 
       return StripeMeterService.of({

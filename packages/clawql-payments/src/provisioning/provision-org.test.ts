@@ -35,8 +35,7 @@ describe("CPC helpers", () => {
   });
 
   it("maps plan scopes", () => {
-    expect(apiKeyScopesForPlan("free")).toEqual(["search", "memory"]);
-    expect(apiKeyScopesForPlan("team")).toContain("execute");
+    expect(apiKeyScopesForPlan("internal")).toContain("execute");
   });
 });
 
@@ -63,7 +62,8 @@ describe("provisionOrgInputFromCheckoutSession", () => {
       metadata: {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
-        clawql_plan: "team",
+        clawql_org_id: "acme",
+        clawql_plan: "internal",
         clawql_billing_mode: "hybrid",
       },
       customer_details: null,
@@ -71,8 +71,8 @@ describe("provisionOrgInputFromCheckoutSession", () => {
     });
     expect(handoff.ok).toBe(true);
     if (handoff.ok) {
-      expect(handoff.input.orgId).toBeUndefined();
-      expect(handoff.input.planId).toBe("team");
+      expect(handoff.input.orgId).toBe("acme");
+      expect(handoff.input.planId).toBe("internal");
       expect(handoff.input.billingMode).toBe("hybrid");
       expect(handoff.input.stripeCustomerId).toBe("cus_1");
       expect(handoff.input.ownerEmail).toBe("owner@acme.com");
@@ -119,7 +119,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Acme",
           orgId: "acme",
           ownerEmail: "owner@acme.com",
-          planId: "pro",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
           stripeCustomerId: "cus_test",
@@ -135,7 +135,7 @@ describe("ProvisionOrgService", () => {
     const org = await getOrg("acme", process.env);
     expect(org?.billingMode).toBe("stripe_invoice");
     expect(org?.createdVia).toBe("enterprise_sales");
-    expect(org?.planId).toBe("pro");
+    expect(org?.planId).toBe("internal");
     expect(org?.stripeCustomerId).toBe("cus_test");
     expect(org?.members).toHaveLength(1);
     expect(org?.members[0]?.orgRole).toBe("billing_admin");
@@ -154,7 +154,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Credits Co",
           orgId: "creditsco",
           ownerEmail: "o@credits.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "credits_only",
         });
@@ -172,7 +172,7 @@ describe("ProvisionOrgService", () => {
     );
     expect(skipped.reported).toBe(false);
     if (!skipped.reported) {
-      expect(skipped.reason).toMatch(/credits_only/);
+      expect(skipped.reason).toMatch(/model usage is not billed/);
     }
 
     await runPaymentsEffect(
@@ -182,7 +182,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Meter Co",
           orgId: "meterco",
           ownerEmail: "o@meter.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "hybrid",
           stripeCustomerId: "cus_meter",
@@ -206,7 +206,7 @@ describe("ProvisionOrgService", () => {
     );
     expect(noFlag.reported).toBe(false);
     if (!noFlag.reported) {
-      expect(noFlag.reason).toMatch(/disabled/);
+      expect(noFlag.reason).toMatch(/model usage is not billed/);
     }
   });
 
@@ -218,7 +218,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Acme",
           orgId: "acme",
           ownerEmail: "owner@acme.com",
-          planId: "team",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
           stripeCustomerId: "cus_real_acme",
@@ -238,7 +238,7 @@ describe("ProvisionOrgService", () => {
         return yield* svc.provisionOrg({
           orgName: "Acme",
           ownerEmail: "stranger@evil.com",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "stripe_checkout",
           stripeCheckoutSessionId: "cs_stranger_acme",
@@ -252,7 +252,7 @@ describe("ProvisionOrgService", () => {
     expect(stranger.orgId).toMatch(/^org_[0-9a-f]{32}$/);
 
     const real = await getOrg("acme", process.env);
-    expect(real?.planId).toBe("team");
+    expect(real?.planId).toBe("internal");
     expect(real?.stripeCustomerId).toBe("cus_real_acme");
     expect(real?.stripeSubscriptionId).toBe("sub_real_acme");
     expect(real?.members).toHaveLength(1);
@@ -280,7 +280,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Replay Co",
           orgId: "replayco",
           ownerEmail: "o@replay.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "stripe_checkout",
           stripeCheckoutSessionId: "cs_replay_1",
@@ -298,7 +298,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Replay Co",
           orgId: "replayco",
           ownerEmail: "o@replay.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "stripe_checkout",
           stripeCheckoutSessionId: "cs_replay_1",
@@ -339,7 +339,7 @@ describe("provisionOrgLiveLayer composition", () => {
           return yield* svc.provisionOrg({
             orgName: "Layer Co",
             ownerEmail: "a@layer.co",
-            planId: "free",
+            planId: "internal",
             createdVia: "self_serve",
             billingMode: "credits_only",
             env,

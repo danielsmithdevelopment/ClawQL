@@ -381,7 +381,7 @@ export async function runPaymentsOrgProvision(options: OrgCliOptions): Promise<n
   requireCredits();
   const email = options.email?.trim();
   const orgName = options.displayName?.trim() || options.orgId?.trim();
-  const planId = (options.planId?.trim() || "team") as "free" | "pro" | "team" | "enterprise";
+  const planId = options.planId?.trim() || "";
   if (!email || !orgName) {
     console.error(
       "Usage: clawql payments org provision --email owner@acme.com --name Acme [--org-id acme] [--plan team] [--billing-mode stripe_invoice]"

@@ -10,15 +10,15 @@ export type StoreIapPlatform = "app_store" | "play" | "fixture";
 
 export type StoreIapProduct = {
   readonly productId: string;
-  readonly planId: Exclude<ClawqlPlanId, "free" | "enterprise">;
+  readonly planId: ClawqlPlanId;
   readonly period: "monthly" | "annual";
 };
 
 export const STORE_IAP_PRODUCTS: readonly StoreIapProduct[] = [
-  { productId: "clawql_pro_monthly", planId: "pro", period: "monthly" },
-  { productId: "clawql_pro_annual", planId: "pro", period: "annual" },
-  { productId: "clawql_team_monthly", planId: "team", period: "monthly" },
-  { productId: "clawql_team_annual", planId: "team", period: "annual" },
+  { productId: "clawql_pro_monthly", planId: "internal", period: "monthly" },
+  { productId: "clawql_pro_annual", planId: "internal", period: "annual" },
+  { productId: "clawql_team_monthly", planId: "internal", period: "monthly" },
+  { productId: "clawql_team_annual", planId: "internal", period: "annual" },
 ] as const;
 
 const BY_ID = new Map(STORE_IAP_PRODUCTS.map((p) => [p.productId, p]));

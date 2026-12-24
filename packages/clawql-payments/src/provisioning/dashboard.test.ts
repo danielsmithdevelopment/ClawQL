@@ -91,7 +91,7 @@ describe("CPC dashboard", () => {
           },
         ],
         periodEndPolicy: "expire_to_pool",
-        planId: "team",
+        planId: "internal",
         billingMode: "hybrid",
         createdVia: "self_serve",
         createdAt: new Date().toISOString(),
@@ -145,7 +145,7 @@ describe("CPC dashboard", () => {
         rolePolicies: [],
         members: [],
         periodEndPolicy: "expire_to_pool",
-        planId: "team",
+        planId: "internal",
         billingMode: "hybrid",
         createdVia: "self_serve",
         createdAt: new Date().toISOString(),
@@ -222,7 +222,7 @@ describe("CPC dashboard", () => {
           orgName: "Dash Co",
           orgId: "dashco",
           ownerEmail: "owner@dash.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
         });
@@ -238,7 +238,7 @@ describe("CPC dashboard", () => {
       expect(html).toContain("Plan / billing");
       expect(html).toContain("API keys");
       expect(html).toContain("dashco");
-      expect(html).toContain("pro");
+      expect(html).toContain("internal");
       // §5 empty state against real (empty) registries — not ledger/heuristic stand-in
       expect(html).toContain("Connect your first gateway");
       expect(html).toContain("gateway registry");
@@ -268,7 +268,7 @@ describe("CPC dashboard", () => {
             rolePolicies: [],
             members: [],
             periodEndPolicy: "expire_to_pool",
-            planId: "free",
+            planId: "internal",
             billingMode: "prepaid_credits",
             createdVia: "self_serve",
             createdAt: new Date().toISOString(),

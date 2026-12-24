@@ -125,6 +125,23 @@ if ! docker exec "$NAME" sh -c "mkdir -p \"$home\" && touch \"$home/.t21d-write\
 fi
 echo "CLAWQL_HOME writable"
 
+# Hosted billing is on for CLAWQL_MANAGED_MULTI_TENANT. Seed the smoke org on
+# the internal plan so the upload probe is not answered with billing_no_plan.
+docker exec \
+  -e CLAWQL_CREDITS_ENABLED=1 \
+  -e CLAWQL_HOME="$home" \
+  "$NAME" \
+  node --input-type=module -e '
+    import { createOrg } from "clawql-payments";
+    await createOrg({
+      orgId: "org_t21d",
+      billingAdminTenantId: "user_t21d_uploader",
+      billingAdminEmail: "uploader@t21d.test",
+      planId: "internal",
+    });
+  '
+echo "seeded internal plan for org_t21d"
+
 upload_file="$(mktemp)"
 printf '%s\n' "T21d dashboard image upload probe." > "$upload_file"
 upload_body="$(mktemp)"

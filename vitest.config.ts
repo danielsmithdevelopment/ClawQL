@@ -58,6 +58,7 @@ export default defineConfig({
       "packages/openbench-dataset/src/**/*.test.ts",
       "packages/clawql-payments/src/**/*.test.ts",
       "packages/clawql-providers/src/**/*.test.ts",
+      "scripts/ops/stripe-setup.test.mjs",
       "packages/clawql-release/src/**/*.test.ts",
       "packages/panguard-mcp-bridge/src/**/*.test.ts",
       "packages/clawql-harness/src/**/*.test.ts",

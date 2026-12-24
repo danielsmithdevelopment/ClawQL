@@ -11,6 +11,8 @@ import {
   makeClawqlHome,
   managedRequest,
   mintAccessTokenJwt,
+  ensureInternalWireMember,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -37,6 +39,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
     stub = await startSupabaseStub();
     home = await makeClawqlHome();
     applyManagedEnv({ home, stub });
+    await provisionInternalWireOrg("org_wire_a");
   });
 
   afterEach(async () => {
@@ -47,12 +50,17 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
     }
   });
 
-  function registerApprover(token: string): void {
+  async function registerApprover(token: string): Promise<void> {
     stub.users.set(token, {
       id: "user-enroll",
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: "org_wire_a", org_name: "A" },
       user_metadata: { full_name: "Approver" },
+    });
+    await ensureInternalWireMember({
+      orgId: "org_wire_a",
+      userId: "user-enroll",
+      email: "approver@example.com",
     });
   }
 
@@ -87,7 +95,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
   it("DB6) first enroll with only fresh iat (no auth_time) → 403 recent_sign_in_required", async () => {
     const now = Math.floor(Date.now() / 1000);
     const token = mintAccessTokenJwt({ sub: "user-enroll", iat: now, aud: "authenticated" });
-    registerApprover(token);
+    await registerApprover(token);
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -111,7 +119,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
       auth_time: now,
       aud: "authenticated",
     });
-    registerApprover(token);
+    await registerApprover(token);
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -139,7 +147,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
       auth_time: now,
       aud: "authenticated",
     });
-    registerApprover(token);
+    await registerApprover(token);
     const ids = await seedApproverKeys(2);
     const { POST } = await import("./route");
     const res = await POST(
@@ -163,7 +171,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
       auth_time: now,
       aud: "authenticated",
     });
-    registerApprover(token);
+    await registerApprover(token);
     const ids = await seedApproverKeys(3);
     const { POST, GET } = await import("./route");
 

@@ -23,12 +23,9 @@ function metaString(metadata: Stripe.Metadata | null | undefined, key: string): 
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
 }
 
-function mapPlan(raw: string | undefined): ClawqlPlanId {
-  if (raw && isClawqlPlanId(raw)) return raw;
-  const lower = raw?.trim().toLowerCase();
-  if (lower === "developer" || lower === "teams") return "pro";
-  if (lower === "trial") return "free";
-  return "pro";
+function mapPlan(raw: string | undefined, env: NodeJS.ProcessEnv = process.env): ClawqlPlanId {
+  if (raw && isClawqlPlanId(raw, env)) return raw;
+  throw new Error("checkout session plan is missing or not in the price file");
 }
 
 function mapBillingMode(mode: string | undefined, explicit: string | undefined): OrgBillingMode {
@@ -61,12 +58,15 @@ export function provisionOrgInputFromCheckoutSession(
   const metadata = session.metadata;
   const flag = metaString(metadata, "clawql_provision_org");
   const orgName = metaString(metadata, "clawql_org_name") || metaString(metadata, "org_name");
-  const wantsProvision = flag === "1" || flag === "true" || Boolean(orgName);
+  const existingOrgId = metaString(metadata, "clawql_org_id");
+  const wantsProvision =
+    flag === "1" || flag === "true" || Boolean(orgName) || Boolean(existingOrgId);
 
   if (!wantsProvision) {
     return {
       ok: false,
-      reason: "checkout session missing clawql_provision_org / clawql_org_name metadata",
+      reason:
+        "checkout session missing clawql_provision_org / clawql_org_name / clawql_org_id metadata",
     };
   }
 
@@ -80,11 +80,17 @@ export function provisionOrgInputFromCheckoutSession(
     return { ok: false, reason: "checkout session has no owner email" };
   }
 
-  const planId = mapPlan(
-    metaString(metadata, "clawql_plan") ||
-      metaString(metadata, "clawql_tier") ||
-      metaString(metadata, "plan")
-  );
+  let planId: ClawqlPlanId;
+  try {
+    planId = mapPlan(
+      metaString(metadata, "clawql_plan") ||
+        metaString(metadata, "clawql_tier") ||
+        metaString(metadata, "plan"),
+      options.env
+    );
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
   const billingMode = mapBillingMode(
     session.mode ?? undefined,
     metaString(metadata, "clawql_billing_mode")
@@ -124,6 +130,7 @@ export function provisionOrgInputFromCheckoutSession(
     ok: true,
     input: {
       orgName: orgName || ownerEmail.split("@")[1] || "customer",
+      orgId: existingOrgId,
       ownerEmail,
       planId,
       createdVia,
