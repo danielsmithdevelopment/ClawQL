@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { Button } from "@/components/ui/button";
 import {
   detectManagedLocalInference,
@@ -13,6 +14,7 @@ import {
   meshManagedLocalInference,
   pwaManagedLocalInference,
   registerManagedLocalInference,
+  removeManagedLocalInference,
   reportManagedLocalInferenceDevice,
   verifyManagedLocalInference,
   type ManagedLocalInferenceState,
@@ -21,10 +23,7 @@ import {
   browserVerifyRegisteredEndpoint,
   reporterFromThisBrowser,
 } from "@/lib/managed/live/local-inference-browser-check";
-import {
-  formatAbsoluteCheckedAt,
-  formatRelativeCheckedAt,
-} from "@/lib/managed/relative-time";
+import { formatAbsoluteCheckedAt, formatRelativeCheckedAt } from "@/lib/managed/relative-time";
 
 type GpuInfoLike = {
   description?: string;
@@ -62,8 +61,7 @@ async function collectBrowserHardwareReport(): Promise<{
   }
   return {
     memoryBytes,
-    cpuCount:
-      typeof nav.hardwareConcurrency === "number" ? nav.hardwareConcurrency : null,
+    cpuCount: typeof nav.hardwareConcurrency === "number" ? nav.hardwareConcurrency : null,
     platform: nav.platform || null,
     gpuModel,
     webgpu,
@@ -75,17 +73,20 @@ function formatMemory(bytes: number | null | undefined): string {
   return `${Math.round((bytes / (1024 * 1024 * 1024)) * 10) / 10} GB`;
 }
 
+function sessionLooksAdmin(role: string): boolean {
+  return /admin|owner/i.test(role);
+}
 
 export function LocalInferenceOnboardingPage() {
+  const session = useManagedSession();
+  const admin = sessionLooksAdmin(session.role);
   const [state, setState] = useState<ManagedLocalInferenceState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [diagnosis, setDiagnosis] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [authKey, setAuthKey] = useState("");
   const [controlPlane, setControlPlane] = useState<"headscale" | "tailscale">("tailscale");
-  const [certTier, setCertTier] = useState<"own-domain" | "internal-acme" | "airgap">(
-    "own-domain",
-  );
+  const [certTier, setCertTier] = useState<"own-domain" | "internal-acme" | "airgap">("own-domain");
   const [loginServer, setLoginServer] = useState("");
   const [httpsUrl, setHttpsUrl] = useState("");
   const [nodeName, setNodeName] = useState("");
@@ -135,7 +136,8 @@ export function LocalInferenceOnboardingPage() {
     if (!state?.httpsUrl) return;
     const standalone =
       window.matchMedia("(display-mode: standalone)").matches ||
-      ("standalone" in navigator && Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
+      ("standalone" in navigator &&
+        Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
     if (!standalone) return;
     let cancelled = false;
     void (async () => {
@@ -218,9 +220,9 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">1. Detect machine</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            If this console is on the machine that will serve models, it measures host memory
-            and CPU. A hosted console cannot see visitor hardware, so this page reports
-            navigator and optional WebGPU instead. GPU model is shown only when reported.
+            If this console is on the machine that will serve models, it measures host memory and
+            CPU. A hosted console cannot see visitor hardware, so this page reports navigator and
+            optional WebGPU instead. GPU model is shown only when reported.
           </p>
           {detect ? (
             <ul className="mt-3 space-y-1 text-sm">
@@ -370,9 +372,7 @@ export function LocalInferenceOnboardingPage() {
               data-testid="local-inference-auth-key"
             />
           </label>
-          {meshDetail ? (
-            <p className="mt-2 text-xs text-muted-foreground">{meshDetail}</p>
-          ) : null}
+          {meshDetail ? <p className="mt-2 text-xs text-muted-foreground">{meshDetail}</p> : null}
           <Button
             type="button"
             size="sm"
@@ -407,8 +407,8 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">4. Register endpoint</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Paste the node HTTPS name. Hermes and OpenClaw sit behind this one
-            clawql-inference URL. They are not Agent Chat coding-agent providers.
+            Paste the node HTTPS name. Hermes and OpenClaw sit behind this one clawql-inference URL.
+            They are not Agent Chat coding-agent providers.
           </p>
           <label className="mt-3 flex flex-col gap-1 text-xs text-muted-foreground">
             Node HTTPS URL
@@ -439,26 +439,54 @@ export function LocalInferenceOnboardingPage() {
               ) : null}
             </p>
           ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="mt-3"
-            disabled={busy !== null || !httpsUrl.trim()}
-            data-testid="local-inference-register-run"
-            onClick={() => {
-              void run("register", async () => {
-                const next = await registerManagedLocalInference({
-                  httpsUrl,
-                  nodeName,
+          {state?.removedAt && !state.httpsUrl ? (
+            <p className="mt-2 text-sm" data-testid="local-inference-removed">
+              The local inference endpoint was removed.
+            </p>
+          ) : null}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy !== null || !httpsUrl.trim()}
+              data-testid="local-inference-register-run"
+              onClick={() => {
+                void run("register", async () => {
+                  const next = await registerManagedLocalInference({
+                    httpsUrl,
+                    nodeName,
+                  });
+                  setState((prev) => ({ ...(prev ?? next), ...next }));
+                  if (next.nodeName) setNodeName(next.nodeName);
                 });
-                setState((prev) => ({ ...(prev ?? next), ...next }));
-                if (next.nodeName) setNodeName(next.nodeName);
-              });
-            }}
-          >
-            {busy === "register" ? "Saving…" : "Register endpoint"}
-          </Button>
+              }}
+            >
+              {busy === "register" ? "Saving…" : "Register endpoint"}
+            </Button>
+            {admin && state?.httpsUrl ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy !== null}
+                data-testid="local-inference-remove-run"
+                onClick={() => {
+                  void run("remove", async () => {
+                    const next = await removeManagedLocalInference();
+                    setState((prev) => ({ ...(prev ?? next), ...next }));
+                    setHttpsUrl("");
+                    setPairingSvg(null);
+                    setPairingLinkUrl(null);
+                    setPairingLinkOpen(false);
+                    setPairingExpiresAt(null);
+                  });
+                }}
+              >
+                {busy === "remove" ? "Removing…" : "Remove endpoint"}
+              </Button>
+            ) : null}
+          </div>
         </section>
 
         <section
@@ -467,10 +495,10 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">5. Verify</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            This browser fetches the registered endpoint for health and a tiny completion,
-            then reports the result. The cloud does not probe the node. A desktop result is
-            provisional. The phone check is the meaningful green state. The report is a
-            device attestation, not a cloud measurement.
+            This browser fetches the registered endpoint for health and a tiny completion, then
+            reports the result. The cloud does not probe the node. A desktop result is provisional.
+            The phone check is the meaningful green state. The report is a device attestation, not a
+            cloud measurement.
           </p>
           {state?.lastVerify ? (
             <p className="mt-3 text-sm" data-testid="local-inference-last-verify">
@@ -507,7 +535,11 @@ export function LocalInferenceOnboardingPage() {
                 await reportManagedLocalInferenceDevice({
                   role: reporter === "phone" ? "phone" : "workstation",
                   nodeName: state.nodeName || new URL(state.httpsUrl).hostname,
-                  nodeReachable: report.endpointReached ? true : report.tlsOrDnsFailed ? false : null,
+                  nodeReachable: report.endpointReached
+                    ? true
+                    : report.tlsOrDnsFailed
+                      ? false
+                      : null,
                   endpointAnswering: report.healthOk,
                   modelLoaded: report.completionOk,
                 });
@@ -516,8 +548,8 @@ export function LocalInferenceOnboardingPage() {
                   setDiagnosis(
                     outcome.diagnosis
                       ? `${outcome.diagnosis.detail} Remedy: ${outcome.diagnosis.remedy}`
-                      : outcome.stored.lastVerify?.detail ??
-                          "Verify: the browser report did not include a successful completion.",
+                      : (outcome.stored.lastVerify?.detail ??
+                          "Verify: the browser report did not include a successful completion.")
                   );
                 }
               });
@@ -533,9 +565,9 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">6. Pair the phone</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            After the desktop endpoint check passes, this page shows a QR. One pairing
-            intent covers the QR and the optional link. Redeeming either path pairs one
-            phone. The QR expires in two minutes and rotates while displayed.
+            After the desktop endpoint check passes, this page shows a QR. One pairing intent covers
+            the QR and the optional link. Redeeming either path pairs one phone. The QR expires in
+            two minutes and rotates while displayed.
           </p>
           {pairingSvg ? (
             <div
@@ -562,7 +594,7 @@ export function LocalInferenceOnboardingPage() {
                   void run("pair-link", async () => {
                     const next = await issueManagedLocalInferencePairing(
                       window.location.origin,
-                      "link",
+                      "link"
                     );
                     setState((prev) => ({ ...(prev ?? next), ...next }));
                     setPairingLinkUrl(next.pairingLinkUrl ?? null);
@@ -620,10 +652,10 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">7. PWA</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Install this console on a phone. The org endpoint is already registered, so the
-            phone does not need a second local-inference setup. iOS uses Share, then Add to
-            Home Screen. Android can use the browser install prompt. Agent Chat stays
-            network-only in the service worker.
+            Install this console on a phone. The org endpoint is already registered, so the phone
+            does not need a second local-inference setup. iOS uses Share, then Add to Home Screen.
+            Android can use the browser install prompt. Agent Chat stays network-only in the service
+            worker.
           </p>
           <p className="mt-3 text-sm">
             Use the browser install control for ClawQL Cloud, or open{" "}

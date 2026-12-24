@@ -611,12 +611,43 @@ export function makeMcpEventsService(
   });
 }
 
-export const McpEventsServiceLive = Layer.succeed(
-  McpEventsService,
-  makeMcpEventsService({
-    store: createFileSubscriptionStore(),
-  })
-);
+let defaultEventStreamPublisher: EventStreamPublisher | undefined;
+let liveService: Context.Service.Shape<typeof McpEventsService> | undefined;
+
+/**
+ * Host boot sets the JetStream publisher before the process-wide Live layer is
+ * first built. Managed / multi-replica construction still fail-closes when this
+ * is unset.
+ */
+export function setMcpEventsDefaultEventStreamPublisher(
+  publisher: EventStreamPublisher | undefined
+): void {
+  defaultEventStreamPublisher = publisher;
+  liveService = undefined;
+}
+
+export function getMcpEventsDefaultEventStreamPublisher(): EventStreamPublisher | undefined {
+  return defaultEventStreamPublisher;
+}
+
+function liveMcpEventsService(): Context.Service.Shape<typeof McpEventsService> {
+  if (!liveService) {
+    liveService = makeMcpEventsService({
+      store: createFileSubscriptionStore(),
+      eventStreamPublisher: defaultEventStreamPublisher,
+    });
+  }
+  return liveService;
+}
+
+/** Lazy so importing clawql-mcp-events does not construct the service (or fail managed boot) at module load. */
+export const McpEventsServiceLive = Layer.sync(McpEventsService, () => liveMcpEventsService());
+
+/** Test helper — drop the cached Live instance so the next build sees current env / publisher. */
+export function resetMcpEventsServiceLiveForTests(): void {
+  liveService = undefined;
+  defaultEventStreamPublisher = undefined;
+}
 
 export function McpEventsServiceLayer(config: McpEventsConfig = {}): Layer.Layer<McpEventsService> {
   return Layer.succeed(McpEventsService, makeMcpEventsService(config));

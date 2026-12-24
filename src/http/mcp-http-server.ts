@@ -106,8 +106,12 @@ async function maybeConfigureMcpEventsProcessEmitter(): Promise<void> {
   if (!mcpEventsEnvEnabled()) return;
   try {
     const { configureMcpEventsProcessEmitter } = await import("../mcp/mcp-events-host.js");
-    configureMcpEventsProcessEmitter();
-  } catch {
+    await configureMcpEventsProcessEmitter();
+  } catch (err) {
+    const { eventsJetStreamRequiredEffect } = await import("clawql-mcp-events");
+    if (Effect.runSync(eventsJetStreamRequiredEffect())) {
+      throw err;
+    }
     /* mcp-events optional in slim test hosts */
   }
 }
@@ -935,13 +939,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       // Audit W3: tenant for events must come from verified claims, not filter args.
       const claimsTenant = claims?.tenantId?.trim() || undefined;
       try {
-        const { handleMcpEventsJsonRpc, McpEventsServiceLive } = await import("clawql-mcp-events");
+        const { handleMcpEventsJsonRpc } = await import("clawql-mcp-events");
+        const { hostMcpEventsServiceLayer } = await import("../mcp/mcp-events-host.js");
         const rpc = await Effect.runPromise(
           handleMcpEventsJsonRpc(
             { jsonrpc: "2.0", id: body.id, method: body.method, params: body.params },
             principal,
             { claimsTenant }
-          ).pipe(Effect.provide(McpEventsServiceLive))
+          ).pipe(Effect.provide(hostMcpEventsServiceLayer()))
         );
         res.status(200).json(rpc);
       } catch (err: unknown) {

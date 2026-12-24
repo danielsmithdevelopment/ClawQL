@@ -13,7 +13,13 @@ import {
 } from "./nats-subjects.js";
 import { handleMcpEventsJsonRpc } from "./jsonrpc.js";
 import { generateWhsecSecretSync } from "./secret.js";
-import { McpEventsService, McpEventsServiceLayer, makeMcpEventsService } from "./service.js";
+import {
+  McpEventsService,
+  McpEventsServiceLayer,
+  McpEventsServiceLive,
+  makeMcpEventsService,
+  resetMcpEventsServiceLiveForTests,
+} from "./service.js";
 import { createMemorySubscriptionStore } from "./store.js";
 import type { DeliverableEvent } from "./types.js";
 
@@ -392,6 +398,26 @@ describe("HTTP / MCP subscription store parity", () => {
         })
       ).not.toThrow();
     } finally {
+      if (prev === undefined) delete process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM;
+      else process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM = prev;
+    }
+  });
+
+  it("does not construct Live at import; managed Live still requires a publisher", async () => {
+    resetMcpEventsServiceLiveForTests();
+    const prev = process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM;
+    process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM = "1";
+    try {
+      await expect(
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const svc = yield* McpEventsService;
+            return yield* svc.list({});
+          }).pipe(Effect.provide(McpEventsServiceLive))
+        )
+      ).rejects.toThrow(/EventStreamPublisher/);
+    } finally {
+      resetMcpEventsServiceLiveForTests();
       if (prev === undefined) delete process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM;
       else process.env.CLAWQL_EVENTS_REQUIRE_JETSTREAM = prev;
     }
