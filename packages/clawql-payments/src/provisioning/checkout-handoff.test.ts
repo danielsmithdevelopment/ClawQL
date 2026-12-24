@@ -14,7 +14,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
         clawql_owner_email: "owner@acme.com",
-        clawql_plan: "pro",
+        clawql_plan: "internal",
         clawql_user_id: "usr_abcdef0123456789",
         clawql_supabase_user_id: "user-abc",
       },
@@ -40,7 +40,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
         clawql_owner_email: "owner@acme.com",
-        clawql_plan: "pro",
+        clawql_plan: "internal",
         clawql_supabase_user_id: "user-abc",
       },
     });

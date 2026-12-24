@@ -25,11 +25,7 @@ function metaString(metadata: Stripe.Metadata | null | undefined, key: string): 
 
 function mapPlan(raw: string | undefined): ClawqlPlanId {
   if (raw && isClawqlPlanId(raw)) return raw;
-  const lower = raw?.trim().toLowerCase();
-  if (lower === "developer") return "pro";
-  if (lower === "teams") return "team";
-  if (lower === "trial") return "free";
-  return "pro";
+  throw new Error("checkout session plan is missing or not in the price file");
 }
 
 function mapBillingMode(mode: string | undefined, explicit: string | undefined): OrgBillingMode {
@@ -81,11 +77,16 @@ export function provisionOrgInputFromCheckoutSession(
     return { ok: false, reason: "checkout session has no owner email" };
   }
 
-  const planId = mapPlan(
-    metaString(metadata, "clawql_plan") ||
-      metaString(metadata, "clawql_tier") ||
-      metaString(metadata, "plan")
-  );
+  let planId: ClawqlPlanId;
+  try {
+    planId = mapPlan(
+      metaString(metadata, "clawql_plan") ||
+        metaString(metadata, "clawql_tier") ||
+        metaString(metadata, "plan")
+    );
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
   const billingMode = mapBillingMode(
     session.mode ?? undefined,
     metaString(metadata, "clawql_billing_mode")

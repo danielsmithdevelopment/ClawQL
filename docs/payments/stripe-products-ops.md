@@ -21,14 +21,14 @@ clawql payments stripe catalog ensure
 clawql payments stripe catalog validate
 ```
 
-Defaults (override by editing env after ensure, or recreate in Dashboard):
+The price file has no paid plans until Daniel approves T48. Checkout is off. `node scripts/ops/stripe-setup.mjs` creates nothing.
 
-| Object               | Default                                        |
-| -------------------- | ---------------------------------------------- |
-| Pro recurring Price  | $29/mo USD → `STRIPE_PRO_PRICE_ID`             |
-| Team recurring Price | $99/mo USD → `STRIPE_TEAM_PRICE_ID`            |
-| Credit top-ups       | $20 / $100 / $500 one-time Prices              |
-| Model usage meter    | Not used. Customers bring their own model key. |
+| Object            | Default                                                      |
+| ----------------- | ------------------------------------------------------------ |
+| Paid plans        | None until T48                                               |
+| Credit top-ups    | None                                                         |
+| Model usage meter | Not used. Customers bring their own model key.               |
+| Internal plan     | Staging and Daniel's test orgs only; customers cannot get it |
 
 Canonical prices: [`packages/clawql-payments/src/plans/stripe-prices.json`](../../packages/clawql-payments/src/plans/stripe-prices.json). Preview with `node scripts/ops/stripe-setup.mjs`. Live mode is Daniel only (`--live` plus typed confirmation).
 

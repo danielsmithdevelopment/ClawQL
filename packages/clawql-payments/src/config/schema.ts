@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const PaymentsConfigSchema = z.object({
   tenantId: z.string().optional(),
-  plan: z.enum(["free", "pro", "team", "enterprise"]).default("free"),
+  plan: z.string().default(""),
   stripe: z
     .object({
       accountId: z.string().optional(),

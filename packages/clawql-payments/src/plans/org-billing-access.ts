@@ -1,54 +1,166 @@
 /**
  * Hosted org access after Stripe payment state changes.
- * past_due: warn, keep access while Stripe retries.
- * unpaid: read-only. Never delete data for non-payment. Export stays allowed.
+ * Status comes from subscription events. Access lasts until the paid period ends,
+ * then the org is read-only for 90 days with export open.
+ * Deletion stays off until T35's list is merged.
  */
+import { Effect } from "effect";
 import { getOrg, type OrgRecord } from "../credits/org.js";
+import { isManagedHosting } from "../credits/config.js";
+import { isCatalogPlanId, loadStripePrices } from "./stripe-prices.js";
+
+export const READ_ONLY_RETENTION_DAYS = 90;
+/** T35 is not merged. Keep the deletion step off. */
+export const CANCELLED_ORG_DELETION_ENABLED = false;
 
 export type OrgBillingAccess = {
   readonly orgId: string;
   readonly status: string | null;
   readonly readOnly: boolean;
+  readonly refused: boolean;
   readonly warn: boolean;
   readonly allowExport: true;
   readonly reason: string | null;
+  readonly deletionAtUnix: number | null;
+  readonly readOnlySinceUnix: number | null;
 };
+
+export type BillingAccessInput = {
+  readonly orgId: string;
+  readonly planId?: string | null;
+  readonly stripeSubscriptionStatus?: string | null;
+  readonly cancelAtPeriodEnd?: boolean;
+  readonly stripeCurrentPeriodEnd?: number | null;
+  readonly nowUnix?: number;
+  readonly hosted: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+function hostedNow(env: NodeJS.ProcessEnv): boolean {
+  return Effect.runSync(isManagedHosting(env));
+}
+
+function nowUnixFrom(env: NodeJS.ProcessEnv, fallback?: number): number {
+  if (typeof fallback === "number" && Number.isFinite(fallback)) return fallback;
+  const raw = env.CLAWQL_BILLING_NOW_UNIX?.trim();
+  if (raw) {
+    const n = Number.parseInt(raw, 10);
+    if (Number.isFinite(n)) return n;
+  }
+  return Math.floor(Date.now() / 1000);
+}
+
+export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAccess {
+  const status = (input.stripeSubscriptionStatus ?? "").trim().toLowerCase() || null;
+  const now = input.nowUnix ?? Math.floor(Date.now() / 1000);
+  const periodEnd =
+    typeof input.stripeCurrentPeriodEnd === "number" ? input.stripeCurrentPeriodEnd : null;
+
+  if (!input.hosted) {
+    return {
+      orgId: input.orgId,
+      status,
+      readOnly: false,
+      refused: false,
+      warn: false,
+      allowExport: true,
+      reason: null,
+      deletionAtUnix: null,
+      readOnlySinceUnix: null,
+    };
+  }
+
+  const planId = input.planId?.trim() || "";
+  if (!planId || !isCatalogPlanId(planId, input.env ?? process.env)) {
+    return {
+      orgId: input.orgId,
+      status,
+      readOnly: true,
+      refused: true,
+      warn: true,
+      allowExport: true,
+      reason:
+        "This organization has no plan. Hosted access is closed until a paid plan is assigned.",
+      deletionAtUnix: null,
+      readOnlySinceUnix: null,
+    };
+  }
+
+  if (status === "past_due") {
+    return {
+      orgId: input.orgId,
+      status,
+      readOnly: false,
+      refused: false,
+      warn: true,
+      allowExport: true,
+      reason:
+        "Payment failed at renewal. Stripe is retrying. Update the card in the billing portal.",
+      deletionAtUnix: null,
+      readOnlySinceUnix: null,
+    };
+  }
+
+  const ended = status === "canceled" || status === "cancelled" || status === "incomplete_expired";
+  const unpaid = status === "unpaid";
+  const periodStillOpen = periodEnd != null && now < periodEnd;
+
+  if ((ended || unpaid) && periodStillOpen && !unpaid) {
+    return {
+      orgId: input.orgId,
+      status,
+      readOnly: false,
+      refused: false,
+      warn: Boolean(input.cancelAtPeriodEnd),
+      allowExport: true,
+      reason: input.cancelAtPeriodEnd
+        ? "The subscription is set to cancel at the end of the paid period."
+        : null,
+      deletionAtUnix: null,
+      readOnlySinceUnix: null,
+    };
+  }
+
+  if (ended || unpaid || (input.cancelAtPeriodEnd && periodEnd != null && now >= periodEnd)) {
+    const start = periodEnd ?? now;
+    const deletionAt = start + READ_ONLY_RETENTION_DAYS * 86400;
+    return {
+      orgId: input.orgId,
+      status,
+      readOnly: true,
+      refused: false,
+      warn: true,
+      allowExport: true,
+      reason:
+        "Paid access has ended. The organization is read-only for 90 days. Export stays available.",
+      deletionAtUnix: deletionAt,
+      readOnlySinceUnix: start,
+    };
+  }
+
+  return {
+    orgId: input.orgId,
+    status,
+    readOnly: false,
+    refused: false,
+    warn: false,
+    allowExport: true,
+    reason: null,
+    deletionAtUnix: null,
+    readOnlySinceUnix: null,
+  };
+}
 
 export function billingAccessFromStatus(
   orgId: string,
   status: string | null | undefined
 ): OrgBillingAccess {
-  const normalized = (status ?? "").trim().toLowerCase() || null;
-  if (normalized === "unpaid") {
-    return {
-      orgId,
-      status: normalized,
-      readOnly: true,
-      warn: true,
-      allowExport: true,
-      reason:
-        "Subscription is unpaid. The organization is read-only until payment is recovered. Data is kept and export remains available.",
-    };
-  }
-  if (normalized === "past_due") {
-    return {
-      orgId,
-      status: normalized,
-      readOnly: false,
-      warn: true,
-      allowExport: true,
-      reason:
-        "Payment failed at renewal. Stripe is retrying. Update the card in the billing portal.",
-    };
-  }
-  return {
+  return billingAccessFromOrg({
     orgId,
-    status: normalized,
-    readOnly: false,
-    warn: false,
-    allowExport: true,
-    reason: null,
-  };
+    planId: loadStripePrices().internalPlan.id,
+    stripeSubscriptionStatus: status,
+    hosted: true,
+  });
 }
 
 export async function loadOrgBillingAccess(
@@ -56,23 +168,131 @@ export async function loadOrgBillingAccess(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgBillingAccess> {
   const id = orgId.trim();
+  const hosted = hostedNow(env);
   if (!id) {
-    return {
+    return billingAccessFromOrg({
       orgId: "",
-      status: null,
-      readOnly: true,
-      warn: true,
-      allowExport: true,
-      reason: "Organization is required",
-    };
+      hosted,
+      planId: null,
+    });
   }
   const org = await getOrg(id, env);
   if (!org) {
-    return billingAccessFromStatus(id, null);
+    return billingAccessFromOrg({
+      orgId: id,
+      hosted,
+      planId: hosted ? null : loadStripePrices(env).internalPlan.id,
+    });
   }
-  return billingAccessFromStatus(id, org.stripeSubscriptionStatus);
+  return billingAccessFromOrg({
+    orgId: id,
+    planId: org.planId ?? null,
+    stripeSubscriptionStatus: org.stripeSubscriptionStatus,
+    cancelAtPeriodEnd: org.cancelAtPeriodEnd,
+    stripeCurrentPeriodEnd: org.stripeCurrentPeriodEnd,
+    nowUnix: nowUnixFrom(env),
+    hosted,
+    env,
+  });
 }
 
-export function orgIsReadOnly(org: OrgRecord | undefined): boolean {
-  return billingAccessFromStatus(org?.orgId ?? "", org?.stripeSubscriptionStatus).readOnly;
+export function orgIsReadOnly(
+  org: OrgRecord | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (!org) return hostedNow(env);
+  return billingAccessFromOrg({
+    orgId: org.orgId,
+    planId: org.planId ?? null,
+    stripeSubscriptionStatus: org.stripeSubscriptionStatus,
+    cancelAtPeriodEnd: org.cancelAtPeriodEnd,
+    stripeCurrentPeriodEnd: org.stripeCurrentPeriodEnd,
+    nowUnix: nowUnixFrom(env),
+    hosted: hostedNow(env),
+  }).readOnly;
+}
+
+export type ReadOnlyWriteCheck = {
+  readonly path: string;
+  readonly action?: string | null;
+  readonly decision?: string | null;
+};
+
+/** Writes that stay open while the org is read-only. */
+export function isReadOnlyWriteAllowed(input: ReadOnlyWriteCheck): boolean {
+  const path = input.path.trim();
+  const action = (input.action ?? "").trim();
+  const decision = (input.decision ?? "").trim();
+
+  if (
+    path === "/api/managed/billing/portal" ||
+    path.startsWith("/api/managed/billing/") ||
+    path === "/org/export" ||
+    path === "/org/delete" ||
+    path === "/api/managed/auth/sign-out" ||
+    path === "/session/end" ||
+    path === "/session/end-others" ||
+    path.startsWith("/session/")
+  ) {
+    return true;
+  }
+  if (path === "/api/managed/keys" && action === "revoke") return true;
+  if (path === "/api/managed/team" && action === "remove") return true;
+  if (
+    path === "/api/managed/connections" &&
+    (action === "disconnect" || action === "remove" || action === "remove_account")
+  ) {
+    return true;
+  }
+  if (path === "/api/managed/secrets" && action === "disconnect") return true;
+  if (path === "/api/managed/agent-chat" && action === "stop_turn") return true;
+  if (
+    path === "/api/managed/agent-chat" &&
+    action === "decide_permission" &&
+    decision === "reject-once"
+  ) {
+    return true;
+  }
+  if (path === "/api/managed/review" && (action === "decline" || decision === "decline")) {
+    return true;
+  }
+  return false;
+}
+
+const MCP_READ_TOOLS = new Set([
+  "search",
+  "memory_recall",
+  "memory_search",
+  "audit",
+  "skills_list",
+  "skills_get",
+  "cache",
+]);
+
+const MCP_ALWAYS_ALLOWED_WRITES = new Set(["audit"]);
+
+export function isMcpWriteAllowedWhenReadOnly(input: {
+  readonly method?: string;
+  readonly toolName?: string;
+  readonly cacheOperation?: string;
+  readonly auditOperation?: string;
+}): boolean {
+  const method = (input.method ?? "").trim();
+  if (method === "initialize" || method === "notifications/initialized" || method === "ping") {
+    return true;
+  }
+  if (method === "tools/list" || method === "resources/list" || method === "prompts/list") {
+    return true;
+  }
+  if (method !== "tools/call") return true;
+  const tool = (input.toolName ?? "").trim();
+  if (tool === "cache") {
+    const op = (input.cacheOperation ?? "get").trim();
+    return op === "get" || op === "list" || op === "search";
+  }
+  if (tool === "audit") {
+    const op = (input.auditOperation ?? "list").trim();
+    return op === "list" || op === "verify" || op === "clear";
+  }
+  return MCP_READ_TOOLS.has(tool) || MCP_ALWAYS_ALLOWED_WRITES.has(tool);
 }

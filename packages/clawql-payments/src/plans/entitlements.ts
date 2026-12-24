@@ -15,8 +15,11 @@ export type Entitlements = {
   mcpExecutionsUnlimited: true;
 };
 
-export function entitlementsFromPlan(planId: ClawqlPlanId): Entitlements {
-  const plan = getPlanDefinition(planId);
+export function entitlementsFromPlan(
+  planId: ClawqlPlanId,
+  env: NodeJS.ProcessEnv = process.env
+): Entitlements {
+  const plan = getPlanDefinition(planId, env);
   return {
     planId,
     inferenceCallsPerMonth: plan.inference_calls_per_month,

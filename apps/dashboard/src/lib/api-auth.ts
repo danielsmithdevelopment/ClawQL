@@ -11,6 +11,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import {
   bindOrgMemberUserId,
   getOrg,
+  isReadOnlyWriteAllowed,
   loadOrgBillingAccess,
   memberHasNoStableUserId,
 } from "clawql-payments";
@@ -321,15 +322,36 @@ export async function requireManagedOrgSession(req: Request): Promise<ApiSession
 
   const method = req.method.toUpperCase();
   const mutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
-  if (mutating && auth.session.orgId) {
-    const path = new URL(req.url).pathname;
-    const allowWhenReadOnly =
-      path === "/api/managed/billing/portal" ||
-      path === "/api/managed/auth/sign-out" ||
-      path === "/org/export";
-    if (!allowWhenReadOnly) {
-      const access = await loadOrgBillingAccess(auth.session.orgId);
-      if (access.readOnly) {
+  if (auth.session.orgId) {
+    const access = await loadOrgBillingAccess(auth.session.orgId);
+    if (access.refused) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          {
+            error: access.reason ?? "Organization has no plan",
+            code: "billing_no_plan",
+          },
+          { status: 402 }
+        ),
+      };
+    }
+    if (mutating && access.readOnly) {
+      const path = new URL(req.url).pathname;
+      let action: string | undefined;
+      let decision: string | undefined;
+      try {
+        const cloned = req.clone();
+        const body = (await cloned.json().catch(() => ({}))) as {
+          action?: string;
+          decision?: string;
+        };
+        action = body.action;
+        decision = body.decision;
+      } catch {
+        action = undefined;
+      }
+      if (!isReadOnlyWriteAllowed({ path, action, decision })) {
         return {
           ok: false,
           response: jsonResponse(

@@ -19,6 +19,7 @@ import {
   isCreditsOrgTransferEnabled,
   isManagedHosting,
 } from "./config.js";
+import { getPlanDefinition, isClawqlPlanId } from "../plans/tiers.js";
 
 export { isCreditsOrgTransferEnabled, assertCreditsOrgTransferEnabled };
 export type OrgRoleId = "intern" | "employee" | "senior" | "staff" | (string & {});
@@ -102,10 +103,10 @@ export type OrgRecord = {
   /** Company-email SSO binding (domains + optional IdP). */
   sso?: OrgSsoPolicy;
   /**
-   * Plan tier for seat entitlements (`free`/`pro`/`team`/`enterprise`).
-   * Defaults to `team` when unset; required after CPC `provisionOrg`.
+   * Plan id from the price file. Hosted orgs without a plan are refused.
+   * The internal plan is for staging and Daniel's test orgs only.
    */
-  planId?: "free" | "pro" | "team" | "enterprise";
+  planId?: string;
   /** Optional hard seat cap override (takes precedence over plan seats when set). */
   seatLimit?: number;
   /** What happens to unused member credits at period redistribute. Default expire_to_pool. */
@@ -120,6 +121,12 @@ export type OrgRecord = {
   stripeSubscriptionId?: string;
   /** Last Stripe subscription status (`active`, `past_due`, `unpaid`, …). */
   stripeSubscriptionStatus?: string;
+  /** Stripe price id last mapped from a subscription event. */
+  stripePriceId?: string;
+  stripeCurrentPeriodEnd?: number;
+  cancelAtPeriodEnd?: boolean;
+  reminderDaysSent?: number[];
+  reminder83Failed?: boolean;
   /** Stripe Checkout Session that provisioned this org (idempotent webhook replay). */
   stripeCheckoutSessionId?: string;
   /** App Store / Play product id when billingMode is store_iap / dual. */
@@ -278,7 +285,7 @@ async function createOrgImpl(
         }
       : {}),
     periodEndPolicy: input.periodEndPolicy ?? "expire_to_pool",
-    planId: input.planId ?? "team",
+    ...(input.planId ? { planId: input.planId } : {}),
     seatLimit: input.seatLimit,
     ...(input.createdVia ? { createdVia: input.createdVia } : {}),
     ...(input.billingMode ? { billingMode: input.billingMode } : {}),
@@ -323,6 +330,11 @@ export type PatchOrgBillingInput = {
   stripeCustomerId?: string | null;
   stripeSubscriptionId?: string | null;
   stripeSubscriptionStatus?: string | null;
+  stripePriceId?: string | null;
+  stripeCurrentPeriodEnd?: number | null;
+  cancelAtPeriodEnd?: boolean | null;
+  reminderDaysSent?: number[] | null;
+  reminder83Failed?: boolean | null;
   stripeCheckoutSessionId?: string | null;
   storeProductId?: string | null;
   storeOriginalTransactionId?: string | null;
@@ -354,6 +366,26 @@ async function patchOrgBillingImpl(
   if (input.stripeSubscriptionStatus === null) delete org.stripeSubscriptionStatus;
   else if (input.stripeSubscriptionStatus !== undefined) {
     org.stripeSubscriptionStatus = input.stripeSubscriptionStatus.trim() || undefined;
+  }
+  if (input.stripePriceId === null) delete org.stripePriceId;
+  else if (input.stripePriceId !== undefined) {
+    org.stripePriceId = input.stripePriceId.trim() || undefined;
+  }
+  if (input.stripeCurrentPeriodEnd === null) delete org.stripeCurrentPeriodEnd;
+  else if (input.stripeCurrentPeriodEnd !== undefined) {
+    org.stripeCurrentPeriodEnd = input.stripeCurrentPeriodEnd;
+  }
+  if (input.cancelAtPeriodEnd === null) delete org.cancelAtPeriodEnd;
+  else if (input.cancelAtPeriodEnd !== undefined) {
+    org.cancelAtPeriodEnd = input.cancelAtPeriodEnd;
+  }
+  if (input.reminderDaysSent === null) delete org.reminderDaysSent;
+  else if (input.reminderDaysSent !== undefined) {
+    org.reminderDaysSent = [...input.reminderDaysSent];
+  }
+  if (input.reminder83Failed === null) delete org.reminder83Failed;
+  else if (input.reminder83Failed !== undefined) {
+    org.reminder83Failed = input.reminder83Failed;
   }
   if (input.stripeCheckoutSessionId === null) delete org.stripeCheckoutSessionId;
   else if (input.stripeCheckoutSessionId !== undefined) {
@@ -420,6 +452,11 @@ export async function getOrg(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord | undefined> {
   return Effect.runPromise(getOrgEffect(orgId, env));
+}
+
+export async function listOrgs(env: NodeJS.ProcessEnv = process.env): Promise<OrgRecord[]> {
+  const file = await loadOrgCreditsFile(env);
+  return Object.values(file.orgs);
 }
 
 /** @deprecated Prefer OrgCreditsService.findForTenant — Promise façade retained for legacy callers. */
@@ -688,15 +725,9 @@ export function resolveOrgSeatLimit(org: OrgRecord): number {
   if (org.seatLimit !== undefined && Number.isFinite(org.seatLimit)) {
     return Math.max(0, Math.round(org.seatLimit));
   }
-  const planId = org.planId ?? "team";
-  // Inline plan seats to avoid circular imports at module load in tests.
-  const seatsByPlan: Record<string, number> = {
-    free: 1,
-    pro: 1,
-    team: 20,
-    enterprise: Number.POSITIVE_INFINITY,
-  };
-  return seatsByPlan[planId] ?? 20;
+  const planId = org.planId?.trim() ?? "";
+  if (!planId || !isClawqlPlanId(planId)) return Number.POSITIVE_INFINITY;
+  return getPlanDefinition(planId).seats;
 }
 
 export function assertOrgSeatAvailable(org: OrgRecord, additionalSeats = 1): void {

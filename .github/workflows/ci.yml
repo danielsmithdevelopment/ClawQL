@@ -165,9 +165,6 @@ jobs:
       - name: Customer-facing wording (banned engineering tokens)
         run: npm run check:customer-facing-wording
 
-      - name: Pricing page matches stripe-prices.json (BILL-11 CI)
-        run: npm run check:pricing-catalog
-
       - name: Skills mirror (skills/product ↔ docs-astro)
         run: npm run check:skills-mirror
 

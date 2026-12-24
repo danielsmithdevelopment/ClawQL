@@ -13,7 +13,7 @@ import { mkdir } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-import { enforceOrgPlanResource, recordOrgPlanUsage } from "clawql-payments";
+import { enforceOrgPlanResource, recordOrgPlanUsage, releaseOrgMemory } from "clawql-payments";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
@@ -332,6 +332,14 @@ export const markManagedMemoryUploadErasedEffect = (input: {
         : u
     );
     yield* writeUploadRecordsEffect(next, input);
+    const erased = existing.find((u) => u.notePath === wanted || u.id === wanted);
+    if (erased && !erased.erased) {
+      const amountMb = Math.max(1, Math.ceil((erased.sizeBytes ?? 0) / (1024 * 1024)));
+      yield* Effect.tryPromise({
+        try: () => releaseOrgMemory({ orgId: input.orgId, amountMb, env: input.env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.catch(() => Effect.void));
+    }
   });
 
 /**

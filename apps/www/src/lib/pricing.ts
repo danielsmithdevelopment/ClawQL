@@ -1,4 +1,3 @@
-import stripePrices from '../../../../packages/clawql-payments/src/plans/stripe-prices.json'
 import { isSelfServeCheckoutConfigured } from './self-serve-checkout'
 
 export type BillingPeriod = 'Monthly' | 'Yearly'
@@ -41,7 +40,9 @@ const hostedFreeTrialSelfServe = {
   noCreditCard: false,
 } as const
 
-export const hostedFreeTrial = isSelfServeCheckoutConfigured() ? hostedFreeTrialSelfServe : hostedFreeTrialWaitlist
+export const hostedFreeTrial = isSelfServeCheckoutConfigured()
+  ? hostedFreeTrialSelfServe
+  : hostedFreeTrialWaitlist
 
 /** Gateway-tier hosting benefits (customer-facing; no provider names). */
 export const gatewayEdgeHostingFeature = 'Global edge-hosted MCP endpoint'
@@ -244,36 +245,3 @@ export function annualBillingNoteText(billing: BillingPeriod, tier: ManagedTierI
 
 /** Business tier all-in max with optional Sovereign Security Pack. */
 export const businessAllInMonthly = '$799'
-
-function formatUsdFromCents(cents: number | null): string {
-  if (cents == null) return 'Contact sales'
-  if (cents === 0) return '$0'
-  return `$${cents / 100}`
-}
-
-function formatLimit(value: number | null, unit: string): string {
-  if (value == null) return 'Custom'
-  return `${value.toLocaleString('en-US')} ${unit}`
-}
-
-/** Launch billing plans from the same file Stripe setup reads. */
-export const launchCatalog = stripePrices
-
-export const launchPlans = stripePrices.plans.map((plan) => ({
-  id: plan.id,
-  name: plan.name,
-  monthlyPrice: formatUsdFromCents(plan.monthlyAmountCents),
-  period: plan.monthlyAmountCents == null ? '' : '/mo',
-  seats: plan.seats,
-  documentsPerMonth: plan.documentsPerMonth,
-  memoryMb: plan.memoryMb,
-  inferenceCallsPerMonth: plan.inferenceCallsPerMonth,
-  checkout: plan.checkout,
-  features: [
-    `Seats: ${plan.seats == null ? 'Custom' : plan.seats}`,
-    `Documents / month: ${formatLimit(plan.documentsPerMonth, '').trim()}`,
-    `Memory: ${formatLimit(plan.memoryMb, 'MB')}`,
-    'Customers bring their own model key — model usage is not billed',
-    'Unlimited MCP executions',
-  ],
-}))

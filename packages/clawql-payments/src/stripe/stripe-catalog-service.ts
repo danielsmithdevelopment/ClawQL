@@ -13,13 +13,13 @@ import {
 import { StripeApiError, StripeNotConfigured } from "./stripe-errors.js";
 import { STRIPE_PRICES, assertStripePricesMatchPlans } from "../plans/stripe-prices.js";
 
-export type CatalogPlanId = "pro" | "team";
+export type CatalogPlanId = string;
 
 export type CatalogPricePlan = {
   readonly planId: CatalogPlanId;
   readonly productName: string;
   readonly unitAmountCents: number;
-  readonly envVar: "STRIPE_PRO_PRICE_ID" | "STRIPE_TEAM_PRICE_ID";
+  readonly envVar: string;
 };
 
 export type CatalogTopUp = {
@@ -40,18 +40,11 @@ function catalogFromPriceFile(): StripeCatalogDefaults {
   const plans: CatalogPricePlan[] = [];
   for (const plan of STRIPE_PRICES.plans) {
     if (!plan.checkout || plan.monthlyAmountCents == null) continue;
-    if (plan.id !== "pro" && plan.id !== "team") continue;
-    if (
-      plan.stripePriceEnv !== "STRIPE_PRO_PRICE_ID" &&
-      plan.stripePriceEnv !== "STRIPE_TEAM_PRICE_ID"
-    ) {
-      continue;
-    }
     plans.push({
       planId: plan.id,
-      productName: plan.name,
+      productName: plan.name ?? plan.id,
       unitAmountCents: plan.monthlyAmountCents,
-      envVar: plan.stripePriceEnv,
+      envVar: plan.stripePriceEnv ?? `STRIPE_PRICE_ID_${plan.id}`,
     });
   }
   return {

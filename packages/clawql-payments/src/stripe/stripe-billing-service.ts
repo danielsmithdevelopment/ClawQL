@@ -1,6 +1,12 @@
 import { Context, Effect, Layer } from "effect";
 import { type Named, type UserId } from "clawql-gdp";
 import { getPlanDefinition, type ClawqlPlanId } from "../plans/tiers.js";
+import {
+  checkoutIsOpen,
+  customerMayChoosePlan,
+  loadStripePrices,
+  paidCheckoutPlans,
+} from "../plans/stripe-prices.js";
 import { PaymentsConfigService } from "../config/payments-config-service.js";
 import type { ConfigError } from "../errors/payment-errors.js";
 import type { VerifiedCheckoutSessionUser } from "../proofs/verified-checkout-session-user.js";
@@ -71,7 +77,7 @@ export type PortalSessionInput = {
   env?: NodeJS.ProcessEnv;
 };
 
-export type CheckoutSessionPlan = "pro" | "team";
+export type CheckoutSessionPlan = string;
 
 export type CheckoutBillingMode = "stripe_checkout" | "hybrid";
 
@@ -149,15 +155,16 @@ function resolvePriceId(
   plan: ClawqlPlanId,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string, StripeNotConfigured> {
-  const fromPlan = getPlanDefinition(plan).stripe_price_id?.trim();
-  const envKey =
-    plan === "pro" ? "STRIPE_PRO_PRICE_ID" : plan === "team" ? "STRIPE_TEAM_PRICE_ID" : null;
+  const catalogPlan = paidCheckoutPlans(loadStripePrices(env)).find((p) => p.id === plan);
+  const fromPlan =
+    catalogPlan?.stripePriceId?.trim() || getPlanDefinition(plan, env).stripe_price_id?.trim();
+  const envKey = catalogPlan?.stripePriceEnv?.trim();
   const fromEnv = envKey ? env[envKey]?.trim() : undefined;
   const priceId = fromPlan || fromEnv || null;
   if (!priceId) {
     return Effect.fail(
       new StripeNotConfigured({
-        reason: `Stripe price id not configured for plan "${plan}" — set STRIPE_${plan.toUpperCase()}_PRICE_ID`,
+        reason: `Stripe price id not configured for plan "${plan}"`,
       })
     );
   }
@@ -349,9 +356,19 @@ export function stripeBillingLiveLayer(
               new StripeApiError({ reason: "cancelUrl is required for Checkout Session" })
             );
           }
-          if (input.plan !== "pro" && input.plan !== "team") {
+          const runEnv = input.env ?? env;
+          if (!checkoutIsOpen(loadStripePrices(runEnv))) {
             return yield* Effect.fail(
-              new StripeApiError({ reason: 'plan must be "pro" or "team"' })
+              new StripeApiError({
+                reason: "Checkout is off until hosted pricing is announced.",
+              })
+            );
+          }
+          if (!customerMayChoosePlan(input.plan, runEnv)) {
+            return yield* Effect.fail(
+              new StripeApiError({
+                reason: "That plan cannot be chosen.",
+              })
             );
           }
           const billingMode = input.billingMode ?? "stripe_checkout";

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Create or update Stripe products, prices, and (when enabled) meters from
+ * Create or update Stripe products and prices from
  * packages/clawql-payments/src/plans/stripe-prices.json.
  *
+ * With no paid plan, this script creates nothing.
  * Default: preview only (no Stripe writes).
  * Test writes: --apply with a sk_test_ key.
- * Live writes: --live --apply and typed confirmation. Only Daniel runs --live.
+ * Live writes: --live --apply and typed confirmation. Only Daniel runs it.
  */
 import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
@@ -49,7 +50,7 @@ export function assertKeyMode(secret, live) {
 async function confirmLive() {
   const rl = createInterface({ input, output });
   try {
-    const typed = await rl.question('Type LIVE to confirm live Stripe catalog writes: ');
+    const typed = await rl.question("Type LIVE to confirm live Stripe catalog writes: ");
     if (typed.trim() !== "LIVE") {
       throw new Error("Live confirmation failed");
     }
@@ -58,21 +59,29 @@ async function confirmLive() {
   }
 }
 
+function paidPlans(catalog) {
+  return (catalog.plans ?? []).filter(
+    (plan) => plan.checkout && plan.monthlyAmountCents != null && plan.monthlyAmountCents > 0
+  );
+}
+
 function preview(catalog) {
+  const paid = paidPlans(catalog);
   const lines = [
     `Price file: ${catalogPath}`,
     `Company: ${catalog.company}`,
     `Product: ${catalog.product}`,
     `Statement descriptor: ${catalog.statementDescriptor}`,
     `Charge model usage: ${catalog.chargeModelUsage}`,
+    `Paid plans: ${paid.length}`,
   ];
-  for (const plan of catalog.plans) {
-    lines.push(
-      `plan ${plan.id}: ${plan.name} amount=${plan.monthlyAmountCents ?? "none"} checkout=${plan.checkout} seats=${plan.seats} documents=${plan.documentsPerMonth} memoryMb=${plan.memoryMb}`
-    );
+  if (paid.length === 0) {
+    lines.push("No paid plans. Checkout is off. This script creates nothing.");
   }
-  for (const topUp of catalog.topUps) {
-    lines.push(`top-up ${topUp.label}: ${topUp.unitAmountCents}`);
+  for (const plan of paid) {
+    lines.push(
+      `plan ${plan.id}: ${plan.name ?? plan.id} amount=${plan.monthlyAmountCents} checkout=${plan.checkout}`
+    );
   }
   return lines.join("\n");
 }
@@ -99,24 +108,28 @@ async function listAll(secret, path) {
 }
 
 async function ensureCatalog(secret, catalog) {
+  const paid = paidPlans(catalog);
+  if (paid.length === 0) {
+    return ["No paid plans. Creates nothing."];
+  }
   const products = await listAll(secret, "products");
   const results = [];
-  for (const plan of catalog.plans.filter((p) => p.checkout && p.monthlyAmountCents != null)) {
+  for (const plan of paid) {
     let product = products.find(
       (p) => p.metadata?.clawql_catalog === "1" && p.metadata?.clawql_plan === plan.id
     );
     if (!product) {
       product = await stripeForm(secret, "POST", "products", {
-        name: plan.name,
+        name: plan.name ?? plan.id,
         statement_descriptor: catalog.statementDescriptor,
         "metadata[clawql_catalog]": "1",
         "metadata[clawql_plan]": plan.id,
         "metadata[clawql_company]": catalog.company,
       });
       results.push(`created product ${plan.id} ${product.id}`);
-    } else if (product.name !== plan.name) {
+    } else if (product.name !== (plan.name ?? plan.id)) {
       product = await stripeForm(secret, "POST", `products/${product.id}`, {
-        name: plan.name,
+        name: plan.name ?? plan.id,
         statement_descriptor: catalog.statementDescriptor,
       });
       results.push(`updated product ${plan.id} ${product.id}`);
@@ -141,9 +154,9 @@ async function ensureCatalog(secret, catalog) {
         "metadata[clawql_catalog]": "1",
         "metadata[clawql_plan]": plan.id,
       });
-      results.push(`created price ${plan.id} ${price.id} -> ${plan.stripePriceEnv}`);
+      results.push(`created price ${plan.id} ${price.id}`);
     } else {
-      results.push(`reused price ${plan.id} ${price.id} -> ${plan.stripePriceEnv}`);
+      results.push(`reused price ${plan.id} ${price.id}`);
     }
   }
   if (catalog.chargeModelUsage) {
@@ -166,6 +179,9 @@ export async function runStripeSetup(argv = process.argv.slice(2), env = process
   const previewText = preview(catalog);
   if (!args.apply) {
     return { code: 0, output: `Preview only (no Stripe writes)\n${previewText}` };
+  }
+  if (paidPlans(catalog).length === 0) {
+    return { code: 0, output: `${previewText}\nNo paid plans. Creates nothing.` };
   }
   const mode = assertKeyMode(env.STRIPE_SECRET_KEY, args.live);
   if (mode === "live") {

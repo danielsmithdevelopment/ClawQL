@@ -9,6 +9,7 @@ import {
   buildPayoutPaidEntry,
   buildStripeInvoicePaidEntry,
   buildStripePaymentFailedEntry,
+  buildStripeRefundEntry,
   buildStripeSubscriptionDunningEntry,
 } from "../audit/events.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
@@ -25,7 +26,11 @@ import {
   toClassifyFailedInvoiceInput,
 } from "./dunning.js";
 import { StripeSignatureError } from "./stripe-errors.js";
-import { applyStripeSubscriptionBilling } from "./apply-subscription-billing.js";
+import {
+  applyStripeSubscriptionBilling,
+  periodEndFromSubscription,
+  priceIdFromSubscription,
+} from "./apply-subscription-billing.js";
 import { hasProcessedStripeEvent, markStripeEventProcessed } from "./webhook-event-store.js";
 
 export type StripeWebhookVerifyResult =
@@ -149,15 +154,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   subscriptionId: paidSignal.subscriptionId ?? undefined,
                 })
               );
-              yield* Effect.promise(() =>
-                applyStripeSubscriptionBilling({
-                  subscriptionId: paidSignal.subscriptionId,
-                  customerId: invoice.customer,
-                  status: "active",
-                  eventCreatedUnix: event.created,
-                  env: runEnv,
-                })
-              );
+              // Status comes only from subscription events. Invoice paid is audit-only.
               break;
             }
             case "invoice.payment_failed": {
@@ -180,15 +177,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   hostedInvoiceUrl: signal.hostedInvoiceUrl,
                 })
               );
-              yield* Effect.promise(() =>
-                applyStripeSubscriptionBilling({
-                  subscriptionId: signal.subscriptionId,
-                  customerId: invoice.customer,
-                  status: "past_due",
-                  eventCreatedUnix: event.created,
-                  env: runEnv,
-                })
-              );
+              // Do not overwrite subscription status from invoices (unpaid must stay unpaid).
               break;
             }
             case "customer.subscription.updated": {
@@ -218,6 +207,25 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   subscriptionId: subscription.id,
                   customerId: subscription.customer,
                   status: String(subscription.status ?? ""),
+                  priceId: priceIdFromSubscription(subscription),
+                  currentPeriodEnd: periodEndFromSubscription(subscription),
+                  cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+                  eventCreatedUnix: event.created,
+                  env: runEnv,
+                })
+              );
+              break;
+            }
+            case "customer.subscription.deleted": {
+              const subscription = event.data.object as Stripe.Subscription;
+              yield* Effect.promise(() =>
+                applyStripeSubscriptionBilling({
+                  subscriptionId: subscription.id,
+                  customerId: subscription.customer,
+                  status: String(subscription.status ?? "canceled"),
+                  priceId: priceIdFromSubscription(subscription),
+                  currentPeriodEnd: periodEndFromSubscription(subscription) ?? event.created,
+                  cancelAtPeriodEnd: true,
                   eventCreatedUnix: event.created,
                   env: runEnv,
                 })
@@ -285,6 +293,9 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   subscriptionId: subscription.id,
                   customerId: subscription.customer,
                   status: String(subscription.status ?? "active"),
+                  priceId: priceIdFromSubscription(subscription),
+                  currentPeriodEnd: periodEndFromSubscription(subscription),
+                  cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
                   eventCreatedUnix: event.created,
                   env: runEnv,
                 })
@@ -458,16 +469,12 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
             case "charge.refunded": {
               const charge = event.data.object as Stripe.Charge;
               yield* audit.appendEntry(
-                buildPaymentWormEntry({
-                  eventKind: "STRIPE_INVOICE_PAID",
-                  summary: `Stripe charge refunded ${charge.id}; org access unchanged`,
+                buildStripeRefundEntry({
+                  tenantId: tenantFromEvent(event, tenantId),
+                  amountUsd: (charge.amount_refunded ?? 0) / 100,
+                  plan: config.plan,
                   correlationId: options.correlationId ?? event.id,
-                  payload: {
-                    provider: "stripe",
-                    tenant_id: tenantFromEvent(event, tenantId),
-                    plan: config.plan,
-                    resource: charge.id,
-                  },
+                  resource: charge.id,
                 })
               );
               break;

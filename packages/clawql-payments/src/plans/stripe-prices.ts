@@ -1,27 +1,35 @@
 /**
- * Canonical launch prices and plan limits. Limits must match CLAWQL_PLANS.
- * The pricing page and Stripe setup both read catalog/stripe-prices.json.
+ * One price file is the only source of plan ids, names, prices, limits and extra charges.
+ * Production has no paid plans until T48 is approved. Tests may point CLAWQL_PRICE_FILE
+ * at a made-up catalog.
  */
-import catalog from "./stripe-prices.json" with { type: "json" };
-import { CLAWQL_PLANS, type ClawqlPlanId } from "./tiers.js";
+import { readFileSync } from "node:fs";
+import productionCatalog from "./stripe-prices.json" with { type: "json" };
 
 export type StripePricePlan = {
-  readonly id: ClawqlPlanId;
-  readonly name: string;
-  readonly marketingAlias: string | null;
-  readonly monthlyAmountCents: number | null;
+  readonly id: string;
+  readonly name?: string;
+  readonly monthlyAmountCents?: number | null;
   readonly checkout: boolean;
-  readonly stripePriceEnv: string | null;
-  readonly seats: number | null;
-  readonly documentsPerMonth: number | null;
-  readonly memoryMb: number | null;
-  readonly inferenceCallsPerMonth: number | null;
+  readonly stripePriceId?: string | null;
+  readonly stripePriceEnv?: string | null;
+  readonly seats?: number | null;
+  readonly documentsPerMonth?: number | null;
+  readonly memoryMb?: number | null;
+  readonly inferenceCallsPerMonth?: number | null;
+  readonly customerVisible?: boolean;
 };
 
 export type StripePriceTopUp = {
   readonly label: string;
   readonly unitAmountCents: number;
   readonly envVar: string;
+};
+
+export type StripeInternalPlan = {
+  readonly id: string;
+  readonly checkout: false;
+  readonly customerVisible: false;
 };
 
 export type StripePricesCatalog = {
@@ -31,43 +39,92 @@ export type StripePricesCatalog = {
   readonly statementDescriptor: string;
   readonly chargeModelUsage: boolean;
   readonly plans: readonly StripePricePlan[];
+  readonly internalPlan: StripeInternalPlan;
   readonly topUps: readonly StripePriceTopUp[];
 };
 
-export const STRIPE_PRICES = catalog as StripePricesCatalog;
+export function loadStripePrices(env: NodeJS.ProcessEnv = process.env): StripePricesCatalog {
+  const override = env.CLAWQL_PRICE_FILE?.trim();
+  if (override) {
+    return JSON.parse(readFileSync(override, "utf8")) as StripePricesCatalog;
+  }
+  return productionCatalog as StripePricesCatalog;
+}
 
-export function stripePricePlan(planId: ClawqlPlanId): StripePricePlan {
-  const plan = STRIPE_PRICES.plans.find((p) => p.id === planId);
+export const STRIPE_PRICES = loadStripePrices({});
+
+export function paidCheckoutPlans(
+  catalog: StripePricesCatalog = loadStripePrices()
+): StripePricePlan[] {
+  return catalog.plans.filter(
+    (plan) =>
+      plan.checkout === true &&
+      plan.monthlyAmountCents != null &&
+      plan.monthlyAmountCents > 0 &&
+      plan.customerVisible !== false
+  );
+}
+
+export function checkoutIsOpen(catalog: StripePricesCatalog = loadStripePrices()): boolean {
+  return paidCheckoutPlans(catalog).length > 0;
+}
+
+export function stripePricePlan(
+  planId: string,
+  env: NodeJS.ProcessEnv = process.env
+): StripePricePlan {
+  const catalog = loadStripePrices(env);
+  if (catalog.internalPlan.id === planId) {
+    return {
+      id: catalog.internalPlan.id,
+      checkout: false,
+      customerVisible: false,
+    };
+  }
+  const plan = catalog.plans.find((p) => p.id === planId);
   if (!plan) {
-    throw new Error(`stripe-prices.json is missing plan ${planId}`);
+    throw new Error(`price file is missing plan ${planId}`);
   }
   return plan;
 }
 
-function sameLimit(fileValue: number | null, codeValue: number): boolean {
-  if (!Number.isFinite(codeValue)) return fileValue === null;
-  return fileValue === codeValue;
+export function planIdFromStripePriceId(
+  priceId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  const id = priceId.trim();
+  if (!id) return undefined;
+  const catalog = loadStripePrices(env);
+  for (const plan of catalog.plans) {
+    if (plan.stripePriceId && plan.stripePriceId === id) return plan.id;
+    const envName = plan.stripePriceEnv?.trim();
+    if (envName && env[envName]?.trim() === id) return plan.id;
+  }
+  return undefined;
 }
 
-/** Fail closed when the price file and CLAWQL_PLANS disagree. */
-export function assertStripePricesMatchPlans(): void {
-  for (const planId of Object.keys(CLAWQL_PLANS) as ClawqlPlanId[]) {
-    const filePlan = stripePricePlan(planId);
-    const code = CLAWQL_PLANS[planId];
-    if (!sameLimit(filePlan.seats, code.seats)) {
-      throw new Error(`seat limit mismatch for ${planId}`);
-    }
-    if (!sameLimit(filePlan.documentsPerMonth, code.documents_per_month)) {
-      throw new Error(`documents limit mismatch for ${planId}`);
-    }
-    if (!sameLimit(filePlan.memoryMb, code.memory_mb)) {
-      throw new Error(`memory limit mismatch for ${planId}`);
-    }
-    if (!sameLimit(filePlan.inferenceCallsPerMonth, code.inference_calls_per_month)) {
-      throw new Error(`inference limit mismatch for ${planId}`);
-    }
-  }
-  if (STRIPE_PRICES.chargeModelUsage !== false) {
+export function customerMayChoosePlan(
+  planId: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const catalog = loadStripePrices(env);
+  if (planId === catalog.internalPlan.id) return false;
+  return paidCheckoutPlans(catalog).some((plan) => plan.id === planId);
+}
+
+export function isCatalogPlanId(planId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const catalog = loadStripePrices(env);
+  if (planId === catalog.internalPlan.id) return true;
+  return catalog.plans.some((plan) => plan.id === planId);
+}
+
+/** Fail closed when the production catalog would charge for model usage. */
+export function assertStripePricesMatchPlans(env: NodeJS.ProcessEnv = process.env): void {
+  const catalog = loadStripePrices(env);
+  if (catalog.chargeModelUsage !== false) {
     throw new Error("launch catalog must not charge for model usage");
+  }
+  if (catalog.internalPlan.checkout !== false || catalog.internalPlan.customerVisible !== false) {
+    throw new Error("internal plan must not be customer-visible or checkout-enabled");
   }
 }

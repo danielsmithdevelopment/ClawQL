@@ -100,7 +100,7 @@ describe("attachProvisioningRoutes", () => {
           orgName: "Http Co",
           orgId: "httpco",
           ownerEmail: "owner@http.co",
-          planId: "team",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
         }),
@@ -132,7 +132,7 @@ describe("attachProvisioningRoutes", () => {
               clawql_provision_org: "1",
               clawql_org_name: "Checkout Co",
               clawql_org_id: "checkoutco",
-              clawql_plan: "pro",
+              clawql_plan: "internal",
             },
             customer_email: "o@checkout.co",
             customer_details: null,
@@ -199,7 +199,7 @@ describe("attachProvisioningRoutes", () => {
       const body = (await verify.json()) as {
         entitlements: { orgId: string; planId: string; billingMode: string };
       };
-      expect(body.entitlements.planId).toBe("pro");
+      expect(body.entitlements.planId).toBe("internal");
       expect(body.entitlements.billingMode).toBe("store_iap");
 
       const ent = await fetch(
@@ -210,7 +210,7 @@ describe("attachProvisioningRoutes", () => {
       const entBody = (await ent.json()) as {
         entitlements: { planId: string; productId?: string };
       };
-      expect(entBody.entitlements.planId).toBe("pro");
+      expect(entBody.entitlements.planId).toBe("internal");
       expect(entBody.entitlements.productId).toBe("clawql_pro_monthly");
     });
   });

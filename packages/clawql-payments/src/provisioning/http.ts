@@ -152,7 +152,7 @@ function parseProvisionBody(body: unknown): ProvisionOrgInput | { error: string 
   const planId = typeof b.planId === "string" ? b.planId : "";
   if (!orgName.trim()) return { error: "orgName is required" };
   if (!ownerEmail.trim()) return { error: "ownerEmail is required" };
-  if (!isClawqlPlanId(planId)) return { error: "planId must be free|pro|team|enterprise" };
+  if (!isClawqlPlanId(planId)) return { error: "planId must be a plan in the price file" };
   if (!isCreatedVia(b.createdVia)) {
     return { error: "createdVia must be self_serve|enterprise_sales" };
   }

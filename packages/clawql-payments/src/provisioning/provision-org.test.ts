@@ -35,8 +35,7 @@ describe("CPC helpers", () => {
   });
 
   it("maps plan scopes", () => {
-    expect(apiKeyScopesForPlan("free")).toEqual(["search", "memory"]);
-    expect(apiKeyScopesForPlan("team")).toContain("execute");
+    expect(apiKeyScopesForPlan("internal")).toContain("execute");
   });
 });
 
@@ -64,7 +63,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
         clawql_provision_org: "1",
         clawql_org_name: "Acme",
         clawql_org_id: "acme",
-        clawql_plan: "team",
+        clawql_plan: "internal",
         clawql_billing_mode: "hybrid",
       },
       customer_details: null,
@@ -73,7 +72,7 @@ describe("provisionOrgInputFromCheckoutSession", () => {
     expect(handoff.ok).toBe(true);
     if (handoff.ok) {
       expect(handoff.input.orgId).toBe("acme");
-      expect(handoff.input.planId).toBe("team");
+      expect(handoff.input.planId).toBe("internal");
       expect(handoff.input.billingMode).toBe("hybrid");
       expect(handoff.input.stripeCustomerId).toBe("cus_1");
       expect(handoff.input.ownerEmail).toBe("owner@acme.com");
@@ -120,7 +119,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Acme",
           orgId: "acme",
           ownerEmail: "owner@acme.com",
-          planId: "pro",
+          planId: "internal",
           createdVia: "enterprise_sales",
           billingMode: "stripe_invoice",
           stripeCustomerId: "cus_test",
@@ -136,7 +135,7 @@ describe("ProvisionOrgService", () => {
     const org = await getOrg("acme", process.env);
     expect(org?.billingMode).toBe("stripe_invoice");
     expect(org?.createdVia).toBe("enterprise_sales");
-    expect(org?.planId).toBe("pro");
+    expect(org?.planId).toBe("internal");
     expect(org?.stripeCustomerId).toBe("cus_test");
     expect(org?.members).toHaveLength(1);
     expect(org?.members[0]?.orgRole).toBe("billing_admin");
@@ -155,7 +154,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Credits Co",
           orgId: "creditsco",
           ownerEmail: "o@credits.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "credits_only",
         });
@@ -183,7 +182,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Meter Co",
           orgId: "meterco",
           ownerEmail: "o@meter.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "hybrid",
           stripeCustomerId: "cus_meter",
@@ -219,7 +218,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Replay Co",
           orgId: "replayco",
           ownerEmail: "o@replay.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "stripe_checkout",
           stripeCheckoutSessionId: "cs_replay_1",
@@ -237,7 +236,7 @@ describe("ProvisionOrgService", () => {
           orgName: "Replay Co",
           orgId: "replayco",
           ownerEmail: "o@replay.co",
-          planId: "pro",
+          planId: "internal",
           createdVia: "self_serve",
           billingMode: "stripe_checkout",
           stripeCheckoutSessionId: "cs_replay_1",
@@ -278,7 +277,7 @@ describe("provisionOrgLiveLayer composition", () => {
           return yield* svc.provisionOrg({
             orgName: "Layer Co",
             ownerEmail: "a@layer.co",
-            planId: "free",
+            planId: "internal",
             createdVia: "self_serve",
             billingMode: "credits_only",
             env,

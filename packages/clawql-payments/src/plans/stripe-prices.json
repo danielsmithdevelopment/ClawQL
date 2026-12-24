@@ -4,71 +4,11 @@
   "product": "Ontologiql",
   "statementDescriptor": "ONTOLOGIQL",
   "chargeModelUsage": false,
-  "plans": [
-    {
-      "id": "free",
-      "name": "Ontologiql Free",
-      "marketingAlias": null,
-      "monthlyAmountCents": 0,
-      "checkout": false,
-      "stripePriceEnv": null,
-      "seats": 1,
-      "documentsPerMonth": 10,
-      "memoryMb": 100,
-      "inferenceCallsPerMonth": 100
-    },
-    {
-      "id": "pro",
-      "name": "Ontologiql Pro",
-      "marketingAlias": "developer",
-      "monthlyAmountCents": 2900,
-      "checkout": true,
-      "stripePriceEnv": "STRIPE_PRO_PRICE_ID",
-      "seats": 1,
-      "documentsPerMonth": 500,
-      "memoryMb": 5000,
-      "inferenceCallsPerMonth": 10000
-    },
-    {
-      "id": "team",
-      "name": "Ontologiql Team",
-      "marketingAlias": "teams",
-      "monthlyAmountCents": 9900,
-      "checkout": true,
-      "stripePriceEnv": "STRIPE_TEAM_PRICE_ID",
-      "seats": 20,
-      "documentsPerMonth": 5000,
-      "memoryMb": 50000,
-      "inferenceCallsPerMonth": 100000
-    },
-    {
-      "id": "enterprise",
-      "name": "Ontologiql Enterprise",
-      "marketingAlias": null,
-      "monthlyAmountCents": null,
-      "checkout": false,
-      "stripePriceEnv": null,
-      "seats": null,
-      "documentsPerMonth": null,
-      "memoryMb": null,
-      "inferenceCallsPerMonth": null
-    }
-  ],
-  "topUps": [
-    {
-      "label": "Ontologiql Credits $20",
-      "unitAmountCents": 2000,
-      "envVar": "STRIPE_CREDITS_TOPUP_20_PRICE_ID"
-    },
-    {
-      "label": "Ontologiql Credits $100",
-      "unitAmountCents": 10000,
-      "envVar": "STRIPE_CREDITS_TOPUP_100_PRICE_ID"
-    },
-    {
-      "label": "Ontologiql Credits $500",
-      "unitAmountCents": 50000,
-      "envVar": "STRIPE_CREDITS_TOPUP_500_PRICE_ID"
-    }
-  ]
+  "plans": [],
+  "internalPlan": {
+    "id": "internal",
+    "checkout": false,
+    "customerVisible": false
+  },
+  "topUps": []
 }

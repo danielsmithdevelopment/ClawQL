@@ -17,13 +17,15 @@ This is an **operator runbook**, not a first-party collections product. Stripe *
 
 ## Events ClawQL handles
 
-| Stripe event                                                             | ClawQL action                                                   | WORM `action`                  |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------- | ------------------------------ |
-| `invoice.payment_failed`                                                 | Classify dunning stage + proration; append audit                | `STRIPE_PAYMENT_FAILED`        |
-| `invoice.paid`                                                           | Append paid audit (includes `billing_reason` / proration flags) | `STRIPE_INVOICE_PAID`          |
-| `customer.subscription.updated` → `past_due` / `unpaid` / `canceled`     | Append status signal                                            | `STRIPE_SUBSCRIPTION_PAST_DUE` |
-| `customer.subscription.updated` → `active`/`trialing` after a bad status | Append recovery                                                 | `STRIPE_DUNNING_RECOVERED`     |
-| `payment_intent.payment_failed` (credit top-up only)                     | Ledger `topup_failed` + audit                                   | `CREDIT_TOPUP_FAILED`          |
+| Stripe event                                                             | ClawQL action                                                                                         | WORM `action`                  |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `invoice.payment_failed`                                                 | Classify dunning stage + proration; append audit. Does not change subscription status.                | `STRIPE_PAYMENT_FAILED`        |
+| `invoice.paid`                                                           | Append paid audit (includes `billing_reason` / proration flags). Does not change subscription status. | `STRIPE_INVOICE_PAID`          |
+| `customer.subscription.updated` → `past_due` / `unpaid` / `canceled`     | Status comes only from this subscription event                                                        | `STRIPE_SUBSCRIPTION_PAST_DUE` |
+| `customer.subscription.deleted`                                          | Paid access ends; 90-day read-only window starts                                                      | subscription status `canceled` |
+| `charge.refunded`                                                        | Record a refund                                                                                       | `STRIPE_REFUND`                |
+| `customer.subscription.updated` → `active`/`trialing` after a bad status | Append recovery                                                                                       | `STRIPE_DUNNING_RECOVERED`     |
+| `payment_intent.payment_failed` (credit top-up only)                     | Ledger `topup_failed` + audit                                                                         | `CREDIT_TOPUP_FAILED`          |
 
 Classifier fields on failed invoices (in WORM `payload`):
 
