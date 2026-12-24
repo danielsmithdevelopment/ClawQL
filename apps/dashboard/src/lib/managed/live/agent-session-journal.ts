@@ -31,11 +31,20 @@ export {
 
 export type AgentChatMessageRole = "operator" | "agent" | "system";
 
+export type TurnSource = {
+  readonly n: number;
+  readonly notePath: string;
+  readonly title: string;
+  readonly page: number | null;
+  readonly snippet: string;
+};
+
 export type AgentChatMessage = {
   readonly id: string;
   readonly role: AgentChatMessageRole;
   readonly text: string;
   readonly at: string;
+  readonly sources?: readonly TurnSource[];
 };
 
 export type AgentChatActivityKind = "thought" | "tool" | "status" | "reply";
@@ -261,6 +270,12 @@ export type AgentChatSession = {
   readonly archivedAt: string | null;
   /** Soft-delete timestamp; hidden from list and direct get. */
   readonly deletedAt: string | null;
+  /** T10: paired customer computer for this thread. Old sessions load as null. */
+  readonly runnerId?: string | null;
+  /** T10: project on that computer. Old sessions load as null. */
+  readonly projectId?: string | null;
+  /** T24: thread used local-only document text. Old sessions load as false. */
+  readonly localOnly?: boolean;
 };
 
 type JournalFile = {
@@ -443,11 +458,13 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
             item.role === "operator" || item.role === "agent" || item.role === "system"
               ? item.role
               : "system";
+          const sources = normalizeTurnSources(item.sources);
           return {
             id: typeof item.id === "string" && item.id ? item.id : newId("msg"),
             role,
             text: typeof item.text === "string" ? item.text : "",
             at: typeof item.at === "string" && item.at ? item.at : nowIso(),
+            ...(sources ? { sources } : {}),
           };
         })
     : [];
@@ -521,7 +538,29 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     repository: normalizeAgentChatRepository(row.repository, { env: process.env }),
     archivedAt: normalizeOptionalString(row.archivedAt),
     deletedAt: normalizeOptionalString(row.deletedAt),
+    runnerId: normalizeOptionalString(row.runnerId),
+    projectId: normalizeOptionalString(row.projectId),
+    localOnly: row.localOnly === true,
   };
+}
+
+function normalizeTurnSources(raw: unknown): TurnSource[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const sources: TurnSource[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.n !== "number" || !Number.isFinite(row.n)) continue;
+    if (typeof row.notePath !== "string" || !row.notePath.trim()) continue;
+    sources.push({
+      n: row.n,
+      notePath: row.notePath.trim(),
+      title: typeof row.title === "string" ? row.title : "",
+      page: typeof row.page === "number" && Number.isFinite(row.page) ? row.page : null,
+      snippet: typeof row.snippet === "string" ? row.snippet : "",
+    });
+  }
+  return sources;
 }
 
 function parseJournal(path: string, parsed: Record<string, unknown>): JournalFile {
@@ -668,6 +707,9 @@ export function createAgentChatSession(input: {
     repository: input.repository ?? null,
     archivedAt: null,
     deletedAt: null,
+    runnerId: null,
+    projectId: null,
+    localOnly: false,
   };
 }
 

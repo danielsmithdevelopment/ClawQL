@@ -113,5 +113,11 @@ COPY --from=builder /app/dashboard/public ./public
 COPY --from=builder /app/dashboard/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/packages /packages
 COPY --from=builder /app/node_modules /node_modules
+# Non-root runtime (T21d). Runtime data (orgs, memory uploads, agent journals) lives in
+# `/app/.clawql` via `$CLAWQL_HOME`. Next also writes `.next/cache` under `/app`.
+ENV CLAWQL_HOME=/app/.clawql
+RUN mkdir -p "${CLAWQL_HOME}" /app/.next/cache \
+  && chown -R 1000:1000 "${CLAWQL_HOME}" /app/.next
+USER 1000:1000
 EXPOSE 3040
 CMD ["sh", "-c", "exec node node_modules/next/dist/bin/next start -H \"${HOSTNAME:-127.0.0.1}\" -p \"${PORT:-3040}\""]

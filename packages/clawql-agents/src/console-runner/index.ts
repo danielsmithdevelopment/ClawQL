@@ -102,4 +102,13 @@ export {
   resolveRunnerSessionWorkspace,
   RunnerWorkspaceError,
 } from "./workspace.js";
+export {
+  ContainedPathError,
+  listContainedWorkspaceFiles,
+  readContainedUtf8File,
+  resolveContainedExistingPath,
+  resolveContainedWritePath,
+  statContainedExistingPath,
+  writeContainedUtf8File,
+} from "./contained-path.js";
 export { resolveRunnerModelSecretEnv } from "./model-secrets.js";

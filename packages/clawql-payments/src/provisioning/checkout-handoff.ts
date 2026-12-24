@@ -129,7 +129,6 @@ export function provisionOrgInputFromCheckoutSession(
     ok: true,
     input: {
       orgName: orgName || ownerEmail.split("@")[1] || "customer",
-      orgId: metaString(metadata, "clawql_org_id"),
       ownerEmail,
       planId,
       createdVia,
