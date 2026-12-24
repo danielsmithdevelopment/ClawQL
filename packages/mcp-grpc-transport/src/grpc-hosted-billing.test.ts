@@ -67,9 +67,12 @@ describe("gRPC hosted billing gate", () => {
 
     const started = await maybeStartGrpcMcpServer({
       createMcpServer: () => {
-        const server = new McpServer({ name: "billing-gate-test", version: "0.0.0" }, {
-          capabilities: { tools: {} },
-        });
+        const server = new McpServer(
+          { name: "billing-gate-test", version: "0.0.0" },
+          {
+            capabilities: { tools: {} },
+          }
+        );
         server.tool("ping", "ping", { query: z.string() }, async () => ({
           content: [{ type: "text", text: "pong" }],
         }));
@@ -118,9 +121,12 @@ describe("gRPC hosted billing gate", () => {
 
     const started = await maybeStartGrpcMcpServer({
       createMcpServer: () =>
-        new McpServer({ name: "billing-gate-no-org", version: "0.0.0" }, {
-          capabilities: { tools: {} },
-        }),
+        new McpServer(
+          { name: "billing-gate-no-org", version: "0.0.0" },
+          {
+            capabilities: { tools: {} },
+          }
+        ),
       authorizeMetadata: async () => ({ ok: true, sub: "orphan-key" }),
       bindAddress: "127.0.0.1:0",
     });
