@@ -112,6 +112,11 @@ async function readAudit(env: NodeJS.ProcessEnv) {
   return Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId: "org_live", env }));
 }
 
+/** Outcome is `${permissionId}:${decision}:...`; match the id field exactly. */
+function auditPermissionId(outcome: string): string {
+  return outcome.split(":")[0] ?? "";
+}
+
 describe("T45 no approval without an audit record", () => {
   it("refuses allow for a local agent when the audit store fails and the agent does nothing", async () => {
     const home = await tempHome();
@@ -289,7 +294,8 @@ describe("T45 no approval without an audit record", () => {
     const home = await tempHome();
     const env = liveEnv(home);
     const sessionId = "acs_recover";
-    const permissionId = "perm_recover";
+    const permissionId = "perm_missed_reject";
+    const flushPermissionId = "perm_flush_after_recovery";
     await parkPermission({ env, sessionId, permissionId });
     await breakAuditStore(home, "org_live");
 
@@ -306,12 +312,12 @@ describe("T45 no approval without an audit record", () => {
     await restoreAuditStore(home, "org_live");
     await parkPermission({
       env,
-      sessionId: "acs_recover_flush",
-      permissionId: "perm_recover_flush",
+      sessionId: "acs_flush_after_recovery",
+      permissionId: flushPermissionId,
     });
     await Effect.runPromise(
       decideAgentChatPermissionEffect({
-        permissionId: "perm_recover_flush",
+        permissionId: flushPermissionId,
         decision: "reject-once",
         orgId: "org_live",
         actor: "dana@example.test",
@@ -320,14 +326,15 @@ describe("T45 no approval without an audit record", () => {
     );
 
     const records = await readAudit(env);
-    expect(
-      records.some(
-        (row) =>
-          row.action === "agent_chat.permission_decided" &&
-          row.outcome.includes(permissionId) &&
-          row.outcome.includes("reject-once")
-      )
-    ).toBe(true);
+    const recovered = records.filter(
+      (row) =>
+        row.action === "agent_chat.permission_decided" &&
+        auditPermissionId(row.outcome) === permissionId &&
+        row.outcome.includes(":reject-once:")
+    );
+    expect(recovered).toHaveLength(1);
+    expect(auditPermissionId(recovered[0]!.outcome)).toBe(permissionId);
+    expect(auditPermissionId(recovered[0]!.outcome)).not.toBe(flushPermissionId);
   });
 
   it("allows after a retry once the audit store recovers", async () => {
@@ -409,8 +416,8 @@ describe("T45 no approval without an audit record", () => {
       records.filter(
         (row) =>
           row.action === "agent_chat.permission_decided" &&
-          row.outcome.includes(permissionId) &&
-          row.outcome.includes("allow-once")
+          auditPermissionId(row.outcome) === permissionId &&
+          row.outcome.includes(":allow-once:")
       )
     ).toHaveLength(1);
   });
