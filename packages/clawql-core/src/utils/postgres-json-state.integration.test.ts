@@ -723,4 +723,97 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(orgRows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of challenges, checkpoints, and density bags stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const cases = [
+        {
+          file: join(home, "Dashboard", "approve-challenges", "abcd.json"),
+          body: { challenge: "challenge-not-real", userId: "u" },
+          needles: ["challenge-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "Dashboard", "approve-challenges", "efgh.json"),
+          body: { challenge: "challenge-org-not-real", userId: "u" },
+          needles: ["challenge-org-not-real"],
+        },
+        {
+          file: join(home, "Dashboard", "agent-checkpoints", "acs_1", "ckpt_1.json"),
+          body: {
+            id: "ckpt_1",
+            beforeFiles: { ".env": { text: "TOKEN=checkpoint-env-not-real", kind: "text" } },
+          },
+          needles: ["checkpoint-env-not-real"],
+        },
+        {
+          file: join(home, "Dashboard", "agent-checkpoints", "acs_1", "tip-snapshot.json"),
+          body: {
+            sessionId: "acs_1",
+            files: { ".env": { text: "TOKEN=tip-env-not-real", kind: "text" } },
+          },
+          needles: ["tip-env-not-real"],
+        },
+        {
+          file: join(
+            home,
+            "orgs",
+            "org-a",
+            "Dashboard",
+            "agent-checkpoints",
+            "acs_1",
+            "ckpt_org.json"
+          ),
+          body: {
+            id: "ckpt_org",
+            beforeFiles: { ".env": { text: "TOKEN=checkpoint-org-not-real", kind: "text" } },
+          },
+          needles: ["checkpoint-org-not-real"],
+        },
+        {
+          file: join(home, "density-bags", "bag_00000001_abcd.json"),
+          body: {
+            agentId: "bag_00000001_abcd",
+            pendingTool: { arguments: { apiKey: "bag-arg-not-real" } },
+          },
+          needles: ["bag-arg-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "density-bags", "dens_00000001_abcd.json"),
+          body: {
+            agentId: "dens_00000001_abcd",
+            pendingTool: { arguments: { apiKey: "bag-arg-org-not-real" } },
+          },
+          needles: ["bag-arg-org-not-real"],
+        },
+      ];
+      for (const row of cases) {
+        await mkdir(join(row.file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(row.file, row.body);
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const row of cases) {
+        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
+          true
+        );
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+      }
+      const needles = cases
+        .flatMap((row) => row.needles)
+        .map((needle) => `body::text LIKE '%${needle}%'`)
+        .join(" OR ");
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%approve-challenges/%' OR path LIKE '%agent-checkpoints/%' OR path LIKE '%density-bags/%' OR ${needles}`,
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%approve-challenges/%' OR path LIKE '%agent-checkpoints/%' OR path LIKE '%density-bags/%' OR ${needles}`,
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });

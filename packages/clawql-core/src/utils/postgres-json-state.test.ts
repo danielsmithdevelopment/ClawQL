@@ -103,6 +103,36 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/pending-executions/pex_1.json", env)
     ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/approve-challenges/abcd.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/approve-challenges/abcd.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/agent-checkpoints/acs_1/ckpt_1.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/Dashboard/agent-checkpoints/acs_1/tip-snapshot.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-checkpoints/acs_1/ckpt_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/density-bags/bag_00000001_abcd.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/density-bags/bag_00000001_abcd.json", env)
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });

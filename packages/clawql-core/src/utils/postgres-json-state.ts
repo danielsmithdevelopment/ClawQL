@@ -83,7 +83,8 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * Vault JSON stays on disk. Connection secrets, provider keys, TOTP step-up
  * secrets, Stripe webhook secrets, push device tokens, Agent Chat webhook
  * tokens, MCP event webhook secrets, source env maps, pending-action
- * confirmation codes, and parked execute args must never enter
+ * confirmation codes, parked execute args, WebAuthn challenges, checkpoint
+ * workspace text, and density-bag tool arguments must never enter
  * `clawql_state`, including helper reads and writes.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
@@ -114,6 +115,15 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
     rel.includes("/pending-actions/") ||
     rel.startsWith("Payments/pending-actions/")
   ) {
+    return true;
+  }
+  if (rel.startsWith("Dashboard/approve-challenges/") || rel.includes("/approve-challenges/")) {
+    return true;
+  }
+  if (rel.startsWith("Dashboard/agent-checkpoints/") || rel.includes("/agent-checkpoints/")) {
+    return true;
+  }
+  if (rel.startsWith("density-bags/") || rel.includes("/density-bags/")) {
     return true;
   }
   return rel === `vault/${base}` || rel.includes("/vault/");
