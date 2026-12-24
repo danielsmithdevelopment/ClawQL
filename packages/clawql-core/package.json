@@ -23,6 +23,11 @@
       "import": "./dist/classifier/index.js",
       "require": "./dist/classifier/index.cjs"
     },
+    "./product-identity": {
+      "types": "./dist/product-identity.d.ts",
+      "import": "./dist/product-identity.js",
+      "require": "./dist/product-identity.cjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

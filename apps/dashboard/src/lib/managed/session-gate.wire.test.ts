@@ -26,7 +26,7 @@ describe("managed UI session gate wire", () => {
     process.env.NODE_ENV = "production";
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
-    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.clawql.com";
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.ontologiql.com";
   });
 
   afterEach(() => {
@@ -38,8 +38,8 @@ describe("managed UI session gate wire", () => {
 
   it("redirects /profile to /login when no session cookie", async () => {
     const { middleware } = await import("@/middleware");
-    const req = new NextRequest("https://cloud.clawql.com/profile", {
-      headers: { host: "cloud.clawql.com" },
+    const req = new NextRequest("https://cloud.ontologiql.com/profile", {
+      headers: { host: "cloud.ontologiql.com" },
     });
     const res = await middleware(req);
     expect(res.status).toBe(307);
@@ -49,8 +49,8 @@ describe("managed UI session gate wire", () => {
 
   it("allows /login without a cookie", async () => {
     const { middleware } = await import("@/middleware");
-    const req = new NextRequest("https://cloud.clawql.com/login", {
-      headers: { host: "cloud.clawql.com" },
+    const req = new NextRequest("https://cloud.ontologiql.com/login", {
+      headers: { host: "cloud.ontologiql.com" },
     });
     const res = await middleware(req);
     expect(res.status).toBe(200);
@@ -60,9 +60,9 @@ describe("managed UI session gate wire", () => {
 
   it("allows /api/auth/login without a prior credential", async () => {
     const { middleware } = await import("@/middleware");
-    const req = new NextRequest("https://cloud.clawql.com/api/auth/login", {
+    const req = new NextRequest("https://cloud.ontologiql.com/api/auth/login", {
       method: "POST",
-      headers: { host: "cloud.clawql.com" },
+      headers: { host: "cloud.ontologiql.com" },
     });
     const res = await middleware(req);
     expect(res.status).toBe(200);
@@ -71,9 +71,9 @@ describe("managed UI session gate wire", () => {
 
   it("strips inbound x-clawql-auth-public on protected paths", async () => {
     const { middleware } = await import("@/middleware");
-    const req = new NextRequest("https://cloud.clawql.com/settings", {
+    const req = new NextRequest("https://cloud.ontologiql.com/settings", {
       headers: {
-        host: "cloud.clawql.com",
+        host: "cloud.ontologiql.com",
         "x-clawql-auth-public": "1",
         cookie: "clawql-supabase-access-token=tok",
       },
@@ -93,9 +93,9 @@ describe("managed UI session gate wire", () => {
   it("GET /logout does not clear session cookies (no CSRF logout)", async () => {
     const { GET } = await import("@/app/logout/route");
     const res = await GET(
-      new Request("https://cloud.clawql.com/logout", {
+      new Request("https://cloud.ontologiql.com/logout", {
         headers: {
-          host: "cloud.clawql.com",
+          host: "cloud.ontologiql.com",
           cookie: "clawql-supabase-access-token=tok",
         },
       })

@@ -13,6 +13,7 @@ import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import {
   issueApproveChallengeEffect,
   originFromRequest,
+  refuseHostedPasskeyHost,
   resolveReviewChangeHashEffect,
   rpIdFromRequest,
   verifyApproveAssertionEffect,
@@ -89,6 +90,8 @@ export async function POST(req: Request) {
         { status: 400 },
       );
     }
+    const refusedHost = refuseHostedPasskeyHost(req);
+    if (refusedHost) return refusedHost;
     const hashExit = await Effect.runPromiseExit(
       resolveReviewChangeHashEffect({
         reviewId: body.id.trim(),
@@ -148,6 +151,8 @@ export async function POST(req: Request) {
     if (isE2eApprovalProof(body.approvalProof)) {
       // CLAWQL_E2E_HARNESS=1 only
     } else if (isWebAuthnApprovalProof(body.approvalProof)) {
+      const refusedHost = refuseHostedPasskeyHost(req);
+      if (refusedHost) return refusedHost;
       const hashExit = await Effect.runPromiseExit(
         resolveReviewChangeHashEffect({
           reviewId: body.id.trim(),

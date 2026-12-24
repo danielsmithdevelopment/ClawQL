@@ -1,9 +1,7 @@
 import { Effect } from "effect";
 
-import {
-  readManagedDataSource,
-  resolveWithFallbackEffect,
-} from "@/lib/managed/data-source";
+import { resolvePublicGatewayUrl } from "@/lib/managed/console-origin";
+import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
 import { GATEWAY_BASE, GATEWAY_ENDPOINTS } from "@/lib/managed/fixtures";
 import { DECISION_SITES, GATEWAY_ROUTES, MCP_CLIENTS } from "@/lib/managed/fixtures-ops";
 
@@ -16,12 +14,7 @@ export type ManagedGatewayBundle = {
 };
 
 function liveGatewayBase(env: NodeJS.ProcessEnv): string {
-  const fromEnv =
-    env.NEXT_PUBLIC_CLAWQL_GATEWAY_URL?.trim() ||
-    env.CLAWQL_PUBLIC_GATEWAY_URL?.trim() ||
-    env.CLAWQL_GATEWAY_PUBLIC_URL?.trim();
-  if (fromEnv) return fromEnv.replace(/\/$/, "");
-  return "https://cloud.clawql.com";
+  return resolvePublicGatewayUrl(env);
 }
 
 const FIXTURE_GATEWAY: ManagedGatewayBundle = {
@@ -36,7 +29,7 @@ export const listManagedGatewayEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
-  } = {},
+  } = {}
 ): Effect.Effect<ManagedGatewayBundle & { readonly source: "live" | "fixture" }> => {
   const env = input.env ?? process.env;
   const emptyLive: ManagedGatewayBundle = {

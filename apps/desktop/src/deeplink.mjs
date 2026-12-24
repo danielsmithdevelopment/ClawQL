@@ -1,9 +1,9 @@
 /**
  * Parse PhoneApprove deep links — same shapes as apps/mobile push.ts.
- * clawql://review/:id · https://cloud.clawql.com/app/review/:id · ?requestId=
+ * clawql://review/:id · https://cloud.ontologiql.com/app/review/:id · ?requestId=
  */
 
-const ALLOWED_HTTPS_HOSTS = new Set(['cloud.clawql.com'])
+const ALLOWED_HTTPS_HOSTS = new Set(['cloud.ontologiql.com', 'cloud.clawql.com'])
 
 /**
  * @param {string} url
@@ -52,6 +52,8 @@ export function deepLinkUrlsFromArgv(argv) {
   return argv.filter(
     (a) =>
       typeof a === 'string' &&
-      (a.startsWith('clawql://') || a.startsWith('https://cloud.clawql.com/')),
+      (a.startsWith('clawql://') ||
+        a.startsWith('https://cloud.ontologiql.com/') ||
+        a.startsWith('https://cloud.clawql.com/')),
   )
 }

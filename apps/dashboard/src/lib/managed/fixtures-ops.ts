@@ -1441,7 +1441,7 @@ export const ERASURE_JOB = {
 /** Settings → General (org metadata). */
 export const SETTINGS_ORG = {
   name: "Acme Robotics",
-  consoleAddress: "acme.cloud.clawql.com",
+  consoleAddress: "acme.cloud.ontologiql.com",
   dataRegion: "United States",
   timeZone: "Pacific Time (Los Angeles)",
   securityContact: "security@acme.example",
@@ -1652,7 +1652,7 @@ export const INBOUND_WEBHOOKS = [
     status: "Signatures verified",
     tone: "ok" as const,
     stats: "41 received today, 0 rejected",
-    url: "https://acme.cloud.clawql.com/events/inbound/github",
+    url: "https://acme.cloud.ontologiql.com/events/inbound/github",
     description:
       "Pushes and pull requests on acme/web. Arrives as stream.changed marked inbound:github. Only the Ops dashboard stream opts in.",
     setup: true,
@@ -1663,7 +1663,7 @@ export const INBOUND_WEBHOOKS = [
     status: "Signatures verified",
     tone: "ok" as const,
     stats: "12 received today, 2 rejected",
-    url: "https://acme.cloud.clawql.com/events/inbound/stripe",
+    url: "https://acme.cloud.ontologiql.com/events/inbound/stripe",
     description:
       "Payment events. The 2 rejected calls had invalid signatures and were dropped; both are in the audit log. No subscriptions opt in yet.",
     setup: true,

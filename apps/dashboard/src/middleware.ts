@@ -12,6 +12,7 @@ import {
 } from "@/lib/managed/auth-cookies";
 import { assertManagedMutatingOrigin } from "@/lib/managed/auth-csrf";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { legacyCloudHostResponse } from "@/lib/managed/legacy-cloud-host";
 import { managedUiSessionGate } from "@/lib/managed/session-gate";
 import { refreshSessionEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 
@@ -123,6 +124,12 @@ async function tryRefreshSessionCookies(
 
 export async function middleware(request: NextRequest) {
   const { pathname, searchParams, search } = request.nextUrl;
+  const legacy = legacyCloudHostResponse({
+    host: request.headers.get("host") ?? "",
+    pathname,
+    search,
+  });
+  if (legacy) return legacy;
 
   // Gateway-shaped console routes authenticate in the handler (API key / Stripe
   // signature). They are not document navigations and must not 404 as pages.

@@ -47,6 +47,8 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     "CLAWQL_DESKTOP_MODE",
     "CLAWQL_MANAGED_ORG_ID",
     "CLAWQL_MANAGED_MULTI_TENANT",
+    "CLAWQL_CONSOLE_ORIGIN",
+    "CLAWQL_PASSKEY_RP_ID",
     "CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY",
   ] as const;
 
@@ -59,6 +61,8 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
       stub,
       extra: {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_CONSOLE_ORIGIN: "http://localhost:3040",
+        CLAWQL_PASSKEY_RP_ID: "localhost",
         CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: undefined,
       },
     });
@@ -191,6 +195,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     const challengeRes = await POST(
       managedRequest(token, {
         method: "POST",
+        host: "localhost:3040",
         body: JSON.stringify({
           action: "approve_challenge",
           permissionId: "perm_b3_ok",
@@ -207,12 +212,13 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     const assertion = soft.signAssertion({
       challenge: challenged.challenge!,
       rpId: "localhost",
-      origin: "http://127.0.0.1:3040",
+      origin: "http://localhost:3040",
       counter: 1,
     });
     const res = await POST(
       managedRequest(token, {
         method: "POST",
+        host: "localhost:3040",
         body: JSON.stringify({
           action: "decide_permission",
           permissionId: "perm_b3_ok",
@@ -258,6 +264,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     const challengeRes = await POST(
       managedRequest(token, {
         method: "POST",
+        host: "localhost:3040",
         body: JSON.stringify({
           action: "approve_challenge",
           permissionId: "perm_b3_bad",
@@ -269,13 +276,14 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     const good = soft.signAssertion({
       challenge: challenged.challenge!,
       rpId: "localhost",
-      origin: "http://127.0.0.1:3040",
+      origin: "http://localhost:3040",
       counter: 1,
     });
     const bad = corruptAssertionSignature(good);
     const res = await POST(
       managedRequest(token, {
         method: "POST",
+        host: "localhost:3040",
         body: JSON.stringify({
           action: "decide_permission",
           permissionId: "perm_b3_bad",

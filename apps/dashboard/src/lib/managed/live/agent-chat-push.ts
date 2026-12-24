@@ -5,6 +5,7 @@
  */
 import { Effect } from "effect";
 
+import { resolvePublicAppOrigin } from "@/lib/managed/console-origin";
 import { listManagedPushDevicesEffect } from "@/lib/managed/live/devices-push";
 
 export type AgentChatParkPushPayload = {
@@ -108,11 +109,7 @@ export function buildAgentChatTurnCompletePushMessages(input: {
 const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
 
 function pushApiBase(env: NodeJS.ProcessEnv): string {
-  return (
-    env.CLAWQL_PUBLIC_APP_ORIGIN?.trim() ||
-    env.NEXT_PUBLIC_CLAWQL_APP_ORIGIN?.trim() ||
-    "https://cloud.clawql.com"
-  );
+  return resolvePublicAppOrigin(env);
 }
 
 const sendExpoPushMessagesEffect = (input: {

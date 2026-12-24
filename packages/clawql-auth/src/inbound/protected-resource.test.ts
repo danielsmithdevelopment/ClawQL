@@ -14,14 +14,14 @@ describe("protected-resource discovery helpers", () => {
   it("builds RFC 9728 metadata with canonical resource + AS list", async () => {
     const doc = await Effect.runPromise(
       buildMcpProtectedResourceMetadataEffect({
-        resource: "https://acme.cloud.clawql.com/mcp/",
-        authorizationServers: ["https://acme.cloud.clawql.com"],
+        resource: "https://acme.cloud.ontologiql.com/mcp/",
+        authorizationServers: ["https://acme.cloud.ontologiql.com"],
         scopesSupported: ["execute", "search"],
         resourceName: "ClawQL MCP",
       })
     );
-    expect(doc.resource).toBe("https://acme.cloud.clawql.com/mcp");
-    expect(doc.authorization_servers).toEqual(["https://acme.cloud.clawql.com"]);
+    expect(doc.resource).toBe("https://acme.cloud.ontologiql.com/mcp");
+    expect(doc.authorization_servers).toEqual(["https://acme.cloud.ontologiql.com"]);
     expect(doc.scopes_supported).toEqual(["execute", "search"]);
     expect(doc.bearer_methods_supported).toEqual(["header"]);
     expect(doc.resource_name).toBe("ClawQL MCP");
@@ -30,13 +30,14 @@ describe("protected-resource discovery helpers", () => {
   it("builds WWW-Authenticate with resource_metadata", async () => {
     const header = await Effect.runPromise(
       buildMcpWwwAuthenticateHeaderEffect({
-        resourceMetadataUrl: "https://acme.cloud.clawql.com/.well-known/oauth-protected-resource",
+        resourceMetadataUrl:
+          "https://acme.cloud.ontologiql.com/.well-known/oauth-protected-resource",
         error: "invalid_token",
         errorDescription: "missing_bearer",
       })
     );
     expect(header).toContain(
-      'Bearer resource_metadata="https://acme.cloud.clawql.com/.well-known/oauth-protected-resource"'
+      'Bearer resource_metadata="https://acme.cloud.ontologiql.com/.well-known/oauth-protected-resource"'
     );
     expect(header).toContain('error="invalid_token"');
     expect(header).toContain('error_description="missing_bearer"');
@@ -44,34 +45,37 @@ describe("protected-resource discovery helpers", () => {
 
   it("resolves public origin and MCP resource id", async () => {
     const origin = await Effect.runPromise(
-      resolvePublicOriginEffect({ proto: "https", host: "acme.cloud.clawql.com" })
+      resolvePublicOriginEffect({ proto: "https", host: "acme.cloud.ontologiql.com" })
     );
-    expect(origin).toBe("https://acme.cloud.clawql.com");
+    expect(origin).toBe("https://acme.cloud.ontologiql.com");
     const derived = await Effect.runPromise(
       resolveMcpResourceIdentifierEffect({ origin, mcpPath: "/mcp" })
     );
-    expect(derived).toBe("https://acme.cloud.clawql.com/mcp");
+    expect(derived).toBe("https://acme.cloud.ontologiql.com/mcp");
     const configured = await Effect.runPromise(
       resolveMcpResourceIdentifierEffect({
         origin,
-        configuredResource: "https://acme.cloud.clawql.com/mcp/",
+        configuredResource: "https://acme.cloud.ontologiql.com/mcp/",
       })
     );
-    expect(configured).toBe("https://acme.cloud.clawql.com/mcp");
+    expect(configured).toBe("https://acme.cloud.ontologiql.com/mcp");
   });
 
   it("enforces RFC 8707 resource match for token audience", async () => {
     const ok = await Effect.runPromise(
       resolveTokenAudienceEffect(
-        "https://acme.cloud.clawql.com/mcp/",
-        "https://acme.cloud.clawql.com/mcp"
+        "https://acme.cloud.ontologiql.com/mcp/",
+        "https://acme.cloud.ontologiql.com/mcp"
       )
     );
-    expect(ok).toBe("https://acme.cloud.clawql.com/mcp");
+    expect(ok).toBe("https://acme.cloud.ontologiql.com/mcp");
 
     const mismatch = await Effect.runPromise(
       Effect.result(
-        resolveTokenAudienceEffect("https://other.example/mcp", "https://acme.cloud.clawql.com/mcp")
+        resolveTokenAudienceEffect(
+          "https://other.example/mcp",
+          "https://acme.cloud.ontologiql.com/mcp"
+        )
       )
     );
     expect(mismatch._tag).toBe("Failure");

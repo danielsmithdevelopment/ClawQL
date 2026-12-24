@@ -68,7 +68,7 @@ describe("local inference pairing", () => {
       Effect.runPromise(
         issueLocalInferencePairingEffect({
           orgId: "org_local",
-          consoleOrigin: "https://cloud.clawql.com",
+          consoleOrigin: "https://cloud.ontologiql.com",
           env,
         }),
       ),
@@ -82,12 +82,12 @@ describe("local inference pairing", () => {
     const issued = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         env,
         now: 1_000_000,
       }),
     );
-    expect(issued.url).toMatch(/^https:\/\/cloud\.clawql\.com\/local-inference\/pair\?t=/);
+    expect(issued.url).toMatch(/^https:\/\/cloud\.ontologiql\.com\/local-inference\/pair\?t=/);
     expect(issued.channel).toBe("qr");
     const token = new URL(issued.url).searchParams.get("t");
     expect(token).toBeTruthy();
@@ -125,7 +125,7 @@ describe("local inference pairing", () => {
     const issued = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         env,
         now: 1_000_000,
       }),
@@ -150,7 +150,7 @@ describe("local inference pairing", () => {
     const qr = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "http://cloud.clawql.com",
+        consoleOrigin: "http://cloud.ontologiql.com",
         channel: "qr",
         env,
         now: 1_000_000,
@@ -159,14 +159,14 @@ describe("local inference pairing", () => {
     const link = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "http://cloud.clawql.com",
+        consoleOrigin: "http://cloud.ontologiql.com",
         channel: "link",
         env,
         now: 1_000_000,
       }),
     );
-    expect(qr.url.startsWith("https://cloud.clawql.com/")).toBe(true);
-    expect(link.url.startsWith("https://cloud.clawql.com/")).toBe(true);
+    expect(qr.url.startsWith("https://cloud.ontologiql.com/")).toBe(true);
+    expect(link.url.startsWith("https://cloud.ontologiql.com/")).toBe(true);
     expect(qr.url).not.toBe(link.url);
 
     const qrToken = new URL(qr.url).searchParams.get("t")!;
@@ -198,7 +198,7 @@ describe("local inference pairing", () => {
     const qr = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         channel: "qr",
         env,
         now: 1_000_000,
@@ -207,7 +207,7 @@ describe("local inference pairing", () => {
     const link = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         channel: "link",
         env,
         now: 1_000_000,
@@ -240,7 +240,7 @@ describe("local inference pairing", () => {
     const first = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         channel: "qr",
         env,
         now: 1_000_000,
@@ -249,7 +249,7 @@ describe("local inference pairing", () => {
     const rotated = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         channel: "qr",
         env,
         now: 1_000_000 + 90_000,

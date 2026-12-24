@@ -52,7 +52,7 @@ The dashboard Dockerfile **deletes** `src/app/api/e2e` before `next build`. CI r
 
 ## Production / live verify
 
-Human check on the **live** managed console origin (for example `https://cloud.clawql.com` once DNS and ingress are up). Do **not** set `CLAWQL_E2E_HARNESS` in production.
+Human check on the **live** managed console origin (for example `https://cloud.ontologiql.com` once DNS and ingress are up). Do **not** set `CLAWQL_E2E_HARNESS` in production.
 
 ```bash
 # Replace with the live console origin. Expect HTTP 404 for every path.

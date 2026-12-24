@@ -1,17 +1,10 @@
+import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import {
-  checkoutPlanLabel,
-  resolveSelfServeCheckoutPlan,
-  selfServeCheckoutPlanOrDefault,
-} from './checkout-plan'
-import {
-  checkoutSuccessUrl,
-  managedConsoleLoginUrl,
-  managedConsoleOrigin,
-} from './managed-console'
+import { checkoutPlanLabel, resolveSelfServeCheckoutPlan, selfServeCheckoutPlanOrDefault } from './checkout-plan'
+import { checkoutSuccessUrl, managedConsoleLoginUrl, managedConsoleOrigin } from './managed-console'
 
 const wwwSrc = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -59,20 +52,18 @@ describe('resolveSelfServeCheckoutPlan', () => {
 
 describe('managedConsole', () => {
   it('defaults console origin and login handoff success URL', () => {
-    expect(managedConsoleOrigin({})).toBe('https://cloud.clawql.com')
-    expect(managedConsoleLoginUrl({})).toBe('https://cloud.clawql.com/login?next=%2F')
-    expect(checkoutSuccessUrl({})).toBe(
-      'https://cloud.clawql.com/login?next=%2F%3Fcheckout%3Dcomplete',
-    )
+    expect(managedConsoleOrigin({})).toBe(PRODUCT_CLOUD_ORIGIN)
+    expect(managedConsoleLoginUrl({})).toBe(`${PRODUCT_CLOUD_ORIGIN}/login?next=%2F`)
+    expect(checkoutSuccessUrl({})).toBe(`${PRODUCT_CLOUD_ORIGIN}/login?next=%2F%3Fcheckout%3Dcomplete`)
   })
 
   it('honors NEXT_PUBLIC_CLAWQL_CONSOLE_URL', () => {
     expect(managedConsoleOrigin({ NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.example/' })).toBe(
       'https://cloud.example',
     )
-    expect(
-      checkoutSuccessUrl({ NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.example/' }),
-    ).toBe('https://cloud.example/login?next=%2F%3Fcheckout%3Dcomplete')
+    expect(checkoutSuccessUrl({ NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.example/' })).toBe(
+      'https://cloud.example/login?next=%2F%3Fcheckout%3Dcomplete',
+    )
   })
 
   it('does not export cookie-persistence helpers', async () => {

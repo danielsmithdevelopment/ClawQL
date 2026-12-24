@@ -1,3 +1,5 @@
+import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
+
 export const site = {
   name: 'ClawQL',
   tagline: 'Agentic Infrastructure for Regulated Industries',
@@ -19,7 +21,7 @@ export const site = {
     npm: 'https://www.npmjs.com/package/clawql-mcp',
     signup: '/signup',
     /** Managed console (apps/dashboard) — Sign in / post-Checkout handoff. */
-    console: 'https://cloud.clawql.com',
+    console: PRODUCT_CLOUD_ORIGIN,
     pricing: '/pricing',
     about: '/about',
     /** Equal-arm multi-gateway + Cloudflare multiturn benchmarks. */

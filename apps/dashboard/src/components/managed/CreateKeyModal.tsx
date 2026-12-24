@@ -5,9 +5,10 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { issueManagedKey } from "@/lib/managed/client";
 import type { ApiKeyItem } from "@/lib/managed/fixtures";
+import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
 
-const DEFAULT_GATEWAY_BASE = "https://cloud.clawql.com";
+const DEFAULT_GATEWAY_BASE = PRODUCT_CLOUD_ORIGIN;
 
 const CAPABILITIES = [
   { id: "models", label: "Models", path: "/v1", scopes: ["inference", "models"] },

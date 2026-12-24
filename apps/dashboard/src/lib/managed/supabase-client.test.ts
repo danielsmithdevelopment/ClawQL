@@ -55,7 +55,7 @@ describe("supabase-client", () => {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
     const url = buildSsoAuthorizeUrl({
       provider: "azure",
-      redirectTo: "https://cloud.clawql.com/auth/callback",
+      redirectTo: "https://cloud.ontologiql.com/auth/callback",
       codeChallenge: "abc",
     });
     expect(url).toContain("https://proj.supabase.co/auth/v1/authorize");

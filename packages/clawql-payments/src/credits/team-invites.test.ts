@@ -30,7 +30,7 @@ describe("org team invites", () => {
     process.env.CLAWQL_MANAGED_HOSTING = "1";
     prevConsoleOrigin = process.env.CLAWQL_CONSOLE_ORIGIN;
     prevNodeEnv = process.env.NODE_ENV;
-    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.clawql.com";
+    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.ontologiql.com";
     await resetCreditsLedgerForTests(process.env);
     await resetOrgCreditsForTests(process.env);
     await resetOrgTeamInvitesForTests(process.env);
@@ -287,10 +287,10 @@ describe("org team invites", () => {
 
   it("builds accept URLs from CLAWQL_CONSOLE_ORIGIN and ignores forged Host outside development", async () => {
     process.env.NODE_ENV = "production";
-    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.clawql.com";
+    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.ontologiql.com";
     const forged = "https://evil.example";
     expect(resolveTeamInviteAcceptOrigin(process.env, { acceptBaseUrl: forged })).toBe(
-      "https://cloud.clawql.com"
+      "https://cloud.ontologiql.com"
     );
 
     const created = await createTeamInvite(
@@ -302,7 +302,7 @@ describe("org team invites", () => {
       },
       process.env
     );
-    expect(created.acceptUrl.startsWith("https://cloud.clawql.com/invite?")).toBe(true);
+    expect(created.acceptUrl.startsWith("https://cloud.ontologiql.com/invite?")).toBe(true);
     expect(created.acceptUrl).not.toContain("evil.example");
 
     delete process.env.CLAWQL_CONSOLE_ORIGIN;

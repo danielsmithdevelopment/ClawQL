@@ -4,6 +4,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
+import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { Effect } from "effect";
 import {
   recommendLocalModel,
@@ -17,7 +18,7 @@ import {
   type LocalHardware,
 } from "./hardware.js";
 
-export const DEFAULT_PUBLIC_APP_ORIGIN = "https://cloud.clawql.com";
+export const DEFAULT_PUBLIC_APP_ORIGIN = PRODUCT_CLOUD_ORIGIN;
 export const LOCAL_INFERENCE_BIND_HOST = "127.0.0.1";
 
 export type LocalSetupOptions = {
@@ -52,6 +53,9 @@ function asError(cause: unknown): Error {
 export function resolvePublicAppOrigin(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.CLAWQL_PUBLIC_APP_ORIGIN?.trim();
   if (raw) return raw.replace(/\/$/, "");
+  const hosted = env.CLAWQL_MANAGED_MULTI_TENANT?.trim() === "1";
+  const consoleOrigin = env.CLAWQL_CONSOLE_ORIGIN?.trim();
+  if (hosted && consoleOrigin) return consoleOrigin.replace(/\/$/, "");
   return DEFAULT_PUBLIC_APP_ORIGIN;
 }
 

@@ -17,6 +17,7 @@ import {
 } from "@/lib/managed/client";
 import { type ApiKeyItem, type ConnectionItem } from "@/lib/managed/fixtures";
 import { buildKeyGroupMatrix } from "@/lib/managed/key-groups";
+import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
 
 type Tab = "connections" | "keys" | "groups";
@@ -40,7 +41,7 @@ export function ConnectionsPage() {
   const [rotateAccountId, setRotateAccountId] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [keysSource, setKeysSource] = useState<"live" | "fixture" | "loading">("loading");
-  const [gatewayBase, setGatewayBase] = useState("https://cloud.clawql.com");
+  const [gatewayBase, setGatewayBase] = useState(PRODUCT_CLOUD_ORIGIN);
   const selected = useMemo(
     () => connections.find((c) => c.id === selectedId) ?? connections[0] ?? null,
     [connections, selectedId]
@@ -86,7 +87,7 @@ export function ConnectionsPage() {
         setGatewayBase(res.base.replace(/\/$/, ""));
       })
       .catch(() => {
-        /* keep default cloud.clawql.com */
+        /* keep default product cloud origin */
       });
     return () => {
       cancelled = true;
@@ -287,7 +288,7 @@ export function ConnectionsPage() {
                                 onClick={() => {
                                   if (
                                     !window.confirm(
-                                      `Remove account "${account.handle}"? The stored secret is deleted.`,
+                                      `Remove account "${account.handle}"? The stored secret is deleted.`
                                     )
                                   ) {
                                     return;
@@ -381,8 +382,8 @@ export function ConnectionsPage() {
               {keys.some((k) => k.expiresHighlight) ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-950">
                   <p>
-                    <strong>experiments</strong> expires in 28 days. Create a replacement key
-                    before Nov 2 so whatever uses it doesn&apos;t stop mid-task.
+                    <strong>experiments</strong> expires in 28 days. Create a replacement key before
+                    Nov 2 so whatever uses it doesn&apos;t stop mid-task.
                   </p>
                 </div>
               ) : null}

@@ -154,7 +154,7 @@ export const HOME_ACTIVITY: readonly HomeActivityItem[] = [
   { id: "a6", kind: "notification.sent", summary: "Slack digest to #ops" },
 ];
 
-export const GATEWAY_BASE = "https://acme.cloud.clawql.com";
+export const GATEWAY_BASE = "https://acme.cloud.ontologiql.com";
 
 export const GATEWAY_ENDPOINTS: readonly GatewayEndpoint[] = [
   { path: "/v1", description: "OpenAI-compatible inference" },

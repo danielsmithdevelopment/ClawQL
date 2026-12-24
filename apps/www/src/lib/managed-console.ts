@@ -1,6 +1,7 @@
-/** Managed product console (cloud.clawql.com) — not this marketing app. */
+/** Managed product console — not this marketing app. */
+import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
 
-const DEFAULT_CONSOLE_ORIGIN = 'https://cloud.clawql.com'
+const DEFAULT_CONSOLE_ORIGIN = PRODUCT_CLOUD_ORIGIN
 
 export function managedConsoleOrigin(env: NodeJS.ProcessEnv = process.env): string {
   const raw = env.NEXT_PUBLIC_CLAWQL_CONSOLE_URL?.trim()
@@ -9,10 +10,7 @@ export function managedConsoleOrigin(env: NodeJS.ProcessEnv = process.env): stri
 }
 
 /** Console sign-in URL (httpOnly session cookies are set only by the console). */
-export function managedConsoleLoginUrl(
-  env: NodeJS.ProcessEnv = process.env,
-  nextPath = '/',
-): string {
+export function managedConsoleLoginUrl(env: NodeJS.ProcessEnv = process.env, nextPath = '/'): string {
   const next = nextPath.startsWith('/') ? nextPath : `/${nextPath}`
   return `${managedConsoleOrigin(env)}/login?next=${encodeURIComponent(next)}`
 }

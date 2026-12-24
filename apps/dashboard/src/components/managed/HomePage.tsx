@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
+import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
@@ -100,7 +101,7 @@ function homeViewFromBundle(bundle: ManagedHomeBundle, orgName: string) {
       kind: e.action,
       summary: `${e.actor} · ${e.outcome}`,
     })),
-    gatewayBase: bundle.gateway?.base?.trim() || 'https://cloud.clawql.com',
+    gatewayBase: bundle.gateway?.base?.trim() || PRODUCT_CLOUD_ORIGIN,
     endpoints: Array.isArray(bundle.gateway?.endpoints) ? bundle.gateway.endpoints : [],
   }
 }
@@ -114,7 +115,7 @@ export function HomePage() {
   const [spend, setSpend] = useState<SpendVsForecast | null>(initial?.spend ?? null)
   const [activity, setActivity] = useState<HomeActivityItem[]>(initial?.activity ?? [])
   const [chain, setChain] = useState<ManagedAuditApiChain>(initial?.chain ?? UNVERIFIED_CHAIN)
-  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? 'https://cloud.clawql.com')
+  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? PRODUCT_CLOUD_ORIGIN)
   const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>(
     initial?.endpoints ?? [],
   )

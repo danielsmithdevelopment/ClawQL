@@ -75,7 +75,7 @@ function extractEmbeddedMarkers(raw: string): readonly string[] {
   for (const m of raw.matchAll(/\b[^\s"'<>]+@[^\s"'<>]*\.example\b/gi)) {
     found.push(m[0]);
   }
-  for (const m of raw.matchAll(/\b(?:[a-z0-9-]+\.)*acme\.(?:example|cloud\.clawql\.com)\b/gi)) {
+  for (const m of raw.matchAll(/\b(?:[a-z0-9-]+\.)*acme\.(?:example|cloud\.ontologiql\.com)\b/gi)) {
     found.push(m[0]);
   }
   for (const m of raw.matchAll(/(?:4242[\s-]*){3}4242/g)) {

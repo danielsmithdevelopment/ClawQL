@@ -14,6 +14,7 @@ import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tie
 import {
   issueApproveChallengeEffect,
   originFromRequest,
+  refuseHostedPasskeyHost,
   rpIdFromRequest,
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
@@ -81,6 +82,8 @@ export async function handleApproveChallenge(ctx: AgentChatActionContext): Promi
       { status: 400 }
     );
   }
+  const refusedHost = refuseHostedPasskeyHost(req);
+  if (refusedHost) return refusedHost;
   const exit = await Effect.runPromiseExit(
     issueApproveChallengeEffect({
       userId: auth.session.userId,
@@ -146,6 +149,8 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
     if (isE2eApprovalProof(body.approvalProof)) {
       approvalProofVerified = true;
     } else if (isWebAuthnApprovalProof(body.approvalProof)) {
+      const refusedHost = refuseHostedPasskeyHost(req);
+      if (refusedHost) return refusedHost;
       const verifyExit = await Effect.runPromiseExit(
         verifyApproveAssertionEffect({
           userId: auth.session.userId,
