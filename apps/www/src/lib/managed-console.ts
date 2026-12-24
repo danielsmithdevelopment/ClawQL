@@ -1,5 +1,5 @@
 /** Managed product console — not this marketing app. */
-import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
+import { PRODUCT_CLOUD_ORIGIN } from '../../../../packages/clawql-core/src/product-identity'
 
 const DEFAULT_CONSOLE_ORIGIN = PRODUCT_CLOUD_ORIGIN
 

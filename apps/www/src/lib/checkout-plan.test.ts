@@ -1,8 +1,8 @@
-import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { PRODUCT_CLOUD_ORIGIN } from '../../../../packages/clawql-core/src/product-identity'
 import { checkoutPlanLabel, resolveSelfServeCheckoutPlan, selfServeCheckoutPlanOrDefault } from './checkout-plan'
 import { checkoutSuccessUrl, managedConsoleLoginUrl, managedConsoleOrigin } from './managed-console'
 

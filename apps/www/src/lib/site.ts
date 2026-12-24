@@ -1,4 +1,4 @@
-import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
+import { PRODUCT_CLOUD_ORIGIN } from '../../../../packages/clawql-core/src/product-identity'
 
 export const site = {
   name: 'ClawQL',
