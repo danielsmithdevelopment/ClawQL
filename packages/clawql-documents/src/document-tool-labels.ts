@@ -5,6 +5,7 @@
 import {
   DATA_LOCAL_ONLY_LABEL,
   DOCUMENT_TOOL_LABEL,
+  destinationFromAiProvider,
   getMcpRequestContext,
   labelsFromNoteText,
   loadDocumentDataPolicyEffect,
@@ -23,9 +24,10 @@ async function documentToolLabelsImpl(sourceText: string): Promise<string[]> {
     loadDocumentDataPolicyEffect({ orgId: ctx?.orgId ?? ctx?.tenantId })
   );
   const sourceLabels = labelsFromNoteText(sourceText);
+  const destination = destinationFromAiProvider(ctx?.aiProvider);
   const localOnly =
     sourceLabels.some((label) => label.trim().toLowerCase() === DATA_LOCAL_ONLY_LABEL) ||
-    threadUsedLocalOnlyDocumentText({ texts: [sourceText], policy }) ||
+    threadUsedLocalOnlyDocumentText({ texts: [sourceText], policy, destination }) ||
     policy.documents !== "cloud_allowed";
   if (localOnly) labels.add(DATA_LOCAL_ONLY_LABEL);
   return [...labels];

@@ -85,4 +85,27 @@ describe("managed document data policy", () => {
     );
     expect(policy).toContain("cloud_allowed");
   });
+
+  it("does not save the policy when the durable audit record fails", async () => {
+    const { mkdir } = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-audit-fail-"));
+    const env = { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" };
+    await mkdir(join(dir, "orgs", "org_a", "Dashboard", "audit-chain.jsonl"), {
+      recursive: true,
+    });
+    await expect(
+      Effect.runPromise(
+        saveManagedDocumentDataPolicyEffect({
+          session: { orgId: "org_a", userId: "admin_1" } as never,
+          documents: "cloud_allowed",
+          allowedProviders: ["anthropic"],
+          env,
+        })
+      )
+    ).rejects.toThrow();
+    const loaded = await Effect.runPromise(
+      loadManagedDocumentDataPolicyEffect({ orgId: "org_a", env })
+    );
+    expect(loaded.documents).toBe("local_only");
+  });
 });

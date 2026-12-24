@@ -17,6 +17,7 @@ import { Effect } from "effect";
 
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
 import { getObsidianVaultPath } from "../vault/config.js";
+import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
 import { readVaultTextFile } from "../vault/utils.js";
 import type { MemoryRecallResult, RecallHit } from "./recall.js";
 import type { NormalizedRecallHit } from "./recall-sources.js";
@@ -119,7 +120,9 @@ export async function filterMemoryRecallResult(
 
   const meta = withheld > 0 ? withheldCopy({ reason: lastReason, aiProviderUnset }) : {};
   const indexSurvey = result.indexSurvey
-    ? await filterIndexSurvey(result.indexSurvey, { allowed: noteAllowed })
+    ? await filterIndexSurveyForDocumentRelease(result.indexSurvey, {
+        allowed: noteAllowed,
+      })
     : result.indexSurvey;
   return {
     ...result,
@@ -144,7 +147,47 @@ async function labelsForSurveyPath(path: string | undefined): Promise<string[]> 
   }
 }
 
-async function filterIndexSurvey(
+function titleFromMarkdown(markdown: string, path: string): string {
+  const match = markdown.match(/^title:\s*(.+)$/m);
+  if (match?.[1]) return match[1].replace(/^["']|["']$/g, "").trim();
+  const base = path.replace(/\\/g, "/").split("/").pop() ?? path;
+  return base.replace(/\.md$/i, "");
+}
+
+async function notesNamedByTitle(
+  title: string
+): Promise<Array<{ path: string; labels: string[] }>> {
+  const vault = getObsidianVaultPath();
+  const want = title.trim().toLowerCase();
+  if (!vault || !want) return [];
+  const matches: Array<{ path: string; labels: string[] }> = [];
+  for (const path of await listVaultMarkdownRelPaths(vault, "", 0)) {
+    try {
+      const markdown = await readVaultTextFile(vault, path);
+      if (titleFromMarkdown(markdown, path).toLowerCase() !== want) continue;
+      matches.push({ path, labels: readIfcLabelsFromMarkdown(markdown) });
+    } catch {
+      // Skip unreadable notes; a missing match is handled by the caller.
+    }
+  }
+  return matches;
+}
+
+async function surveyRowAllowed(
+  row: { readonly path?: string; readonly title: string },
+  allowed: (path: string | undefined, labels: readonly string[]) => boolean
+): Promise<boolean> {
+  if (row.path) {
+    const labels = await labelsForSurveyPath(row.path);
+    return allowed(row.path, labels);
+  }
+  const matches = await notesNamedByTitle(row.title);
+  if (matches.length === 0) return true;
+  return matches.every((match) => allowed(match.path, match.labels));
+}
+
+/** Drop survey titles and paths the current document policy would withhold. */
+export async function filterIndexSurveyForDocumentRelease(
   survey: OkfIndexSurvey,
   input: {
     readonly allowed: (path: string | undefined, labels: readonly string[]) => boolean;
@@ -152,13 +195,11 @@ async function filterIndexSurvey(
 ): Promise<OkfIndexSurvey> {
   const catalogHits = [];
   for (const hit of survey.catalogHits) {
-    const labels = await labelsForSurveyPath(hit.path);
-    if (input.allowed(hit.path, labels)) catalogHits.push(hit);
+    if (await surveyRowAllowed(hit, input.allowed)) catalogHits.push(hit);
   }
   const recentLog = [];
   for (const entry of survey.recentLog) {
-    const labels = await labelsForSurveyPath(entry.path);
-    if (input.allowed(entry.path, labels)) recentLog.push(entry);
+    if (await surveyRowAllowed(entry, input.allowed)) recentLog.push(entry);
   }
   return { ...survey, catalogHits, recentLog };
 }

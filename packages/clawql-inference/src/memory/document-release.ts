@@ -15,10 +15,13 @@ import {
   loadDocumentDataPolicyEffect,
 } from "clawql-core";
 import { Effect } from "effect";
-import type {
-  MemoryRecallResult,
-  NormalizedRecallHit,
-  RecallHit,
+import { getObsidianVaultPath } from "clawql-memory/vault/config";
+import {
+  listVaultMarkdownRelPaths,
+  readVaultTextFile,
+  type MemoryRecallResult,
+  type NormalizedRecallHit,
+  type RecallHit,
 } from "clawql-memory/recall/recall";
 
 export type InferenceMemoryReleaseMeta = {
@@ -121,13 +124,102 @@ export async function filterInferenceMemoryRecall(
   );
   const withheld = refused.size;
   const lastReason = [...refused.values()][0] ?? "local_only";
+  const indexSurvey = result.indexSurvey
+    ? await filterInferenceIndexSurvey(result.indexSurvey, {
+        policy,
+        destination,
+      })
+    : result.indexSurvey;
   return {
     ...result,
     results,
     hits,
+    ...(indexSurvey ? { indexSurvey } : {}),
     withheld,
     ...(withheld > 0 ? withheldCopy({ reason: lastReason, aiProviderUnset }) : {}),
   };
+}
+
+function titleFromMarkdown(markdown: string, path: string): string {
+  const match = markdown.match(/^title:\s*(.+)$/m);
+  if (match?.[1]) return match[1].replace(/^["']|["']$/g, "").trim();
+  const base = path.replace(/\\/g, "/").split("/").pop() ?? path;
+  return base.replace(/\.md$/i, "");
+}
+
+async function notesNamedByTitle(
+  title: string
+): Promise<Array<{ path: string; labels: string[]; markdown: string }>> {
+  const vault = getObsidianVaultPath();
+  const want = title.trim().toLowerCase();
+  if (!vault || !want) return [];
+  const matches: Array<{ path: string; labels: string[]; markdown: string }> = [];
+  for (const path of await listVaultMarkdownRelPaths(vault, "", 0)) {
+    try {
+      const markdown = await readVaultTextFile(vault, path);
+      if (titleFromMarkdown(markdown, path).toLowerCase() !== want) continue;
+      matches.push({ path, labels: labelsFromNoteText(markdown), markdown });
+    } catch {
+      // Skip unreadable notes.
+    }
+  }
+  return matches;
+}
+
+async function surveyNote(
+  path: string | undefined
+): Promise<{ path?: string; labels: string[]; markdown?: string }> {
+  if (!path) return { labels: [] };
+  const vault = getObsidianVaultPath();
+  if (!vault) return { path, labels: [] };
+  try {
+    const markdown = await readVaultTextFile(vault, path);
+    return { path, labels: labelsFromNoteText(markdown), markdown };
+  } catch {
+    return { path, labels: [] };
+  }
+}
+
+async function filterInferenceIndexSurvey(
+  survey: NonNullable<MemoryRecallResult["indexSurvey"]>,
+  input: {
+    readonly policy: Awaited<ReturnType<typeof loadPolicy>>;
+    readonly destination: ReturnType<typeof destinationFromAiProvider>;
+  }
+): Promise<NonNullable<MemoryRecallResult["indexSurvey"]>> {
+  const rowAllowed = async (row: { readonly path?: string; readonly title: string }) => {
+    if (row.path) {
+      const note = await surveyNote(row.path);
+      return hitAllowed({
+        path: note.path,
+        labels: note.labels,
+        snippet: note.markdown,
+        policy: input.policy,
+        destination: input.destination,
+      }).release;
+    }
+    const matches = await notesNamedByTitle(row.title);
+    if (matches.length === 0) return true;
+    return matches.every(
+      (match) =>
+        hitAllowed({
+          path: match.path,
+          labels: match.labels,
+          snippet: match.markdown,
+          policy: input.policy,
+          destination: input.destination,
+        }).release
+    );
+  };
+  const catalogHits = [];
+  for (const hit of survey.catalogHits) {
+    if (await rowAllowed(hit)) catalogHits.push(hit);
+  }
+  const recentLog = [];
+  for (const entry of survey.recentLog) {
+    if (await rowAllowed(entry)) recentLog.push(entry);
+  }
+  return { ...survey, catalogHits, recentLog };
 }
 
 export async function decideInferenceMemoryGet(input: {

@@ -84,13 +84,14 @@ const pushAuditEffect = (entry: ManagedAuditRuntimeEntry): Effect.Effect<void> =
   });
 
 /** Org-partitioned runtime audit feed (impersonation, passkey enroll, …) — CC3 / P10. */
-export const appendManagedAuditRuntimeEffect = (
+const appendManagedAuditRuntime = (
   entry: Omit<ManagedAuditRuntimeEntry, "id" | "time"> & {
     readonly id?: string;
     readonly time?: string;
   },
-  env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<string> => {
+  env: NodeJS.ProcessEnv,
+  requireDurable: boolean
+): Effect.Effect<string, Error> => {
   const orgId = entry.orgId.trim();
   if (!orgId) return Effect.succeed("");
   const id = entry.id ?? newId("aud");
@@ -106,23 +107,47 @@ export const appendManagedAuditRuntimeEffect = (
   };
   return Effect.gen(function* () {
     yield* pushAuditEffect(sealed);
-    // Durable hash chain for Home/Audit integrity status — fail soft so a disk
-    // blip does not drop the in-memory feed; verification will report honestly.
+    // Durable hash chain for Home/Audit integrity status. Most callers keep
+    // the in-memory feed when a disk write fails. Policy and key changes
+    // require the durable record before they take effect.
     const { appendManagedAuditChainEntryEffect } = yield* Effect.promise(
       () => import("@/lib/managed/live/audit-chain")
     );
-    yield* appendManagedAuditChainEntryEffect({ entry: sealed, env }).pipe(
-      Effect.catch((err) =>
-        Effect.sync(() => {
-          console.error(
-            `[managed-audit] durable chain append failed: ${err.message || String(err)}`
-          );
-        })
-      )
-    );
+    const durable = appendManagedAuditChainEntryEffect({ entry: sealed, env });
+    if (requireDurable) {
+      yield* durable;
+    } else {
+      yield* durable.pipe(
+        Effect.catch((err) =>
+          Effect.sync(() => {
+            console.error(
+              `[managed-audit] durable chain append failed: ${err.message || String(err)}`
+            );
+          })
+        )
+      );
+    }
     return id;
   });
 };
+
+/** Org-partitioned runtime audit feed (impersonation, passkey enroll, …) — CC3 / P10. */
+export const appendManagedAuditRuntimeEffect = (
+  entry: Omit<ManagedAuditRuntimeEntry, "id" | "time"> & {
+    readonly id?: string;
+    readonly time?: string;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<string> => appendManagedAuditRuntime(entry, env, false).pipe(Effect.orDie);
+
+/** Same audit write, but a durable chain failure fails the caller. */
+export const appendManagedAuditRuntimeStrictEffect = (
+  entry: Omit<ManagedAuditRuntimeEntry, "id" | "time"> & {
+    readonly id?: string;
+    readonly time?: string;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<string, Error> => appendManagedAuditRuntime(entry, env, true);
 
 const AUDIT_JSONL_SEGMENTS = ["support-impersonation-audit.jsonl"] as const;
 

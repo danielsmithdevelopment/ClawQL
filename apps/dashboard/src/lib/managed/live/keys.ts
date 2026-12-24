@@ -248,10 +248,10 @@ export const setManagedKeyAiProviderEffect = (input: {
         });
       }
     }
-    const { appendManagedAuditRuntimeEffect } = yield* Effect.promise(
+    const { appendManagedAuditRuntimeStrictEffect } = yield* Effect.promise(
       () => import("@/lib/managed/live/impersonation")
     );
-    yield* appendManagedAuditRuntimeEffect(
+    yield* appendManagedAuditRuntimeStrictEffect(
       {
         orgId: trusted,
         actor: input.actor,
@@ -260,6 +260,11 @@ export const setManagedKeyAiProviderEffect = (input: {
         tone: "ok",
       },
       env
+    ).pipe(
+      Effect.mapError((e) => ({
+        _tag: "ManagedKeysError" as const,
+        reason: e.message,
+      }))
     );
     const updated = yield* store.setAiProvider(input.keyId, raw || null).pipe(
       Effect.mapError((e) => ({

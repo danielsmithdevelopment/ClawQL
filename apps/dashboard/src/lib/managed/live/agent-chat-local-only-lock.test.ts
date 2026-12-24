@@ -137,6 +137,22 @@ describe("T24a local-only thread lock", () => {
     expect(saved.localOnly).not.toBe(true);
   });
 
+  it("refuses a first cloud send of a new thread that contains upload text", async () => {
+    const env = await liveEnv();
+    await expect(
+      Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: `Please read Memory/uploads/contract.md source:untrusted-upload ${UNIQUE}`,
+          providerId: "claude",
+          modelId: "Agent default",
+          orgId: "org_live",
+          actor: "dana@example.test",
+          env,
+        })
+      )
+    ).rejects.toThrow(/local-only document text/);
+  });
+
   it("refuses a cloud send after the org switches to local_only", async () => {
     const env = await liveEnv();
     const { mkdir, writeFile } = await import("node:fs/promises");

@@ -153,4 +153,39 @@ describe("managed keys live layer", () => {
     );
     expect(audit).toContain("api_key.ai_provider");
   });
+
+  it("does not change aiProvider when the durable audit record fails", async () => {
+    const { mkdir, readFile, rm } = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "clawql-managed-keys-audit-fail-"));
+    const env = {
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_HOME: dir,
+      CLAWQL_MANAGED_ORG_ID: "org_test",
+    };
+    const issued = await Effect.runPromise(
+      issueManagedKeyEffect({
+        name: "provider-bot",
+        subjectId: "user_ci",
+        scope: ["execute"],
+        env,
+      })
+    );
+    await rm(join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"), { force: true });
+    await mkdir(join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"), {
+      recursive: true,
+    });
+    await expect(
+      Effect.runPromise(
+        setManagedKeyAiProviderEffect({
+          keyId: issued.key.id,
+          orgId: "org_test",
+          aiProvider: "anthropic",
+          actor: "admin_1",
+          env,
+        })
+      )
+    ).rejects.toThrow();
+    const store = await readFile(join(dir, "orgs", "org_test", "Auth", "api-keys.json"), "utf8");
+    expect(store).not.toContain("anthropic");
+  });
 });

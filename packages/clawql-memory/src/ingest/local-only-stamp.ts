@@ -4,6 +4,7 @@
  */
 import {
   DATA_LOCAL_ONLY_LABEL,
+  destinationFromAiProvider,
   getMcpRequestContext,
   loadDocumentDataPolicyEffect,
   resolveDocumentDataPolicyPathEffect,
@@ -60,7 +61,11 @@ async function stampLocalOnlyOnIngestedNoteImpl(
     loadDocumentDataPolicyEffect({ orgId: ctx?.orgId ?? ctx?.tenantId })
   );
   const fromSession = await sessionIsLocalOnly(input.sessionId);
-  const fromText = threadUsedLocalOnlyDocumentText({ texts: ingestTexts(input), policy });
+  const fromText = threadUsedLocalOnlyDocumentText({
+    texts: ingestTexts(input),
+    policy,
+    destination: destinationFromAiProvider(ctx?.aiProvider),
+  });
   if (!fromSession && !fromText) return;
   const markdown = await readVaultTextFile(vault, rel);
   const stamped = await stampIfcLabelsOnMarkdown(markdown, [DATA_LOCAL_ONLY_LABEL]);

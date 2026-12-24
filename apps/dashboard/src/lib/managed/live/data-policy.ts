@@ -11,7 +11,7 @@ import {
 } from "clawql-core";
 import { Effect } from "effect";
 
-import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { appendManagedAuditRuntimeStrictEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -64,7 +64,7 @@ export const saveManagedDocumentDataPolicyEffect = (input: {
       changedBy: input.session.userId,
       changedAt: new Date().toISOString(),
     };
-    yield* appendManagedAuditRuntimeEffect(
+    yield* appendManagedAuditRuntimeStrictEffect(
       {
         orgId,
         actor: input.session.userId,

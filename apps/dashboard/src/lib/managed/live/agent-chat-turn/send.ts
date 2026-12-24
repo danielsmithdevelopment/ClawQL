@@ -167,7 +167,7 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
-    if (existing && provider.kind !== "local") {
+    if (provider.kind !== "local") {
       const policy = input.orgId?.trim()
         ? yield* loadManagedDocumentDataPolicyEffect({ orgId: input.orgId, env })
         : yield* loadDocumentDataPolicyEffect({ env });
@@ -180,11 +180,11 @@ export const sendAgentChatTurnEffect = (input: {
         threadProvider === "unknown" ? null : threadProvider
       );
       const texts = [
-        ...existing.messages.map((message) => message.text),
-        ...(existing.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
-        input.prompt,
+        ...(existing?.messages ?? []).map((message) => message.text),
+        ...(existing?.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+        prompt,
       ];
-      if (existing.localOnly || threadUsedLocalOnlyDocumentText({ texts, policy, destination })) {
+      if (existing?.localOnly || threadUsedLocalOnlyDocumentText({ texts, policy, destination })) {
         return yield* Effect.fail(
           new Error(
             "This thread used local-only document text. Start a new thread to use a cloud model or coding agent."
