@@ -410,7 +410,11 @@ async function postLangextractHttpImpl(
   const { prompt_description, examples } = resolvePromptAndExamples(input);
   const backend = resolveLangextractBackend(input.backend);
   assertLangextractBackendAllowed(backend);
-  const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
+  const { getMcpRequestContext } = await import("clawql-core");
+  const ctx = getMcpRequestContext();
+  const policy = await Effect.runPromise(
+    loadDocumentDataPolicyEffect({ orgId: ctx?.orgId ?? ctx?.tenantId })
+  );
   const decision = decideDocumentRelease({
     policy,
     labels: [DOCUMENT_UPLOAD_LABEL],

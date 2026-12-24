@@ -396,9 +396,17 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       labelsFromNoteText,
       loadDocumentDataPolicyEffect,
       runWithMcpRequestContext,
+      getMcpRequestContext,
     } = await import("clawql-core");
     const { Effect } = await import("effect");
-    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({}));
+    const existingCtx = getMcpRequestContext();
+    const orgId =
+      existingCtx?.orgId ??
+      existingCtx?.tenantId ??
+      env.CLAWQL_MANAGED_ORG_ID?.trim() ??
+      env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() ??
+      undefined;
+    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ orgId, env }));
     const localModel = isLocalInferenceModelId(gatewayCompleteModel);
     const resolvedProvider = localModel
       ? "local"
@@ -447,7 +455,11 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
 
     try {
       const enrich = await runWithMcpRequestContext(
-        { aiProvider: resolvedProvider ?? undefined },
+        {
+          aiProvider: resolvedProvider ?? undefined,
+          orgId,
+          tenantId: existingCtx?.tenantId,
+        },
         () =>
           maybeEnrichMessages({
             messages,
@@ -534,15 +546,23 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
           }
         }
 
-        const result = await options.gateway.complete({
-          model: gatewayCompleteModel,
-          messages: effectiveMessages,
-          correlationId,
-          team: keyContext?.team,
-          virtualKeyId: keyContext?.id,
-          maxTokens: body.max_tokens,
-          cacheIntent,
-        });
+        const result = await runWithMcpRequestContext(
+          {
+            aiProvider: resolvedProvider ?? undefined,
+            orgId,
+            tenantId: existingCtx?.tenantId,
+          },
+          () =>
+            options.gateway.complete({
+              model: gatewayCompleteModel,
+              messages: effectiveMessages,
+              correlationId,
+              team: keyContext?.team,
+              virtualKeyId: keyContext?.id,
+              maxTokens: body.max_tokens,
+              cacheIntent,
+            })
+        );
         await streamBufferedCompletion(res, {
           model: publicModelId,
           correlationId,
@@ -551,15 +571,23 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         return;
       }
 
-      const result = await options.gateway.complete({
-        model: gatewayCompleteModel,
-        messages: effectiveMessages,
-        correlationId,
-        team: keyContext?.team,
-        virtualKeyId: keyContext?.id,
-        maxTokens: body.max_tokens,
-        cacheIntent,
-      });
+      const result = await runWithMcpRequestContext(
+        {
+          aiProvider: resolvedProvider ?? undefined,
+          orgId,
+          tenantId: existingCtx?.tenantId,
+        },
+        () =>
+          options.gateway.complete({
+            model: gatewayCompleteModel,
+            messages: effectiveMessages,
+            correlationId,
+            team: keyContext?.team,
+            virtualKeyId: keyContext?.id,
+            maxTokens: body.max_tokens,
+            cacheIntent,
+          })
+      );
 
       if (correlationId) res.setHeader("X-Correlation-Id", correlationId);
 

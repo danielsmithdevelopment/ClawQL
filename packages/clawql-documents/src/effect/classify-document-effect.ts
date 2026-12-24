@@ -18,16 +18,12 @@ import {
   type ClassifyDocumentResult,
 } from "../classify/classify-document.js";
 import { classifierBaseUrl } from "../classify/env.js";
+import { documentToolHostAllowed } from "../document-internal-hosts.js";
 import { stampDocumentToolResultEffect } from "../document-tool-labels.js";
 import { DocumentsError } from "./documents-errors.js";
 
 function classifierHostIsLocal(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    return host === "127.0.0.1" || host === "localhost" || host === "::1";
-  } catch {
-    return false;
-  }
+  return documentToolHostAllowed(baseUrl);
 }
 
 /**
@@ -64,7 +60,11 @@ export function executeClassifyDocumentEffect(
       return yield* stampClassifyResult(heuristicClassify(input), input);
     }
     const local = classifierHostIsLocal(baseUrl);
-    const policy = yield* loadDocumentDataPolicyEffect({});
+    const { getMcpRequestContext } = yield* Effect.promise(() => import("clawql-core"));
+    const ctx = getMcpRequestContext();
+    const policy = yield* loadDocumentDataPolicyEffect({
+      orgId: ctx?.orgId ?? ctx?.tenantId,
+    });
     const decision = decideDocumentRelease({
       policy,
       labels: [DOCUMENT_UPLOAD_LABEL],

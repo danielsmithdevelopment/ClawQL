@@ -161,6 +161,38 @@ describe("document release on recall and search", () => {
     expect(filtered.withheld).toBe(1);
   });
 
+  it("filters withheld document titles and paths out of indexSurvey", async () => {
+    const { vault } = await setupVault();
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;
+    const filtered = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+      filterMemoryRecallResult({
+        ok: true,
+        query: "Contract",
+        results: [],
+        indexSurvey: {
+          indexFound: true,
+          catalogHits: [
+            { title: "Contract", path: "Memory/uploads/contract.md", score: 5 },
+            { title: "Handbook", path: "Memory/handbook.md", score: 1 },
+          ],
+          recentLog: [
+            {
+              timestamp: "2026-12-24T00:00:00.000Z",
+              title: "Contract",
+              path: "Memory/uploads/contract.md",
+            },
+          ],
+          surveyTokenEstimate: 10,
+        },
+      })
+    );
+    expect(filtered.indexSurvey?.catalogHits.map((hit) => hit.path)).toEqual([
+      "Memory/handbook.md",
+    ]);
+    expect(filtered.indexSurvey?.recentLog).toEqual([]);
+    expect(JSON.stringify(filtered.indexSurvey)).not.toContain("uploads/contract");
+  });
+
   it("search finds vault notes and withholds documents without a provider", async () => {
     const { vault } = await setupVault();
     process.env.CLAWQL_OBSIDIAN_VAULT_PATH = vault;

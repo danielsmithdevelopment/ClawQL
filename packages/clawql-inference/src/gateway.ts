@@ -1,6 +1,7 @@
 import {
   decideReleaseForText,
   destinationFromAiProvider,
+  getMcpRequestContext,
   loadDocumentDataPolicyEffect,
 } from "clawql-core";
 import { Effect } from "effect";
@@ -113,7 +114,13 @@ export class ConfiguredInferenceGateway implements InferenceGateway {
     const { assertInferenceModelAllowed, isLocalInferenceModelId } =
       await import("./policy/local-only.js");
     assertInferenceModelAllowed(modelId, this.env);
-    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ env: this.env }));
+    const ctx = getMcpRequestContext();
+    const policy = await Effect.runPromise(
+      loadDocumentDataPolicyEffect({
+        env: this.env,
+        orgId: ctx?.orgId ?? ctx?.tenantId ?? this.env.CLAWQL_MANAGED_ORG_ID,
+      })
+    );
     const destination = isLocalInferenceModelId(modelId)
       ? ({ kind: "org-computer" } as const)
       : destinationFromAiProvider(parseModelId(modelId).provider);

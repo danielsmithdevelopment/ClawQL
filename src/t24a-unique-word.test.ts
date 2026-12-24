@@ -229,6 +229,7 @@ describe("T24a unique-word in-scope paths", () => {
       const search = JSON.parse(
         (await handleClawqlSearchToolInput({ query: "Contract", limit: 10 })).content[0]!.text
       ) as { notes?: { snippet?: string; path?: string }[] };
+      expect(search.notes).toBeUndefined();
       expect(documentLeak(search, UNIQUE)).toBe(false);
     });
 
@@ -242,7 +243,7 @@ describe("T24a unique-word in-scope paths", () => {
       }
     );
     const executed = await runWithMcpRequestContext(
-      { orgId: "org-local", sessionId: "sess-t24a" },
+      { orgId: "org-local", sessionId: "sess-t24a", aiProvider: "local" },
       () =>
         handleClawqlExecuteToolInput({
           operationId: "pets.list",

@@ -53,17 +53,17 @@ export const saveManagedDocumentDataPolicyEffect = (input: {
     const orgId = input.session.orgId.trim();
     if (!orgId) return yield* Effect.fail(new Error("org required"));
     const path = yield* resolveDataPolicyPathEffect({ orgId, env });
+    const allowedProviders = input.allowedProviders.map((p) => p.trim()).filter(Boolean);
+    if (allowedProviders.some((p) => p.toLowerCase() === "unknown")) {
+      return yield* Effect.fail(new Error('allowedProviders cannot include "unknown"'));
+    }
     const next: DocumentDataPolicy = {
       version: 1,
       documents: input.documents,
-      allowedProviders: [...input.allowedProviders],
+      allowedProviders,
       changedBy: input.session.userId,
       changedAt: new Date().toISOString(),
     };
-    yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, next, { mode: 0o600 }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId,
@@ -74,5 +74,9 @@ export const saveManagedDocumentDataPolicyEffect = (input: {
       },
       env
     );
+    yield* Effect.tryPromise({
+      try: () => writeJsonObjectFileAtomic(path, next, { mode: 0o600 }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     return next;
   });

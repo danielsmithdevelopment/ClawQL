@@ -81,7 +81,6 @@ import {
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
 import {
   decideDocumentRelease,
-  destinationFromAiProvider,
   isDocumentNote,
   loadDocumentDataPolicyEffect,
   noteProcessRegisteredCapabilityTools,
@@ -235,53 +234,11 @@ export async function handleClawqlSearchToolInput(
           query: params.query,
           ...(params.limit != null ? { limit: params.limit } : {}),
         });
-        const { searchVaultNotesForMcp } = yield* Effect.promise(
-          () => import("clawql-memory/recall/search-notes")
-        );
-        const noteSearch = yield* Effect.promise(() =>
-          searchVaultNotesForMcp({ query: params.query, limit: params.limit })
-        );
-        const first = proxied.content[0];
-        let body: Record<string, unknown> = {};
-        if (
-          first &&
-          typeof first === "object" &&
-          "text" in first &&
-          typeof first.text === "string"
-        ) {
-          try {
-            body = JSON.parse(first.text) as Record<string, unknown>;
-          } catch {
-            body = { message: first.text };
-          }
-        }
-        body.notes = noteSearch.notes;
-        body.withheld = noteSearch.withheld;
-        if (noteSearch.withheldReason) body.withheldReason = noteSearch.withheldReason;
-        if (noteSearch.withheldSetting) body.withheldSetting = noteSearch.withheldSetting;
-        return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
+        return proxied;
       }
       const search = yield* SearchService;
       const { formattedText } = yield* search.search(params);
-      const { searchVaultNotesForMcp } = yield* Effect.promise(
-        () => import("clawql-memory/recall/search-notes")
-      );
-      const noteSearch = yield* Effect.promise(() =>
-        searchVaultNotesForMcp({ query: params.query, limit: params.limit })
-      );
-      let body: Record<string, unknown>;
-      try {
-        body = JSON.parse(formattedText) as Record<string, unknown>;
-      } catch {
-        body = { results: [], message: formattedText };
-      }
-      body.notes = noteSearch.notes;
-      body.withheld = noteSearch.withheld;
-      if (noteSearch.withheldReason) body.withheldReason = noteSearch.withheldReason;
-      if (noteSearch.withheldSetting) body.withheldSetting = noteSearch.withheldSetting;
-      const noteLabels = noteSearch.notes.flatMap((n) => n.ifcLabels ?? []);
-      if (noteLabels.length > 0) body.sessionIfcLabels = [...new Set(noteLabels)];
-      return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
+      return { content: [{ type: "text" as const, text: formattedText }] };
     })
   );
 }
@@ -303,15 +260,17 @@ export async function handleClawqlExecuteToolInput(
         const policy = yield* loadDocumentDataPolicyEffect({
           orgId: mcpCtx?.orgId ?? mcpCtx?.tenantId,
         });
-        const destination = destinationFromAiProvider(mcpCtx?.aiProvider);
         const labelList = [...labels];
-        const decision = decideDocumentRelease({
-          policy,
-          labels: labelList,
-          isDocument: isDocumentNote({ labels: labelList }),
-          destination,
-        });
-        if (!decision.release && destination.kind === "third-party") {
+        const readLocalOnly =
+          labelList.some((label) => label.trim().toLowerCase() === "data:local-only") ||
+          (isDocumentNote({ labels: labelList }) &&
+            !decideDocumentRelease({
+              policy,
+              labels: labelList,
+              isDocument: true,
+              destination: { kind: "third-party", provider: null },
+            }).release);
+        if (readLocalOnly) {
           return {
             content: [
               {

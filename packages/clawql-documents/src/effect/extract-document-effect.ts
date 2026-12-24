@@ -23,6 +23,7 @@ import {
   resolveLangextractBackend,
 } from "../langextract/env.js";
 import { stampDocumentToolResultEffect } from "../document-tool-labels.js";
+import { documentToolHostAllowed } from "../document-internal-hosts.js";
 import { DocumentsError } from "./documents-errors.js";
 
 /**
@@ -53,10 +54,20 @@ export function executeExtractDocumentEffect(
       return yield* stampExtractResult(heuristicExtract(input), input);
     }
     const backend = resolveLangextractBackend(input.backend);
+    const { getMcpRequestContext } = yield* Effect.promise(() => import("clawql-core"));
+    const ctx = getMcpRequestContext();
+    const orgId = ctx?.orgId ?? ctx?.tenantId;
+    if (!documentToolHostAllowed(baseUrl)) {
+      return {
+        ok: false,
+        error:
+          "Document reading refuses a LangExtract host that is not local or listed in CLAWQL_DOCUMENT_INTERNAL_HOSTS.",
+      };
+    }
     try {
       assertLangextractBackendAllowed(backend);
     } catch (cause) {
-      const policy = yield* loadDocumentDataPolicyEffect({});
+      const policy = yield* loadDocumentDataPolicyEffect({ orgId });
       decideDocumentRelease({
         policy,
         labels: [DOCUMENT_UPLOAD_LABEL],
@@ -68,7 +79,7 @@ export function executeExtractDocumentEffect(
         error: cause instanceof Error ? cause.message : String(cause),
       };
     }
-    const policy = yield* loadDocumentDataPolicyEffect({});
+    const policy = yield* loadDocumentDataPolicyEffect({ orgId });
     const decision = decideDocumentRelease({
       policy,
       labels: [DOCUMENT_UPLOAD_LABEL],

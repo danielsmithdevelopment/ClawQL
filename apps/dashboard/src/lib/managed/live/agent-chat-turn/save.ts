@@ -6,6 +6,7 @@ import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
+  destinationFromAiProvider,
   labelsFromNoteText,
   loadDocumentDataPolicyEffect,
   readJsonObjectFile,
@@ -74,7 +75,11 @@ export async function saveSession(
   session: AgentChatSession,
   replaceQueue = false
 ): Promise<AgentChatSession> {
-  const saved = await Effect.runPromise(
+  const policy = orgId?.trim()
+    ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
+    : await Effect.runPromise(loadDocumentDataPolicyEffect({ env }));
+  const { aiProviderForConsoleAgent } = await import("clawql-agents");
+  return Effect.runPromise(
     mutateAgentChatJournalEffect({
       orgId,
       env,
@@ -98,39 +103,32 @@ export async function saveSession(
             ? (session.changes ?? current?.changes ?? [])
             : (current?.changes ?? []);
         const merged = current ? { ...session, messages, queued, activity, changes } : session;
+        const texts = [
+          ...merged.messages.map((message) => message.text),
+          ...(merged.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+        ];
+        const maybeDocument = texts.some(
+          (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
+        );
+        const provider = aiProviderForConsoleAgent({
+          agentId: merged.providerId,
+          localModel: merged.providerId === "local",
+        });
+        const destination =
+          provider === "local"
+            ? ({ kind: "third-party", provider: null } as const)
+            : destinationFromAiProvider(provider === "unknown" ? null : provider);
+        const usedLocalOnly =
+          maybeDocument && threadUsedLocalOnlyDocumentText({ texts, policy, destination });
         const next = {
           ...merged,
-          localOnly: merged.localOnly === true || current?.localOnly === true,
+          localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,
         };
         return {
           sessions: replaceAgentChatSession(sessions, next),
           result: next,
         };
       },
-    })
-  );
-  if (saved.localOnly) return saved;
-  const texts = [
-    ...saved.messages.map((message) => message.text),
-    ...(saved.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
-  ];
-  const maybeDocument = texts.some(
-    (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
-  );
-  if (!maybeDocument) return saved;
-  const policy = orgId?.trim()
-    ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
-    : await Effect.runPromise(loadDocumentDataPolicyEffect({ env }));
-  if (!threadUsedLocalOnlyDocumentText({ texts, policy })) return saved;
-  const locked = { ...saved, localOnly: true };
-  return Effect.runPromise(
-    mutateAgentChatJournalEffect({
-      orgId,
-      env,
-      mutate: (sessions) => ({
-        sessions: replaceAgentChatSession(sessions, locked),
-        result: locked,
-      }),
     })
   );
 }

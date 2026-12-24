@@ -155,7 +155,12 @@ export function decideDocumentRelease(input: {
   if (!provider) {
     return { release: false, reason: "provider_not_allowed" };
   }
-  const allowed = input.policy.allowedProviders.map((p) => p.trim().toLowerCase()).filter(Boolean);
+  if (provider === "unknown") {
+    return { release: false, reason: "provider_not_allowed" };
+  }
+  const allowed = input.policy.allowedProviders
+    .map((p) => p.trim().toLowerCase())
+    .filter((p) => p && p !== "unknown");
   if (!allowed.includes(provider)) {
     return { release: false, reason: "provider_not_allowed" };
   }
@@ -208,7 +213,9 @@ export function decideReleaseForText(input: {
 export function threadUsedLocalOnlyDocumentText(input: {
   readonly texts: readonly string[];
   readonly policy: DocumentDataPolicy;
+  readonly destination?: DocumentReleaseDestination;
 }): boolean {
+  const destination = input.destination ?? { kind: "third-party" as const, provider: null };
   for (const text of input.texts) {
     const labels = labelsFromNoteText(text);
     if (labels.some((label) => normalizeLabel(label) === DATA_LOCAL_ONLY_LABEL)) return true;
@@ -219,7 +226,7 @@ export function threadUsedLocalOnlyDocumentText(input: {
       policy: input.policy,
       labels,
       isDocument: true,
-      destination: { kind: "third-party", provider: null },
+      destination,
     });
     if (!decision.release) return true;
   }
@@ -238,6 +245,9 @@ export function parseDocumentDataPolicy(raw: unknown): DocumentDataPolicy | null
   const allowedProviders = row.allowedProviders.filter(
     (p): p is string => typeof p === "string" && !!p.trim()
   );
+  if (allowedProviders.some((p) => p.trim().toLowerCase() === "unknown")) {
+    return null;
+  }
   if (typeof row.changedBy !== "string" || typeof row.changedAt !== "string") return null;
   return {
     version: 1,

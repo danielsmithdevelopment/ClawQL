@@ -6,6 +6,7 @@ import {
   destinationFromAiProvider,
   isDocumentNote,
   labelsFromNoteText,
+  parseDocumentDataPolicy,
   threadUsedLocalOnlyDocumentText,
   type DocumentDataPolicy,
 } from "./index.js";
@@ -158,6 +159,45 @@ describe("document note detection and key destination", () => {
         policy: localPolicy,
       })
     ).toBe(true);
+    expect(
+      threadUsedLocalOnlyDocumentText({
+        texts: ['ifc_labels: ["source:untrusted-upload"] Memory/uploads/contract.md'],
+        policy: {
+          version: 1,
+          documents: "cloud_allowed",
+          allowedProviders: ["anthropic"],
+          changedBy: "admin",
+          changedAt: "2026-12-24T00:00:00.000Z",
+        },
+        destination: { kind: "third-party", provider: "anthropic" },
+      })
+    ).toBe(false);
+  });
+
+  it("never releases a document to provider unknown even if listed", () => {
+    expect(
+      decideDocumentRelease({
+        policy: {
+          version: 1,
+          documents: "cloud_allowed",
+          allowedProviders: ["unknown"],
+          changedBy: "admin",
+          changedAt: "2026-12-24T00:00:00.000Z",
+        },
+        labels: ["source:untrusted-upload"],
+        isDocument: true,
+        destination: { kind: "third-party", provider: "unknown" },
+      })
+    ).toEqual({ release: false, reason: "provider_not_allowed" });
+    expect(
+      parseDocumentDataPolicy({
+        version: 1,
+        documents: "cloud_allowed",
+        allowedProviders: ["unknown"],
+        changedBy: "admin",
+        changedAt: "2026-12-24T00:00:00.000Z",
+      })
+    ).toBeNull();
   });
 
   it("maps aiProvider local, named, and unset without reading caller input", () => {

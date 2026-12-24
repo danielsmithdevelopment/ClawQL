@@ -85,4 +85,30 @@ describe("executeClassifyDocumentEffect", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/local backend/);
   });
+
+  it("allows a compose classifier host listed by the operator", async () => {
+    process.env.CLASSIFIER_BASE_URL = "http://classifier:8080";
+    process.env.CLAWQL_DOCUMENT_INTERNAL_HOSTS = "classifier,langextract";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        status: 200,
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            label: "w2",
+            confidence: 0.97,
+            model_version: "remote-v1",
+            needs_hitl: false,
+          }),
+      }))
+    );
+    const result = await Effect.runPromise(
+      executeClassifyDocumentEffect({ text: "Form W-2" }).pipe(
+        Effect.provide(documentsServicesLiveLayer())
+      )
+    );
+    expect(result.ok).toBe(true);
+    delete process.env.CLAWQL_DOCUMENT_INTERNAL_HOSTS;
+  });
 });

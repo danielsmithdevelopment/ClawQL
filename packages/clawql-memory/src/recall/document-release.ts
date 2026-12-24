@@ -16,9 +16,12 @@ import {
 import { Effect } from "effect";
 
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
+import { getObsidianVaultPath } from "../vault/config.js";
+import { readVaultTextFile } from "../vault/utils.js";
 import type { MemoryRecallResult, RecallHit } from "./recall.js";
 import type { NormalizedRecallHit } from "./recall-sources.js";
 import type { ReadAroundResult } from "./read-around.js";
+import type { OkfIndexSurvey } from "./index-survey.js";
 
 export type DocumentReleaseFilterMeta = {
   readonly withheld: number;
@@ -85,6 +88,8 @@ export async function filterMemoryRecallResult(
   const aiProviderUnset = destination.kind === "third-party" && !destination.provider;
 
   const refused = new Map<string, string>();
+  const noteAllowed = (path: string | undefined, labels: readonly string[]): boolean =>
+    decideNote({ path, labels, policy, destination }).release;
   const allowed = (path: string | undefined, labels: readonly string[]): boolean => {
     const decision = decideNote({ path, labels, policy, destination });
     if (decision.release) return true;
@@ -113,14 +118,49 @@ export async function filterMemoryRecallResult(
   }
 
   const meta = withheld > 0 ? withheldCopy({ reason: lastReason, aiProviderUnset }) : {};
+  const indexSurvey = result.indexSurvey
+    ? await filterIndexSurvey(result.indexSurvey, { allowed: noteAllowed })
+    : result.indexSurvey;
   return {
     ...result,
     results,
     hits,
+    ...(indexSurvey ? { indexSurvey } : {}),
     ...(sessionIfcLabels.length > 0 ? { sessionIfcLabels } : { sessionIfcLabels: undefined }),
     withheld,
     ...meta,
   };
+}
+
+async function labelsForSurveyPath(path: string | undefined): Promise<string[]> {
+  if (!path) return [];
+  const vault = getObsidianVaultPath();
+  if (!vault) return [];
+  try {
+    const markdown = await readVaultTextFile(vault, path);
+    return readIfcLabelsFromMarkdown(markdown);
+  } catch {
+    return [];
+  }
+}
+
+async function filterIndexSurvey(
+  survey: OkfIndexSurvey,
+  input: {
+    readonly allowed: (path: string | undefined, labels: readonly string[]) => boolean;
+  }
+): Promise<OkfIndexSurvey> {
+  const catalogHits = [];
+  for (const hit of survey.catalogHits) {
+    const labels = await labelsForSurveyPath(hit.path);
+    if (input.allowed(hit.path, labels)) catalogHits.push(hit);
+  }
+  const recentLog = [];
+  for (const entry of survey.recentLog) {
+    const labels = await labelsForSurveyPath(entry.path);
+    if (input.allowed(entry.path, labels)) recentLog.push(entry);
+  }
+  return { ...survey, catalogHits, recentLog };
 }
 
 export async function filterReadAroundResult(

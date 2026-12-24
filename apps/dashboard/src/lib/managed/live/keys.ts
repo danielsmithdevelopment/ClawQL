@@ -248,18 +248,6 @@ export const setManagedKeyAiProviderEffect = (input: {
         });
       }
     }
-    const updated = yield* store.setAiProvider(input.keyId, raw || null).pipe(
-      Effect.mapError((e) => ({
-        _tag: "ManagedKeysError" as const,
-        reason: e.reason,
-      }))
-    );
-    if (!updated) {
-      return yield* Effect.fail({
-        _tag: "ManagedKeysError" as const,
-        reason: `Unknown key: ${input.keyId}`,
-      });
-    }
     const { appendManagedAuditRuntimeEffect } = yield* Effect.promise(
       () => import("@/lib/managed/live/impersonation")
     );
@@ -273,5 +261,17 @@ export const setManagedKeyAiProviderEffect = (input: {
       },
       env
     );
+    const updated = yield* store.setAiProvider(input.keyId, raw || null).pipe(
+      Effect.mapError((e) => ({
+        _tag: "ManagedKeysError" as const,
+        reason: e.reason,
+      }))
+    );
+    if (!updated) {
+      return yield* Effect.fail({
+        _tag: "ManagedKeysError" as const,
+        reason: `Unknown key: ${input.keyId}`,
+      });
+    }
     return { ok: true as const, keyId: input.keyId, aiProvider: raw || null };
   });
