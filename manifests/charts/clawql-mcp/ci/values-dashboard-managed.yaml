@@ -1,0 +1,29 @@
+# CI overlay for helm template + kubeconform. Not for production.
+# Secret names are stubs; helm template does not need the Secret objects to exist.
+dashboard:
+  enabled: true
+  allowSync: false
+  networkPolicy:
+    enabled: true
+  podDisruptionBudget:
+    enabled: true
+  managed:
+    enabled: true
+    multiTenant: true
+    consoleOrigin: "https://cloud.ontologiql.com"
+    passkeyRpId: "cloud.ontologiql.com"
+    managedGatewayUrl: "http://clawql-mcp-http.clawql.svc.cluster.local:80"
+    publicGatewayUrl: "https://cloud.ontologiql.com"
+    clientIpSource: cloudflare
+    supabaseUrl: "https://example.supabase.co"
+    pendingDatabaseUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: pendingDatabaseUrl
+    stateDatabaseUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: stateDatabaseUrl
+    supabaseAnonKeyExistingSecret:
+      name: clawql-dashboard-hosted
+      key: supabaseAnonKey
+nats:
+  enabled: true

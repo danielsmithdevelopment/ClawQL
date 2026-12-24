@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# T30a: render the chart with the dashboard on and validate with kubeconform.
+# Also checks the managed profile, production hosted settings, and refuse-to-start.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT}"
+
+CHART="manifests/charts/clawql-mcp"
+LINT="${CHART}/values-lint.yaml"
+PROD="${CHART}/values-managed-production.yaml"
+CI_PROD="${CHART}/ci/values-dashboard-managed.yaml"
+OLD_FIXTURE="scripts/kubernetes/fixtures/dashboard-deployment-spec-under-metadata.yaml"
+
+if ! command -v helm >/dev/null 2>&1; then
+  echo "FAIL: helm is required" >&2
+  exit 1
+fi
+if ! command -v kubeconform >/dev/null 2>&1; then
+  echo "FAIL: kubeconform is required" >&2
+  exit 1
+fi
+
+TMP_ENABLED="$(mktemp --suffix=.yaml)"
+TMP_PROD="$(mktemp --suffix=.yaml)"
+TMP_ERR="$(mktemp)"
+trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_ERR}"' EXIT
+
+_LINT_SECRET=(-f "${LINT}")
+
+# Prove kubeconform rejects the old Deployment shape (spec indented under metadata).
+if kubeconform -strict -summary "${OLD_FIXTURE}" >"${TMP_ERR}" 2>&1; then
+  echo "FAIL: kubeconform accepted the old dashboard Deployment (spec under metadata)" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+if ! grep -q "missing properties: 'spec'" "${TMP_ERR}"; then
+  echo "FAIL: expected kubeconform to report missing spec on the old dashboard Deployment; got:" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+echo "OK: kubeconform rejects the old dashboard Deployment"
+
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  --set dashboard.enabled=true \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  >"${TMP_ENABLED}"
+
+if ! grep -q '^kind: Deployment$' "${TMP_ENABLED}"; then
+  echo "FAIL: dashboard-on render produced no Deployment" >&2
+  exit 1
+fi
+
+python3 - "${TMP_ENABLED}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+found = False
+for doc in text.split("---"):
+    if "kind: Deployment" not in doc or "app.kubernetes.io/component: dashboard" not in doc:
+        continue
+    found = True
+    lines = doc.splitlines()
+    spec_at_root = any(line == "spec:" for line in lines)
+    spec_under_metadata = any(line == "  spec:" for line in lines)
+    if not spec_at_root or spec_under_metadata:
+        print("FAIL: dashboard Deployment spec: must start at column 0", file=sys.stderr)
+        print(doc, file=sys.stderr)
+        sys.exit(1)
+if not found:
+    print("FAIL: dashboard Deployment missing from dashboard-on render", file=sys.stderr)
+    sys.exit(1)
+print("OK: dashboard Deployment spec starts at column 0")
+PY
+
+KUBE_ENABLED="$(kubeconform -strict -summary "${TMP_ENABLED}")" || {
+  echo "FAIL: kubeconform rejected the dashboard-on render" >&2
+  echo "${KUBE_ENABLED}" >&2
+  exit 1
+}
+echo "${KUBE_ENABLED}"
+if grep -q '0 resource found' <<<"${KUBE_ENABLED}"; then
+  echo "FAIL: kubeconform validated 0 resources for dashboard-on render" >&2
+  exit 1
+fi
+
+must_fail_managed() {
+  local desc="$1"
+  shift
+  local out
+  if out="$(
+    helm template test "${CHART}" --namespace clawql \
+      "${_LINT_SECRET[@]}" \
+      -f "${CI_PROD}" \
+      --set kyverno.imageSignaturePolicy.enabled=false \
+      "$@" \
+      2>&1
+  )"; then
+    echo "FAIL: expected managed dashboard render to fail (${desc})" >&2
+    exit 1
+  fi
+  echo "OK: managed render refused (${desc})"
+}
+
+must_fail_managed "missing CLAWQL_CONSOLE_ORIGIN" \
+  --set dashboard.managed.consoleOrigin=""
+must_fail_managed "missing CLAWQL_PASSKEY_RP_ID" \
+  --set dashboard.managed.passkeyRpId=""
+must_fail_managed "CLAWQL_MANAGED_MULTI_TENANT unset" \
+  --set dashboard.managed.multiTenant=false
+must_fail_managed "plaintext pending database URL" \
+  --set-string dashboard.managed.pendingDatabaseUrl="postgres://example"
+must_fail_managed "plaintext state database URL" \
+  --set-string dashboard.managed.stateDatabaseUrl="postgres://example"
+
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${PROD}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  >"${TMP_PROD}"
+
+KUBE_PROD="$(kubeconform -strict -summary -ignore-missing-schemas "${TMP_PROD}")" || {
+  echo "FAIL: kubeconform rejected the production managed render" >&2
+  echo "${KUBE_PROD}" >&2
+  exit 1
+}
+echo "${KUBE_PROD}"
+if grep -q '0 resource found' <<<"${KUBE_PROD}"; then
+  echo "FAIL: kubeconform validated 0 resources for production managed render" >&2
+  exit 1
+fi
+
+python3 - "${TMP_PROD}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+docs = [d for d in text.split("---") if "app.kubernetes.io/component: dashboard" in d]
+if not docs:
+    print("FAIL: production render has no dashboard resources", file=sys.stderr)
+    sys.exit(1)
+joined = "\n".join(docs)
+
+required_plain = [
+    'name: CLAWQL_CONSOLE_SURFACE\n              value: "managed"',
+    'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
+    "name: CLAWQL_HOME",
+    "name: CLAWQL_CONSOLE_ORIGIN",
+    "name: CLAWQL_MANAGED_GATEWAY_URL",
+    "name: CLAWQL_PUBLIC_GATEWAY_URL",
+    'name: CLAWQL_CLIENT_IP_SOURCE\n              value: "cloudflare"',
+    "name: CLAWQL_SUPABASE_URL",
+    "name: NEXT_PUBLIC_SUPABASE_URL",
+    "name: CLAWQL_PASSKEY_RP_ID",
+    "name: CLAWQL_NATS_URL",
+    'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
+]
+for needle in required_plain:
+    if needle not in joined:
+        print(f"FAIL: production dashboard missing {needle!r}", file=sys.stderr)
+        sys.exit(1)
+
+secret_envs = [
+    "CLAWQL_PENDING_DATABASE_URL",
+    "CLAWQL_STATE_DATABASE_URL",
+    "CLAWQL_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+]
+for name in secret_envs:
+    marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"
+    if marker not in joined:
+        print(f"FAIL: {name} must come from secretKeyRef", file=sys.stderr)
+        sys.exit(1)
+    if f"name: {name}\n              value:" in joined:
+        print(f"FAIL: {name} must not be a plaintext value", file=sys.stderr)
+        sys.exit(1)
+
+for needle in (
+    "runAsNonRoot: true",
+    "readOnlyRootFilesystem: true",
+    "kind: NetworkPolicy",
+    "kind: PodDisruptionBudget",
+    "terminationGracePeriodSeconds: 120",
+):
+    if needle not in joined:
+        print(f"FAIL: production dashboard missing {needle}", file=sys.stderr)
+        sys.exit(1)
+
+print("OK: production managed dashboard settings")
+PY
+
+# Dockerfile must copy and build packages the console image needs (T14 clawql-inference
+# and its workspace deps). T16/T18/T26/T44 packages are checked when they are dashboard deps.
+python3 - <<'PY'
+from pathlib import Path
+import json
+import sys
+
+dockerfile = Path("apps/dashboard/Dockerfile").read_text(encoding="utf-8")
+dash = json.loads(Path("apps/dashboard/package.json").read_text(encoding="utf-8"))
+deps = {**dash.get("dependencies", {}), **dash.get("devDependencies", {})}
+
+# Always required by T30a until/unless the console drops them.
+required = ["clawql-inference", "clawql-mcp-events"]
+# Present on the console today, plus any file: workspace deps.
+for name, spec in deps.items():
+    if isinstance(spec, str) and spec.startswith("file:../../packages/"):
+        required.append(name)
+
+# Later launch tasks: include when the dashboard already depends on them.
+later = {
+    "T16": [],
+    "T18": ["mcp-api-adapter"],
+    "T26": ["clawql-automation"],
+    "T44": ["clawql-documents"],
+}
+for task, pkgs in later.items():
+    for pkg in pkgs:
+        if pkg in deps:
+            required.append(pkg)
+        else:
+            print(f"OK: {task} package {pkg} is not a dashboard dependency yet")
+
+missing = []
+for pkg in sorted(set(required)):
+    copy_pkg = f"COPY packages/{pkg}/package.json packages/{pkg}/"
+    copy_src = f"COPY packages/{pkg} packages/{pkg}"
+    if copy_pkg not in dockerfile or copy_src not in dockerfile:
+        missing.append(pkg)
+        continue
+    if f"-w {pkg}" not in dockerfile and f"-w {pkg} " not in dockerfile:
+        # build/ci lines use -w name
+        if f" {pkg}" not in dockerfile and f"-w {pkg}" not in dockerfile:
+            missing.append(pkg)
+
+if "COPY packages/clawql-inference packages/clawql-inference" not in dockerfile:
+    missing.append("clawql-inference-src")
+
+if missing:
+    print("FAIL: apps/dashboard/Dockerfile missing package copies/builds:", ", ".join(missing), file=sys.stderr)
+    sys.exit(1)
+
+# Docling remains the document-reading container already in the chart (T44).
+pipeline = Path("manifests/charts/clawql-mcp/templates/document-pipeline-stack.yaml").read_text(encoding="utf-8")
+if "documentPipeline.docling" not in pipeline and ".Values.documentPipeline.docling" not in pipeline:
+    print("FAIL: document-pipeline-stack.yaml does not mention Docling", file=sys.stderr)
+    sys.exit(1)
+print("OK: dashboard Dockerfile package copies and Docling container")
+PY
+
+echo "helm-dashboard-template-tests OK"

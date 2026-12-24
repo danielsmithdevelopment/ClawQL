@@ -7,6 +7,9 @@ on:
     paths:
       - "manifests/charts/**"
       - "scripts/kubernetes/test-helm-*-templates.sh"
+      - "scripts/kubernetes/fixtures/**"
+      - "apps/dashboard/Dockerfile"
+      - "apps/dashboard/package.json"
       - "Makefile"
       - ".github/workflows/helm-templates.yml"
   push:
@@ -14,6 +17,9 @@ on:
     paths:
       - "manifests/charts/**"
       - "scripts/kubernetes/test-helm-*-templates.sh"
+      - "scripts/kubernetes/fixtures/**"
+      - "apps/dashboard/Dockerfile"
+      - "apps/dashboard/package.json"
       - "Makefile"
       - ".github/workflows/helm-templates.yml"
   workflow_dispatch:
@@ -40,6 +46,16 @@ jobs:
 
       - name: Install PyYAML (overlay / regulated helpers)
         run: pip install --user pyyaml
+
+      # T30a: validate rendered dashboard manifests against the Kubernetes schema.
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kubeconform.tgz \
+            https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz
+          tar -xzf /tmp/kubeconform.tgz -C /tmp
+          sudo mv /tmp/kubeconform /usr/local/bin/kubeconform
+          kubeconform -v
 
       - name: Run every test-helm-*-templates.sh
         run: |

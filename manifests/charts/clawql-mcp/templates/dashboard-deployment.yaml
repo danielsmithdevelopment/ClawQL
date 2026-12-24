@@ -9,6 +9,49 @@
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- $managed := .Values.dashboard.managed | default dict -}}
+{{- $managedOn := $managed.enabled | default false -}}
+{{- if $managedOn -}}
+{{- if not ($managed.multiTenant | default false) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_MANAGED_MULTI_TENANT is missing (set dashboard.managed.multiTenant=true)" -}}
+{{- end -}}
+{{- if not (trim ($managed.consoleOrigin | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_CONSOLE_ORIGIN is missing (set dashboard.managed.consoleOrigin)" -}}
+{{- end -}}
+{{- if not (trim ($managed.passkeyRpId | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_PASSKEY_RP_ID is missing (set dashboard.managed.passkeyRpId)" -}}
+{{- end -}}
+{{- if trim ($managed.pendingDatabaseUrl | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.pendingDatabaseUrl; use pendingDatabaseUrlExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- if trim ($managed.stateDatabaseUrl | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.stateDatabaseUrl; use stateDatabaseUrlExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- $pendingSecret := $managed.pendingDatabaseUrlExistingSecret | default dict -}}
+{{- $stateSecret := $managed.stateDatabaseUrlExistingSecret | default dict -}}
+{{- $anonSecret := $managed.supabaseAnonKeyExistingSecret | default dict -}}
+{{- if not (trim ($pendingSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_PENDING_DATABASE_URL secretKeyRef is missing" -}}
+{{- end -}}
+{{- if not (trim ($stateSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_STATE_DATABASE_URL secretKeyRef is missing" -}}
+{{- end -}}
+{{- if not (trim ($anonSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: Supabase anon key secretKeyRef is missing" -}}
+{{- end -}}
+{{- if not (trim ($managed.supabaseUrl | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
+{{- end -}}
+{{- if and (not (trim ($managed.natsUrl | default ""))) (not (include "clawql-mcp.natsConfigured" .)) -}}
+{{- fail "dashboard managed profile refuses to start: NATS is missing (set dashboard.managed.natsUrl, nats.url, or nats.enabled)" -}}
+{{- end -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
+{{- range (.Values.dashboard.extraEnv | default list) -}}
+{{- if has .name $secretEnvNames -}}
+{{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,7 +60,7 @@ metadata:
     {{- include "clawql-mcp.labels" . | nindent 4 }}
     app: {{ include "clawql-mcp.dashboardName" . }}
     app.kubernetes.io/component: dashboard
-  spec:
+spec:
   replicas: {{ .Values.dashboard.replicaCount }}
   selector:
     matchLabels:
@@ -35,10 +78,15 @@ metadata:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.dashboard.terminationGracePeriodSeconds | default 120 | int }}
+      securityContext:
+        {{- toYaml (.Values.dashboard.podSecurityContext | default dict) | nindent 8 }}
       containers:
         - name: dashboard
           image: "{{ .Values.dashboard.image.repository }}:{{ .Values.dashboard.image.tag }}"
           imagePullPolicy: {{ .Values.dashboard.image.pullPolicy }}
+          securityContext:
+            {{- toYaml (.Values.dashboard.securityContext | default dict) | nindent 12 }}
           env:
             {{- $openclawChatUrl := include "clawql-mcp.dashboardOpenclawChatUrl" . }}
             {{- if $openclawChatUrl }}
@@ -87,6 +135,8 @@ metadata:
               value: {{ .Values.dashboard.vault.mount | quote }}
             - name: CLAWQL_DASHBOARD_VAULT_PATH
               value: {{ .Values.dashboard.vault.path | quote }}
+            - name: CLAWQL_HOME
+              value: {{ (.Values.dashboard.home.mountPath | default "/app/.clawql") | quote }}
             {{- $gatewayVault := .Values.gatewayVault | default dict }}
             {{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict }}
             {{- if $vaultK8s.enabled }}
@@ -96,6 +146,127 @@ metadata:
               value: {{ $vaultK8s.role | default "clawql-gateway" | quote }}
             - name: VAULT_KUBERNETES_AUTH_MOUNT
               value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+            {{- end }}
+            {{- if $managedOn }}
+            - name: CLAWQL_CONSOLE_SURFACE
+              value: "managed"
+            - name: CLAWQL_MANAGED_MULTI_TENANT
+              value: "1"
+            - name: CLAWQL_CONSOLE_ORIGIN
+              value: {{ $managed.consoleOrigin | quote }}
+            - name: CLAWQL_PASSKEY_RP_ID
+              value: {{ $managed.passkeyRpId | quote }}
+            {{- $managedGw := trim ($managed.managedGatewayUrl | default "") }}
+            {{- if not $managedGw }}
+            {{- if .Values.managedGateway.enabled }}
+            {{- $managedGw = printf "http://%s:%v" (include "clawql-mcp.managedGatewayName" .) (.Values.managedGateway.service.http.port | int) }}
+            {{- else }}
+            {{- $managedGw = printf "http://%s:%v" (include "clawql-mcp.fullname" .) (.Values.service.http.port | int) }}
+            {{- end }}
+            {{- end }}
+            - name: CLAWQL_MANAGED_GATEWAY_URL
+              value: {{ $managedGw | quote }}
+            {{- $publicGw := trim ($managed.publicGatewayUrl | default "") }}
+            {{- if not $publicGw }}
+            {{- $publicGw = $managed.consoleOrigin }}
+            {{- end }}
+            - name: CLAWQL_PUBLIC_GATEWAY_URL
+              value: {{ $publicGw | quote }}
+            - name: CLAWQL_CLIENT_IP_SOURCE
+              value: {{ ($managed.clientIpSource | default "cloudflare") | quote }}
+            - name: CLAWQL_SUPABASE_URL
+              value: {{ $managed.supabaseUrl | quote }}
+            - name: NEXT_PUBLIC_SUPABASE_URL
+              value: {{ $managed.supabaseUrl | quote }}
+            {{- $pendingSecret := $managed.pendingDatabaseUrlExistingSecret | default dict }}
+            - name: CLAWQL_PENDING_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pendingSecret.name | quote }}
+                  key: {{ $pendingSecret.key | default "pendingDatabaseUrl" | quote }}
+            {{- $stateSecret := $managed.stateDatabaseUrlExistingSecret | default dict }}
+            - name: CLAWQL_STATE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $stateSecret.name | quote }}
+                  key: {{ $stateSecret.key | default "stateDatabaseUrl" | quote }}
+            {{- $anonSecret := $managed.supabaseAnonKeyExistingSecret | default dict }}
+            - name: CLAWQL_SUPABASE_ANON_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $anonSecret.name | quote }}
+                  key: {{ $anonSecret.key | default "supabaseAnonKey" | quote }}
+            - name: NEXT_PUBLIC_SUPABASE_ANON_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $anonSecret.name | quote }}
+                  key: {{ $anonSecret.key | default "supabaseAnonKey" | quote }}
+            {{- $jwtSecret := $managed.supabaseJwtSecretExistingSecret | default dict }}
+            {{- if trim ($jwtSecret.name | default "") }}
+            - name: CLAWQL_SUPABASE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $jwtSecret.name | quote }}
+                  key: {{ $jwtSecret.key | default "supabaseJwtSecret" | quote }}
+            {{- end }}
+            {{- $natsUrl := trim ($managed.natsUrl | default "") }}
+            {{- if $natsUrl }}
+            - name: CLAWQL_NATS_URL
+              value: {{ $natsUrl | quote }}
+            - name: NATS_URL
+              value: {{ $natsUrl | quote }}
+            {{- else }}
+            {{- include "clawql-mcp.natsClientEnv" . | nindent 12 }}
+            {{- if .Values.nats.url }}
+            - name: NATS_URL
+              value: {{ .Values.nats.url | quote }}
+            {{- else if .Values.nats.enabled }}
+            - name: NATS_URL
+              value: "nats://{{ include "clawql-mcp.natsName" . }}:{{ .Values.nats.service.clientPort }}"
+            {{- end }}
+            {{- end }}
+            {{- $natsSecret := $managed.natsExistingSecret | default dict }}
+            {{- if trim ($natsSecret.name | default "") }}
+            {{- if $natsSecret.userKey }}
+            - name: CLAWQL_NATS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $natsSecret.name | quote }}
+                  key: {{ $natsSecret.userKey | quote }}
+            {{- end }}
+            {{- if $natsSecret.passKey }}
+            - name: CLAWQL_NATS_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $natsSecret.name | quote }}
+                  key: {{ $natsSecret.passKey | quote }}
+            {{- end }}
+            {{- if $natsSecret.tokenKey }}
+            - name: CLAWQL_NATS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $natsSecret.name | quote }}
+                  key: {{ $natsSecret.tokenKey | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $pushSecret := $managed.webPushExistingSecret | default dict }}
+            {{- if trim ($pushSecret.name | default "") }}
+            - name: CLAWQL_WEB_PUSH_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pushSecret.name | quote }}
+                  key: {{ $pushSecret.publicKey | default "publicKey" | quote }}
+            - name: CLAWQL_WEB_PUSH_PRIVATE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pushSecret.name | quote }}
+                  key: {{ $pushSecret.privateKey | default "privateKey" | quote }}
+            - name: CLAWQL_WEB_PUSH_SUBJECT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pushSecret.name | quote }}
+                  key: {{ $pushSecret.subjectKey | default "subject" | quote }}
+            {{- end }}
             {{- end }}
             {{- with .Values.dashboard.extraEnv }}
             {{- toYaml . | nindent 12 }}
@@ -115,6 +286,12 @@ metadata:
           volumeMounts:
             - name: obsidian-vault
               mountPath: {{ .Values.obsidianVaultPath | quote }}
+            - name: dashboard-home
+              mountPath: {{ (.Values.dashboard.home.mountPath | default "/app/.clawql") | quote }}
+            - name: dashboard-tmp
+              mountPath: /tmp
+            - name: dashboard-next-cache
+              mountPath: /app/.next/cache
       volumes:
         - name: obsidian-vault
           {{- if .Values.persistence.enabled }}
@@ -132,4 +309,15 @@ metadata:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        - name: dashboard-home
+          {{- if .Values.dashboard.home.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.dashboard.home.existingClaim | quote }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: dashboard-tmp
+          emptyDir: {}
+        - name: dashboard-next-cache
+          emptyDir: {}
 {{- end }}

@@ -1,0 +1,41 @@
+# Production overlay for the hosted Ontologiql console.
+# Secrets are Secret names only — never put database URLs, keys, or passwords here.
+# Fill dashboard.managed.supabaseUrl and Secret names before install.
+# Do not use this file to deploy; T30b owns the deploy workflow.
+dashboard:
+  enabled: true
+  allowSync: false
+  replicaCount: 1
+  terminationGracePeriodSeconds: 120
+  networkPolicy:
+    enabled: true
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  managed:
+    enabled: true
+    multiTenant: true
+    consoleOrigin: "https://cloud.ontologiql.com"
+    passkeyRpId: "cloud.ontologiql.com"
+    publicGatewayUrl: "https://cloud.ontologiql.com"
+    clientIpSource: cloudflare
+    supabaseUrl: ""
+    pendingDatabaseUrlExistingSecret:
+      name: ""
+      key: pendingDatabaseUrl
+    stateDatabaseUrlExistingSecret:
+      name: ""
+      key: stateDatabaseUrl
+    supabaseAnonKeyExistingSecret:
+      name: ""
+      key: supabaseAnonKey
+    supabaseJwtSecretExistingSecret:
+      name: ""
+      key: supabaseJwtSecret
+    webPushExistingSecret:
+      name: ""
+      publicKey: publicKey
+      privateKey: privateKey
+      subjectKey: subject
+nats:
+  enabled: true

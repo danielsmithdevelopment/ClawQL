@@ -1,0 +1,27 @@
+# Frozen copy of the broken dashboard Deployment shape from before T30a.
+# Kubernetes requires spec at the document root. kubeconform must reject this.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clawql-mcp-http-dashboard
+  labels:
+    app: clawql-mcp-http-dashboard
+    app.kubernetes.io/component: dashboard
+  spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clawql-mcp-http-dashboard
+      app.kubernetes.io/component: dashboard
+  template:
+    metadata:
+      labels:
+        app: clawql-mcp-http-dashboard
+        app.kubernetes.io/component: dashboard
+    spec:
+      containers:
+        - name: dashboard
+          image: "ghcr.io/danielsmithdevelopment/clawql-dashboard:8.0.0"
+          ports:
+            - name: http
+              containerPort: 3040

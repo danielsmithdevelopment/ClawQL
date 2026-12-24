@@ -1,4 +1,4 @@
-.PHONY: deploy-cloud-run deploy-k8s deploy-docs local-k8s-up operator-install operator-status desktop-dev desktop-dist-mac desktop-dist-win desktop-dist-linux desktop-dist-all desktop-test mobile-dev mobile-test mobile-store-check mobile-local-ready bootstrap-vault-eso local-k8s-mcp-delete local-docker-up helm-lint helm-ui-template-tests helm-workflow-template-tests helm-argocd-template-tests helm-nats-keda-template-tests helm-celld-template-tests helm-vault-secrets-template-tests helm-db-url-secrets-template-tests helm-team-sync-template-tests helm-docling-template-tests helm-idp-template-tests helm-operator-template-tests helm-managed-gateway-template-tests helm-regulated-template-tests compose-lending-config-test compose-vertical-config-test compose-tier1-config-test distribution-npm-pack-test mcp-docker-workspace-test kustomize-local-lint lint-k8s-manifests smoke-grpcurl-istio-gateway-mcp smoke-mcp-http-istio-gateway smoke-localhost-uis smoke-nats-idp-webhooks verify-vault-policy verify-mcp-core-tools-local
+.PHONY: deploy-cloud-run deploy-k8s deploy-docs local-k8s-up operator-install operator-status desktop-dev desktop-dist-mac desktop-dist-win desktop-dist-linux desktop-dist-all desktop-test mobile-dev mobile-test mobile-store-check mobile-local-ready bootstrap-vault-eso local-k8s-mcp-delete local-docker-up helm-lint helm-ui-template-tests helm-dashboard-template-tests helm-workflow-template-tests helm-argocd-template-tests helm-nats-keda-template-tests helm-celld-template-tests helm-vault-secrets-template-tests helm-db-url-secrets-template-tests helm-team-sync-template-tests helm-docling-template-tests helm-idp-template-tests helm-operator-template-tests helm-managed-gateway-template-tests helm-regulated-template-tests compose-lending-config-test compose-vertical-config-test compose-tier1-config-test distribution-npm-pack-test mcp-docker-workspace-test kustomize-local-lint lint-k8s-manifests smoke-grpcurl-istio-gateway-mcp smoke-mcp-http-istio-gateway smoke-localhost-uis smoke-nats-idp-webhooks verify-vault-policy verify-mcp-core-tools-local
 
 # Validate manifests/charts/clawql-mcp (requires helm on PATH)
 helm-lint:
@@ -59,6 +59,9 @@ kustomize-local-lint:
 helm-ui-template-tests:
 	@bash scripts/kubernetes/test-helm-ui-templates.sh
 
+helm-dashboard-template-tests:
+	@bash scripts/kubernetes/test-helm-dashboard-templates.sh
+
 helm-workflow-template-tests:
 	@bash scripts/kubernetes/test-helm-workflow-templates.sh
 
@@ -114,7 +117,7 @@ distribution-npm-pack-test:
 mcp-docker-workspace-test:
 	@bash scripts/dev/test-docker-mcp-workspace-deps.sh
 
-lint-k8s-manifests: helm-lint helm-ui-template-tests helm-workflow-template-tests helm-argocd-template-tests helm-nats-keda-template-tests helm-celld-template-tests helm-vault-secrets-template-tests helm-db-url-secrets-template-tests helm-team-sync-template-tests helm-docling-template-tests helm-idp-template-tests helm-operator-template-tests helm-managed-gateway-template-tests helm-regulated-template-tests compose-lending-config-test compose-vertical-config-test compose-tier1-config-test kustomize-local-lint packer-golden-host-tests pulumi-provision-tests
+lint-k8s-manifests: helm-lint helm-ui-template-tests helm-dashboard-template-tests helm-workflow-template-tests helm-argocd-template-tests helm-nats-keda-template-tests helm-celld-template-tests helm-vault-secrets-template-tests helm-db-url-secrets-template-tests helm-team-sync-template-tests helm-docling-template-tests helm-idp-template-tests helm-operator-template-tests helm-managed-gateway-template-tests helm-regulated-template-tests compose-lending-config-test compose-vertical-config-test compose-tier1-config-test kustomize-local-lint packer-golden-host-tests pulumi-provision-tests
 
 packer-golden-host-tests:
 	@bash scripts/packer/test-golden-host-scripts.sh

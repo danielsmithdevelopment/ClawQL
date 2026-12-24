@@ -1453,6 +1453,70 @@ dashboard:
   enabled: false
   replicaCount: 1
   allowSync: true
+  # Long polls wait up to 25s (runner channel) and Agent Chat streams up to 120s.
+  terminationGracePeriodSeconds: 120
+  home:
+    mountPath: /app/.clawql
+    existingClaim: ""
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  networkPolicy:
+    enabled: false
+    extraEgress: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+  # Hosted Ontologiql Cloud profile. Off for self-hosted installs.
+  # Secrets come from secretKeyRef (Vault-synced Kubernetes Secrets), never values files.
+  managed:
+    enabled: false
+    multiTenant: true
+    consoleOrigin: ""
+    passkeyRpId: ""
+    managedGatewayUrl: ""
+    publicGatewayUrl: ""
+    clientIpSource: cloudflare
+    supabaseUrl: ""
+    natsUrl: ""
+    pendingDatabaseUrl: ""
+    stateDatabaseUrl: ""
+    pendingDatabaseUrlExistingSecret:
+      name: ""
+      key: pendingDatabaseUrl
+    stateDatabaseUrlExistingSecret:
+      name: ""
+      key: stateDatabaseUrl
+    supabaseAnonKeyExistingSecret:
+      name: ""
+      key: supabaseAnonKey
+    supabaseJwtSecretExistingSecret:
+      name: ""
+      key: supabaseJwtSecret
+    natsExistingSecret:
+      name: ""
+      userKey: ""
+      passKey: ""
+      tokenKey: ""
+    # T17 push keys: leave empty until web-push lands.
+    webPushExistingSecret:
+      name: ""
+      publicKey: publicKey
+      privateKey: privateKey
+      subjectKey: subject
   # Optional in-cluster OpenClaw chat HTTP endpoint for Agent Chat.
   # Empty: auto-wires to OpenClaw chat-bridge when openclaw.enabled && openclaw.chatBridge.enabled.
   # Example override: http://<release>-openclaw.<ns>.svc.cluster.local:8787/v1/chat
