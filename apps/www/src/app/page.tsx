@@ -297,7 +297,7 @@ export default function Page() {
         <Faq
           id="faq-4"
           question="Do you offer enterprise contracts?"
-          answer="Hosted pricing is not announced yet. Request access if you want hosted Ontologiql. Self-hosting the open source code is free."
+          answer="Hosted pricing is not announced yet. Request access if you want hosted ClawQL. Self-hosting the open source code is free."
         />
         <Faq
           id="faq-5"
