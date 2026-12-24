@@ -149,10 +149,10 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
   }
 
   if (ended || unpaid || (input.cancelAtPeriodEnd && periodEnd != null && now >= periodEnd)) {
-    const windowStart =
+    const windowStart: number | null =
       unpaid && input.readOnlySinceUnix != null
         ? input.readOnlySinceUnix
-        : (periodEnd ?? input.readOnlySinceUnix);
+        : (periodEnd ?? input.readOnlySinceUnix ?? null);
     return readOnlyWindow({
       orgId: input.orgId,
       status,

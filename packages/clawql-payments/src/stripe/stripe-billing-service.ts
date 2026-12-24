@@ -464,13 +464,14 @@ export function stripeBillingLiveLayer(
               })
             );
           }
-          return {
+          const result: CheckoutSessionResult = {
             kind: "checkout",
             id: session.id,
             url: session.url,
             plan: validated.plan,
             priceId,
           };
+          return result;
         });
 
       /** Non-supabase path — never binds clawql_supabase_user_id (raw supabaseUserId ignored). */
