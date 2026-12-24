@@ -32,9 +32,13 @@ describe.skipIf(!dbUrl)("clawql state migrate --from-files", () => {
   it("migrates a store and is safe to run twice", async () => {
     saved.CLAWQL_HOME = process.env.CLAWQL_HOME;
     saved.CLAWQL_STATE_DATABASE_URL = process.env.CLAWQL_STATE_DATABASE_URL;
+    saved.CLAWQL_STATE_SYSTEM_DATABASE_URL = process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
     const home = await mkdtemp(join(tmpdir(), "clawql-state-cli-"));
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+      "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
     await resetStatePostgresPoolForTests();
     await truncateStateTableForTests();
     await mkdir(join(home, "Auth"), { recursive: true });
@@ -49,9 +53,13 @@ describe.skipIf(!dbUrl)("clawql state migrate --from-files", () => {
   it("stops when a store file is corrupt", async () => {
     saved.CLAWQL_HOME = process.env.CLAWQL_HOME;
     saved.CLAWQL_STATE_DATABASE_URL = process.env.CLAWQL_STATE_DATABASE_URL;
+    saved.CLAWQL_STATE_SYSTEM_DATABASE_URL = process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
     const home = await mkdtemp(join(tmpdir(), "clawql-state-cli-corrupt-"));
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+      "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
     await resetStatePostgresPoolForTests();
     await truncateStateTableForTests();
     await mkdir(join(home, "Auth"), { recursive: true });

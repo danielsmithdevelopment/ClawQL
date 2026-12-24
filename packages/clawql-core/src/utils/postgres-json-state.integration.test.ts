@@ -32,8 +32,13 @@ async function withHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
   const home = await mkdtemp(join(tmpdir(), "clawql-state-home-"));
   const prevHome = process.env.CLAWQL_HOME;
   const prevUrl = process.env.CLAWQL_STATE_DATABASE_URL;
+  const prevSystem = process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
   process.env.CLAWQL_HOME = home;
   process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+  if (!process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL) {
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
+  }
   await resetStatePostgresPoolForTests();
   await truncateStateTableForTests();
   try {
@@ -44,6 +49,8 @@ async function withHome<T>(fn: (home: string) => Promise<T>): Promise<T> {
     else process.env.CLAWQL_HOME = prevHome;
     if (prevUrl === undefined) delete process.env.CLAWQL_STATE_DATABASE_URL;
     else process.env.CLAWQL_STATE_DATABASE_URL = prevUrl;
+    if (prevSystem === undefined) delete process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
+    else process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL = prevSystem;
   }
 }
 
@@ -159,6 +166,44 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       });
       expect(asA.rows).toHaveLength(1);
       expect((asA.rows[0] as { org_id: string }).org_id).toBe("org-a");
+    });
+  });
+
+  it("org login cannot assume the system role or read empty-org rows", async () => {
+    await withHome(async (home) => {
+      await writeJsonObjectFileAtomic(join(home, "Auth", "identities.json"), { users: [] });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "store.json"), { org: "a" });
+      const { Client } = await import("pg");
+      const client = new Client({ connectionString: dbUrl! });
+      await client.connect();
+      try {
+        await expect(client.query(`SET ROLE clawql_state_system`)).rejects.toThrow(
+          /permission denied/
+        );
+        await client.query(`SET ROLE clawql_state_tenant`);
+        await client.query(`SELECT set_config('clawql.org_id', 'org-a', false)`);
+        await client.query(`SELECT set_config('clawql.state_access', 'system', false)`);
+        const rows = await client.query(`SELECT org_id FROM clawql_state`);
+        expect(rows.rows.every((row) => row.org_id === "org-a")).toBe(true);
+        expect(rows.rows.some((row) => row.org_id == null)).toBe(false);
+      } finally {
+        await client.end();
+      }
+    });
+  });
+
+  it("app login cannot disable row-level security", async () => {
+    await withHome(async () => {
+      const { Client } = await import("pg");
+      const client = new Client({ connectionString: dbUrl! });
+      await client.connect();
+      try {
+        await expect(
+          client.query(`ALTER TABLE clawql_state DISABLE ROW LEVEL SECURITY`)
+        ).rejects.toThrow(/must be owner|permission denied/i);
+      } finally {
+        await client.end();
+      }
     });
   });
 
@@ -294,6 +339,26 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       const rows = await queryStateAsRoleForTests({
         role: "system",
         sql: "SELECT path FROM clawql_state WHERE path LIKE '%/vault/%'",
+      });
+      expect(rows.rows).toHaveLength(0);
+    });
+  });
+
+  it("helper writes of oauth-pending.json stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const file = join(home, "Connections", "oauth-pending.json");
+      await mkdir(join(home, "Connections"), { recursive: true });
+      await writeJsonObjectFileAtomic(file, {
+        pending: [{ codeVerifier: "pkce-not-real", clientSecret: "oauth-not-real" }],
+      });
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual({
+        pending: [{ codeVerifier: "pkce-not-real", clientSecret: "oauth-not-real" }],
+      });
+      const migrated = await migrateJsonStateFromFiles({ home, dryRun: true });
+      expect(migrated.stores.some((row) => row.skipped && row.path === file)).toBe(true);
+      const rows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT path FROM clawql_state WHERE path LIKE '%oauth-pending.json'",
       });
       expect(rows.rows).toHaveLength(0);
     });

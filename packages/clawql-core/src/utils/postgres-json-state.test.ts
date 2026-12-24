@@ -47,6 +47,12 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/vault/connection-secrets.json", env)
     ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Connections/oauth-pending.json", env)).toBe(
+      false
+    );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Connections/oauth-pending.json", env)
+    ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });

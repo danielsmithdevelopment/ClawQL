@@ -918,6 +918,7 @@ jobs:
     env:
       CLAWQL_STATE_DATABASE_ADMIN_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_state
       CLAWQL_STATE_DATABASE_URL: postgres://clawql_state_app:clawql_state_app@127.0.0.1:5432/clawql_state
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
@@ -929,7 +930,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Create non-superuser state app role
+      - name: Create non-superuser state roles and schema
         run: |
           node --input-type=module -e '
             import pg from "pg";
@@ -941,11 +942,18 @@ jobs:
                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '\''clawql_state_app'\'') THEN
                   CREATE ROLE clawql_state_app LOGIN PASSWORD '\''clawql_state_app'\'' NOSUPERUSER NOBYPASSRLS;
                 END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '\''clawql_state_system_login'\'') THEN
+                  CREATE ROLE clawql_state_system_login LOGIN PASSWORD '\''clawql_state_system_login'\'' NOSUPERUSER NOBYPASSRLS;
+                END IF;
               END
               $$;
             `);
             await admin.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_app");
-            await admin.query("GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_app");
+            await admin.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_system_login");
+            await admin.query("GRANT USAGE ON SCHEMA public TO clawql_state_app");
+            await admin.query("GRANT USAGE ON SCHEMA public TO clawql_state_system_login");
+            await admin.query("REVOKE CREATE ON SCHEMA public FROM clawql_state_app");
+            await admin.query("REVOKE CREATE ON SCHEMA public FROM clawql_state_system_login");
             await admin.end();
           '
 
