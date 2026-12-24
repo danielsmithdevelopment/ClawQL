@@ -105,7 +105,8 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
     base === "agent-sessions.json" ||
     base === "money-requests.json" ||
     base === "repositories.json" ||
-    base === "acp-agents.json"
+    base === "acp-agents.json" ||
+    base === "org-credits.json"
   ) {
     return true;
   }
