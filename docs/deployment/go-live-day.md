@@ -10,7 +10,7 @@ T33 cannot finish until Daniel approves T48 prices. Until then the price file ha
 
 Hosted ClawQL deployments set `CLAWQL_HOSTED_BILLING=1`. A self-hosted console may set `CLAWQL_MANAGED_ORG_ID` without turning billing rules on.
 
-The Stripe test-clock lifecycle runs only from the manual GitHub Actions job **Stripe test clock lifecycle**. That job reads `STRIPE_TEST_SECRET_KEY` from the `behavioral-staging` Environment. Agents never see the key. After advancing the clock, the runner waits until the clock status is `ready` before cancelling the subscription, then sends the Stripe objects through the ClawQL webhook and checks the org's access. T33 step 5 stays not done until that job has run.
+The Stripe test-clock lifecycle runs only from the manual GitHub Actions job **Stripe test clock lifecycle**. That job reads `STRIPE_TEST_SECRET_KEY` from the `behavioral-staging` Environment, and only the key-check step and the test step receive it. Agents never see the key. After advancing the clock, the runner waits until the clock status is `ready` before cancelling the subscription, then sends the Stripe objects through the ClawQL webhook and checks the org's access. T33 step 5 stays not done until that job has run.
 
 ## Before live
 
