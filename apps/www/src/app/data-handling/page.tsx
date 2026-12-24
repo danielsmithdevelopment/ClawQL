@@ -71,7 +71,7 @@ export default function Page() {
               <td>
                 GA region(s) not published. Marketing/docs on Cloudflare. Managed hosted design uses Cloudflare edge
                 (Workers/R2/KV/D1). AWS EKS is IDP-tier scaffolding/planned — not confirmed as customer production
-                residency today. EU residency for Enterprise is planned, not configured in open evidence.
+                residency today. EU residency for hosted deployments is planned, not configured in open evidence.
               </td>
               <td>Life of the account, plus what law requires</td>
             </tr>
@@ -172,7 +172,7 @@ export default function Page() {
       <p>
         Managed GA region(s) are <strong>not published</strong>. Repo-documented design: Cloudflare for the public sites
         and hosted edge path (Workers + R2/KV/D1); AWS EKS scaffolding for IDP/shared tenancy (GTM/Pulumi) — planned,
-        not a confirmed customer residency claim today. EU residency for Enterprise is planned, not configured in open
+        not a confirmed customer residency claim today. EU residency for hosted deployments is planned, not configured in open
         evidence. Self-hosting and bring-your-own-cloud keep data in infrastructure you control. ClawQL holds no FedRAMP
         authorization today.
       </p>

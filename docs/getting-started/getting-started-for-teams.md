@@ -332,7 +332,7 @@ Security constraints (credentials never baked; SHA-256 verify of pulled vault fi
 | Sync credentials            | Never baked            | Injected (Vault, instance role, secrets manager) |
 | Team `Memory/` notes        | —                      | `clawql sync pull`                               |
 | Health gate                 | `clawql doctor` (bake) | `clawql doctor --smoke` (boot)                   |
-| Managed Edge Gateway        | —                      | Dedicated/enterprise: `/mcp` + `/v1` after vault |
+| Managed Edge Gateway        | —                      | Hosted pricing is not announced yet. Request access. `/mcp` + `/v1` after vault |
 
 ### Quick start (operators)
 
@@ -406,11 +406,13 @@ Alpha scope: vault sync + Managed Edge Gateway (`/mcp` + `/v1` + memory). **Not 
 
 ### Tier seeding
 
-| Tier           | Configuration                                        |
+| Sync layout    | Configuration                                        |
 | -------------- | ---------------------------------------------------- |
-| **Shared**     | `CLAWQL_SYNC_PREFIX=shared/`                         |
-| **Dedicated**  | `CLAWQL_SYNC_PREFIX=tenant/<tenant-id>/`             |
-| **Enterprise** | Customer-owned bucket; same image, their credentials |
+| Shared prefix  | `CLAWQL_SYNC_PREFIX=shared/`                         |
+| Tenant prefix  | `CLAWQL_SYNC_PREFIX=tenant/<tenant-id>/`             |
+| Customer bucket | Customer-owned bucket; same image, their credentials |
+
+Hosted pricing is not announced yet. Request access.
 
 ### Cloudflare managed tier
 

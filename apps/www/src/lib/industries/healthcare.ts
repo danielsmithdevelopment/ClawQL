@@ -117,7 +117,7 @@ export const healthcareIndustry: Industry = {
   compliance: [
     'HIPAA-oriented de-identification via IDP redaction stage (Stirling)',
     '6-year audit retention targets for PHI-handling tenants (security curriculum)',
-    'Dedicated managed hosting for workload isolation',
+    'Hosted pricing is not announced yet. Request access.',
     '32-module security curriculum maps controls to HIPAA evidence collection',
     'Planned vertical RLS and ATR scoping for clinical vs admin agent roles',
   ],
