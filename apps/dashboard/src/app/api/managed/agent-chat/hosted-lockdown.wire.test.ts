@@ -14,14 +14,13 @@ import {
   HOSTED_EXECUTION_BLOCKED_CODE,
   HOSTED_EXECUTION_BLOCKED_MESSAGE,
 } from "@/lib/managed/live/hosted-execution-guard";
-import {
-  addAgentChatRegisteredRepositoryEffect,
-} from "@/lib/managed/live/agent-chat-repository-registry";
+import { addAgentChatRegisteredRepositoryEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import {
   createAgentChatAutomationEffect,
   fireAgentChatAutomationEffect,
 } from "@/lib/managed/live/agent-chat-automations";
 import { receiveAgentChatGithubWebhookEffect } from "@/lib/managed/live/agent-chat-pr-webhook";
+import { runRecordedCommand } from "@/lib/managed/live/agent-chat-command-result";
 import {
   createAgentChatSession,
   mutateAgentChatJournalEffect,
@@ -29,7 +28,9 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 import {
   applyManagedEnv,
+  ensureInternalWireMember,
   makeClawqlHome,
+  provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
@@ -44,8 +45,7 @@ const childProcessCalls = vi.hoisted(() => [] as string[]);
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  const track =
-    <T extends (...args: never[]) => unknown>(name: string, fn: T): T =>
+  const track = <T extends (...args: never[]) => unknown>(name: string, fn: T): T =>
     ((...args: never[]) => {
       childProcessCalls.push(name);
       return fn(...args);
@@ -88,6 +88,9 @@ describe("Agent Chat hosted execution lockdown", () => {
     "CLAWQL_AGENT_CHAT_LOCAL_BASE_URL",
     "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET",
     "CLAWQL_AGENT_CHAT_AUTOMATION_TICKER",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "CLAWQL_GITHUB_TOKEN",
   ] as const;
 
   beforeEach(async () => {
@@ -102,6 +105,12 @@ describe("Agent Chat hosted execution lockdown", () => {
         CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
         CLAWQL_AGENT_CHAT_AUTOMATION_TICKER: "0",
       },
+    });
+    await provisionInternalWireOrg(ORG);
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: "user-hosted-lockdown",
+      email: "ops@example.com",
     });
     childProcessCalls.length = 0;
   });
@@ -287,7 +296,9 @@ describe("Agent Chat hosted execution lockdown", () => {
       );
       await expectBlocked(res);
     }
-    await expect(access(join(home, "orgs", ORG, "Dashboard", "agent-workspaces"))).rejects.toThrow();
+    await expect(
+      access(join(home, "orgs", ORG, "Dashboard", "agent-workspaces"))
+    ).rejects.toThrow();
     expectNoChildProcess();
   });
 
@@ -387,8 +398,46 @@ describe("Agent Chat hosted execution lockdown", () => {
         })
       )
     ).rejects.toThrow(HOSTED_EXECUTION_BLOCKED_MESSAGE);
-    await expect(access(join(home, "orgs", ORG, "Dashboard", "agent-workspaces"))).rejects.toThrow();
+    await expect(
+      access(join(home, "orgs", ORG, "Dashboard", "agent-workspaces"))
+    ).rejects.toThrow();
     expectNoChildProcess();
+  });
+
+  it("returns the hosted repository list without starting gh", async () => {
+    const token = "tok-hosted-repos";
+    register(token);
+    process.env.GH_TOKEN = "ghp_server_token_must_not_be_used";
+    process.env.GITHUB_TOKEN = "ghp_server_token_must_not_be_used";
+    process.env.CLAWQL_GITHUB_TOKEN = "ghp_server_token_must_not_be_used";
+    const { GET } = await import("./route");
+    const res = await GET(
+      agentChatRequest(token, {
+        method: "GET",
+        path: "/api/managed/agent-chat?listRepos=1",
+      })
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      repositories?: Array<{ source?: string; fullName?: string }>;
+    };
+    expect(body.repositories?.some((row) => row.source === "github")).toBe(false);
+    expectNoChildProcess();
+  });
+
+  it("records a real command when hosted mode is off", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "0";
+    delete process.env.CLAWQL_MANAGED_ORG_ID;
+    const result = await runRecordedCommand({
+      cwd: home,
+      command: "printf hosted-lockdown-control",
+      sessionId: "acs_control",
+      orgId: ORG,
+      env: { ...process.env, CLAWQL_MANAGED_MULTI_TENANT: "0" },
+    });
+    expect(result.passed).toBe(true);
+    expect(result.output).toContain("hosted-lockdown-control");
+    expect(childProcessCalls).toContain("spawn");
   });
 
   it("does not start a runner process after three hosted GETs", async () => {
@@ -415,7 +464,9 @@ describe("Agent Chat hosted execution lockdown", () => {
       }
       if (req.url === "/api/chat" && req.method === "POST") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ message: { role: "assistant", content: "pong from local model" } }));
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
         return;
       }
       res.writeHead(404);

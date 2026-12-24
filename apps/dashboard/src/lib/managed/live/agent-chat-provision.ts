@@ -15,7 +15,10 @@ import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 
-import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 export type AgentChatMaterializationStrategy = "cow" | "worktree" | "copy" | "clone";
 
@@ -509,6 +512,7 @@ export const listAgentChatRepositoriesEffect = (input: {
 }): Effect.Effect<readonly AgentChatRepoListItem[], Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    if (isHostedExecutionBlocked(env)) return [];
     const token = githubToken(env);
     if (!token) return [];
     const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);

@@ -1,5 +1,5 @@
 /**
- * Hosted ClawQL servers never run customer code.
+ * Hosted Ontologiql servers never run customer code.
  * The guard is on exactly when managed multi-tenant mode is on.
  * No environment variable, setting, or parameter can turn it off.
  */
@@ -10,10 +10,9 @@ import { isManagedMultiTenantModeEffect } from "@/lib/managed/org-home";
 export const HOSTED_EXECUTION_BLOCKED_CODE = "hosted_execution_blocked";
 
 export const HOSTED_EXECUTION_BLOCKED_MESSAGE =
-  "Connect your computer to run code. ClawQL's servers never run it.";
+  "Connect your computer to run code. Ontologiql's servers never run it.";
 
-export const HOSTED_CODING_AGENT_UNAVAILABLE_REASON =
-  "Connect your computer to use coding agents.";
+export const HOSTED_CODING_AGENT_UNAVAILABLE_REASON = "Connect your computer to use coding agents.";
 
 export class HostedExecutionBlockedError extends Data.TaggedError("HostedExecutionBlockedError")<{
   readonly operation: string;
