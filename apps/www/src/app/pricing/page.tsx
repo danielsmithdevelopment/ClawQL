@@ -34,7 +34,7 @@ export default function Page() {
         <div className="max-w-2xl">
           <p className="text-sm/7 text-mist-700 dark:text-mist-400">{hostedPricingCopy.body}</p>
           <p className="mt-4 text-sm/7 text-mist-700 dark:text-mist-400">
-            SLA: None published. Professional availability, if offered, is Order Form only.
+            SLA: None published. Availability terms, if any, are Order Form only.
           </p>
           <div className="mt-6">
             <ButtonLink href={hostedPricingCopy.requestAccessHref} size="lg">
