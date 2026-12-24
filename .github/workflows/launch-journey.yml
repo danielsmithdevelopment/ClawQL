@@ -1,0 +1,74 @@
+# T22 launch journey against production images. Never sets CLAWQL_E2E_HARNESS.
+name: Launch journey
+
+on:
+  pull_request:
+    paths:
+      - "apps/dashboard/e2e-cloud/journey/**"
+      - "docs/release/launch-journey-manual.md"
+      - ".github/workflows/launch-journey.yml"
+      - "apps/dashboard/Dockerfile"
+      - "docker/Dockerfile"
+  workflow_dispatch:
+  schedule:
+    - cron: "41 8 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launch-journey-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guards:
+    name: Journey guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Harness flags are refused
+        run: node --test apps/dashboard/e2e-cloud/journey/lib/guards.test.mjs
+      - name: Manual checklist results stay blank
+        run: |
+          set -euo pipefail
+          if grep -E '^\| Result \| (pass|Pass|PASS|fail|Fail)' docs/release/launch-journey-manual.md; then
+            echo "manual checklist must leave Result blank" >&2
+            exit 1
+          fi
+          grep -q '| Result | |' docs/release/launch-journey-manual.md
+
+  journey:
+    name: Stage 1 production-image journey
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: [guards]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Boot production images
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+        run: bash apps/dashboard/e2e-cloud/journey/boot.sh
+      - name: Run Stage 1 journey
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
+          CLAWQL_JOURNEY_CONSOLE_URL: http://127.0.0.1:23040
+          CLAWQL_JOURNEY_GATEWAY_URL: http://127.0.0.1:28080
+          CLAWQL_JOURNEY_FAKE_LOG_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/journey/results/fakes
+        run: node apps/dashboard/e2e-cloud/journey/run.mjs
+      - name: Upload journey results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-journey-results
+          path: apps/dashboard/e2e-cloud/journey/results/
