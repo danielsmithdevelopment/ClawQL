@@ -206,8 +206,7 @@ export function provisionOrgLiveLayer(
 
           const orgId = yield* resolveProvisionOrgId(parsed, input, hintedExisting);
           const ownerMemberTenantId =
-            parsed.ownerMemberTenantId.trim() ||
-            ownerTenantIdForOrg(orgId, parsed.ownerEmail);
+            parsed.ownerMemberTenantId.trim() || ownerTenantIdForOrg(orgId, parsed.ownerEmail);
           parsed = { ...parsed, ownerMemberTenantId };
 
           const existing =
