@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { loadPendingExecution, parkMandateExecute } from "clawql-api";
 import { Effect } from "effect";
@@ -139,6 +140,53 @@ async function waitForAudit(
     records = await readAudit(env);
   }
   return records;
+}
+
+function dashboardRoot(): string {
+  return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+}
+
+function spawnFlushProcess(env: NodeJS.ProcessEnv, orgId: string) {
+  const root = dashboardRoot();
+  const worker = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "agent-chat-approval-audit-flush-worker.ts"
+  );
+  const tsx = join(root, "..", "..", "node_modules", ".bin", "tsx");
+  const child = spawn(tsx, ["--tsconfig", join(root, "tsconfig.json"), worker], {
+    cwd: root,
+    env: { ...env, CLAWQL_FLUSH_ORG_ID: orgId },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const stderr: Buffer[] = [];
+  child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
+  const done = new Promise<void>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      if (code === 0) resolve();
+      else
+        reject(new Error(Buffer.concat(stderr).toString("utf8") || `flush worker exited ${code}`));
+    });
+  });
+  return { child, done };
+}
+
+async function collectHungAuditStore(
+  home: string,
+  orgId: string
+): Promise<{ text: () => string; close: () => Promise<void> }> {
+  const path = auditChainPath(home, orgId);
+  const chunks: Buffer[] = [];
+  const reader = createReadStream(path);
+  reader.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+  const writer = await open(path, "w");
+  return {
+    text: () => Buffer.concat(chunks).toString("utf8"),
+    close: async () => {
+      reader.destroy();
+      await writer.close();
+    },
+  };
 }
 
 async function readMissedIds(home: string, orgId: string): Promise<string[]> {
@@ -587,6 +635,50 @@ describe("T45 no approval without an audit record", () => {
     expect(records.filter((row) => row.id === missedId)).toHaveLength(1);
     expect(await readMissedIds(home, "org_live")).toEqual([]);
   });
+
+  it("records each queued entry once when two processes flush the same org", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_two_process_flush";
+    await mkdir(join(home, "orgs", orgId, "Dashboard"), { recursive: true });
+    await keepMissedAgentChatAudit({
+      orgId,
+      actor: "dana@example.test",
+      action: "agent_chat.permission_decided",
+      outcome: "perm_two_process_a:reject-once:digest=none:by=dana@example.test",
+      tone: "warn",
+      env,
+    });
+    await keepMissedAgentChatAudit({
+      orgId,
+      actor: "dana@example.test",
+      action: "agent_chat.permission_decided",
+      outcome: "perm_two_process_b:reject-once:digest=none:by=dana@example.test",
+      tone: "warn",
+      env,
+    });
+    const queuedIds = await readMissedIds(home, orgId);
+    expect(queuedIds).toHaveLength(2);
+
+    await hangAuditStore(home, orgId);
+    const first = spawnFlushProcess(env, orgId);
+    const second = spawnFlushProcess(env, orgId);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const hung = await collectHungAuditStore(home, orgId);
+    await Promise.all([first.done, second.done]);
+    await hung.close();
+
+    const written = hung
+      .text()
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { id?: string });
+    for (const missedId of queuedIds) {
+      expect(written.filter((row) => row.id === missedId)).toHaveLength(1);
+    }
+    expect(await readMissedIds(home, orgId)).toEqual([]);
+  }, 20_000);
 
   it("keeps a queue entry added while a flush is in progress", async () => {
     const home = await tempHome();

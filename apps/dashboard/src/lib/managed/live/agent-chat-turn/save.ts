@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
-import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, withWxFileLock } from "clawql-core";
 import { Effect } from "effect";
 
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -225,7 +225,16 @@ export async function flushMissedAgentChatAudit(input: {
   const previous = flushByOrg.get(path) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(() => flushMissedAgentChatAuditUnlocked({ orgId, env: input.env }));
+    .then(() =>
+      withWxFileLock(
+        `${path}.flush`,
+        () => flushMissedAgentChatAuditUnlocked({ orgId, env: input.env }),
+        {
+          timeoutMs: 30_000,
+          label: `missed Agent Chat audit flush ${orgId}`,
+        }
+      )
+    );
   flushByOrg.set(path, run);
   try {
     await run;
