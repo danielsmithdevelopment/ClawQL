@@ -612,8 +612,8 @@ const listAgentChatRepositoriesViaGithubApiEffect = (input: {
     const url = `${api}/user/repos?per_page=${input.limit}&sort=updated`;
     const result = yield* Effect.tryPromise({
       try: () => githubGetJson(fetchImpl, url, input.token),
-      catch: () => ({ ok: false as const, status: 0 }),
-    });
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, status: 0 })));
     if (!result.ok) {
       return {
         repositories: [],
