@@ -416,4 +416,56 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(orgRows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of payments.json and push-devices.json stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const cases = [
+        {
+          file: join(home, "Payments", "payments.json"),
+          body: { stripe: { webhookSecret: "whsec-not-real" } },
+          needle: "whsec-not-real",
+        },
+        {
+          file: join(home, "orgs", "org-a", "Payments", "payments.json"),
+          body: { stripe: { webhookSecret: "whsec-org-not-real" } },
+          needle: "whsec-org-not-real",
+        },
+        {
+          file: join(home, "Auth", "push-devices.json"),
+          body: { version: 1, devices: [{ token: "push-not-real" }] },
+          needle: "push-not-real",
+        },
+        {
+          file: join(home, "orgs", "org-a", "Auth", "push-devices.json"),
+          body: { version: 1, devices: [{ token: "push-org-not-real" }] },
+          needle: "push-org-not-real",
+        },
+      ];
+      for (const row of cases) {
+        await mkdir(join(row.file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(row.file, row.body);
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const row of cases) {
+        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
+          true
+        );
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+      }
+      const needles = cases.map((row) => `body::text LIKE '%${row.needle}%'`).join(" OR ");
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%payments.json' OR path LIKE '%push-devices.json' OR ${needles}`,
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%payments.json' OR path LIKE '%push-devices.json' OR ${needles}`,
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });

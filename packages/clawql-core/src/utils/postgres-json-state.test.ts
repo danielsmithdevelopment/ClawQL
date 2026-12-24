@@ -57,6 +57,14 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Payments/step-up-totp.json", env)
     ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Payments/payments.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Payments/payments.json", env)).toBe(
+      false
+    );
+    expect(shouldUsePostgresJsonState("/home/clawql/Auth/push-devices.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Auth/push-devices.json", env)).toBe(
+      false
+    );
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
   });
 });
