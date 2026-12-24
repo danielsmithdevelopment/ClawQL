@@ -1,10 +1,11 @@
-import { execFileSync, spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createReadStream, existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { loadPendingExecution, parkMandateExecute } from "clawql-api";
 import { Effect } from "effect";
@@ -143,7 +144,21 @@ async function waitForAudit(
 }
 
 function dashboardRoot(): string {
+  const cwdWorker = join(
+    process.cwd(),
+    "src/lib/managed/live/agent-chat-approval-audit-flush-worker.ts"
+  );
+  if (existsSync(cwdWorker)) return process.cwd();
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+}
+
+function tsxLoader(): string {
+  const require = createRequire(join(dashboardRoot(), "package.json"));
+  try {
+    return pathToFileURL(require.resolve("tsx")).href;
+  } catch {
+    return "tsx";
+  }
 }
 
 function spawnFlushProcess(
@@ -153,11 +168,8 @@ function spawnFlushProcess(
   goPath: string
 ) {
   const root = dashboardRoot();
-  const worker = join(
-    dirname(fileURLToPath(import.meta.url)),
-    "agent-chat-approval-audit-flush-worker.ts"
-  );
-  const child = spawn(process.execPath, ["--import", "tsx", worker], {
+  const worker = join(root, "src/lib/managed/live/agent-chat-approval-audit-flush-worker.ts");
+  const child = spawn(process.execPath, ["--import", tsxLoader(), worker], {
     cwd: root,
     env: {
       ...env,
@@ -168,9 +180,13 @@ function spawnFlushProcess(
     stdio: ["ignore", "ignore", "pipe"],
   });
   const stderr: Buffer[] = [];
+  let spawnError: Error | null = null;
   child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
   const done = new Promise<void>((resolve, reject) => {
-    child.on("error", reject);
+    child.on("error", (cause) => {
+      spawnError = cause instanceof Error ? cause : new Error(String(cause));
+      reject(spawnError);
+    });
     child.on("exit", (code) => {
       if (code === 0) resolve();
       else
@@ -178,7 +194,57 @@ function spawnFlushProcess(
     });
   });
   void done.catch(() => undefined);
-  return { child, done };
+  return {
+    child,
+    done,
+    stderrText: () => Buffer.concat(stderr).toString("utf8"),
+    spawnErrorText: () => spawnError?.message ?? "",
+  };
+}
+
+async function waitForFlushWorkersReady(
+  workers: ReadonlyArray<{
+    readonly child: ChildProcess;
+    readonly stderrText: () => string;
+    readonly spawnErrorText: () => string;
+  }>,
+  readyPaths: readonly string[],
+  timeoutMs: number
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const worker of workers) {
+      if (worker.spawnErrorText()) {
+        throw new Error(worker.spawnErrorText());
+      }
+      if (worker.child.exitCode !== null) {
+        throw new Error(
+          worker.stderrText().trim() ||
+            `flush worker exited ${worker.child.exitCode} before signaling ready`
+        );
+      }
+    }
+    let ready = true;
+    for (const path of readyPaths) {
+      try {
+        await readFile(path, "utf8");
+      } catch {
+        ready = false;
+        break;
+      }
+    }
+    if (ready) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const details = workers
+    .map((worker) => worker.stderrText().trim())
+    .filter(Boolean)
+    .join("\n");
+  throw new Error(
+    details
+      ? `flush workers did not signal ready:\n${details}`
+      : "flush workers did not signal ready"
+  );
 }
 
 async function collectHungAuditStore(
@@ -673,20 +739,12 @@ describe("T45 no approval without an audit record", () => {
     const readyA = join(home, "flush-ready-a");
     const readyB = join(home, "flush-ready-b");
     const goPath = join(home, "flush-go");
-    await hangAuditStore(home, orgId);
     const first = spawnFlushProcess(env, orgId, readyA, goPath);
     const second = spawnFlushProcess(env, orgId, readyB, goPath);
     let hung: { text: () => string; close: () => Promise<void> } | null = null;
     try {
-      await waitUntil(async () => {
-        try {
-          await readFile(readyA, "utf8");
-          await readFile(readyB, "utf8");
-          return true;
-        } catch {
-          return false;
-        }
-      }, 15_000);
+      await waitForFlushWorkersReady([first, second], [readyA, readyB], 45_000);
+      await hangAuditStore(home, orgId);
       await writeFile(goPath, "go\n", "utf8");
       await new Promise((resolve) => setTimeout(resolve, 500));
       hung = await collectHungAuditStore(home, orgId);
@@ -706,7 +764,7 @@ describe("T45 no approval without an audit record", () => {
       expect(written.filter((row) => row.id === missedId)).toHaveLength(1);
     }
     expect(await readMissedIds(home, orgId)).toEqual([]);
-  }, 20_000);
+  }, 60_000);
 
   it("keeps a queue entry added while a flush is in progress", async () => {
     const home = await tempHome();
