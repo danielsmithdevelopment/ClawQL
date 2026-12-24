@@ -325,6 +325,9 @@ export async function handleSourcesProposeToolInput(
         dryRun: o.dryRun !== false,
         proposedBy,
         home,
+        ...(process.env.VITEST
+          ? { unsafeFetchForTests: globalThis.fetch.bind(globalThis) }
+          : {}),
       });
       return { content: [{ type: "text" as const, text: JSON.stringify(preview, null, 2) }] };
     })

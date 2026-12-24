@@ -424,6 +424,10 @@ describe("memory org isolation (T02)", () => {
     vi.stubGlobal("fetch", stubFetchOpenApi(MINIMAL_OPENAPI_FOR_PROPOSE));
     process.env.CLAWQL_SOURCES_ALLOW_HTTP = "1";
     process.env.CLAWQL_WORM_ENABLED = "0";
+    setLoadSpecForTests(async () => MINIMAL_SPEC);
+    resetOptionalToolDepsForTests();
+    await ensureClawqlApi();
+    await wireOptionalToolDeps();
 
     const proposed = parseToolJson(
       await runWithMcpRequestContext({ orgId: "org-a", tenantId: "org-a" }, () =>
