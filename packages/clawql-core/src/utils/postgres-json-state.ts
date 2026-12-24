@@ -85,8 +85,9 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * tokens, MCP event webhook secrets, source env maps, pending-action
  * confirmation codes, parked execute args, WebAuthn challenges, checkpoint
  * workspace text, density-bag tool arguments, Agent Chat session journals,
- * money-request invite tokens, repository commands, and ACP launch arguments
- * must never enter `clawql_state`, including helper reads and writes.
+ * money-request invite tokens, repository commands, ACP launch arguments,
+ * store purchase tokens, and path-map HMAC keys must never enter
+ * `clawql_state`, including helper reads and writes.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -106,7 +107,8 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
     base === "money-requests.json" ||
     base === "repositories.json" ||
     base === "acp-agents.json" ||
-    base === "org-credits.json"
+    base === "org-credits.json" ||
+    base === "path-map.json"
   ) {
     return true;
   }

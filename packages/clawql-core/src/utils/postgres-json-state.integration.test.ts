@@ -1051,4 +1051,73 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(orgRows.rows).toHaveLength(0);
     });
   });
+
+  it("helper writes of path-map stay on disk and create no table row", async () => {
+    await withHome(async (home) => {
+      const cases = [
+        {
+          file: join(home, ".clawql", "path-map.json"),
+          body: {
+            version: 1,
+            entries: [{ pathId: "p1", path: "Memory/a.md", hmacKey: "hmac-key-not-real" }],
+          },
+          needles: ["hmac-key-not-real"],
+        },
+        {
+          file: join(home, "Memory", ".clawql", "path-map.json"),
+          body: {
+            version: 1,
+            entries: [{ pathId: "p2", path: "Memory/b.md", hmacKey: "hmac-key-memory-not-real" }],
+          },
+          needles: ["hmac-key-memory-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", ".clawql", "path-map.json"),
+          body: {
+            version: 1,
+            entries: [{ pathId: "p3", path: "Memory/c.md", hmacKey: "hmac-key-org-not-real" }],
+          },
+          needles: ["hmac-key-org-not-real"],
+        },
+        {
+          file: join(home, "orgs", "org-a", "Memory", ".clawql", "path-map.json"),
+          body: {
+            version: 1,
+            entries: [
+              { pathId: "p4", path: "Memory/d.md", hmacKey: "hmac-key-org-memory-not-real" },
+            ],
+          },
+          needles: ["hmac-key-org-memory-not-real"],
+        },
+      ];
+      for (const row of cases) {
+        await mkdir(join(row.file, ".."), { recursive: true });
+        await writeJsonObjectFileAtomic(row.file, row.body);
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
+      }
+      const migrated = await migrateJsonStateFromFiles({ home });
+      for (const row of cases) {
+        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
+          true
+        );
+        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
+      }
+      const needles = cases
+        .flatMap((row) => row.needles)
+        .map((needle) => `body::text LIKE '%${needle}%'`)
+        .join(" OR ");
+      const systemRows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%path-map.json' OR ${needles}`,
+      });
+      expect(systemRows.rows).toHaveLength(0);
+      const orgRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-a",
+        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%path-map.json' OR ${needles}`,
+      });
+      expect(orgRows.rows).toHaveLength(0);
+    });
+  });
 });
