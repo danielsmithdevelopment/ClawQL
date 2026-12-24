@@ -11,7 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const priceFile = join(root, "packages/clawql-payments/src/plans/stripe-prices.json");
 
 const PLAN_PRICE =
-  /\$(?:29|99|299|599|1,?200|3,?500)(?:\/mo|\/month)\b|\$200\/mo\b|(?:Developer|Teams|Starter|Business|Professional)\s+\$[0-9]/i;
+  /\$(?:29|99|200|299|599|799|1,?200|3,?500)(?:\/mo|\/month)?(?![0-9A-Za-z,])|\+\$200\/mo\b/i;
 
 function walk(dir, acc = []) {
   if (!existsSync(dir)) return acc;
@@ -39,8 +39,9 @@ function allowedPrices() {
 
 const files = [
   ...walk(join(root, "apps/www/src")),
+  join(root, "apps/www/README.md"),
   ...walk(join(root, "apps/docs-astro/src/content/docs")),
-];
+].filter((file) => existsSync(file));
 const allowed = allowedPrices();
 const failures = [];
 

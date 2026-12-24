@@ -22,7 +22,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | ----------------- | -------------------------------------------------------------------- |
 | `/`               | Homepage — MCP tool tiers, IDP pipeline, case studies, FAQs, pricing |
 | `/signup`         | Managed waitlist, or Stripe Checkout when self-serve env is set      |
-| `/pricing`        | Full pricing tiers and comparison table                              |
+| `/pricing`        | Self-hosting is free; hosted pricing is not announced yet            |
 | `/about`          | Mission and ecosystem overview                                       |
 | `/privacy-policy` | Privacy policy                                                       |
 | `/data-handling`  | Practical data-handling narrative                                    |
@@ -40,14 +40,7 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Content model
 
-The site promotes plugin-bundle hosting models:
-
-1. **Self-hosted (free)** — Open-source `clawql-mcp`; enable plugins via `CLAWQL_ENABLE_*`
-2. **Gateway + memory** — Developer $29/mo, Teams $99/mo (unlimited MCP executions + vault + Onyx; no IDP)
-3. **IDP plugin bundle** — Starter $299/mo, Business $599/mo, Professional $1,200/mo (document processing + VDR)
-4. **Enterprise** — from $3,500/mo (dedicated node, custom fine-tune, Sovereign Security Pack included)
-
-**Sovereign Security Pack** (+$200/mo on any paid tier) bundles Kata isolation, WORM Merkle audit, Panguard ATR.
+Self-hosting the open source code is free. Hosted pricing is not announced yet. Request access at `/signup`.
 
 Signup forms point to the waitlist flow (`/signup`). Wire `WaitlistSignupForm` to your backend when ready.
 
