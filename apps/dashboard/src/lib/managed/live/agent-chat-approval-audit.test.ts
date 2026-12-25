@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createReadStream, existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -228,7 +228,11 @@ async function waitForFlushWorkersReady(
     let ready = true;
     for (const path of readyPaths) {
       try {
-        await readFile(path, "utf8");
+        const pid = (await readFile(path, "utf8")).trim();
+        if (!/^\d+$/.test(pid)) {
+          ready = false;
+          break;
+        }
       } catch {
         ready = false;
         break;
@@ -722,16 +726,45 @@ describe("T45 no approval without an audit record", () => {
     const readyA = join(home, "flush-ready-a");
     const readyB = join(home, "flush-ready-b");
     const goPath = join(home, "flush-go");
-    const first = spawnFlushProcess(env, orgId, readyA, goPath);
-    const second = spawnFlushProcess(env, orgId, readyB, goPath);
+    const holdPath = join(home, "flush-hold");
+    const flushLockPath = `${missedAuditPath(home, orgId)}.flush.lock`;
+    await writeFile(holdPath, "hold\n", "utf8");
+    const first = spawnFlushProcess(
+      { ...env, CLAWQL_AGENT_CHAT_FLUSH_HOLD: holdPath },
+      orgId,
+      readyA,
+      goPath
+    );
+    const second = spawnFlushProcess(
+      { ...env, CLAWQL_AGENT_CHAT_FLUSH_HOLD: holdPath },
+      orgId,
+      readyB,
+      goPath
+    );
     try {
       await waitForFlushWorkersReady([first, second], [readyA, readyB], 45_000);
       await writeFile(goPath, "go\n", "utf8");
+      await waitUntil(async () => {
+        for (const worker of [first, second]) {
+          if (worker.child.exitCode !== null) {
+            throw new Error(
+              worker.stderrText().trim() ||
+                `flush worker exited ${worker.child.exitCode} before the hold`
+            );
+          }
+        }
+        const held = (await readdir(home)).filter((name) => /^flush-hold\.\d+$/.test(name));
+        if (held.length >= 2) return true;
+        // With the file lock, only one process enters the flush and holds.
+        return held.length >= 1 && existsSync(flushLockPath);
+      }, 45_000);
+      await rm(holdPath, { force: true });
       await Promise.all([first.done, second.done]);
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       throw new Error(detail);
     } finally {
+      await rm(holdPath, { force: true });
       if (first.child.exitCode === null) first.child.kill();
       if (second.child.exitCode === null) second.child.kill();
     }

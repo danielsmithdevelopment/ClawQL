@@ -2,6 +2,7 @@
  * Agent Chat journal save, audit, usage, and turn checkpoints.
  */
 import { randomBytes } from "node:crypto";
+import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { readJsonObjectFile, updateJsonObject, withWxFileLock } from "clawql-core";
@@ -184,6 +185,30 @@ export const resetMissedAgentChatAuditFlushForTests = (): void => {
   flushByOrg.clear();
 };
 
+/**
+ * Test-only hold used by the two-process flush test. After a flush has read the
+ * missed queue, wait until the hold file is removed so both processes overlap.
+ * Ignored unless the e2e harness is on.
+ */
+async function waitIfFlushHoldRequested(env: NodeJS.ProcessEnv | undefined): Promise<void> {
+  const source = env ?? process.env;
+  if (source.CLAWQL_E2E_HARNESS !== "1") return;
+  const holdPath = source.CLAWQL_AGENT_CHAT_FLUSH_HOLD?.trim() ?? "";
+  if (!holdPath) return;
+  await writeFile(`${holdPath}.${process.pid}`, `${process.pid}\n`, "utf8");
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    try {
+      await access(holdPath);
+    } catch (cause: unknown) {
+      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw cause;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`flush hold timed out: ${holdPath}`);
+}
+
 async function flushMissedAgentChatAuditUnlocked(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -191,6 +216,7 @@ async function flushMissedAgentChatAuditUnlocked(input: {
   const path = await missedAuditPath(input.orgId, input.env);
   const pending = asMissedRecords(await readJsonObjectFile(path));
   if (pending.length === 0) return;
+  await waitIfFlushHoldRequested(input.env);
   const savedIds = new Set<string>();
   for (const record of pending) {
     try {
