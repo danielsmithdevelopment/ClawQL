@@ -93,17 +93,19 @@ These stores use atomic write + fail-closed corrupt reads today. They remain **s
 
 ### Payments / billing
 
-| Path                           | Role                                                                |
-| ------------------------------ | ------------------------------------------------------------------- |
-| `Payments/credits-ledger.json` | Credits ledger truth                                                |
-| `Payments/org-credits.json`    | Org pool + membership                                               |
-| `Payments/directory.json`      | Pay-by-email / username directory                                   |
-| `Payments/contacts.json`       | Contacts                                                            |
-| `Payments/money-requests.json` | Money requests                                                      |
-| `Payments/usage.json`          | Plan entitlements / usage                                           |
-| `Payments/step-up-totp.json`   | Step-up secrets (mode `0600`)                                       |
-| `Payments/accounting-map.json` | Optional CoA overrides                                              |
-| Other `Payments/*.json`        | Wallets, MPP intents, compensation, etc. — inventory before cutover |
+| Path                                              | Role                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------- |
+| `Payments/credits-ledger.json`                    | Legacy shared credits ledger, read only while a tenant is migrated  |
+| `Payments/credits-ledger/<tenantId>.json`         | One tenant credit balance                                           |
+| `Payments/credits-ledger/<tenantId>.history.json` | That tenant's credit history                                        |
+| `Payments/org-credits.json`                       | Org pool + membership                                               |
+| `Payments/directory.json`                         | Pay-by-email / username directory                                   |
+| `Payments/contacts.json`                          | Contacts                                                            |
+| `Payments/money-requests.json`                    | Money requests                                                      |
+| `Payments/usage.json`                             | Plan entitlements / usage                                           |
+| `Payments/step-up-totp.json`                      | Step-up secrets (mode `0600`)                                       |
+| `Payments/accounting-map.json`                    | Optional CoA overrides                                              |
+| Other `Payments/*.json`                           | Wallets, MPP intents, compensation, etc. — inventory before cutover |
 
 ### Inference / network (when those surfaces scale)
 

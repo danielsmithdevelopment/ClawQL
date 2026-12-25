@@ -228,6 +228,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Payments\/credits-ledger\/[^/]+\.json$/.test(rel)) return true;
   return false;
 }
 

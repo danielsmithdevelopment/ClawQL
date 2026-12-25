@@ -37,6 +37,11 @@ export function resolveCreditsLedgerPath(env: NodeJS.ProcessEnv = process.env): 
   return join(resolvePaymentsDir(env), "credits-ledger.json");
 }
 
+/** One balance row and one history row per tenant. */
+export function resolveCreditsLedgerDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(resolvePaymentsDir(env), "credits-ledger");
+}
+
 /** Closed-loop enterprise org credit pools, membership, and role allocations. */
 export function resolveOrgCreditsPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(resolvePaymentsDir(env), "org-credits.json");

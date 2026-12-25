@@ -6,8 +6,10 @@
  */
 
 import { Context, Data, Effect, Layer, Result } from "effect";
-import { readJsonObjectFile, updateJsonObject } from "clawql-core";
-import { resolveCreditsLedgerPath } from "../config/paths.js";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { resolveCreditsLedgerDir, resolveCreditsLedgerPath } from "../config/paths.js";
 import {
   CreditHoldIllegalTransition,
   transitionCreditHold,
@@ -116,23 +118,81 @@ function parseLedger(parsed: Record<string, unknown> | null, path: string): Ledg
   return { accounts: parsed.accounts as LedgerFile["accounts"] };
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<LedgerFile> {
-  const path = resolveCreditsLedgerPath(env);
-  return parseLedger(await readJsonObjectFile(path), path);
+function tenantLedgerKey(tenantId: string): string {
+  const trimmed = tenantId.trim();
+  if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("..")) {
+    throw new Error("Invalid credits tenant id");
+  }
+  return encodeURIComponent(trimmed);
 }
 
-/** Re-read, change, and write the ledger under the shared store lock. */
-async function mutateLedgerFile<T>(
+function tenantBalancePath(env: NodeJS.ProcessEnv, tenantId: string): string {
+  return join(resolveCreditsLedgerDir(env), `${tenantLedgerKey(tenantId)}.json`);
+}
+
+function tenantHistoryPath(env: NodeJS.ProcessEnv, tenantId: string): string {
+  return join(resolveCreditsLedgerDir(env), `${tenantLedgerKey(tenantId)}.history.json`);
+}
+
+function balanceRecord(account: CreditAccount): Record<string, unknown> {
+  return {
+    tenantId: account.tenantId,
+    balanceCents: account.balanceCents,
+    updatedAt: account.updatedAt,
+    grants: account.grants,
+    holds: account.holds,
+  };
+}
+
+async function readLegacyAccount(
   env: NodeJS.ProcessEnv,
+  tenantId: string
+): Promise<CreditAccount | undefined> {
+  const path = resolveCreditsLedgerPath(env);
+  const file = parseLedger(await readJsonObjectFile(path), path);
+  return file.accounts[tenantId];
+}
+
+async function loadTenantAccount(env: NodeJS.ProcessEnv, tenantId: string): Promise<CreditAccount> {
+  const balancePath = tenantBalancePath(env, tenantId);
+  const historyPath = tenantHistoryPath(env, tenantId);
+  const balance = await readJsonObjectFile(balancePath);
+  const history = await readJsonObjectFile(historyPath);
+  if (!balance) {
+    const legacy = await readLegacyAccount(env, tenantId);
+    const migrated = normalizeAccount(tenantId, legacy);
+    if (legacy) await saveTenantAccount(env, migrated);
+    return migrated;
+  }
+  const entries = Array.isArray(history?.entries)
+    ? (history.entries as CreditLedgerEntry[])
+    : Array.isArray((balance as { entries?: unknown }).entries)
+      ? ((balance as { entries: CreditLedgerEntry[] }).entries ?? [])
+      : [];
+  return normalizeAccount(tenantId, {
+    ...(balance as unknown as CreditAccount),
+    entries,
+  });
+}
+
+async function saveTenantAccount(env: NodeJS.ProcessEnv, account: CreditAccount): Promise<void> {
+  await writeJsonObjectFileAtomic(tenantHistoryPath(env, account.tenantId), {
+    entries: account.entries,
+  });
+  await writeJsonObjectFileAtomic(tenantBalancePath(env, account.tenantId), balanceRecord(account));
+}
+
+/** Re-read, change, and write one tenant's balance and history. */
+async function mutateTenantLedger<T>(
+  env: NodeJS.ProcessEnv,
+  tenantId: string,
   change: (file: LedgerFile) => Promise<T> | T
 ): Promise<T> {
-  const path = resolveCreditsLedgerPath(env);
-  let result!: T;
-  await updateJsonObject(path, async (current) => {
-    const file = parseLedger(current, path);
-    result = await change(file);
-    return file;
-  });
+  const account = await loadTenantAccount(env, tenantId);
+  const file: LedgerFile = { accounts: { [tenantId]: account } };
+  const result = await change(file);
+  const next = file.accounts[tenantId];
+  if (next) await saveTenantAccount(env, next);
   return result;
 }
 
@@ -208,8 +268,7 @@ async function getCreditAccountImpl(
   tenantId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditAccount> {
-  const file = await loadFile(env);
-  return normalizeAccount(tenantId, file.accounts[tenantId]);
+  return loadTenantAccount(env, tenantId);
 }
 
 export function getCreditAccountEffect(
@@ -300,7 +359,7 @@ async function appendCreditEntryImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditLedgerEntry> {
   return withTenantLedgerLock(input.tenantId, () =>
-    mutateLedgerFile(env, async (file) => {
+    mutateTenantLedger(env, input.tenantId, async (file) => {
       let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
       const now = new Date();
       let grants = account.grants;
@@ -419,7 +478,7 @@ async function holdCreditsImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<HoldResult> {
   return withTenantLedgerLock(input.tenantId, () =>
-    mutateLedgerFile(env, async (file) => {
+    mutateTenantLedger(env, input.tenantId, async (file) => {
       let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
       const key = input.idempotencyKey.trim();
       if (!key) throw new Error("idempotencyKey required");
@@ -539,7 +598,7 @@ async function captureHoldImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CaptureResult> {
   return withTenantLedgerLock(input.tenantId, () =>
-    mutateLedgerFile(env, async (file) => {
+    mutateTenantLedger(env, input.tenantId, async (file) => {
       let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
       const key = input.idempotencyKey.trim();
       const holdIdx = account.holds.findIndex((h) => h.idempotencyKey === key);
@@ -667,7 +726,7 @@ async function releaseHoldImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<ReleaseResult> {
   return withTenantLedgerLock(input.tenantId, () =>
-    mutateLedgerFile(env, async (file) => {
+    mutateTenantLedger(env, input.tenantId, async (file) => {
       let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
       const key = input.idempotencyKey.trim();
       const holdIdx = account.holds.findIndex((h) => h.idempotencyKey === key);
@@ -764,7 +823,7 @@ async function settleTopupByPaymentIntentImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{ entry: CreditLedgerEntry; alreadySettled: boolean }> {
   return withTenantLedgerLock(input.tenantId, () =>
-    mutateLedgerFile(env, async (file) => {
+    mutateTenantLedger(env, input.tenantId, async (file) => {
       let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
       const existing = account.entries.find(
         (e) => e.paymentIntentId === input.paymentIntentId && e.kind === "topup_settled"
@@ -834,9 +893,8 @@ export async function settleTopupByPaymentIntent(
 }
 
 async function resetCreditsLedgerForTestsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await mutateLedgerFile(env, (file) => {
-    file.accounts = {};
-  });
+  await rm(resolveCreditsLedgerDir(env), { recursive: true, force: true });
+  await writeJsonObjectFileAtomic(resolveCreditsLedgerPath(env), { accounts: {} });
 }
 
 export function resetCreditsLedgerForTestsEffect(
@@ -898,7 +956,13 @@ async function transferCreditsImpl(
 
   return withTenantLedgerLock(first, () =>
     withTenantLedgerLock(second, () =>
-      mutateLedgerFile(env, async (file) => {
+      (async () => {
+        const file: LedgerFile = {
+          accounts: {
+            [fromTenantId]: await loadTenantAccount(env, fromTenantId),
+            [toTenantId]: await loadTenantAccount(env, toTenantId),
+          },
+        };
         let from = normalizeAccount(fromTenantId, file.accounts[fromTenantId]);
         let to = normalizeAccount(toTenantId, file.accounts[toTenantId]);
         const key = input.idempotencyKey?.trim();
@@ -981,8 +1045,8 @@ async function transferCreditsImpl(
           updatedAt: toEntry.ts,
           entries: [...to.entries, toEntry],
         };
-        file.accounts[fromTenantId] = from;
-        file.accounts[toTenantId] = to;
+        await saveTenantAccount(env, from);
+        await saveTenantAccount(env, to);
         return {
           transferId,
           amountCents,
@@ -992,7 +1056,7 @@ async function transferCreditsImpl(
           toEntry,
           alreadyExisted: false,
         };
-      })
+      })()
     )
   );
 }
