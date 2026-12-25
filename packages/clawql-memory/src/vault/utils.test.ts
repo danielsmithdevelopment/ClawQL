@@ -39,6 +39,18 @@ describe("vault-utils", () => {
     expect(disk).toBe("# hi\n");
   });
 
+  it("concurrent writeVaultTextFileAtomic on the same path both succeed", async () => {
+    const root = await freshVault();
+    for (let i = 0; i < 24; i++) {
+      await Promise.all([
+        writeVaultTextFileAtomic(root, "Memory/_INDEX_ClawQL.md", `# Index A ${i}\n`),
+        writeVaultTextFileAtomic(root, "Memory/_INDEX_ClawQL.md", `# Index B ${i}\n`),
+      ]);
+    }
+    const text = await readVaultTextFile(root, "Memory/_INDEX_ClawQL.md");
+    expect(text.startsWith("# Index ")).toBe(true);
+  });
+
   it("readVaultFileRaw refuses symlink notes (O_NOFOLLOW)", async () => {
     const root = await freshVault();
     await mkdir(join(root, "Memory"), { recursive: true });

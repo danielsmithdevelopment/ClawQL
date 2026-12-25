@@ -8,6 +8,7 @@
 import { constants } from "node:fs";
 import { open, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
+import { uniqueAtomicTmpPath } from "../fs/unique-atomic-tmp.js";
 import { Duration, Effect, Exit } from "effect";
 import {
   extractNoteIdFromEnvelope,
@@ -244,7 +245,7 @@ export function writeVaultTextFileAtomicEffect(
     const finalContent = yield* maybeEncryptForVaultWriteEffect(vaultRoot, relativePath, content, {
       noteId: priorNoteId,
     });
-    const tmp = `${p}.${process.pid}.tmp`;
+    const tmp = uniqueAtomicTmpPath(p);
     yield* fromPromise(() => writeFile(tmp, finalContent, "utf8"));
     yield* fromPromise(() => rename(tmp, p));
   });

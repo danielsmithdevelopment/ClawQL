@@ -157,7 +157,7 @@ Each **`syncMemoryDbFromDocuments`** call:
 
 1. **`readFile`** the existing `memory.db` if present; else new in-memory DB.
 2. **`migrate`**, **`BEGIN`**, for each document: delete outgoing wikilinks, **`DELETE` document** (cascades chunks), insert document + chunks + edges, **`COMMIT`**.
-3. **`db.export()`** → write atomically via **`{path}.pid.tmp` + `rename`**.
+3. **`db.export()`** → write atomically via a unique **`{path}.{pid}.{random}.tmp` + `rename`**.
 
 Each **`loadWikilinkEdgesFromDatabase`** call: open/read or empty, migrate, select, **`db.close()`** without persisting (read-only path).
 

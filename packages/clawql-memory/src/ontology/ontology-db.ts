@@ -13,6 +13,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promis
 import { dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
 import { getObsidianVaultPath, isMemoryMultiTenantMode } from "../vault/config.js";
+import { uniqueAtomicTmpPath } from "../fs/unique-atomic-tmp.js";
 import { resolveVaultPath } from "../vault/utils.js";
 import type {
   ExtractedMatter,
@@ -262,7 +263,7 @@ export function openOntologyDbEffect(
 
     const persist = async () => {
       const data = db.export();
-      const tmp = `${path}.${process.pid}.tmp`;
+      const tmp = uniqueAtomicTmpPath(path);
       await writeFile(tmp, Buffer.from(data));
       await rename(tmp, path);
     };
