@@ -1,0 +1,514 @@
+/**
+ * Console runner session logic, separate from the HTTP host.
+ * `emit` is called as soon as each envelope is ready.
+ */
+import { hostname } from "node:os";
+import { resolve } from "node:path";
+
+import { readableErrorText } from "clawql-core";
+import { Effect } from "effect";
+
+import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
+import { applyAcpSessionModelEffect } from "../acp/session-model.js";
+import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
+import { ensureProjectWorktree, CustomerWorkspaceError } from "./customer-workspace.js";
+import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
+import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
+import {
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  type ConsoleToRunnerEvent,
+  type RunnerToConsoleEvent,
+  type ModelSecretRef,
+  type SessionEnvelope,
+  type SessionMcpServer,
+} from "./session-protocol.js";
+import { ensureRunnerSessionWorkspace, RunnerWorkspaceError } from "./workspace.js";
+
+export type ConsoleRunnerLaunch = {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+export type ConsoleRunnerCoreOptions = {
+  readonly hostLabel?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly resolveLaunch: (
+    codingAgent: string | null,
+    orgId?: string | null
+  ) => ConsoleRunnerLaunch | null | Promise<ConsoleRunnerLaunch | null>;
+  readonly emit: (envelope: SessionEnvelope) => void;
+  /** Hosted HTTP host still requires the console workspace path. Customer runner chooses the folder. */
+  readonly workspaceMode?: "hosted" | "customer";
+  readonly resolveProjectFolder?: (projectId: string) => string | null;
+  readonly permissionTimeoutMs?: number;
+  readonly deltaFlushMs?: number;
+};
+
+type ParkedPermission = {
+  readonly permissionId: string;
+  readonly argumentDigest: string | null;
+  readonly resolve: (outcome: AcpPermissionOutcome) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+};
+
+export type LiveSession = {
+  sessionId: string;
+  seq: number;
+  envelopes: SessionEnvelope[];
+  workspaceRoot: string;
+  codingAgent: string | null;
+  modelId: string | null;
+  orgId: string;
+  mcpServers: readonly SessionMcpServer[];
+  additionalDirectories: readonly string[];
+  modelSecretRefs: readonly ModelSecretRef[];
+  acpSessionId: string | null;
+  closeAcp: (() => Promise<void>) | null;
+  cancelAcp: (() => Promise<void>) | null;
+  parked: ParkedPermission | null;
+  promptChain: Promise<void>;
+  sink: (envelope: SessionEnvelope) => void;
+};
+
+export type ConsoleRunnerCore = {
+  readonly sessions: Map<string, LiveSession>;
+  readonly hostLabel: string;
+  handle(
+    envelope: SessionEnvelope,
+    orgId: string,
+    emit?: (envelope: SessionEnvelope) => void
+  ): Promise<void>;
+};
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function runnerFailureText(error: unknown): string {
+  return readableErrorText(error, "The coding agent stopped without an error message.");
+}
+
+function errorEnvelope(sessionId: string, code: string, message: string): SessionEnvelope {
+  return {
+    protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+    direction: "runner_to_console",
+    sessionId,
+    seq: 1,
+    at: nowIso(),
+    event: { type: "session.error", code, message, retryable: false },
+  };
+}
+
+export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): ConsoleRunnerCore {
+  const sessions = new Map<string, LiveSession>();
+  const hostLabel = options.hostLabel?.trim() || `runner@${hostname()}`;
+  const env = options.env ?? process.env;
+  const mode = options.workspaceMode ?? "hosted";
+  const timeoutMs = options.permissionTimeoutMs ?? permissionTimeoutMs(env);
+  const deltaFlushMs = options.deltaFlushMs ?? 200;
+
+  const emitTo = (
+    session: LiveSession,
+    event: RunnerToConsoleEvent,
+    sink: (envelope: SessionEnvelope) => void = session.sink
+  ): SessionEnvelope => {
+    session.seq += 1;
+    const envelope: SessionEnvelope = {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: session.sessionId,
+      seq: session.seq,
+      at: nowIso(),
+      event,
+    };
+    session.envelopes.push(envelope);
+    sink(envelope);
+    return envelope;
+  };
+
+  const resolveWorkspace = (
+    event: Extract<ConsoleToRunnerEvent, { type: "session.start" }>,
+    sessionId: string,
+    orgId: string
+  ): string => {
+    if (mode === "customer") {
+      const projectId = event.projectId?.trim() ?? "";
+      if (projectId) {
+        const folder = options.resolveProjectFolder?.(projectId) ?? null;
+        if (!folder) {
+          throw new CustomerWorkspaceError(
+            "unknown_project",
+            "This computer has no project with that id."
+          );
+        }
+        return ensureProjectWorktree({ projectFolder: folder, sessionId, env });
+      }
+      return ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+    }
+    const workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+    const claimed = event.workspaceRoot.trim();
+    if (!claimed || resolve(claimed) !== workspaceRoot) {
+      throw new RunnerWorkspaceError(
+        "session.start workspace does not match the runner session workspace."
+      );
+    }
+    return workspaceRoot;
+  };
+
+  async function runPrompt(session: LiveSession, text: string): Promise<void> {
+    emitTo(session, { type: "session.status", status: "working", reason: null });
+    const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
+    if (!launch) {
+      emitTo(session, {
+        type: "session.error",
+        code: "agent_unavailable",
+        message: session.codingAgent
+          ? `Coding agent ${session.codingAgent} is not installed on the runner.`
+          : "Runner prompt requires a coding agent.",
+        retryable: false,
+      });
+      return;
+    }
+
+    const secretEnv = await resolveRunnerModelSecretEnv({
+      orgId: session.orgId,
+      sessionId: session.sessionId,
+      refs: session.modelSecretRefs,
+      env,
+    });
+    const chunks: string[] = [];
+    let pendingDelta = "";
+    let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+    const messageId = `msg_${session.sessionId}`;
+    const flushDelta = () => {
+      if (deltaTimer) {
+        clearTimeout(deltaTimer);
+        deltaTimer = null;
+      }
+      if (!pendingDelta) return;
+      const textDelta = pendingDelta;
+      pendingDelta = "";
+      emitTo(session, { type: "message.delta", id: messageId, textDelta });
+    };
+    const queueDelta = (chunk: string) => {
+      pendingDelta += chunk;
+      if (deltaTimer) return;
+      deltaTimer = setTimeout(flushDelta, deltaFlushMs);
+    };
+
+    const layer = makeAgentClientProtocolLayer({
+      command: launch.command,
+      args: launch.args,
+      cwd: session.workspaceRoot,
+      env: { ...launch.env, ...secretEnv },
+      handlers: {
+        onUpdate: (update) => {
+          const kindName = update.sessionUpdate ?? "";
+          const chunk = typeof update.content?.text === "string" ? update.content.text : "";
+          if (kindName === "agent_message_chunk") {
+            if (chunk) {
+              chunks.push(chunk);
+              queueDelta(chunk);
+            }
+            return;
+          }
+          const title =
+            typeof update.title === "string" && update.title.trim()
+              ? update.title.trim()
+              : kindName || "Agent activity";
+          emitTo(session, {
+            type: "activity.append",
+            id: `act_${session.seq + 1}`,
+            kind: kindName === "agent_thought_chunk" ? "thought" : "tool",
+            title,
+            detail: chunk || title,
+            policyDecision: null,
+            taintLabels: null,
+            wormEntryId: null,
+            checkpointRef: null,
+          });
+        },
+        onPermission: (request) =>
+          new Promise<AcpPermissionOutcome>((resolvePermission) => {
+            const details = permissionRequestDetails(request.params);
+            const permissionId = `perm_${session.sessionId}_${session.seq + 1}`;
+            const timer = setTimeout(() => {
+              if (session.parked?.permissionId !== permissionId) return;
+              session.parked = null;
+              resolvePermission({ outcome: "selected", optionId: "reject-once" });
+              emitTo(session, {
+                type: "session.status",
+                status: "working",
+                reason: "approval timed out",
+              });
+            }, timeoutMs);
+            session.parked = {
+              permissionId,
+              argumentDigest: details.argumentDigest,
+              resolve: resolvePermission,
+              timer,
+            };
+            emitTo(session, {
+              type: "permission.request",
+              permissionId,
+              prompt:
+                typeof request.params?.prompt === "string" ? request.params.prompt : details.title,
+              argumentDigest: details.argumentDigest,
+              wormEntryId: null,
+              title: details.title,
+              argumentsJson: details.argumentsJson,
+            });
+            emitTo(session, {
+              type: "session.status",
+              status: "waiting_approval",
+              reason: null,
+            });
+          }),
+      },
+    });
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const acp = yield* AgentClientProtocol;
+          session.closeAcp = async () => {
+            await Effect.runPromise(acp.close()).catch(() => undefined);
+          };
+          yield* acp.initialize();
+          const created = yield* acp.newSession({
+            cwd: session.workspaceRoot,
+            mcpServers:
+              session.codingAgent === "openclaw"
+                ? null
+                : (session.mcpServers as readonly AcpMcpServerRef[]),
+            additionalDirectories: session.additionalDirectories,
+          });
+          const applied = yield* applyAcpSessionModelEffect({
+            sessionId: created.sessionId,
+            session: created,
+            requestedModelId: session.modelId,
+          });
+          if (applied.note) {
+            emitTo(session, {
+              type: "message.append",
+              id: `msg_${session.seq + 1}`,
+              role: "system",
+              text: applied.note,
+            });
+          }
+          session.acpSessionId = created.sessionId;
+          session.cancelAcp = async () => {
+            await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
+          };
+          yield* acp.prompt({
+            sessionId: created.sessionId,
+            prompt: [{ type: "text", text }],
+          });
+        }).pipe(Effect.provide(layer))
+      );
+      flushDelta();
+      const reply = chunks.join("").trim();
+      if (reply) {
+        emitTo(session, {
+          type: "message.append",
+          id: messageId,
+          role: "agent",
+          text: reply,
+        });
+      }
+      emitTo(session, { type: "session.status", status: "idle", reason: null });
+    } catch (error) {
+      flushDelta();
+      emitTo(session, {
+        type: "session.error",
+        code: "acp_failed",
+        message: runnerFailureText(error),
+        retryable: false,
+      });
+    }
+  }
+
+  return {
+    sessions,
+    hostLabel,
+    handle(envelope, orgId, emit) {
+      return handleNow(envelope, orgId, emit);
+    },
+  };
+
+  async function handleNow(
+    envelope: SessionEnvelope,
+    orgId: string,
+    emit?: (envelope: SessionEnvelope) => void
+  ): Promise<void> {
+    const sink = emit ?? options.emit;
+    const event = envelope.event as ConsoleToRunnerEvent;
+    if (event.type === "session.start") {
+      if (!event.orgId.trim() || event.orgId.trim() !== orgId) {
+        sink(
+          errorEnvelope(
+            envelope.sessionId,
+            "org_mismatch",
+            "Runner credential org does not match session.start."
+          )
+        );
+        return;
+      }
+      const existing = sessions.get(envelope.sessionId);
+      if (existing?.closeAcp) await existing.closeAcp();
+      let workspaceRoot: string;
+      try {
+        workspaceRoot = resolveWorkspace(event, envelope.sessionId, orgId);
+      } catch (error) {
+        const mismatch =
+          mode === "hosted" &&
+          error instanceof RunnerWorkspaceError &&
+          error.message.includes("does not match");
+        sink(
+          errorEnvelope(
+            envelope.sessionId,
+            mismatch
+              ? "workspace_mismatch"
+              : error instanceof CustomerWorkspaceError
+                ? error.code
+                : "workspace_unresolved",
+            error instanceof Error
+              ? error.message
+              : "Runner could not resolve the session workspace."
+          )
+        );
+        return;
+      }
+      const session: LiveSession = {
+        sessionId: envelope.sessionId,
+        orgId: event.orgId.trim(),
+        seq: 0,
+        envelopes: [],
+        workspaceRoot,
+        codingAgent: event.codingAgent,
+        modelId: event.modelId,
+        mcpServers: event.mcpServers ?? [],
+        additionalDirectories: event.additionalDirectories ?? [],
+        modelSecretRefs: event.modelSecretRefs ?? [],
+        acpSessionId: null,
+        closeAcp: null,
+        cancelAcp: null,
+        parked: null,
+        promptChain: Promise.resolve(),
+        sink,
+      };
+      sessions.set(envelope.sessionId, session);
+      emitTo(session, {
+        type: "session.started",
+        hostLabel,
+        workspaceRoot,
+        codingAgent: event.codingAgent,
+        runnerKind: "remote",
+      });
+      emitTo(session, { type: "session.status", status: "idle", reason: null });
+      return;
+    }
+
+    const session = sessions.get(envelope.sessionId);
+    if (session && session.orgId !== orgId) {
+      sink(
+        errorEnvelope(
+          envelope.sessionId,
+          "org_mismatch",
+          "Runner credential org does not match this session."
+        )
+      );
+      return;
+    }
+    if (!session) {
+      sink(
+        errorEnvelope(
+          envelope.sessionId,
+          "unknown_session",
+          "Runner has no live session for that id."
+        )
+      );
+      return;
+    }
+
+    if (event.type === "session.attach") {
+      const lastSeq = event.lastSeq ?? 0;
+      for (const row of session.envelopes.filter((item) => item.seq > lastSeq)) {
+        sink(row);
+      }
+      return;
+    }
+
+    if (event.type === "session.cancel") {
+      if (session.parked) {
+        clearTimeout(session.parked.timer);
+        session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
+        session.parked = null;
+      }
+      if (session.cancelAcp) await session.cancelAcp();
+      emitTo(session, { type: "session.status", status: "idle", reason: "cancelled" }, sink);
+      return;
+    }
+
+    if (event.type === "session.close") {
+      if (session.parked) {
+        clearTimeout(session.parked.timer);
+        session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
+        session.parked = null;
+      }
+      if (session.closeAcp) await session.closeAcp();
+      sessions.delete(session.sessionId);
+      emitTo(session, { type: "session.status", status: "done", reason: null }, sink);
+      return;
+    }
+
+    if (event.type === "permission.decide") {
+      const parked = session.parked;
+      if (!parked || parked.permissionId !== event.permissionId) {
+        emitTo(
+          session,
+          {
+            type: "session.error",
+            code: "permission_mismatch",
+            message: "No matching parked permission on this runner session.",
+            retryable: false,
+          },
+          sink
+        );
+        return;
+      }
+      if ((event.argumentDigest ?? null) !== (parked.argumentDigest ?? null)) {
+        emitTo(
+          session,
+          {
+            type: "session.error",
+            code: "permission_mismatch",
+            message: "Permission decision digest does not match the waiting request.",
+            retryable: false,
+          },
+          sink
+        );
+        return;
+      }
+      clearTimeout(parked.timer);
+      session.parked = null;
+      parked.resolve({
+        outcome: "selected",
+        optionId: event.outcome === "allow-always" ? "allow-once" : event.outcome,
+      });
+      emitTo(session, { type: "session.status", status: "working", reason: null }, sink);
+      return;
+    }
+
+    if (event.type === "session.prompt") {
+      session.sink = sink;
+      const run = session.promptChain.then(() => runPrompt(session, event.text));
+      session.promptChain = run.then(
+        () => undefined,
+        () => undefined
+      );
+      await run;
+    }
+  }
+}

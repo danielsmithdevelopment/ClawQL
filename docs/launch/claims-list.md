@@ -75,6 +75,7 @@ Every website `page.tsx`, the root README, and getting-started docs are listed. 
 | `docs/getting-started/local-inference.md`                                 | Getting started                    |
 | `docs/getting-started/local-provider-vault.md`                            | Getting started                    |
 | `docs/getting-started/migrate-to-8.0.md`                                  | Getting started                    |
+| `docs/getting-started/ontologiql-runner.md`                               | Getting started                    |
 | `docs/getting-started/team-vault-sync.md`                                 | Getting started                    |
 | `apps/docs-astro/src/content/docs/getting-started/cloud.mdx`              | Published getting started          |
 | `apps/docs-astro/src/content/docs/getting-started/custom-sources.mdx`     | Published getting started          |
@@ -83,6 +84,7 @@ Every website `page.tsx`, the root README, and getting-started docs are listed. 
 | `apps/docs-astro/src/content/docs/getting-started/inference.mdx`          | Published getting started          |
 | `apps/docs-astro/src/content/docs/getting-started/local-inference.mdx`    | Published getting started          |
 | `apps/docs-astro/src/content/docs/getting-started/migrate-to-8.0.mdx`     | Published getting started          |
+| `apps/docs-astro/src/content/docs/getting-started/ontologiql-runner.mdx`  | Published getting started          |
 
 ## Uptime
 

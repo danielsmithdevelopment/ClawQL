@@ -204,6 +204,7 @@ type Command =
   | "sandbox"
   | "network"
   | "inference"
+  | "runner"
   | "gateway"
   | "streams"
   | "payments"
@@ -237,6 +238,8 @@ function parse(argv: string[]): {
     else if (a === "--networking") flags.networking = true;
     else if (a === "--offer-derp") flags.offerDerp = true;
     else if (a === "--http") flags.http = true;
+    else if (a === "--background") flags.background = true;
+    else if (a === "--help" || a === "-h") flags.help = true;
     else if (a === "--json") flags.json = true;
     else if (a === "--from-env") flags.fromEnv = argv[++i] ?? ".env";
     else if (a === "--from-files") flags.fromFiles = true;
@@ -473,6 +476,7 @@ function parse(argv: string[]): {
     cmd === "sandbox" ||
     cmd === "network" ||
     cmd === "inference" ||
+    cmd === "runner" ||
     cmd === "gateway" ||
     cmd === "streams" ||
     cmd === "payments" ||
@@ -489,6 +493,7 @@ function parse(argv: string[]): {
     cmd === "sandbox" ||
     cmd === "network" ||
     cmd === "inference" ||
+    cmd === "runner" ||
     cmd === "gateway" ||
     cmd === "streams" ||
     cmd === "payments" ||
@@ -538,6 +543,11 @@ Usage:
   clawql sync init | ensure | push | pull | status [--dry-run] [--force]
   clawql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
   clawql network init | verify | status [--home DIR] [--offer-derp]
+  ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
+  ontologiql runner up [--background]
+  ontologiql runner status
+  ontologiql runner projects add <folder> | list | remove <id>
+  ontologiql runner unpair
   clawql inference local-setup [--dry-run]
   clawql inference serve [--port 8080] | complete --model <provider/model> --message <text>
   clawql inference logs [--model M] [--since 24h] [--limit 50] | trace --correlation-id <id> | spend [--group-by model]
@@ -725,7 +735,7 @@ Docs: https://docs.clawql.com/agent-setup
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  if (argv.includes("--help") || argv.includes("-h")) {
+  if ((argv.includes("--help") || argv.includes("-h")) && argv[0] !== "runner") {
     printHelp();
     return;
   }
@@ -1109,6 +1119,12 @@ async function main(): Promise<void> {
     }
     console.error("Usage: clawql network init | verify | status");
     process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "runner") {
+    const { runRunnerCli } = await import("./runner-cli.js");
+    process.exitCode = await runRunnerCli({ subcmd, rest, flags });
     return;
   }
 

@@ -1,9 +1,16 @@
 /**
- * Coding-agent ids and the AI provider each one sends text to.
- * Turn tokens read this table. The launch list stays in the dashboard until T09.
+ * Coding-agent ids, the AI provider each one sends text to, and how to start it.
+ * Turn tokens read the provider table. The runner reads the launch table.
  *
  * `unknown` means the code does not name a single AI company. Do not invent one.
+ *
+ * npx is allowed only with an exact version. Versions below were the published
+ * releases on 2026-12-25. A missing binary and a missing npx mark the agent
+ * unavailable with "Install it first".
  */
+import { access, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { delimiter, join } from "node:path";
 
 export const CONSOLE_RUNNER_AGENT_IDS = [
   "claude",
@@ -126,4 +133,210 @@ export const KNOWN_API_KEY_AI_PROVIDERS = [
 
 export function isKnownApiKeyAiProvider(value: string): boolean {
   return (KNOWN_API_KEY_AI_PROVIDERS as readonly string[]).includes(value.trim().toLowerCase());
+}
+
+export type ConsoleRunnerAgentLaunchRow = {
+  readonly id: ConsoleRunnerAgentId;
+  readonly label: string;
+  readonly binaries: readonly string[];
+  readonly args: readonly string[];
+  /** Exact npm package and version, or null when the agent must already be installed. */
+  readonly npx: { readonly pkg: string; readonly version: string } | null;
+};
+
+export const CONSOLE_RUNNER_AGENT_LAUNCH: readonly ConsoleRunnerAgentLaunchRow[] = [
+  {
+    id: "claude",
+    label: "Claude Code",
+    binaries: ["claude-agent-acp"],
+    args: [],
+    npx: { pkg: "@agentclientprotocol/claude-agent-acp", version: "0.119.2" },
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    binaries: ["codex-acp"],
+    args: [],
+    npx: { pkg: "@agentclientprotocol/codex-acp", version: "2.18.0" },
+  },
+  {
+    id: "cursor",
+    label: "Cursor",
+    binaries: ["agent", "cursor-agent"],
+    args: ["acp"],
+    npx: null,
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    binaries: ["opencode"],
+    args: ["acp"],
+    npx: null,
+  },
+  {
+    id: "pi",
+    label: "Pi",
+    binaries: ["pi-acp"],
+    args: [],
+    npx: { pkg: "pi-acp", version: "0.0.36" },
+  },
+  {
+    id: "grok",
+    label: "Grok Build",
+    binaries: ["grok"],
+    args: ["agent", "stdio"],
+    npx: { pkg: "@xai-official/grok", version: "1.0.116" },
+  },
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    binaries: ["agy"],
+    args: ["acp"],
+    npx: null,
+  },
+  { id: "gemini", label: "Gemini CLI", binaries: ["gemini"], args: ["--acp"], npx: null },
+  { id: "kiro", label: "Kiro", binaries: ["kiro-cli"], args: ["acp"], npx: null },
+  { id: "copilot", label: "Copilot CLI", binaries: ["copilot"], args: ["--acp"], npx: null },
+  { id: "goose", label: "Goose", binaries: ["goose"], args: ["acp"], npx: null },
+  { id: "cline", label: "Cline", binaries: ["cline"], args: ["--acp"], npx: null },
+  { id: "qwen", label: "Qwen Code", binaries: ["qwen"], args: ["--acp"], npx: null },
+  { id: "muse", label: "Muse Code", binaries: ["muse"], args: ["acp"], npx: null },
+  { id: "fx", label: "FX", binaries: ["fx"], args: ["acp"], npx: null },
+  {
+    id: "droid",
+    label: "Droid",
+    binaries: ["droid"],
+    args: ["exec", "--output-format", "acp"],
+    npx: null,
+  },
+  {
+    id: "hermes",
+    label: "Hermes",
+    binaries: ["hermes-acp", "hermes"],
+    args: ["acp"],
+    npx: null,
+  },
+  { id: "openclaw", label: "OpenClaw", binaries: ["openclaw"], args: ["acp"], npx: null },
+];
+
+export type ConsoleRunnerResolvedLaunch = {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+async function findExecutable(
+  names: readonly string[],
+  env: NodeJS.ProcessEnv
+): Promise<string | null> {
+  const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const candidate = join(dir, name);
+      try {
+        await access(candidate, constants.X_OK);
+        return candidate;
+      } catch {
+        // Missing binaries are expected.
+      }
+    }
+  }
+  return null;
+}
+
+function truthy(raw: string | undefined): boolean {
+  const value = (raw ?? "").trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes" || value === "on";
+}
+
+function hatchRegistryPath(
+  orgId: string | null | undefined,
+  env: NodeJS.ProcessEnv
+): string | null {
+  const home = env.CLAWQL_HOME?.trim() || join(process.cwd(), ".clawql");
+  const multi =
+    truthy(env.CLAWQL_MANAGED_MULTI_TENANT) || Boolean(env.CLAWQL_MANAGED_ORG_ID?.trim());
+  if (multi) {
+    const safe = (orgId ?? "").trim();
+    if (!safe || safe.includes("..") || safe.includes("/") || safe.includes("\\")) return null;
+    return join(home, "orgs", safe, "Dashboard", "acp-agents.json");
+  }
+  return join(home, "Dashboard", "acp-agents.json");
+}
+
+async function resolveRegisteredLaunch(
+  codingAgent: string,
+  orgId: string | null | undefined,
+  env: NodeJS.ProcessEnv
+): Promise<ConsoleRunnerResolvedLaunch | null> {
+  if (!/^acp_[a-f0-9]{12}$/.test(codingAgent)) return null;
+  const path = hatchRegistryPath(orgId, env);
+  if (!path) return null;
+  let parsed: { version?: unknown; agents?: unknown };
+  try {
+    parsed = JSON.parse(await readFile(path, "utf8")) as { version?: unknown; agents?: unknown };
+  } catch {
+    return null;
+  }
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.agents)) return null;
+  const row = parsed.agents.find(
+    (agent) => agent && typeof agent === "object" && (agent as { id?: unknown }).id === codingAgent
+  ) as { argv?: unknown } | undefined;
+  if (!row || !Array.isArray(row.argv) || row.argv.length === 0) return null;
+  const binary = typeof row.argv[0] === "string" ? row.argv[0] : "";
+  if (!binary || binary.includes("/") || binary.includes("\\")) return null;
+  const resolved = await findExecutable([binary], env);
+  if (!resolved) return null;
+  const args = row.argv.slice(1).filter((part): part is string => typeof part === "string");
+  return { command: resolved, args };
+}
+
+/**
+ * Start a coding agent that is already installed, or with an exact npx version.
+ * Never downloads "whatever is newest".
+ */
+export async function resolveConsoleRunnerLaunch(
+  codingAgent: string | null,
+  orgId?: string | null,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ConsoleRunnerResolvedLaunch | null> {
+  const row = codingAgent
+    ? CONSOLE_RUNNER_AGENT_LAUNCH.find((item) => item.id === codingAgent)
+    : undefined;
+  if (row && codingAgent) {
+    if (codingAgent === "pi" && !(await findExecutable(["pi"], env))) return null;
+    if (codingAgent === "hermes") {
+      const hermesAcp = await findExecutable(["hermes-acp"], env);
+      if (hermesAcp) return { command: hermesAcp, args: [] };
+      const hermes = await findExecutable(["hermes"], env);
+      if (hermes) return { command: hermes, args: ["acp"] };
+      return null;
+    }
+    const resolved = await findExecutable(row.binaries, env);
+    if (resolved) return { command: resolved, args: row.args };
+    if (!row.npx) return null;
+    const npx = await findExecutable(["npx"], env);
+    if (!npx) return null;
+    const pinned = `${row.npx.pkg}@${row.npx.version}`;
+    const args = codingAgent === "grok" ? ["-y", pinned, "agent", "stdio"] : ["-y", pinned];
+    return { command: npx, args };
+  }
+  if (!codingAgent) return null;
+  return resolveRegisteredLaunch(codingAgent, orgId, env);
+}
+
+export async function listConsoleRunnerAgentAvailability(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ id: string; label: string; available: boolean; reason: string | null }[]> {
+  const rows = [];
+  for (const row of CONSOLE_RUNNER_AGENT_LAUNCH) {
+    const launch = await resolveConsoleRunnerLaunch(row.id, null, env);
+    rows.push({
+      id: row.id,
+      label: row.label,
+      available: Boolean(launch),
+      reason: launch ? null : "Install it first",
+    });
+  }
+  return rows;
 }

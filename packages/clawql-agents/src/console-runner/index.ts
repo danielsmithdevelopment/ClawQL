@@ -122,3 +122,31 @@ export {
   isKnownApiKeyAiProvider,
 } from "./launch-table.js";
 export type { ConsoleRunnerAgentId, ConsoleRunnerAiProvider } from "./launch-table.js";
+export {
+  CONSOLE_RUNNER_AGENT_LAUNCH,
+  listConsoleRunnerAgentAvailability,
+  resolveConsoleRunnerLaunch,
+} from "./launch-table.js";
+export {
+  permissionArgumentDigest,
+  permissionRequestDetails,
+  permissionTimeoutMs,
+} from "./permission-digest.js";
+export { createConsoleRunnerCore } from "./session-core.js";
+export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from "./session-core.js";
+export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
+export {
+  assertProjectFolderAllowed,
+  ensureProjectWorktree,
+  projectDisplayName,
+  runnerHome,
+  CustomerWorkspaceError,
+} from "./customer-workspace.js";
+export {
+  clearRunnerCredentials,
+  newProjectId,
+  readRunnerCredentials,
+  readRunnerProjects,
+  writeRunnerCredentials,
+  writeRunnerProjects,
+} from "./runner-files.js";

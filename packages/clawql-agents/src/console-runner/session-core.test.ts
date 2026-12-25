@@ -1,0 +1,260 @@
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { describe, expect, it } from "vitest";
+
+import { assertProjectFolderAllowed, ensureProjectWorktree } from "./customer-workspace.js";
+import { permissionArgumentDigest } from "./permission-digest.js";
+import { createConsoleRunnerCore } from "./session-core.js";
+import {
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  type SessionEnvelope,
+} from "./session-protocol.js";
+
+function fakeAcpAgent(scriptBody: string): string {
+  return `#!/usr/bin/env node
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let idx;
+  while ((idx = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    ${scriptBody}
+  }
+});
+`;
+}
+
+const commonHandlers = `
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake" } }) + "\\n");
+    }`;
+
+async function startCore(input: {
+  readonly root: string;
+  readonly agentPath: string;
+  readonly mode?: "hosted" | "customer";
+  readonly timeoutMs?: number;
+  readonly projectFolder?: string;
+}) {
+  const seen: SessionEnvelope[] = [];
+  const core = createConsoleRunnerCore({
+    hostLabel: "core-test",
+    env: { CLAWQL_HOME: input.root, CLAWQL_MANAGED_MULTI_TENANT: "1" },
+    resolveLaunch: () => ({ command: input.agentPath, args: [] }),
+    workspaceMode: input.mode ?? "customer",
+    permissionTimeoutMs: input.timeoutMs,
+    deltaFlushMs: 30,
+    resolveProjectFolder: () => input.projectFolder ?? null,
+    emit: (envelope) => seen.push(envelope),
+  });
+  return { core, seen };
+}
+
+function envelope(
+  sessionId: string,
+  seq: number,
+  event: SessionEnvelope["event"]
+): SessionEnvelope {
+  return {
+    protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+    direction: "console_to_runner",
+    sessionId,
+    seq,
+    at: new Date().toISOString(),
+    event,
+  } as SessionEnvelope;
+}
+
+describe("console runner session core", () => {
+  it("emits a delta before the turn ends", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-delta-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "hello" } } } }) + "\\n");
+      setTimeout(() => {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+      }, 80);
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_delta", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    const prompt = core.handle(
+      envelope("acs_delta", 2, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    const started = Date.now();
+    while (!seen.some((row) => row.event.type === "message.delta") && Date.now() - started < 2000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(seen.some((row) => row.event.type === "message.delta")).toBe(true);
+    expect(seen.some((row) => row.event.type === "message.append")).toBe(false);
+    await prompt;
+    expect(
+      seen.some((row) => row.event.type === "message.append" && row.event.text === "hello")
+    ).toBe(true);
+  });
+
+  it("refuses a permission decision whose digest does not match", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-digest-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { prompt: "Write file?", toolCall: { title: "Write", rawInput: { path: "a.ts", token: "secret-value" } } } }) + "\\n");
+    } else if (msg.id === 99 && msg.result) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath, timeoutMs: 5_000 });
+    await core.handle(
+      envelope("acs_digest", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    const prompt = core.handle(
+      envelope("acs_digest", 2, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    const started = Date.now();
+    while (
+      !seen.some((row) => row.event.type === "permission.request") &&
+      Date.now() - started < 2000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const request = seen.find((row) => row.event.type === "permission.request");
+    expect(request?.event.type).toBe("permission.request");
+    if (request?.event.type === "permission.request") {
+      expect(request.event.argumentDigest).toBe(
+        permissionArgumentDigest({
+          prompt: "Write file?",
+          toolCall: { title: "Write", rawInput: { path: "a.ts", token: "secret-value" } },
+        })
+      );
+      expect(request.event.argumentsJson).toContain("[redacted]");
+      expect(request.event.argumentsJson).not.toContain("secret-value");
+      await core.handle(
+        envelope("acs_digest", 3, {
+          type: "permission.decide",
+          permissionId: request.event.permissionId,
+          outcome: "allow-once",
+          argumentDigest: "sha256:deadbeef",
+          highTierProof: null,
+        }),
+        "org_live"
+      );
+    }
+    expect(
+      seen.some(
+        (row) => row.event.type === "session.error" && row.event.code === "permission_mismatch"
+      )
+    ).toBe(true);
+    await core.handle(envelope("acs_digest", 4, { type: "session.cancel" }), "org_live");
+    await Promise.race([
+      prompt.catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 300)),
+    ]);
+  });
+
+  it("rejects when an approval times out", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-timeout-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      global.promptId = msg.id;
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 77, method: "session/request_permission", params: { prompt: "Allow?" } }) + "\\n");
+    } else if (msg.result) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "rejected" } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: global.promptId, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath, timeoutMs: 80 });
+    await core.handle(
+      envelope("acs_timeout", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_timeout", 2, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    expect(
+      seen.some((row) => row.event.type === "message.append" && row.event.text === "rejected")
+    ).toBe(true);
+  });
+
+  it("opens a worktree and leaves the customer's branch and files alone", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-tree-home-"));
+    const project = await mkdtemp(join(tmpdir(), "clawql-core-tree-app-"));
+    await mkdir(project, { recursive: true });
+    execFileSync("git", ["init"], { cwd: project });
+    execFileSync("git", ["config", "user.email", "dev@example.com"], { cwd: project });
+    execFileSync("git", ["config", "user.name", "Dev"], { cwd: project });
+    await writeFile(join(project, "README.md"), "base\n");
+    execFileSync("git", ["add", "README.md"], { cwd: project });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: project });
+    const branch = execFileSync("git", ["branch", "--show-current"], { cwd: project })
+      .toString()
+      .trim();
+    await writeFile(join(project, "README.md"), "dirty\n");
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_tree",
+      env: { CLAWQL_HOME: root },
+    });
+    expect(worktree.startsWith(join(root, "worktrees"))).toBe(true);
+    expect(
+      execFileSync("git", ["branch", "--show-current"], { cwd: project }).toString().trim()
+    ).toBe(branch);
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: project }).toString()).toContain(
+      "README.md"
+    );
+  });
+
+  it("refuses dangerous project folders", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-deny-"));
+    expect(() => assertProjectFolderAllowed("/", { CLAWQL_HOME: root })).toThrow(
+      /cannot be a project/
+    );
+    expect(() => assertProjectFolderAllowed(join(root, "runner"), { CLAWQL_HOME: root })).toThrow();
+  });
+});
