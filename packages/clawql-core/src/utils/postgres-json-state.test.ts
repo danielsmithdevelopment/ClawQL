@@ -167,6 +167,24 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Memory/.clawql/path-map.json", env)
     ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/runner-channel/rnr_0123456789abcdef/commands.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/runner-channel/rnr_0123456789abcdef/events-cursor.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-partials/acs_1.json",
+        env
+      )
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/Auth/identities.json", env)).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/settings.json", env)).toBe(
       true

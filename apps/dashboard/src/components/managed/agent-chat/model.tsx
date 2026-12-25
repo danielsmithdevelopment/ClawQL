@@ -99,6 +99,7 @@ export type AgentChatPageModel = {
   readonly phoneSurface: "chat" | "workspace";
   readonly setPhoneSurface: Dispatch<SetStateAction<"chat" | "workspace">>;
   readonly selected: ManagedAgentChatSession | null;
+  readonly partialReply: string | null;
   readonly selectedRunning: boolean;
   readonly selectedHostBadge: string | null;
   readonly anyRunning: boolean;

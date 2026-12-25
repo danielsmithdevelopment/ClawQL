@@ -2,6 +2,7 @@ import { Effect } from "effect";
 
 import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
 import { readAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
 import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
 
@@ -45,54 +46,8 @@ export async function GET(req: Request) {
         if (closed) return;
         controller.enqueue(encoder.encode(chunk));
       };
-      const snapshot = async () => {
-        const session = await Effect.runPromise(
-          getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
-        );
-        const partial = await Effect.runPromise(
-          readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })
-        );
-        send(
-          `data: ${JSON.stringify({
-            status: session?.status ?? null,
-            reason: session?.reason ?? null,
-            pendingPermission: session?.pendingPermission ?? null,
-            activity: session?.activity ?? [],
-            partial: partial?.text ?? null,
-          })}\n\n`
-        );
-      };
-      await snapshot();
-      const comment = setInterval(() => send(": keepalive\n\n"), commentMs);
-      const updates = setInterval(() => {
-        void snapshot().catch(() => undefined);
-      }, 500);
-      const recheck = setInterval(() => {
-        void requireManagedOrgSession(req).then(async (again) => {
-          if (!again.ok) {
-            closed = true;
-            clearInterval(comment);
-            clearInterval(updates);
-            clearInterval(recheck);
-            controller.close();
-            return;
-          }
-          const session = await Effect.runPromise(
-            getAgentChatSessionEffect({ id: sessionId, orgId: again.session.orgId })
-          );
-          const stillOwner =
-            session &&
-            (sessionIsAdmin(again.session) || session.createdByUserId === again.session.userId);
-          if (!stillOwner) {
-            closed = true;
-            clearInterval(comment);
-            clearInterval(updates);
-            clearInterval(recheck);
-            controller.close();
-          }
-        });
-      }, recheckMs);
-      req.signal.addEventListener("abort", () => {
+      const close = () => {
+        if (closed) return;
         closed = true;
         clearInterval(comment);
         clearInterval(updates);
@@ -102,7 +57,58 @@ export async function GET(req: Request) {
         } catch {
           // Already closed.
         }
-      });
+      };
+      let lastPayload = "";
+      const snapshot = async () => {
+        const loadedSession = await Effect.runPromise(
+          getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
+        );
+        const session = loadedSession
+          ? await Effect.runPromise(
+              expireRunnerCommandsForSessionEffect({
+                orgId: auth.session.orgId,
+                session: loadedSession,
+              })
+            ).catch(() => loadedSession)
+          : null;
+        const partial = await Effect.runPromise(
+          readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })
+        );
+        const payload = JSON.stringify({
+          status: session?.status ?? null,
+          reason: session?.reason ?? null,
+          pendingPermission: session?.pendingPermission ?? null,
+          activity: session?.activity ?? [],
+          messages: session?.messages ?? [],
+          partial: partial?.text ?? null,
+        });
+        if (payload === lastPayload) return;
+        lastPayload = payload;
+        send(`data: ${payload}\n\n`);
+      };
+      await snapshot();
+      const comment = setInterval(() => send(": keepalive\n\n"), commentMs);
+      const updates = setInterval(() => {
+        void snapshot().catch(() => close());
+      }, 500);
+      const recheck = setInterval(() => {
+        void requireManagedOrgSession(req)
+          .then(async (again) => {
+            if (!again.ok) {
+              close();
+              return;
+            }
+            const session = await Effect.runPromise(
+              getAgentChatSessionEffect({ id: sessionId, orgId: again.session.orgId })
+            );
+            const stillOwner =
+              session &&
+              (sessionIsAdmin(again.session) || session.createdByUserId === again.session.userId);
+            if (!stillOwner) close();
+          })
+          .catch(() => close());
+      }, recheckMs);
+      req.signal.addEventListener("abort", () => close());
     },
   });
 

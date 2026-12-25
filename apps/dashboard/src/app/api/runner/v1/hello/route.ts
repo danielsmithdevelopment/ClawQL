@@ -2,11 +2,23 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
-import { bearerRunnerToken, parseRunnerCapabilities } from "@/lib/managed/live/runner-channel";
+import { firstEffectFailureError } from "@/lib/effect-exit-message";
+import {
+  bearerRunnerToken,
+  parseRunnerCapabilities,
+  readRunnerRequestBody,
+  RUNNER_HELLO_MAX_BYTES,
+  runnerAuthFailure,
+} from "@/lib/managed/live/runner-channel";
 import {
   authenticateRunnerTokenEffect,
   updateRunnerCapabilitiesEffect,
 } from "@/lib/managed/live/runners";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimit,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -15,15 +27,32 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
   const token = bearerRunnerToken(req);
+  const ip = clientIpFromRequest(req);
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "runner-hello",
+    userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-hello" : ip),
+  });
+  if (limited) return limited;
   if (!token) return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
-  const body = (await req.json().catch(() => null)) as { capabilities?: unknown } | null;
+  const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
+  if (auth._tag === "Failure") {
+    const failure = runnerAuthFailure(firstEffectFailureError(auth.cause));
+    return NextResponse.json(failure.body, { status: failure.status });
+  }
+  const raw = await readRunnerRequestBody(req, RUNNER_HELLO_MAX_BYTES);
+  if (!raw.ok) {
+    return NextResponse.json({ error: "Request is too large" }, { status: 413 });
+  }
+  let body: { capabilities?: unknown } | null = null;
+  try {
+    body = JSON.parse(raw.text) as { capabilities?: unknown };
+  } catch {
+    return NextResponse.json({ error: "Invalid capabilities" }, { status: 400 });
+  }
   const capabilities = parseRunnerCapabilities(body?.capabilities);
   if (!capabilities) {
     return NextResponse.json({ error: "Invalid capabilities" }, { status: 400 });
-  }
-  const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
-  if (auth._tag === "Failure") {
-    return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
   }
   const updated = await Effect.runPromiseExit(
     updateRunnerCapabilitiesEffect({
@@ -33,7 +62,8 @@ export async function POST(req: Request) {
     })
   );
   if (updated._tag === "Failure") {
-    return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+    const failure = runnerAuthFailure(firstEffectFailureError(updated.cause));
+    return NextResponse.json(failure.body, { status: failure.status });
   }
   return NextResponse.json({ ok: true });
 }

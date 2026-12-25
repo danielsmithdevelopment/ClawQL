@@ -15,6 +15,7 @@ import {
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Data, Effect } from "effect";
 
+import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { applyRunnerEnvelopeToSession } from "@/lib/managed/live/agent-chat-turn/recovery";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
@@ -24,8 +25,13 @@ import {
 import {
   clearAgentChatPartialEffect,
   noteAgentChatDeltaEffect,
+  readAgentChatPartialEffect,
 } from "@/lib/managed/live/runner-channel-partials";
-import { authenticateRunnerTokenEffect, type RunnerRecord } from "@/lib/managed/live/runners";
+import {
+  authenticateRunnerTokenEffect,
+  RunnerStoreError,
+  type RunnerRecord,
+} from "@/lib/managed/live/runners";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -33,14 +39,45 @@ export const RUNNER_COMMAND_TTL_MS = 10 * 60 * 1000;
 export const RUNNER_COMMAND_LIMIT = 200;
 export const RUNNER_EVENT_MAX_BYTES = 256 * 1024;
 export const RUNNER_REQUEST_MAX_BYTES = 1024 * 1024;
+export const RUNNER_HELLO_MAX_BYTES = 64 * 1024;
+export const RUNNER_HELLO_MAX_ITEMS = 100;
 export const RUNNER_POLL_WAIT_MS = 25_000;
 export const RUNNER_POLL_INTERVAL_MS = 300;
 export const RUNNER_NO_RESPONSE = "Your computer did not respond.";
+export const RUNNER_AUTH_UNAVAILABLE = "Authentication is temporarily unavailable";
 
 export class RunnerChannelError extends Data.TaggedError("RunnerChannelError")<{
-  readonly status: 400 | 401 | 403 | 409 | 413;
+  readonly status: 400 | 401 | 403 | 409 | 413 | 503;
   readonly body: Record<string, unknown>;
 }> {}
+
+export const runnerAuthFailure = (error: unknown): RunnerChannelError => {
+  if (error instanceof RunnerStoreError && error.reason === "pairing_failed") {
+    return new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } });
+  }
+  return new RunnerChannelError({ status: 503, body: { error: RUNNER_AUTH_UNAVAILABLE } });
+};
+
+export async function readRunnerRequestBody(
+  req: Request,
+  maxBytes: number
+): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false }> {
+  const reader = req.body?.getReader();
+  if (!reader) return { ok: true, text: "" };
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const next = await reader.read();
+    if (next.done) break;
+    size += next.value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      return { ok: false };
+    }
+    chunks.push(next.value);
+  }
+  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+}
 
 type QueuedCommand = {
   readonly seq: number;
@@ -168,6 +205,49 @@ const failTurnEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => undefined));
   }).pipe(Effect.orElseSucceed(() => undefined));
 
+const watchedRunners = new Map<
+  string,
+  { orgId: string; runnerId: string; env?: NodeJS.ProcessEnv }
+>();
+let expireTimer: ReturnType<typeof setInterval> | null = null;
+
+const commandTtlMs = (env: NodeJS.ProcessEnv): number => {
+  const raw = Number(env.CLAWQL_RUNNER_COMMAND_TTL_MS ?? "");
+  return Number.isFinite(raw) && raw > 0 ? raw : RUNNER_COMMAND_TTL_MS;
+};
+
+const expireIntervalMs = (env: NodeJS.ProcessEnv): number => {
+  const raw = Number(env.CLAWQL_RUNNER_EXPIRE_INTERVAL_MS ?? "");
+  return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+};
+
+/** Test helper. */
+export const resetRunnerChannelTimersForTests = (): void => {
+  if (expireTimer) clearInterval(expireTimer);
+  expireTimer = null;
+  watchedRunners.clear();
+};
+
+const watchRunnerCommands = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): void => {
+  const env = input.env ?? process.env;
+  watchedRunners.set(`${input.orgId}:${input.runnerId}`, {
+    orgId: input.orgId,
+    runnerId: input.runnerId,
+    env: input.env,
+  });
+  if (expireTimer) return;
+  expireTimer = setInterval(() => {
+    for (const row of watchedRunners.values()) {
+      void Effect.runPromise(expireRunnerCommandsEffect(row)).catch(() => undefined);
+    }
+  }, expireIntervalMs(env));
+  expireTimer.unref?.();
+};
+
 export const expireRunnerCommandsEffect = (input: {
   readonly orgId: string;
   readonly runnerId: string;
@@ -177,24 +257,51 @@ export const expireRunnerCommandsEffect = (input: {
   Effect.gen(function* () {
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
-    const expired: string[] = [];
+    const raw = yield* readJsonEffect(path);
+    if (!raw) return;
+    const file = asCommands(raw);
+    const expired = file.commands.filter(
+      (command) => Date.parse(command.expiresAt) <= now.getTime()
+    );
+    if (expired.length === 0) return;
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(path, (current) => {
-          const file = asCommands(current);
-          const kept: QueuedCommand[] = [];
-          for (const command of file.commands) {
-            if (Date.parse(command.expiresAt) <= now.getTime()) expired.push(command.sessionId);
-            else kept.push(command);
-          }
-          return { nextSeq: file.nextSeq, commands: kept };
+          const latest = asCommands(current);
+          return {
+            nextSeq: latest.nextSeq,
+            commands: latest.commands.filter(
+              (command) => Date.parse(command.expiresAt) > now.getTime()
+            ),
+          };
         }),
       catch: () =>
         new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } }),
     });
-    for (const sessionId of new Set(expired)) {
+    for (const sessionId of new Set(expired.map((command) => command.sessionId))) {
       yield* failTurnEffect({ orgId: input.orgId, sessionId, env: input.env });
     }
+  });
+
+export const expireRunnerCommandsForSessionEffect = (input: {
+  readonly orgId: string;
+  readonly session: AgentChatSession;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, RunnerChannelError> =>
+  Effect.gen(function* () {
+    const runnerId = input.session.runnerId?.trim() ?? "";
+    if (!runnerId) return input.session;
+    yield* expireRunnerCommandsEffect({
+      orgId: input.orgId,
+      runnerId,
+      env: input.env,
+    });
+    const loaded = yield* getAgentChatSessionEffect({
+      id: input.session.id,
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => input.session));
+    return loaded ?? input.session;
   });
 
 export const enqueueRunnerCommandEffect = (input: {
@@ -233,7 +340,9 @@ export const enqueueRunnerCommandEffect = (input: {
             commandId: `cmd_${randomBytes(8).toString("hex")}`,
             sessionId: input.envelope.sessionId,
             createdAt: now.toISOString(),
-            expiresAt: new Date(now.getTime() + RUNNER_COMMAND_TTL_MS).toISOString(),
+            expiresAt: new Date(
+              now.getTime() + commandTtlMs(input.env ?? process.env)
+            ).toISOString(),
             envelope: { ...input.envelope, seq: file.nextSeq },
           };
           return { nextSeq: file.nextSeq + 1, commands: [...file.commands, queued] };
@@ -246,6 +355,7 @@ export const enqueueRunnerCommandEffect = (input: {
         new RunnerChannelError({ status: 400, body: { error: "Too many waiting commands" } })
       );
     }
+    watchRunnerCommands(input);
     return queued;
   });
 
@@ -259,23 +369,31 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
   Effect.gen(function* () {
     yield* expireRunnerCommandsEffect(input);
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
+    const raw = yield* readJsonEffect(path);
+    const file = asCommands(raw);
     if (input.ack != null && Number.isFinite(input.ack)) {
       const ack = input.ack;
-      yield* Effect.tryPromise({
-        try: () =>
-          updateJsonObject(path, (current) => {
-            const file = asCommands(current);
-            return {
-              nextSeq: file.nextSeq,
-              commands: file.commands.filter((command) => command.seq > ack),
-            };
-          }),
-        catch: () =>
-          new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } }),
-      });
+      if (file.commands.some((command) => command.seq <= ack)) {
+        yield* Effect.tryPromise({
+          try: () =>
+            updateJsonObject(path, (current) => {
+              const latest = asCommands(current);
+              return {
+                nextSeq: latest.nextSeq,
+                commands: latest.commands.filter((command) => command.seq > ack),
+              };
+            }),
+          catch: () =>
+            new RunnerChannelError({
+              status: 400,
+              body: { error: "Could not update the channel" },
+            }),
+        });
+        const updated = yield* readJsonEffect(path);
+        return asCommands(updated).commands;
+      }
     }
-    const raw = yield* readJsonEffect(path);
-    return asCommands(raw).commands;
+    return file.commands;
   });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -292,36 +410,37 @@ export const waitForRunnerCommandsEffect = (input: {
       const waitMs =
         input.waitMs ?? Number(env.CLAWQL_RUNNER_COMMAND_WAIT_MS ?? RUNNER_POLL_WAIT_MS);
       const deadline = Date.now() + (Number.isFinite(waitMs) ? waitMs : RUNNER_POLL_WAIT_MS);
+      let ack = input.ack;
       while (true) {
-        const auth = await Effect.runPromise(
+        const authExit = await Effect.runPromiseExit(
           authenticateRunnerTokenEffect({ token: input.token, env, touch: false })
-        ).catch(() => null);
-        if (!auth) {
-          throw new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } });
+        );
+        if (authExit._tag === "Failure") {
+          throw runnerAuthFailure(firstEffectFailureError(authExit.cause));
         }
+        const auth = authExit.value;
         const commands = await Effect.runPromise(
           acknowledgeAndListRunnerCommandsEffect({
             orgId: auth.orgId,
             runnerId: auth.runner.id,
-            ack: input.ack,
+            ack,
             env,
           })
         );
+        ack = null;
         if (commands.length > 0 || Date.now() >= deadline) {
-          await Effect.runPromise(
+          const touchExit = await Effect.runPromiseExit(
             authenticateRunnerTokenEffect({ token: input.token, env, touch: true })
-          ).catch(() => {
-            throw new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } });
-          });
+          );
+          if (touchExit._tag === "Failure") {
+            throw runnerAuthFailure(firstEffectFailureError(touchExit.cause));
+          }
           return commands;
         }
         await sleep(RUNNER_POLL_INTERVAL_MS);
       }
     },
-    catch: (cause) =>
-      cause instanceof RunnerChannelError
-        ? cause
-        : new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } }),
+    catch: (cause) => (cause instanceof RunnerChannelError ? cause : runnerAuthFailure(cause)),
   });
 
 const readCursorEffect = (input: {
@@ -379,8 +498,28 @@ export const applyRunnerEventsEffect = (input: {
         runnerId: input.runner.id,
         env: input.env,
       });
-      const last = cursor.sessions[envelope.sessionId] ?? 0;
-      if (envelope.seq <= last) continue;
+      const partial = yield* readAgentChatPartialEffect({
+        orgId: input.orgId,
+        sessionId: envelope.sessionId,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => null));
+      const last = Math.max(
+        cursor.sessions[envelope.sessionId] ?? 0,
+        session.runnerEventSeq ?? 0,
+        partial?.seq ?? 0
+      );
+      if (envelope.seq <= last) {
+        if ((cursor.sessions[envelope.sessionId] ?? 0) < envelope.seq) {
+          yield* writeCursorEffect({
+            orgId: input.orgId,
+            runnerId: input.runner.id,
+            sessionId: envelope.sessionId,
+            seq: envelope.seq,
+            env: input.env,
+          });
+        }
+        continue;
+      }
       if (envelope.seq !== last + 1) {
         return { ok: false as const, expectedSeq: last + 1 };
       }
@@ -390,23 +529,60 @@ export const applyRunnerEventsEffect = (input: {
         envelope,
         env: input.env,
       });
-      const path = yield* channelPathEffect({
+      if (crashAfterRunnerEventApplyForTests) {
+        crashAfterRunnerEventApplyForTests = false;
+        return yield* Effect.fail(
+          new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } })
+        );
+      }
+      yield* writeCursorEffect({
         orgId: input.orgId,
         runnerId: input.runner.id,
-        file: "events-cursor.json",
-      });
-      yield* Effect.tryPromise({
-        try: () =>
-          updateJsonObject(path, (current) => {
-            const file = asCursor(current);
-            return { sessions: { ...file.sessions, [envelope.sessionId]: envelope.seq } };
-          }),
-        catch: () =>
-          new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } }),
+        sessionId: envelope.sessionId,
+        seq: envelope.seq,
+        env: input.env,
       });
       applied += 1;
     }
     return { ok: true as const, applied };
+  });
+
+let crashAfterRunnerEventApplyForTests = false;
+
+/** Test helper: fail after the event is saved and before the cursor is written. */
+export const crashRunnerEventAfterApplyForTests = (): void => {
+  crashAfterRunnerEventApplyForTests = true;
+};
+
+const writeCursorEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, RunnerChannelError> =>
+  Effect.gen(function* () {
+    const path = yield* channelPathEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      file: "events-cursor.json",
+      env: input.env,
+    });
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(path, (current) => {
+          const file = asCursor(current);
+          const previous = file.sessions[input.sessionId] ?? 0;
+          return {
+            sessions: {
+              ...file.sessions,
+              [input.sessionId]: Math.max(previous, input.seq),
+            },
+          };
+        }),
+      catch: () =>
+        new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } }),
+    });
   });
 
 const applyOneEventEffect = (input: {
@@ -424,6 +600,7 @@ const applyOneEventEffect = (input: {
         sessionId: input.session.id,
         messageId: event.id,
         textDelta: event.textDelta,
+        seq: input.envelope.seq,
         env: input.env,
       }).pipe(
         Effect.mapError(
@@ -439,7 +616,8 @@ const applyOneEventEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => input.session));
     const next = applyRunnerEnvelopeToSession(latest ?? input.session, input.envelope);
     yield* Effect.tryPromise({
-      try: () => saveSession(input.orgId, input.env ?? process.env, next),
+      try: () =>
+        saveSession(input.orgId, input.env ?? process.env, next, false, input.envelope.seq),
       catch: () =>
         new RunnerChannelError({ status: 400, body: { error: "Could not save the reply" } }),
     });
@@ -447,6 +625,7 @@ const applyOneEventEffect = (input: {
       yield* clearAgentChatPartialEffect({
         orgId: input.orgId,
         sessionId: input.session.id,
+        seq: input.envelope.seq,
         env: input.env,
       }).pipe(Effect.orElseSucceed(() => undefined));
     }
@@ -458,6 +637,9 @@ export const parseRunnerCapabilities = (
   if (!raw || typeof raw !== "object") return null;
   const row = raw as Record<string, unknown>;
   if (!Array.isArray(row.agents) || !Array.isArray(row.projects)) return null;
+  if (row.agents.length > RUNNER_HELLO_MAX_ITEMS || row.projects.length > RUNNER_HELLO_MAX_ITEMS) {
+    return null;
+  }
   if (row.sandbox !== "seatbelt" && row.sandbox !== "none") return null;
   if (typeof row.runnerVersion !== "string" || typeof row.protocolVersion !== "number") return null;
   const agents = [];

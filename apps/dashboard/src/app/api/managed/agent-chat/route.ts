@@ -21,6 +21,7 @@ import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
 } from "@/lib/managed/live/agent-chat-hosted-browser";
+import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
 import {
   listAgentChatProvidersEffect,
   noteAgentChatConsoleRestartEffect,
@@ -321,15 +322,21 @@ export async function GET(req: Request) {
     if (!exit.value) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
+    const expired = await Effect.runPromise(
+      expireRunnerCommandsForSessionEffect({
+        orgId: auth.session.orgId,
+        session: exit.value,
+      })
+    ).catch(() => exit.value);
     const browserComplete = await Effect.runPromise(
       peekBrowserLocalCompleteOrNullEffect({
         orgId: auth.session.orgId,
-        sessionId: exit.value.id,
+        sessionId: expired.id,
         actorUserId: auth.session.userId,
       })
     );
     return NextResponse.json({
-      session: exit.value,
+      session: expired,
       providers,
       hostExecution: hostExecutionFlag(),
       browserComplete,

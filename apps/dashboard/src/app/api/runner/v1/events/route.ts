@@ -6,10 +6,17 @@ import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
   applyRunnerEventsEffect,
   bearerRunnerToken,
+  readRunnerRequestBody,
   RUNNER_REQUEST_MAX_BYTES,
   RunnerChannelError,
+  runnerAuthFailure,
 } from "@/lib/managed/live/runner-channel";
 import { authenticateRunnerTokenEffect } from "@/lib/managed/live/runners";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimit,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -18,23 +25,31 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
   const token = bearerRunnerToken(req);
+  const ip = clientIpFromRequest(req);
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "runner-events",
+    userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-events" : ip),
+  });
+  if (limited) return limited;
   if (!token) return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
-  const raw = await req.text();
-  if (Buffer.byteLength(raw, "utf8") > RUNNER_REQUEST_MAX_BYTES) {
+  const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
+  if (auth._tag === "Failure") {
+    const failure = runnerAuthFailure(firstEffectFailureError(auth.cause));
+    return NextResponse.json(failure.body, { status: failure.status });
+  }
+  const raw = await readRunnerRequestBody(req, RUNNER_REQUEST_MAX_BYTES);
+  if (!raw.ok) {
     return NextResponse.json({ error: "Request is too large" }, { status: 413 });
   }
   let body: { envelopes?: unknown } | null = null;
   try {
-    body = JSON.parse(raw) as { envelopes?: unknown };
+    body = JSON.parse(raw.text) as { envelopes?: unknown };
   } catch {
     return NextResponse.json({ error: "Invalid event" }, { status: 400 });
   }
   if (!body || !Array.isArray(body.envelopes)) {
     return NextResponse.json({ error: "Invalid event" }, { status: 400 });
-  }
-  const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
-  if (auth._tag === "Failure") {
-    return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
   }
   const exit = await Effect.runPromiseExit(
     applyRunnerEventsEffect({

@@ -6,8 +6,14 @@ import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
   bearerRunnerToken,
   RunnerChannelError,
+  runnerAuthFailure,
   waitForRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimit,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -16,6 +22,13 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
   const token = bearerRunnerToken(req);
+  const ip = clientIpFromRequest(req);
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "runner-commands",
+    userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-commands" : ip),
+  });
+  if (limited) return limited;
   if (!token) return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
   const url = new URL(req.url);
   const ackRaw = url.searchParams.get("ack");
@@ -31,7 +44,8 @@ export async function GET(req: Request) {
     if (error instanceof RunnerChannelError) {
       return NextResponse.json(error.body, { status: error.status });
     }
-    return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+    const failure = runnerAuthFailure(error);
+    return NextResponse.json(failure.body, { status: failure.status });
   }
   return NextResponse.json({ commands: exit.value });
 }

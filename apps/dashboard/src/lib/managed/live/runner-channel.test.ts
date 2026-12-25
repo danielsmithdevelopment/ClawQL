@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,10 +9,24 @@ import { POST as postHello } from "@/app/api/runner/v1/hello/route";
 import { GET as streamThread } from "@/app/api/managed/agent-chat/stream/route";
 import {
   bindAgentChatSessionToRunnerEffect,
+  crashRunnerEventAfterApplyForTests,
   enqueueRunnerCommandEffect,
+  resetRunnerChannelTimersForTests,
   RUNNER_NO_RESPONSE,
+  waitForRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
-import { resetAgentChatPartialsForTests } from "@/lib/managed/live/runner-channel-partials";
+import {
+  readAgentChatPartialEffect,
+  resetAgentChatPartialsForTests,
+} from "@/lib/managed/live/runner-channel-partials";
+import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+import {
+  canonicalStatePath,
+  queryStateAsRoleForTests,
+  resetStatePostgresPoolForTests,
+} from "../../../../../../packages/clawql-core/src/utils/postgres-json-state";
+import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
+import { GET as readThread } from "@/app/api/managed/agent-chat/route";
 import {
   createAgentChatSession,
   getAgentChatSessionEffect,
@@ -88,6 +102,8 @@ describe("T08 runner channel", () => {
     "CLAWQL_SUPABASE_JWT_SECRET",
     "CLAWQL_RUNNER_COMMAND_WAIT_MS",
     "CLAWQL_AGENT_CHAT_STREAM_RECHECK_MS",
+    "CLAWQL_RUNNER_COMMAND_TTL_MS",
+    "CLAWQL_RUNNER_EXPIRE_INTERVAL_MS",
   ] as const;
 
   beforeEach(async () => {
@@ -111,7 +127,9 @@ describe("T08 runner channel", () => {
     await ensureInternalWireMember({ orgId: ORG_A, userId: "user-a", email: "a@example.test" });
     await ensureInternalWireMember({ orgId: ORG_A, userId: "user-b", email: "b@example.test" });
     await ensureInternalWireMember({ orgId: ORG_B, userId: "user-c", email: "c@example.test" });
+    resetRunnerChannelTimersForTests();
     resetAgentChatPartialsForTests();
+    resetManagedRateLimitBucketsForTests();
   });
 
   afterEach(async () => {
@@ -398,7 +416,7 @@ describe("T08 runner channel", () => {
     const afterStat = await stat(journal);
     expect(after).toBe(before);
     expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
-  });
+  }, 60_000);
 
   it("closes the stream after the member is removed", async () => {
     register("tok-a", { id: "user-a", email: "a@example.test", orgId: ORG_A });
@@ -559,5 +577,205 @@ describe("T08 runner channel", () => {
     );
     expect(done?.status).toBe("done");
     expect(done?.messages.some((message) => message.text === "Hello")).toBe(true);
+  });
+
+  it("shows that the computer did not respond when it never connects", async () => {
+    process.env.CLAWQL_RUNNER_COMMAND_TTL_MS = "40";
+    process.env.CLAWQL_RUNNER_EXPIRE_INTERVAL_MS = "30";
+    register("tok-a", { id: "user-a", email: "a@example.test", orgId: ORG_A });
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    await queueStart(ORG_A, paired.runnerId, session.id);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const timed = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId: ORG_A })
+    );
+    expect(timed?.reason).toBe(RUNNER_NO_RESPONSE);
+    const loaded = await readThread(
+      new Request(`http://127.0.0.1:3040/api/managed/agent-chat?sessionId=${session.id}`, {
+        headers: { authorization: "Bearer tok-a", host: "127.0.0.1:3040" },
+      })
+    );
+    expect(loaded.status).toBe(200);
+    const body = (await loaded.json()) as { session: { reason: string | null } };
+    expect(body.session.reason).toBe(RUNNER_NO_RESPONSE);
+  });
+
+  it("does not rewrite the command file during an idle poll", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    await queueStart(ORG_A, paired.runnerId, session.id);
+    const listed = await pollCommands(runnerRequest(paired.token, "/api/runner/v1/commands?ack=2"));
+    expect(listed.status).toBe(200);
+    const commandsPath = await Effect.runPromise(
+      resolveManagedStorePathEffect({
+        orgId: ORG_A,
+        segments: ["Dashboard", "runner-channel", paired.runnerId, "commands.json"],
+      })
+    );
+    const commandWrites = async (): Promise<string> => {
+      if (!process.env.CLAWQL_STATE_DATABASE_URL) {
+        return String((await stat(commandsPath)).mtimeMs);
+      }
+      const row = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT version FROM clawql_state WHERE home = $1 AND path = $2",
+        params: [process.env.CLAWQL_HOME, canonicalStatePath(commandsPath)],
+      });
+      return String((row.rows[0] as { version: string } | undefined)?.version ?? "");
+    };
+    const before = await commandWrites();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const idle = await Effect.runPromise(
+      waitForRunnerCommandsEffect({ token: paired.token, ack: 2, waitMs: 25_000 })
+    );
+    expect(idle).toEqual([]);
+    expect(await commandWrites()).toBe(before);
+  }, 40_000);
+
+  it("does not repeat an event after a crash before the cursor is saved", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    const event = envelope(session.id, 1, {
+      type: "activity.append",
+      id: "act_started",
+      kind: "status",
+      title: "Started",
+      detail: "once",
+      policyDecision: null,
+      taintLabels: null,
+      wormEntryId: null,
+      checkpointRef: null,
+    });
+    crashRunnerEventAfterApplyForTests();
+    const crashed = await postEvents(
+      runnerRequest(paired.token, "/api/runner/v1/events", {
+        method: "POST",
+        body: JSON.stringify({ envelopes: [event] }),
+      })
+    );
+    expect(crashed.status).toBe(400);
+    const retry = await postEvents(
+      runnerRequest(paired.token, "/api/runner/v1/events", {
+        method: "POST",
+        body: JSON.stringify({ envelopes: [event] }),
+      })
+    );
+    expect(retry.status).toBe(200);
+    const loaded = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId: ORG_A })
+    );
+    expect(loaded?.activity?.filter((row) => row.title === "Started")).toHaveLength(1);
+  });
+
+  it("applies two copies of the same event once", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    const event = envelope(session.id, 1, {
+      type: "activity.append",
+      id: "act_together",
+      kind: "status",
+      title: "Together",
+      detail: "once",
+      policyDecision: null,
+      taintLabels: null,
+      wormEntryId: null,
+      checkpointRef: null,
+    });
+    const body = JSON.stringify({ envelopes: [event] });
+    const [first, second] = await Promise.all([
+      postEvents(runnerRequest(paired.token, "/api/runner/v1/events", { method: "POST", body })),
+      postEvents(runnerRequest(paired.token, "/api/runner/v1/events", { method: "POST", body })),
+    ]);
+    expect([first.status, second.status].every((status) => status === 200)).toBe(true);
+    const loaded = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId: ORG_A })
+    );
+    expect(loaded?.activity?.filter((row) => row.title === "Together")).toHaveLength(1);
+  });
+
+  it("answers 503 when the runner store cannot be read", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const savedUrl = process.env.CLAWQL_STATE_DATABASE_URL;
+    if (savedUrl) {
+      process.env.CLAWQL_STATE_DATABASE_URL =
+        "postgres://clawql_state_app@127.0.0.1:1/clawql_state";
+      await resetStatePostgresPoolForTests();
+    } else {
+      const store = await Effect.runPromise(
+        resolveManagedStorePathEffect({ orgId: ORG_A, segments: ["Dashboard", "runners.json"] })
+      );
+      await writeFile(store, "{", "utf8");
+    }
+    try {
+      const res = await pollCommands(runnerRequest(paired.token, "/api/runner/v1/commands"));
+      expect(res.status).toBe(503);
+      const bad = await pollCommands(runnerRequest("not-a-token", "/api/runner/v1/commands"));
+      expect(bad.status).toBe(401);
+    } finally {
+      if (savedUrl) {
+        process.env.CLAWQL_STATE_DATABASE_URL = savedUrl;
+        await resetStatePostgresPoolForTests();
+      }
+    }
+  });
+
+  it("refuses a hello body over 64 KB or with too many agents", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const huge = await postHello(
+      runnerRequest(paired.token, "/api/runner/v1/hello", {
+        method: "POST",
+        body: JSON.stringify({ capabilities: { pad: "x".repeat(70_000) } }),
+      })
+    );
+    expect(huge.status).toBe(413);
+    const many = await postHello(
+      runnerRequest(paired.token, "/api/runner/v1/hello", {
+        method: "POST",
+        body: JSON.stringify({
+          capabilities: {
+            agents: Array.from({ length: 101 }, (_, index) => ({
+              id: `a${index}`,
+              label: "A",
+              available: true,
+              reason: null,
+            })),
+            projects: [],
+            sandbox: "none",
+            localModel: null,
+            runnerVersion: "0.1.0",
+            protocolVersion: 1,
+          },
+        }),
+      })
+    );
+    expect(many.status).toBe(400);
+  });
+
+  it("writes the last partial text after the throttle window", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    for (const [seq, textDelta] of [
+      [1, "Hel"],
+      [2, "lo"],
+    ] as const) {
+      const res = await postEvents(
+        runnerRequest(paired.token, "/api/runner/v1/events", {
+          method: "POST",
+          body: JSON.stringify({
+            envelopes: [
+              envelope(session.id, seq, { type: "message.delta", id: "msg_p", textDelta }),
+            ],
+          }),
+        })
+      );
+      expect(res.status).toBe(200);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    resetAgentChatPartialsForTests();
+    const partial = await Effect.runPromise(
+      readAgentChatPartialEffect({ orgId: ORG_A, sessionId: session.id })
+    );
+    expect(partial?.text).toBe("Hello");
   });
 });

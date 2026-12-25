@@ -73,7 +73,8 @@ export async function saveSession(
   orgId: string | null | undefined,
   env: NodeJS.ProcessEnv,
   session: AgentChatSession,
-  replaceQueue = false
+  replaceQueue = false,
+  runnerEventSeq?: number
 ): Promise<AgentChatSession> {
   const policy = orgId?.trim()
     ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
@@ -85,6 +86,9 @@ export async function saveSession(
       env,
       mutate: (sessions) => {
         const current = sessions.find((row) => row.id === session.id);
+        if (runnerEventSeq != null && current && (current.runnerEventSeq ?? 0) >= runnerEventSeq) {
+          return { sessions, result: current };
+        }
         const seen = new Set((current?.messages ?? []).map((message) => message.id));
         const messages = [
           ...(current?.messages ?? []),
@@ -122,6 +126,8 @@ export async function saveSession(
         const next = {
           ...merged,
           localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,
+          runnerEventSeq:
+            runnerEventSeq ?? Math.max(current?.runnerEventSeq ?? 0, merged.runnerEventSeq ?? 0),
         };
         return {
           sessions: replaceAgentChatSession(sessions, next),
