@@ -298,6 +298,9 @@ export const consumePairingCodeEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        // Postgres retries this function. A losing attempt must not keep an
+        // earlier success flag, or the caller returns a token that was never stored.
+        consumed = false;
         let matched: PairingCode | null = null;
         for (const row of current.pairingCodes) {
           const equal = hashesEqual(row.codeHash, presentedHash);
@@ -335,6 +338,11 @@ export const consumePairingCodeEffect = (input: {
       },
     });
     if (!consumed) return yield* Effect.fail(pairingFailed());
+    const stored = yield* readStoreEffect({ orgId, env: input.env });
+    const saved = stored.runners.find(
+      (row) => row.id === runnerId && hashesEqual(row.tokenHash, tokenHash) && !row.revokedAt
+    );
+    if (!saved) return yield* Effect.fail(pairingFailed());
     return { runnerId, token, orgId };
   });
 
@@ -358,6 +366,7 @@ export const authenticateRunnerTokenEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        found = null;
         let match: RunnerRecord | null = null;
         for (const row of current.runners) {
           const sameId = row.id === parsed.runnerId;
@@ -378,7 +387,13 @@ export const authenticateRunnerTokenEffect = (input: {
       },
     });
     if (!found) return yield* Effect.fail(pairingFailed());
-    return { orgId, runner: found };
+    const stored = yield* readStoreEffect({ orgId, env: input.env });
+    const saved = stored.runners.find(
+      (row) =>
+        row.id === parsed.runnerId && hashesEqual(row.tokenHash, presentedHash) && !row.revokedAt
+    );
+    if (!saved) return yield* Effect.fail(pairingFailed());
+    return { orgId, runner: saved };
   });
 
 export const listRunnersEffect = (input: {
@@ -418,6 +433,8 @@ export const revokeRunnerEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        revoked = null;
+        forbidden = false;
         const row = current.runners.find((item) => item.id === runnerId && !item.revokedAt);
         if (!row) return current;
         if (row.ownerUserId !== input.actorUserId && !input.actorIsAdmin) {
@@ -470,6 +487,8 @@ export const renameRunnerEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        renamed = null;
+        forbidden = false;
         const row = current.runners.find(
           (item) => item.id === input.runnerId.trim() && !item.revokedAt
         );
@@ -517,6 +536,7 @@ export const updateRunnerCapabilitiesEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        updated = null;
         const row = current.runners.find((item) => item.id === input.runnerId && !item.revokedAt);
         if (!row) return current;
         updated = {
@@ -554,6 +574,7 @@ export const revokeRunnersForUserEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        count = 0;
         const revokedAt = nowIso(input.now);
         const runners = current.runners.map((row) => {
           if (row.ownerUserId !== ownerUserId || row.revokedAt) return row;
@@ -580,6 +601,7 @@ export const revokeAllRunnersForOrgEffect = (input: {
       orgId,
       env: input.env,
       change: (current) => {
+        count = 0;
         const revokedAt = nowIso(input.now);
         const runners = current.runners.map((row) => {
           if (row.revokedAt) return row;

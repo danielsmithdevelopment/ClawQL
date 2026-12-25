@@ -976,12 +976,19 @@ jobs:
             await bootstrapStateSchemaAsAdmin();
           '
 
+      - name: Install dashboard dependencies
+        run: npm ci --prefix apps/dashboard
+
       - name: Run JSON state Postgres helper tests
         run: |
           npx vitest run \
             packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
             packages/clawql-core/src/utils/postgres-json-state.test.ts \
             src/onboarding/state-cli.test.ts
+          (
+            cd apps/dashboard &&
+            npx vitest run src/lib/managed/live/runners-postgres-race.test.ts
+          )
 
   worm-postgres-least-privilege:
     name: WORM Postgres least-privilege app role
