@@ -17,6 +17,7 @@ import {
 } from "./atomic-json-file.js";
 import {
   acquireStatePostgresTestLock,
+  bootstrapStateSchemaAsAdmin,
   dropStateTableForTests,
   listPostgresJsonStatePaths,
   queryStateAsRoleForTests,
@@ -98,6 +99,49 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       for (const [i, path] of paths.entries()) {
         expect(await readJsonObjectFile(path)).toEqual({ i });
       }
+    });
+  });
+
+  it("refuses to drop clawql_state while it still has rows", async () => {
+    await withHome(async (home) => {
+      const path = join(home, "orgs", "org-a", "Dashboard", "settings.json");
+      await writeJsonObjectFileAtomic(path, { keep: true });
+      await expect(dropStateTableForTests()).rejects.toMatchObject({
+        reason: expect.stringMatching(/still has rows/),
+      });
+      expect(await readJsonObjectFile(path)).toEqual({ keep: true });
+      await truncateStateTableForTests();
+      await dropStateTableForTests();
+      await bootstrapStateSchemaAsAdmin();
+      await resetStatePostgresPoolForTests();
+      await writeJsonObjectFileAtomic(path, { keep: false });
+      expect(await readJsonObjectFile(path)).toEqual({ keep: false });
+    });
+  });
+
+  it("refuses schema repair that would drop clawql_state while it has rows", async () => {
+    await withHome(async (home) => {
+      const path = join(home, "orgs", "org-a", "Dashboard", "settings.json");
+      await writeJsonObjectFileAtomic(path, { keep: true });
+      const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+      expect(adminUrl).toBeTruthy();
+      const { Client } = await import("pg");
+      const admin = new Client({ connectionString: adminUrl });
+      await admin.connect();
+      try {
+        await admin.query(`ALTER TABLE clawql_state DROP CONSTRAINT clawql_state_pkey`);
+        await expect(bootstrapStateSchemaAsAdmin()).rejects.toThrow(/still has rows/);
+        const kept = await admin.query(`SELECT count(*)::int AS n FROM clawql_state`);
+        expect(kept.rows[0]?.n).toBeGreaterThan(0);
+        await admin.query(`TRUNCATE clawql_state`);
+        await admin.query(`DROP TABLE clawql_state`);
+      } finally {
+        await admin.end();
+      }
+      await bootstrapStateSchemaAsAdmin();
+      await resetStatePostgresPoolForTests();
+      await writeJsonObjectFileAtomic(path, { restored: true });
+      expect(await readJsonObjectFile(path)).toEqual({ restored: true });
     });
   });
 
