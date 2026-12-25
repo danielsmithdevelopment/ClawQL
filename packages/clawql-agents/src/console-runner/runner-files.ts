@@ -365,10 +365,7 @@ export function appendThreadTranscript(
   );
 }
 
-export function forgetThreadMemory(
-  sessionId: string,
-  env: NodeJS.ProcessEnv = process.env
-): void {
+export function forgetThreadMemory(sessionId: string, env: NodeJS.ProcessEnv = process.env): void {
   const file = readThreadMemory(env);
   if (!file.sessions[sessionId]) return;
   const { [sessionId]: _removed, ...sessions } = file.sessions;

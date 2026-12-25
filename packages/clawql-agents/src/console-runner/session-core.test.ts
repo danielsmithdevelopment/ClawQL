@@ -494,13 +494,10 @@ describe("console runner session core", () => {
       envelope("acs_load", 2, { type: "session.prompt", text: "prime" }),
       "org_live"
     );
-    await core.handle(
-      envelope("acs_load", 3, { type: "session.prompt", text: "go" }),
-      "org_live"
-    );
-    expect(seen.some((row) => row.event.type === "message.append" && row.event.text === "fresh")).toBe(
-      true
-    );
+    await core.handle(envelope("acs_load", 3, { type: "session.prompt", text: "go" }), "org_live");
+    expect(
+      seen.some((row) => row.event.type === "message.append" && row.event.text === "fresh")
+    ).toBe(true);
     expect(
       seen.filter(
         (row) =>
@@ -509,9 +506,7 @@ describe("console runner session core", () => {
       )
     ).toHaveLength(0);
     expect(
-      seen.filter(
-        (row) => row.event.type === "activity.append" && row.event.title === "Old tool"
-      )
+      seen.filter((row) => row.event.type === "activity.append" && row.event.title === "Old tool")
     ).toHaveLength(0);
   });
 
