@@ -165,6 +165,11 @@ export async function middleware(request: NextRequest) {
       return nextWithAuthHeader(request);
     }
 
+    // Runner protocol authenticates with a pairing code or runner token in the handler.
+    if (pathname.startsWith("/api/runner/v1/")) {
+      return nextWithAuthHeader(request);
+    }
+
     // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs).
     // Require allowlisted Origin on mutating /api/managed/* unless Bearer/desktop token.
     if (pathname.startsWith("/api/managed/")) {

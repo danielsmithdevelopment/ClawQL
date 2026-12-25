@@ -25,6 +25,7 @@ import {
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { revokeAllRunnersForOrgEffect } from "@/lib/managed/live/runners";
 import type { ManagedSession } from "@/lib/managed/session";
 
 /** Match KEY-09 / payments account-delete default (5 minutes). */
@@ -186,6 +187,11 @@ export const runOrgAccountDeletionEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     yield* freshSignInOrFail(input.session, env);
+
+    yield* revokeAllRunnersForOrgEffect({
+      orgId: input.session.orgId,
+      env,
+    }).pipe(Effect.catch(() => Effect.succeed(0)));
 
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,

@@ -47,6 +47,7 @@ const FILES = [
   "components/managed/agent-chat/model.tsx",
   "components/managed/agent-chat/widgets.tsx",
   "components/managed/AgentChatSetupPage.tsx",
+  "components/managed/AgentChatComputersPanel.tsx",
   "components/managed/AgentChatAutomationsPanel.tsx",
   "app/agent-chat/page.tsx",
   "app/agent-chat/setup/page.tsx",

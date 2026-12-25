@@ -190,6 +190,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/agent-chat-guest-links.json",
   "Dashboard/agent-chat-browser-local-handoffs.json",
   "Dashboard/agent-chat-runners.json",
+  "Dashboard/runners.json",
   "Dashboard/local-inference.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",

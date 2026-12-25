@@ -27,6 +27,7 @@ import {
 } from "@/lib/managed/data-source";
 import { TEAM_APPROVERS, TEAM_GROUPS, TEAM_PEOPLE, TEAM_ROLES } from "@/lib/managed/fixtures-ops";
 import { endAllConsoleSessionsForUserEffect } from "@/lib/managed/live/console-sessions";
+import { revokeRunnersForUserEffect } from "@/lib/managed/live/runners";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -752,6 +753,12 @@ export const removeManagedTeamMemberEffect = (input: {
       env,
       audit: false,
     }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+
+    yield* revokeRunnersForUserEffect({
+      orgId: input.orgId,
+      ownerUserId: memberTenantId,
+      env,
+    }).pipe(Effect.catch(() => Effect.succeed(0)));
 
     // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
     const idpSessionRevoke: IdpSessionRevokeResult = yield* clearSupabaseOrgMembershipEffect({

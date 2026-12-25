@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { AgentChatAutomationsPanel } from "@/components/managed/AgentChatAutomationsPanel";
+import { AgentChatComputersPanel } from "@/components/managed/AgentChatComputersPanel";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { Button } from "@/components/ui/button";
@@ -137,6 +138,7 @@ export function AgentChatSetupPage() {
       ) : null}
 
       <div className="grid gap-4 lg:grid-cols-2">
+        <AgentChatComputersPanel />
         <section
           className="rounded-xl bg-card p-4 ring-1 ring-foreground/10 lg:col-span-2"
           data-testid="agent-chat-local-inference"

@@ -39,6 +39,7 @@ import {
   HostedExecutionBlockedError,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
+import { assertActorMayRunCodingAgentOnRunnerEffect } from "@/lib/managed/live/runners";
 
 import { codingAgentPromptText } from "./coding-agent-prompt";
 import { runCodingAgentTurnEffect } from "./coding-agent-turn";
@@ -73,6 +74,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly repository?: AgentChatRepositoryInput | null;
   /** ADR 0023: prefer a registered org repository when set. */
   readonly repositoryId?: string | null;
+  /** T07: paired computer. Only the owner may run coding agents on it. */
+  readonly runnerId?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -136,6 +139,21 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* Effect.fail(new Error("Unknown provider"));
     }
     const hosted = isHostedExecutionBlocked(env);
+    const requestedRunnerId = input.runnerId?.trim() || "";
+    if (provider.kind === "coding-agent" && requestedRunnerId) {
+      const actorUserId = input.actorUserId?.trim() || "";
+      if (!actorUserId) {
+        return yield* Effect.fail(
+          new Error("Only the owner can run coding agents on this computer")
+        );
+      }
+      yield* assertActorMayRunCodingAgentOnRunnerEffect({
+        orgId: input.orgId,
+        runnerId: requestedRunnerId,
+        actorUserId,
+        env,
+      }).pipe(Effect.mapError((err) => new Error(err.message)));
+    }
     if (hosted && provider.kind === "coding-agent") {
       return yield* Effect.fail(
         new HostedExecutionBlockedError({ operation: "sendAgentChatTurn" })
