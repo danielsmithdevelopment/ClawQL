@@ -322,12 +322,13 @@ export async function GET(req: Request) {
     if (!exit.value) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
+    const loaded = exit.value;
     const expired = await Effect.runPromise(
       expireRunnerCommandsForSessionEffect({
         orgId: auth.session.orgId,
-        session: exit.value,
+        session: loaded,
       })
-    ).catch(() => exit.value);
+    ).catch(() => loaded);
     const browserComplete = await Effect.runPromise(
       peekBrowserLocalCompleteOrNullEffect({
         orgId: auth.session.orgId,
