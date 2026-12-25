@@ -63,7 +63,7 @@ export async function POST(req: Request) {
     if (channel instanceof RunnerChannelError) {
       return NextResponse.json(channel.body, { status: channel.status });
     }
-    return NextResponse.json({ error: "Could not apply events" }, { status: 400 });
+    return NextResponse.json({ error: "The channel is temporarily unavailable" }, { status: 503 });
   }
   if (!exit.value.ok) {
     return NextResponse.json({ expectedSeq: exit.value.expectedSeq }, { status: 409 });

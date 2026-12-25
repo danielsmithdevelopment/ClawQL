@@ -143,6 +143,30 @@ import {
   type AgentChatPageModel,
 } from "@/components/managed/agent-chat/model";
 
+function mergeStreamRows<T extends { readonly id: string }>(
+  current: readonly T[],
+  appended: unknown,
+  updated: unknown
+): readonly T[] {
+  const byId = new Map(current.map((row) => [row.id, row]));
+  if (Array.isArray(updated)) {
+    for (const row of updated) {
+      if (row && typeof row === "object" && "id" in row && typeof row.id === "string") {
+        byId.set(row.id, row as T);
+      }
+    }
+  }
+  const next = current.map((row) => byId.get(row.id) ?? row);
+  if (Array.isArray(appended)) {
+    for (const row of appended) {
+      if (row && typeof row === "object" && "id" in row && typeof row.id === "string") {
+        if (!byId.has(row.id)) next.push(row as T);
+      }
+    }
+  }
+  return next;
+}
+
 export function AgentChatPage() {
   const managedSession = useManagedSession();
   const canRunShell = /admin|owner/i.test(managedSession.role);
@@ -158,6 +182,7 @@ export function AgentChatPage() {
   const [changeAgent, setChangeAgent] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [partialReply, setPartialReply] = useState<string | null>(null);
+  const [streamLive, setStreamLive] = useState(false);
   const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
   if (partialSessionId !== selectedId) {
     setPartialSessionId(selectedId);
@@ -387,33 +412,41 @@ export function AgentChatPage() {
 
   useAgentChatStream({
     sessionId: selectedId,
+    onLiveChange: setStreamLive,
     onUpdate: (update) => {
       if (!selectedId) return;
       setSessions((prev) =>
-        prev.map((session) =>
-          session.id === selectedId
-            ? {
-                ...session,
-                status: (update.status as typeof session.status) ?? session.status,
-                reason: update.reason,
-                pendingPermission:
-                  (update.pendingPermission as typeof session.pendingPermission) ?? null,
-                activity: Array.isArray(update.activity)
-                  ? (update.activity as typeof session.activity)
-                  : session.activity,
-                messages: Array.isArray(update.messages)
-                  ? (update.messages as typeof session.messages)
-                  : session.messages,
-              }
-            : session
-        )
+        prev.map((session) => {
+          if (session.id !== selectedId) return session;
+          const messages = Array.isArray(update.messages)
+            ? (update.messages as typeof session.messages)
+            : mergeStreamRows(session.messages, update.messagesAppended, update.messagesUpdated);
+          const activity = Array.isArray(update.activity)
+            ? (update.activity as typeof session.activity)
+            : mergeStreamRows(
+                session.activity ?? [],
+                update.activityAppended,
+                update.activityUpdated
+              );
+          return {
+            ...session,
+            status: (update.status as typeof session.status) ?? session.status,
+            reason: update.reason === undefined ? session.reason : update.reason,
+            pendingPermission:
+              update.pendingPermission === undefined
+                ? session.pendingPermission
+                : ((update.pendingPermission as typeof session.pendingPermission) ?? null),
+            activity,
+            messages,
+          };
+        })
       );
-      setPartialReply(update.partial);
+      if (update.partial !== undefined) setPartialReply(update.partial);
     },
   });
 
   useEffect(() => {
-    if (!selectedId || (!selectedRunning && !anyRunning && !busy)) return;
+    if (!selectedId || streamLive || (!selectedRunning && !anyRunning && !busy)) return;
     const timer = window.setInterval(() => {
       void reload(selectedId).catch(() => undefined);
       void fetchManagedAgentChat(undefined, { includeArchived })
@@ -421,7 +454,7 @@ export function AgentChatPage() {
         .catch(() => undefined);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [anyRunning, busy, includeArchived, reload, selectedId, selectedRunning]);
+  }, [anyRunning, busy, includeArchived, reload, selectedId, selectedRunning, streamLive]);
 
   const selectedPullRequestUrl = selected?.pullRequest?.url ?? null;
   const selectedCheckConclusion = selected?.pullRequest?.checks?.conclusion ?? null;

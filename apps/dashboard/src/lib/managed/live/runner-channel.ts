@@ -116,7 +116,11 @@ const channelPathEffect = (input: {
     env: input.env,
   }).pipe(
     Effect.mapError(
-      () => new RunnerChannelError({ status: 400, body: { error: "Unknown computer" } })
+      () =>
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        })
     )
   );
 };
@@ -141,7 +145,10 @@ const readJsonEffect = (
   Effect.tryPromise({
     try: () => readJsonObjectFile(path),
     catch: () =>
-      new RunnerChannelError({ status: 400, body: { error: "Could not read the channel" } }),
+      new RunnerChannelError({
+        status: 503,
+        body: { error: "The channel is temporarily unavailable" },
+      }),
   });
 
 export const bindAgentChatSessionToRunnerEffect = (input: {
@@ -222,6 +229,9 @@ const expireIntervalMs = (env: NodeJS.ProcessEnv): number => {
 };
 
 /** Test helper. */
+export const watchedRunnerCountForTests = (): number => watchedRunners.size;
+
+/** Test helper. */
 export const resetRunnerChannelTimersForTests = (): void => {
   if (expireTimer) clearInterval(expireTimer);
   expireTimer = null;
@@ -263,7 +273,10 @@ export const expireRunnerCommandsEffect = (input: {
     const expired = file.commands.filter(
       (command) => Date.parse(command.expiresAt) <= now.getTime()
     );
-    if (expired.length === 0) return;
+    if (expired.length === 0) {
+      if (file.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+      return;
+    }
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(path, (current) => {
@@ -276,11 +289,16 @@ export const expireRunnerCommandsEffect = (input: {
           };
         }),
       catch: () =>
-        new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } }),
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
     });
     for (const sessionId of new Set(expired.map((command) => command.sessionId))) {
       yield* failTurnEffect({ orgId: input.orgId, sessionId, env: input.env });
     }
+    const remaining = asCommands(yield* readJsonEffect(path));
+    if (remaining.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
   });
 
 export const expireRunnerCommandsForSessionEffect = (input: {
@@ -318,7 +336,13 @@ export const enqueueRunnerCommandEffect = (input: {
       orgId: input.orgId,
       env: input.env,
     }).pipe(
-      Effect.mapError(() => new RunnerChannelError({ status: 403, body: { error: "Forbidden" } }))
+      Effect.mapError(
+        () =>
+          new RunnerChannelError({
+            status: 503,
+            body: { error: "The channel is temporarily unavailable" },
+          })
+      )
     );
     if (!session || session.runnerId !== input.runnerId) {
       return yield* Effect.fail(
@@ -348,7 +372,10 @@ export const enqueueRunnerCommandEffect = (input: {
           return { nextSeq: file.nextSeq + 1, commands: [...file.commands, queued] };
         }),
       catch: () =>
-        new RunnerChannelError({ status: 400, body: { error: "Could not queue the command" } }),
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
     });
     if (full || !queued) {
       return yield* Effect.fail(
@@ -385,14 +412,17 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
             }),
           catch: () =>
             new RunnerChannelError({
-              status: 400,
-              body: { error: "Could not update the channel" },
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
             }),
         });
         const updated = yield* readJsonEffect(path);
-        return asCommands(updated).commands;
+        const remaining = asCommands(updated).commands;
+        if (remaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+        return remaining;
       }
     }
+    if (file.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
     return file.commands;
   });
 
@@ -487,7 +517,15 @@ export const applyRunnerEventsEffect = (input: {
         id: envelope.sessionId,
         orgId: input.orgId,
         env: input.env,
-      }).pipe(Effect.orElseSucceed(() => null));
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
       if (!sessionBoundToRunner(session, input.runner)) {
         return yield* Effect.fail(
           new RunnerChannelError({ status: 403, body: { error: "Forbidden" } })
@@ -502,7 +540,15 @@ export const applyRunnerEventsEffect = (input: {
         orgId: input.orgId,
         sessionId: envelope.sessionId,
         env: input.env,
-      }).pipe(Effect.orElseSucceed(() => null));
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
       const last = Math.max(
         cursor.sessions[envelope.sessionId] ?? 0,
         session.runnerEventSeq ?? 0,
@@ -532,7 +578,10 @@ export const applyRunnerEventsEffect = (input: {
       if (crashAfterRunnerEventApplyForTests) {
         crashAfterRunnerEventApplyForTests = false;
         return yield* Effect.fail(
-          new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } })
+          new RunnerChannelError({
+            status: 503,
+            body: { error: "The channel is temporarily unavailable" },
+          })
         );
       }
       yield* writeCursorEffect({
@@ -581,7 +630,10 @@ const writeCursorEffect = (input: {
           };
         }),
       catch: () =>
-        new RunnerChannelError({ status: 400, body: { error: "Could not update the channel" } }),
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
     });
   });
 
@@ -604,7 +656,11 @@ const applyOneEventEffect = (input: {
         env: input.env,
       }).pipe(
         Effect.mapError(
-          () => new RunnerChannelError({ status: 400, body: { error: "Could not save the reply" } })
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
         )
       );
       return;
@@ -619,7 +675,10 @@ const applyOneEventEffect = (input: {
       try: () =>
         saveSession(input.orgId, input.env ?? process.env, next, false, input.envelope.seq),
       catch: () =>
-        new RunnerChannelError({ status: 400, body: { error: "Could not save the reply" } }),
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
     });
     if (event.type === "message.append") {
       yield* clearAgentChatPartialEffect({

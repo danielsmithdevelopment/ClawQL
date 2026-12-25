@@ -12,6 +12,7 @@ import {
   crashRunnerEventAfterApplyForTests,
   enqueueRunnerCommandEffect,
   resetRunnerChannelTimersForTests,
+  watchedRunnerCountForTests,
   RUNNER_NO_RESPONSE,
   waitForRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
@@ -654,7 +655,7 @@ describe("T08 runner channel", () => {
         body: JSON.stringify({ envelopes: [event] }),
       })
     );
-    expect(crashed.status).toBe(400);
+    expect(crashed.status).toBe(503);
     const retry = await postEvents(
       runnerRequest(paired.token, "/api/runner/v1/events", {
         method: "POST",
@@ -777,5 +778,118 @@ describe("T08 runner channel", () => {
       readAgentChatPartialEffect({ orgId: ORG_A, sessionId: session.id })
     );
     expect(partial?.text).toBe("Hello");
+  });
+
+  it("answers 503 when the thread cannot be read", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    const journal = await Effect.runPromise(resolveAgentSessionJournalPathEffect({ orgId: ORG_A }));
+    await writeFile(journal, "{", "utf8");
+    const res = await postEvents(
+      runnerRequest(paired.token, "/api/runner/v1/events", {
+        method: "POST",
+        body: JSON.stringify({
+          envelopes: [
+            envelope(session.id, 1, {
+              type: "session.status",
+              status: "working",
+              reason: null,
+            }),
+          ],
+        }),
+      })
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "The channel is temporarily unavailable" });
+  });
+
+  it("answers 503 when commands cannot be read", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    await queueStart(ORG_A, paired.runnerId, session.id);
+    const commands = await Effect.runPromise(
+      resolveManagedStorePathEffect({
+        orgId: ORG_A,
+        segments: ["Dashboard", "runner-channel", paired.runnerId, "commands.json"],
+      })
+    );
+    if (process.env.CLAWQL_STATE_DATABASE_URL) {
+      const updated = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: ORG_A,
+        sql: "UPDATE clawql_state SET body = '[]'::jsonb WHERE path = $1",
+        params: [`orgs/${ORG_A}/Dashboard/runner-channel/${paired.runnerId}/commands.json`],
+      });
+      expect(updated.rowCount).toBe(1);
+    } else {
+      await writeFile(commands, "{", "utf8");
+    }
+    const res = await pollCommands(runnerRequest(paired.token, "/api/runner/v1/commands"));
+    expect(res.status).toBe(503);
+  });
+
+  it("stops watching a computer after its waiting commands are acknowledged", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    await queueStart(ORG_A, paired.runnerId, session.id);
+    expect(watchedRunnerCountForTests()).toBe(1);
+    const polled = await pollCommands(runnerRequest(paired.token, "/api/runner/v1/commands?ack=2"));
+    expect(polled.status).toBe(200);
+    expect(watchedRunnerCountForTests()).toBe(0);
+  });
+
+  it("sends the thread once, then only the partial text that changed", async () => {
+    register("tok-a", { id: "user-a", email: "a@example.test", orgId: ORG_A });
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    const abort = new AbortController();
+    const res = await streamThread(
+      new Request(`http://127.0.0.1:3040/api/managed/agent-chat/stream?sessionId=${session.id}`, {
+        headers: { authorization: "Bearer tok-a", host: "127.0.0.1:3040" },
+        signal: abort.signal,
+      })
+    );
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const nextData = async () => {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const split = buffer.indexOf("\n\n");
+        if (split >= 0) {
+          const frame = buffer.slice(0, split);
+          buffer = buffer.slice(split + 2);
+          const line = frame.split("\n").find((row) => row.startsWith("data: "));
+          if (line) return JSON.parse(line.slice(6)) as Record<string, unknown>;
+          continue;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error("stream closed");
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      throw new Error("timed out waiting for a stream event");
+    };
+    const first = await nextData();
+    expect(first.kind).toBe("snapshot");
+    expect(Array.isArray(first.messages)).toBe(true);
+    const delta = await postEvents(
+      runnerRequest(paired.token, "/api/runner/v1/events", {
+        method: "POST",
+        body: JSON.stringify({
+          envelopes: [
+            envelope(session.id, 1, { type: "message.delta", id: "msg_live", textDelta: "Hi" }),
+          ],
+        }),
+      })
+    );
+    expect(delta.status).toBe(200);
+    const second = await nextData();
+    expect(second.kind).toBe("delta");
+    expect(second.partial).toBe("Hi");
+    expect(second.messages).toBeUndefined();
+    expect(second.activity).toBeUndefined();
+    abort.abort();
+    await reader.cancel();
   });
 });

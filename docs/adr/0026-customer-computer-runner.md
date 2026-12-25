@@ -38,3 +38,5 @@ When a member is removed, or an org is deleted, that member's runners (or every 
 ## Consequences
 
 Agent Chat setup lists the person's computers, shows online or last seen, and updates when a computer connects. Disconnecting a runner revokes its token. Later tasks add the long-poll channel (T08) and the `ontologiql runner` program (T09) on top of this pairing record.
+
+The long-poll channel answers 401 for a bad or revoked token. A storage failure answers 503. The runner retries on 503 and does not treat that answer as a disconnect.

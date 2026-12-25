@@ -80,7 +80,7 @@ export const readAgentChatPartialEffect = (input: {
     const raw = yield* Effect.tryPromise({
       try: () => readJsonObjectFile(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(Effect.orElseSucceed(() => null));
+    });
     const stored = asPartial(raw);
     const memory = pending.get(`${input.orgId}:${input.sessionId}`) ?? null;
     if (memory && (!stored || memory.seq >= stored.seq)) return memory;

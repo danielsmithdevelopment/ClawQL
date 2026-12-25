@@ -4,7 +4,11 @@ import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
 import { readAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
-import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
+import {
+  getAgentChatSessionEffect,
+  type AgentChatActivity,
+  type AgentChatMessage,
+} from "@/lib/managed/live/agent-session-journal";
 
 export const runtime = "nodejs";
 
@@ -15,6 +19,42 @@ function streamInterval(env: NodeJS.ProcessEnv, key: string, fallback: number): 
   if (env.CLAWQL_E2E_HARNESS !== "1") return fallback;
   const raw = Number(env[key] ?? "");
   return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+type ThreadSnapshot = {
+  readonly status: string | null;
+  readonly reason: string | null;
+  readonly pendingPermission: unknown;
+  readonly activity: readonly AgentChatActivity[];
+  readonly messages: readonly AgentChatMessage[];
+  readonly partial: string | null;
+};
+
+function sameRows<T extends { readonly id: string }>(
+  previous: readonly T[],
+  next: readonly T[]
+): boolean {
+  return (
+    previous.length === next.length &&
+    previous.every(
+      (row, index) =>
+        row.id === next[index]?.id && JSON.stringify(row) === JSON.stringify(next[index])
+    )
+  );
+}
+
+function changedRows<T extends { readonly id: string }>(
+  previous: readonly T[],
+  next: readonly T[]
+): { readonly appended: T[]; readonly updated: T[] } | null {
+  if (next.length < previous.length) return null;
+  for (let index = 0; index < previous.length; index += 1) {
+    if (previous[index]?.id !== next[index]?.id) return null;
+  }
+  const updated = next
+    .slice(0, previous.length)
+    .filter((row, index) => JSON.stringify(row) !== JSON.stringify(previous[index]));
+  return { appended: next.slice(previous.length), updated };
 }
 
 export async function GET(req: Request) {
@@ -39,27 +79,33 @@ export async function GET(req: Request) {
   const commentMs = streamInterval(process.env, "CLAWQL_AGENT_CHAT_STREAM_COMMENT_MS", COMMENT_MS);
   const recheckMs = streamInterval(process.env, "CLAWQL_AGENT_CHAT_STREAM_RECHECK_MS", RECHECK_MS);
   let closed = false;
+  let comment: ReturnType<typeof setInterval> | undefined;
+  let updates: ReturnType<typeof setInterval> | undefined;
+  let recheck: ReturnType<typeof setInterval> | undefined;
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (comment) clearInterval(comment);
+    if (updates) clearInterval(updates);
+    if (recheck) clearInterval(recheck);
+    try {
+      controllerRef?.close();
+    } catch {
+      // Already closed.
+    }
+  };
 
   const stream = new ReadableStream({
     async start(controller) {
+      controllerRef = controller;
       const send = (chunk: string) => {
         if (closed) return;
         controller.enqueue(encoder.encode(chunk));
       };
-      const close = () => {
-        if (closed) return;
-        closed = true;
-        clearInterval(comment);
-        clearInterval(updates);
-        clearInterval(recheck);
-        try {
-          controller.close();
-        } catch {
-          // Already closed.
-        }
-      };
-      let lastPayload = "";
-      const snapshot = async () => {
+      let previous: ThreadSnapshot | null = null;
+      const readSnapshot = async (): Promise<ThreadSnapshot> => {
         const loadedSession = await Effect.runPromise(
           getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
         );
@@ -74,24 +120,72 @@ export async function GET(req: Request) {
         const partial = await Effect.runPromise(
           readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })
         );
-        const payload = JSON.stringify({
+        return {
           status: session?.status ?? null,
           reason: session?.reason ?? null,
           pendingPermission: session?.pendingPermission ?? null,
           activity: session?.activity ?? [],
           messages: session?.messages ?? [],
           partial: partial?.text ?? null,
-        });
-        if (payload === lastPayload) return;
-        lastPayload = payload;
-        send(`data: ${payload}\n\n`);
+        };
+      };
+      const snapshot = async () => {
+        if (closed || req.signal.aborted) {
+          close();
+          return;
+        }
+        const current = await readSnapshot();
+        if (!previous) {
+          previous = current;
+          send(`data: ${JSON.stringify({ kind: "snapshot", ...current })}\n\n`);
+          return;
+        }
+        const messages = changedRows(previous.messages, current.messages);
+        const activity = changedRows(previous.activity, current.activity);
+        if (!messages || !activity) {
+          previous = current;
+          send(`data: ${JSON.stringify({ kind: "snapshot", ...current })}\n\n`);
+          return;
+        }
+        const delta: Record<string, unknown> = { kind: "delta" };
+        if (current.status !== previous.status) delta.status = current.status;
+        if (current.reason !== previous.reason) delta.reason = current.reason;
+        if (
+          JSON.stringify(current.pendingPermission) !== JSON.stringify(previous.pendingPermission)
+        ) {
+          delta.pendingPermission = current.pendingPermission;
+        }
+        if (current.partial !== previous.partial) delta.partial = current.partial;
+        if (messages.appended.length > 0) delta.messagesAppended = messages.appended;
+        if (messages.updated.length > 0) delta.messagesUpdated = messages.updated;
+        if (activity.appended.length > 0) delta.activityAppended = activity.appended;
+        if (activity.updated.length > 0) delta.activityUpdated = activity.updated;
+        if (
+          sameRows(previous.messages, current.messages) &&
+          sameRows(previous.activity, current.activity) &&
+          Object.keys(delta).length === 1
+        ) {
+          return;
+        }
+        previous = current;
+        send(`data: ${JSON.stringify(delta)}\n\n`);
       };
       await snapshot();
-      const comment = setInterval(() => send(": keepalive\n\n"), commentMs);
-      const updates = setInterval(() => {
+      if (req.signal.aborted) {
+        close();
+        return;
+      }
+      comment = setInterval(() => {
+        try {
+          send(": keepalive\n\n");
+        } catch {
+          close();
+        }
+      }, commentMs);
+      updates = setInterval(() => {
         void snapshot().catch(() => close());
       }, 500);
-      const recheck = setInterval(() => {
+      recheck = setInterval(() => {
         void requireManagedOrgSession(req)
           .then(async (again) => {
             if (!again.ok) {
@@ -109,6 +203,9 @@ export async function GET(req: Request) {
           .catch(() => close());
       }, recheckMs);
       req.signal.addEventListener("abort", () => close());
+    },
+    cancel() {
+      close();
     },
   });
 
