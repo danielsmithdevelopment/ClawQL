@@ -14,9 +14,9 @@ describe("IssuedApiKeyStore", () => {
 
   afterEach(async () => {
     await Promise.all(
-      dirs.splice(0).map((d) =>
-        rm(d, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
-      )
+      dirs
+        .splice(0)
+        .map((d) => rm(d, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 }))
     );
   });
 
