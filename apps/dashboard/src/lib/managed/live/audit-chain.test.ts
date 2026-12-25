@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   appendManagedAuditChainEntryEffect,
   holdManagedAuditChainAppendForTests,
+  setManagedAuditChainAppendDelayForTests,
   loadManagedAuditChainRecordsEffect,
   readLastJsonlLine,
   readManagedAuditChainTipEffect,
@@ -260,6 +261,46 @@ describe("managed audit hash chain", () => {
 
     const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
     expect(records).toHaveLength(1);
+  });
+
+  it("saves 50 records started 1 ms apart while each write takes 5 ms", async () => {
+    resetManagedAuditChainAppendGatesForTests();
+    setManagedAuditChainAppendDelayForTests(5);
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-stagger-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_stagger";
+    const pending: Promise<unknown>[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      pending.push(
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env,
+            entry: {
+              id: `aud_stagger_${i}`,
+              orgId,
+              time: "12:00:00",
+              actor: "stagger@example.com",
+              action: "audit.append",
+              outcome: `stagger-${i}`,
+              tone: "ok",
+            },
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const results = await Promise.allSettled(pending);
+    expect(results.filter((row) => row.status === "rejected")).toEqual([]);
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(records).toHaveLength(50);
+    expect(new Set(records.map((row) => row.id)).size).toBe(50);
+    const chain = await Effect.runPromise(verifyManagedAuditChainEffect({ orgId, env }));
+    expect(chain.status).toBe("verified");
+    expect(chain.entries).toBe(50);
+    setManagedAuditChainAppendDelayForTests(0);
   });
 
   it("does not reuse a seq while a timed-out write is still pending", async () => {

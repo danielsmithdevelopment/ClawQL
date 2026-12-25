@@ -60,12 +60,28 @@ const CHAIN_SEGMENTS = ["Dashboard", "audit-chain.jsonl"] as const;
 const appendGatesByOrg = new Map<string, Semaphore.Semaphore>();
 
 /**
- * A timed-out append can leave appendFile running after the org lock is
- * released. The next append must not seal a new seq until that write settles.
+ * A timed-out or interrupted append can leave appendFile running after the org
+ * lock is released. The next append must not seal a new seq until that write
+ * settles. Normal overlapping writes wait for the lock instead.
  */
 const pendingWritesByOrg = new Map<string, Promise<void>>();
+const inFlightWritesByOrg = new Map<string, Promise<void>>();
+
+const markPendingWrite = (orgId: string, write: Promise<void>): void => {
+  pendingWritesByOrg.set(orgId, write);
+  void write.finally(() => {
+    if (pendingWritesByOrg.get(orgId) === write) pendingWritesByOrg.delete(orgId);
+    if (inFlightWritesByOrg.get(orgId) === write) inFlightWritesByOrg.delete(orgId);
+  });
+};
 
 let auditAppendHoldForTests: Promise<void> | null = null;
+let auditAppendDelayMsForTests = 0;
+
+/** Test helper: make each file append take this many milliseconds. */
+export function setManagedAuditChainAppendDelayForTests(ms: number): void {
+  auditAppendDelayMsForTests = ms;
+}
 
 /** Test helper: delay the file append until the returned release runs. */
 export function holdManagedAuditChainAppendForTests(): () => void {
@@ -94,7 +110,9 @@ const orgAppendGate = (orgId: string): Semaphore.Semaphore => {
 export const resetManagedAuditChainAppendGatesForTests = (): void => {
   appendGatesByOrg.clear();
   pendingWritesByOrg.clear();
+  inFlightWritesByOrg.clear();
   auditAppendHoldForTests = null;
+  auditAppendDelayMsForTests = 0;
 };
 
 export const resolveManagedAuditChainPathEffect = (input: {
@@ -300,6 +318,7 @@ export const appendManagedAuditChainEntryEffect = (input: {
     if (pendingWritesByOrg.has(orgId)) {
       return Effect.fail(new Error(AUDIT_CHAIN_WRITE_PENDING));
     }
+    const call = { settled: null as Promise<void> | null, finished: false };
     return orgAppendGate(orgId).withPermits(1)(
       Effect.gen(function* () {
         if (pendingWritesByOrg.has(orgId)) {
@@ -340,6 +359,9 @@ export const appendManagedAuditChainEntryEffect = (input: {
             throwIfAborted(signal);
             const write = (async () => {
               if (auditAppendHoldForTests) await auditAppendHoldForTests;
+              if (auditAppendDelayMsForTests > 0) {
+                await new Promise((resolve) => setTimeout(resolve, auditAppendDelayMsForTests));
+              }
               await appendFile(path, `${JSON.stringify(sealed)}\n`, {
                 encoding: "utf8",
                 flag: "a",
@@ -356,11 +378,11 @@ export const appendManagedAuditChainEntryEffect = (input: {
               () => undefined,
               () => undefined
             );
-            pendingWritesByOrg.set(orgId, settled);
-            void settled.finally(() => {
-              if (pendingWritesByOrg.get(orgId) === settled) pendingWritesByOrg.delete(orgId);
-            });
+            call.settled = settled;
+            inFlightWritesByOrg.set(orgId, settled);
             await write;
+            call.finished = true;
+            if (inFlightWritesByOrg.get(orgId) === settled) inFlightWritesByOrg.delete(orgId);
           },
           catch: (cause) =>
             cause instanceof Error
@@ -368,7 +390,14 @@ export const appendManagedAuditChainEntryEffect = (input: {
               : new Error(`audit-chain append failed: ${String(cause)}`),
         });
         return sealed as ManagedAuditChainRecord;
-      })
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (call.finished || !call.settled) return;
+            markPendingWrite(orgId, call.settled);
+          })
+        )
+      )
     );
   });
 };

@@ -25,7 +25,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
-import { audit, auditOrKeep, saveSession } from "./save";
+import { audit, auditOrKeep, savedAuditId, saveSession } from "./save";
 
 export function withRunnerHost(
   session: AgentChatSession,
@@ -222,14 +222,16 @@ export const reconcileBlockedAgentChatSessionsEffect = (input: {
     for (const session of sessions) {
       if (session.status !== "blocked" || !session.reason) continue;
       if (session.activity.some((row) => row.policyDecision?.outcome === "blocked")) continue;
-      const wormEntryId = yield* Effect.promise(() =>
-        audit(
-          input.orgId,
-          "agent-chat",
-          "agent_chat.turn_failed",
-          session.reason ?? "",
-          "danger",
-          env
+      const wormEntryId = savedAuditId(
+        yield* Effect.promise(() =>
+          audit(
+            input.orgId,
+            "agent-chat",
+            "agent_chat.turn_failed",
+            session.reason ?? "",
+            "danger",
+            env
+          )
         )
       );
       const next = appendAgentChatActivity(session, "status", "Turn blocked", session.reason, {
@@ -263,14 +265,16 @@ export const reconcileBlockedAgentChatSessionsEffect = (input: {
           continue;
         }
         if (row.title === "Turn checkpoint" && row.checkpointRef && !row.wormEntryId) {
-          const wormEntryId = yield* Effect.promise(() =>
-            audit(
-              input.orgId,
-              "agent-chat",
-              "agent_chat.checkpoint",
-              `${row.checkpointRef} session=${session.id}`,
-              "ok",
-              env
+          const wormEntryId = savedAuditId(
+            yield* Effect.promise(() =>
+              audit(
+                input.orgId,
+                "agent-chat",
+                "agent_chat.checkpoint",
+                `${row.checkpointRef} session=${session.id}`,
+                "ok",
+                env
+              )
             )
           );
           activity.push({ ...row, wormEntryId });
@@ -328,8 +332,10 @@ export const noteAgentChatConsoleRestartEffect = (input: {
           ? "Decisions on this thread stay in the journal. The runner still has the agent process."
           : "Decisions on this thread stay in the journal. The runner has no live agent process for this thread."
         : "Decisions on this thread stay in the journal. A local coding-agent process does not survive a console restart.";
-    const wormEntryId = yield* Effect.promise(() =>
-      audit(input.orgId, "agent-chat", "agent_chat.console_restart", detail, "warn", env)
+    const wormEntryId = savedAuditId(
+      yield* Effect.promise(() =>
+        audit(input.orgId, "agent-chat", "agent_chat.console_restart", detail, "warn", env)
+      )
     );
     const next = appendAgentChatActivity(input.session, "status", "Console restart", detail, {
       wormEntryId,

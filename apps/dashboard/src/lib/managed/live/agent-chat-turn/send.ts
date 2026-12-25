@@ -55,7 +55,7 @@ import {
   prepareAgentChatTurnWorkspaceEffect,
   runRemoteRunnerTurnEffect,
 } from "./remote-runner-turn";
-import { audit, saveSession } from "./save";
+import { audit, savedAuditId, saveSession } from "./save";
 
 export const sendAgentChatTurnEffect = (input: {
   readonly prompt: string;
@@ -358,8 +358,10 @@ export const sendAgentChatTurnEffect = (input: {
 
     if (!provider.available) {
       const reason = provider.reason ?? `${provider.label} is not available on this server.`;
-      const wormEntryId = yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+      const wormEntryId = savedAuditId(
+        yield* Effect.promise(() =>
+          audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+        )
       );
       const blocked = {
         ...appendAgentChatActivity(
@@ -422,13 +424,15 @@ export const sendAgentChatTurnEffect = (input: {
             if (!current || current.status !== "working") return;
             const localFailure = current.providerId === "local";
             const wormEntryId = localFailure
-              ? await audit(
-                  input.orgId,
-                  input.actor,
-                  "agent_chat.local_turn_failed",
-                  reason,
-                  "danger",
-                  env
+              ? savedAuditId(
+                  await audit(
+                    input.orgId,
+                    input.actor,
+                    "agent_chat.local_turn_failed",
+                    reason,
+                    "danger",
+                    env
+                  )
                 )
               : null;
             const noted = appendAgentChatMessage(current, "system", reason);
@@ -485,8 +489,10 @@ export const sendAgentChatTurnEffect = (input: {
         : null;
     if (provider.kind === "coding-agent" && !launch) {
       const reason = `${provider.label} is not installed on this server.`;
-      const wormEntryId = yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn", env)
+      const wormEntryId = savedAuditId(
+        yield* Effect.promise(() =>
+          audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn", env)
+        )
       );
       const blocked = {
         ...appendAgentChatActivity(

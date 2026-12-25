@@ -156,19 +156,10 @@ const MISSED_AUDIT_SEGMENTS = ["Dashboard", "audit-missed.json"] as const;
 /** Hung audit-store writes fail after this so stop/reject can queue a retry. */
 export const AUDIT_CHAIN_APPEND_TIMEOUT = "10 seconds";
 
-type FailedAuditAttempt = {
+type AuditAttempt = {
   readonly id: string;
   readonly time: string;
 };
-
-const failedAuditAttempts = new Map<string, FailedAuditAttempt>();
-
-const auditAttemptKey = (input: {
-  readonly orgId: string;
-  readonly actor: string;
-  readonly action: string;
-  readonly outcome: string;
-}): string => `${input.orgId}\0${input.actor}\0${input.action}\0${input.outcome}`;
 
 const allocateAuditAttempt = (input: {
   readonly orgId: string;
@@ -177,7 +168,7 @@ const allocateAuditAttempt = (input: {
   readonly outcome: string;
   readonly id?: string;
   readonly time?: string;
-}): FailedAuditAttempt => {
+}): AuditAttempt => {
   if (input.id?.trim()) {
     return { id: input.id.trim(), time: input.time ?? clockTime() };
   }
@@ -262,7 +253,6 @@ const flushByOrg = new Map<string, Promise<void>>();
 /** Test helper — drop in-flight per-org flush chains between cases. */
 export const resetMissedAgentChatAuditFlushForTests = (): void => {
   flushByOrg.clear();
-  failedAuditAttempts.clear();
 };
 
 /**
@@ -416,9 +406,8 @@ export async function audit(
   outcome: string,
   tone: "ok" | "warn" | "danger",
   env?: NodeJS.ProcessEnv
-): Promise<string | null> {
+): Promise<(AuditAttempt & { readonly saved: boolean }) | null> {
   const attempt = allocateAuditAttempt({ orgId, actor, action, outcome });
-  const key = auditAttemptKey({ orgId, actor, action, outcome });
   const deadline = Date.now() + 10_000;
   try {
     await flushMissedAgentChatAudit({ orgId, env, deadlineMs: deadline });
@@ -437,12 +426,16 @@ export async function audit(
         timeoutMs: remaining,
       })
     );
-    failedAuditAttempts.delete(key);
-    return id;
+    return { id, time: attempt.time, saved: true };
   } catch {
-    failedAuditAttempts.set(key, attempt);
-    return null;
+    return { id: attempt.id, time: attempt.time, saved: false };
   }
+}
+
+export function savedAuditId(
+  result: { readonly id: string; readonly saved: boolean } | null
+): string | null {
+  return result?.saved ? result.id : null;
 }
 
 /** Allow paths must stop when the audit record cannot be saved. */
@@ -454,8 +447,8 @@ export async function auditRequired(
   tone: "ok" | "warn" | "danger",
   env?: NodeJS.ProcessEnv
 ): Promise<string> {
-  const id = await audit(orgId, actor, action, outcome, tone, env);
-  if (!id) {
+  const saved = await audit(orgId, actor, action, outcome, tone, env);
+  if (!saved?.saved) {
     captureManagedServerError(
       new Error("Approval refused because the audit record could not be saved"),
       {
@@ -465,7 +458,7 @@ export async function auditRequired(
     );
     throw new Error(APPROVAL_AUDIT_FAILED);
   }
-  return id;
+  return saved.id;
 }
 
 /** Reject and stop still apply when audit is down; keep the missing record. */
@@ -477,7 +470,7 @@ export async function auditOrKeep(input: {
   readonly tone: "ok" | "warn" | "danger";
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<string | null> {
-  const id = await audit(
+  const saved = await audit(
     input.orgId,
     input.actor,
     input.action,
@@ -485,30 +478,15 @@ export async function auditOrKeep(input: {
     input.tone,
     input.env
   );
-  if (!id) {
-    const attempt = failedAuditAttempts.get(
-      auditAttemptKey({
-        orgId: input.orgId,
-        actor: input.actor,
-        action: input.action,
-        outcome: input.outcome,
-      })
-    );
+  if (!saved?.saved) {
     await keepMissedAgentChatAudit({
       ...input,
-      id: attempt?.id,
-      time: attempt?.time,
+      id: saved?.id,
+      time: saved?.time,
     });
-    failedAuditAttempts.delete(
-      auditAttemptKey({
-        orgId: input.orgId,
-        actor: input.actor,
-        action: input.action,
-        outcome: input.outcome,
-      })
-    );
+    return null;
   }
-  return id;
+  return saved.id;
 }
 
 export function notifyTurnCompleteIfEnabled(input: {
@@ -589,14 +567,16 @@ export function attachTurnCheckpointEffect(input: {
       : "";
     const fallbackNote = input.diffFallbackNote ? ` ${input.diffFallbackNote}` : "";
     const wormEntryId = input.orgId
-      ? yield* Effect.promise(() =>
-          audit(
-            input.orgId!,
-            "agent-chat",
-            "agent_chat.checkpoint",
-            `${checkpoint.id} session=${input.session.id}`,
-            "ok",
-            input.env
+      ? savedAuditId(
+          yield* Effect.promise(() =>
+            audit(
+              input.orgId!,
+              "agent-chat",
+              "agent_chat.checkpoint",
+              `${checkpoint.id} session=${input.session.id}`,
+              "ok",
+              input.env
+            )
           )
         )
       : null;

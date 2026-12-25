@@ -16,7 +16,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
-import { audit, notifyTurnCompleteIfEnabled } from "./save";
+import { audit, notifyTurnCompleteIfEnabled, savedAuditId } from "./save";
 
 export {
   claimBrowserLocalCompleteEffect,
@@ -84,14 +84,16 @@ export const recordBrowserLocalReplyEffect = (input: {
         new Error("Browser local replies are only for the local provider.")
       );
     }
-    const wormEntryId = yield* Effect.promise(() =>
-      audit(
-        input.orgId,
-        input.actor,
-        "agent_chat.local_turn",
-        `Local model · ${session.modelId ?? "local"}`,
-        "ok",
-        env
+    const wormEntryId = savedAuditId(
+      yield* Effect.promise(() =>
+        audit(
+          input.orgId,
+          input.actor,
+          "agent_chat.local_turn",
+          `Local model · ${session.modelId ?? "local"}`,
+          "ok",
+          env
+        )
       )
     );
     const saved = yield* mutateAgentChatJournalEffect({
@@ -186,8 +188,10 @@ export const recordBrowserLocalFailureEffect = (input: {
         new Error("Browser local failures are only for the local provider.")
       );
     }
-    const wormEntryId = yield* Effect.promise(() =>
-      audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+    const wormEntryId = savedAuditId(
+      yield* Effect.promise(() =>
+        audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+      )
     );
     const saved = yield* mutateAgentChatJournalEffect({
       orgId: input.orgId,
