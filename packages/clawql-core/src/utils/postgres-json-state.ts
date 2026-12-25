@@ -86,10 +86,11 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * secrets, Stripe webhook secrets, push device tokens, Agent Chat webhook
  * tokens, MCP event webhook secrets, source env maps, pending-action
  * confirmation codes, parked execute args, WebAuthn challenges, checkpoint
- * workspace text, density-bag tool arguments, Agent Chat session journals,
- * money-request invite tokens, repository commands, ACP launch arguments,
- * store purchase tokens, and path-map HMAC keys must never enter
- * `clawql_state`, including helper reads and writes.
+ * workspace text, density-bag tool arguments, money-request invite tokens,
+ * repository commands, ACP launch arguments, and path-map HMAC keys must
+ * never enter `clawql_state`, including helper reads and writes.
+ * Org-credits purchase tokens and Agent Chat session secret fields are
+ * encrypted before they are stored as rows.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -105,11 +106,9 @@ export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
     base === "agent-chat-automations.json" ||
     base === "sources.json" ||
     base === "subscriptions.json" ||
-    base === "agent-sessions.json" ||
     base === "money-requests.json" ||
     base === "repositories.json" ||
     base === "acp-agents.json" ||
-    base === "org-credits.json" ||
     base === "path-map.json"
   ) {
     return true;
@@ -166,6 +165,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Payments/tax-profiles.json",
   "Payments/acp-checkout-sessions.json",
   "Payments/stripe-webhook-events.json",
+  "Payments/org-credits.json",
   "Payments/cancelled-org-reminder-claims.json",
   "Payments/mpp-stripe-intents.json",
   "Payments/ach-topup-intents.json",
@@ -188,6 +188,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/settings.json",
   "Dashboard/usage-limits.json",
   "Dashboard/agent-chat-usage.json",
+  "Dashboard/agent-sessions.json",
   "Dashboard/agent-chat-automation-index.json",
   "Dashboard/agent-models.json",
   "Dashboard/agent-chat-guest-links.json",
@@ -228,6 +229,8 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/credits-history\/[^/]+\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/credits-transfers\/[^/]+\.json$/.test(rel)) return true;
@@ -838,6 +841,32 @@ export async function updatePostgresJsonObject(
  * bodies. Callable only through the system role so a tenant query cannot
  * enumerate other orgs.
  */
+/**
+ * Relative paths visible to one org. Uses the tenant role so the query
+ * cannot see another org's rows.
+ */
+export async function listPostgresJsonStatePathsForOrg(
+  orgId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string[]> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const id = orgId.trim();
+    if (!id) {
+      throw new StateDatabaseError({
+        reason: "org id is required to list org state paths",
+      });
+    }
+    return withRoleTransaction(env, id, async (client) => {
+      const result = await client.query<{ path: string }>(
+        `SELECT path FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 ORDER BY path`,
+        [home]
+      );
+      return result.rows.map((row) => row.path);
+    });
+  });
+}
+
 export async function listPostgresJsonStatePaths(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string[]> {

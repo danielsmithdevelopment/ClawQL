@@ -3,7 +3,7 @@
 **Status:** Tier-1 scaffold  
 **Package:** `clawql-payments`  
 **Module:** [`packages/clawql-payments/src/credits/org.ts`](../../packages/clawql-payments/src/credits/org.ts)  
-**Store:** `$CLAWQL_HOME/Payments/org-credits.json`  
+**Store:** `$CLAWQL_HOME/Payments/org-credits.json` in file mode. When `CLAWQL_STATE_DATABASE_URL` is set, each org is a Postgres row at `orgs/<orgId>/Payments/org-credits.json`, and purchase tokens plus Checkout session ids are encrypted.  
 **Ledger:** existing `credits-ledger.json` (pool + member accounts)
 
 ## Why this exists
