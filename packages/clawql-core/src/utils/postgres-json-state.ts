@@ -1,0 +1,951 @@
+/**
+ * Postgres backend for JSON object stores under `$CLAWQL_HOME`.
+ *
+ * Used only when `CLAWQL_STATE_DATABASE_URL` is set. File IO stays the default
+ * so self-hosted installs keep today's on-disk stores.
+ *
+ * Row-level security: org rows are visible only after `clawql.org_id` is set
+ * for the transaction. Rows with empty `org_id` are visible only to the
+ * system role. A query made for an org never returns those rows.
+ */
+
+import { homedir } from "node:os";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { Context, Data, Effect, Layer } from "effect";
+import pg from "pg";
+
+const { Pool } = pg;
+
+export const CLAWQL_STATE_TABLE = "clawql_state";
+export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
+export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
+export const CLAWQL_STATE_ORG_SETTING = "clawql.org_id";
+
+export class StateDatabaseError extends Data.TaggedError("StateDatabaseError")<{
+  readonly reason: string;
+  readonly cause?: unknown;
+}> {}
+
+export type JsonStateRow = {
+  readonly path: string;
+  readonly orgId: string | null;
+  readonly version: bigint;
+  readonly body: Record<string, unknown>;
+};
+
+type PgPool = pg.Pool;
+type PgClient = pg.PoolClient;
+
+let pool: PgPool | null = null;
+let poolUrl: string | null = null;
+let systemPool: PgPool | null = null;
+let systemPoolUrl: string | null = null;
+let schemaReady = false;
+let schemaApply: Promise<void> | null = null;
+
+/** Session lock so two processes cannot run schema DDL at the same time. */
+const SCHEMA_LOCK_KEY = 8729142901;
+/** Held for a whole Postgres helper test file so TRUNCATE/DROP cannot race another file. */
+const TEST_SUITE_LOCK_KEY = 8729142902;
+
+let testSuiteLockClient: pg.Client | null = null;
+
+export function stateDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const url = env.CLAWQL_STATE_DATABASE_URL?.trim();
+  return url || null;
+}
+
+export function stateSystemDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const url = env.CLAWQL_STATE_SYSTEM_DATABASE_URL?.trim();
+  return url || null;
+}
+
+export function stateAdminDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
+  const url = env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+  return url || null;
+}
+
+export function resolveStateHome(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.CLAWQL_HOME?.trim();
+  if (raw) return resolve(raw);
+  return resolve(homedir(), ".ClawQL");
+}
+
+export function isPathInsideHome(path: string, home: string): boolean {
+  const absPath = resolve(path);
+  const absHome = resolve(home);
+  if (absPath === absHome) return true;
+  const prefix = absHome.endsWith(sep) ? absHome : `${absHome}${sep}`;
+  return absPath.startsWith(prefix);
+}
+
+/**
+ * Vault JSON stays on disk. Connection secrets, provider keys, TOTP step-up
+ * secrets, Stripe webhook secrets, push device tokens, Agent Chat webhook
+ * tokens, MCP event webhook secrets, source env maps, pending-action
+ * confirmation codes, parked execute args, WebAuthn challenges, checkpoint
+ * workspace text, density-bag tool arguments, Agent Chat session journals,
+ * money-request invite tokens, repository commands, ACP launch arguments,
+ * store purchase tokens, and path-map HMAC keys must never enter
+ * `clawql_state`, including helper reads and writes.
+ */
+export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
+  if (!isPathInsideHome(path, home)) return false;
+  const rel = relative(resolve(home), resolve(path)).split(sep).join("/");
+  if (!rel || rel.startsWith("..")) return false;
+  const base = rel.split("/").pop() ?? "";
+  if (!base.endsWith(".json")) return false;
+  if (
+    base === "oauth-pending.json" ||
+    base === "step-up-totp.json" ||
+    base === "payments.json" ||
+    base === "push-devices.json" ||
+    base === "agent-chat-automations.json" ||
+    base === "sources.json" ||
+    base === "subscriptions.json" ||
+    base === "agent-sessions.json" ||
+    base === "money-requests.json" ||
+    base === "repositories.json" ||
+    base === "acp-agents.json" ||
+    base === "org-credits.json" ||
+    base === "path-map.json"
+  ) {
+    return true;
+  }
+  if (rel.startsWith("pending-sources/") || rel.includes("/pending-sources/")) {
+    return true;
+  }
+  if (rel.startsWith("pending-executions/") || rel.includes("/pending-executions/")) {
+    return true;
+  }
+  if (
+    rel.startsWith("pending-actions/") ||
+    rel.includes("/pending-actions/") ||
+    rel.startsWith("Payments/pending-actions/")
+  ) {
+    return true;
+  }
+  if (rel.startsWith("Dashboard/approve-challenges/") || rel.includes("/approve-challenges/")) {
+    return true;
+  }
+  if (rel.startsWith("Dashboard/agent-checkpoints/") || rel.includes("/agent-checkpoints/")) {
+    return true;
+  }
+  if (rel.startsWith("density-bags/") || rel.includes("/density-bags/")) {
+    return true;
+  }
+  return rel === `vault/${base}` || rel.includes("/vault/");
+}
+
+const POSTGRES_STATE_FILES = new Set([
+  "Auth/identities.json",
+  "Auth/api-keys.json",
+  "Auth/account-deletion-jobs.json",
+  "Auth/memory-uploads.json",
+  "Auth/memory-erasure.json",
+  "Auth/review-evidence.json",
+  "operation-risk.json",
+  "sync.json",
+  "network/network.json",
+  "stripe-prices.clock.json",
+  "ManagedGateway/gateway.json",
+  "Web/audit.meta.json",
+  "Payments/x402-gates.json",
+  "Payments/usage.json",
+  "Payments/audit.meta.json",
+  "Payments/payout-preferences.json",
+  "Payments/credits-ledger.json",
+  "Payments/agent-accounts.json",
+  "Payments/org-team-invites.json",
+  "Payments/contacts.json",
+  "Payments/directory.json",
+  "Payments/accounting-map.json",
+  "Payments/tax-profiles.json",
+  "Payments/acp-checkout-sessions.json",
+  "Payments/stripe-webhook-events.json",
+  "Payments/cancelled-org-reminder-claims.json",
+  "Payments/mpp-stripe-intents.json",
+  "Payments/ach-topup-intents.json",
+  "Payments/outbound-operator-approvals.json",
+  "Payments/outbound-pending-quotes.json",
+  "Payments/cloudflare-virtual-wallets.json",
+  "Payments/p4-fake-stripe-creates.json",
+  "Inference/pipeline.json",
+  "Inference/fallback-chains.json",
+  "Inference/tier-map.json",
+  "Inference/tier-map.adapters.json",
+  "Inference/virtual-keys.json",
+  ".clawql/erasure-deny.json",
+  ".clawql/erasure-tombstones.json",
+  ".clawql/sync-local-hash-cache.v1.json",
+  "Memory/.clawql/erasure-deny.json",
+  "Memory/.clawql/erasure-tombstones.json",
+  "sandbox/config.json",
+  "sandbox/verify-last.json",
+  "Dashboard/settings.json",
+  "Dashboard/usage-limits.json",
+  "Dashboard/agent-chat-usage.json",
+  "Dashboard/agent-chat-automation-index.json",
+  "Dashboard/agent-models.json",
+  "Dashboard/agent-chat-guest-links.json",
+  "Dashboard/agent-chat-runners.json",
+  "Dashboard/local-inference.json",
+  "Dashboard/passkey-recovery.json",
+  "Dashboard/webauthn-credentials.json",
+  "Dashboard/chats/index.json",
+  "Connections/accounts.json",
+  "Connections/registry.json",
+]);
+
+function relativeStatePathOrNull(path: string, home: string): string | null {
+  if (!isPathInsideHome(path, home)) return null;
+  const rel = relative(resolve(home), resolve(path)).split(sep).join("/");
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return rel;
+}
+
+function stripOrgHomePrefix(rel: string): string {
+  const parts = rel.split("/");
+  if (parts[0] === "orgs" && parts.length > 2 && orgIdLooksValid(parts[1] ?? "")) {
+    return parts.slice(2).join("/");
+  }
+  return rel;
+}
+
+function matchesAllowlistedPattern(rel: string): boolean {
+  if (POSTGRES_STATE_FILES.has(rel)) return true;
+  if (/^sources\/[^/]+\/(spec|introspection|openapi)\.json$/.test(rel)) return true;
+  if (/^Payments\/tax-evidence\/[^/]+\/evidence\.json$/.test(rel)) return true;
+  if (/^Dashboard\/chats\/threads\/[^/]+\/meta\.json$/.test(rel)) return true;
+  if (/^idp-archive\/[^/]+\/objects\/[^/]+\/meta\.json$/.test(rel)) return true;
+  if (/^idp-archive\/[^/]+\/idempotency\/[^/]+\.json$/.test(rel)) return true;
+  if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
+  if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
+  return false;
+}
+
+/** Stores that may be copied into `clawql_state`. Everything else stays on disk. */
+export function isPostgresAllowlistedStatePath(path: string, home: string): boolean {
+  const rel = relativeStatePathOrNull(path, home);
+  if (!rel) return false;
+  if (matchesAllowlistedPattern(rel)) return true;
+  const stripped = stripOrgHomePrefix(rel);
+  return stripped !== rel && matchesAllowlistedPattern(stripped);
+}
+
+/** Relative path stored in `clawql_state.path`. */
+export function relativeStatePath(path: string, home: string): string {
+  const rel = relativeStatePathOrNull(path, home);
+  if (!rel) {
+    throw new StateDatabaseError({
+      reason: `state path is outside CLAWQL_HOME: ${path}`,
+    });
+  }
+  return rel;
+}
+
+/**
+ * True when the URL is set, `path` sits inside `$CLAWQL_HOME`, and the path is
+ * on the Postgres allowlist.
+ */
+export function shouldUsePostgresJsonState(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (!stateDatabaseUrl(env)) return false;
+  const home = resolveStateHome(env);
+  if (isDiskOnlySecretStatePath(path, home)) return false;
+  return isPostgresAllowlistedStatePath(path, home);
+}
+
+function orgIdLooksValid(orgId: string): boolean {
+  if (!orgId) return false;
+  if (orgId === "." || orgId.startsWith(".")) return false;
+  if (orgId.includes("..") || orgId.includes("/") || orgId.includes("\\") || orgId.includes("\0")) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Take `org_id` from the first `orgs/<id>/` segment of a path under home.
+ * Paths with no such segment (identities, payments, host Auth) have empty org.
+ */
+export function orgIdFromStatePath(path: string, home: string): string | null {
+  const absPath = resolve(path);
+  const absHome = resolve(home);
+  const rel = relative(absHome, absPath);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const parts = rel.split(sep).filter(Boolean);
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (parts[i] === "orgs") {
+      const id = parts[i + 1] ?? "";
+      if (!orgIdLooksValid(id)) {
+        throw new StateDatabaseError({
+          reason: `invalid org id in state path: ${path}`,
+        });
+      }
+      return id;
+    }
+  }
+  return null;
+}
+
+export function canonicalStatePath(path: string, home = resolveStateHome()): string {
+  return relativeStatePath(path, home);
+}
+
+function wrapDbError(cause: unknown, action: string): StateDatabaseError {
+  const fromError = cause instanceof Error ? cause.message.trim() : "";
+  const fromCode =
+    cause && typeof cause === "object" && "code" in cause
+      ? String((cause as { code?: unknown }).code ?? "")
+      : "";
+  const detail = fromError || fromCode || String(cause);
+  return new StateDatabaseError({
+    reason: `state database unavailable (${action}): ${detail}`,
+    cause,
+  });
+}
+
+/** Promise helpers throw `Error` so callers see a non-empty message. */
+export function throwStateDatabaseError(error: StateDatabaseError): never {
+  throw new Error(error.reason, { cause: error.cause });
+}
+
+async function runStatePromise<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (cause) {
+    if (cause instanceof StateDatabaseError) throwStateDatabaseError(cause);
+    throw cause;
+  }
+}
+
+const STATE_POOL_MAX = 8;
+const STATE_CONNECTION_TIMEOUT_MS = 5_000;
+
+function makePool(url: string): PgPool {
+  const next = new Pool({
+    connectionString: url,
+    max: STATE_POOL_MAX,
+    connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
+  });
+  next.on("error", () => {
+    /* idle client errors surface on the next query */
+  });
+  return next;
+}
+
+function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
+  const url = stateDatabaseUrl(env);
+  if (!url) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_URL is required for the Postgres JSON state backend",
+    });
+  }
+  if (!pool || poolUrl !== url) {
+    pool = makePool(url);
+    poolUrl = url;
+    schemaReady = false;
+  }
+  return pool;
+}
+
+function getSystemPool(env: NodeJS.ProcessEnv = process.env): PgPool {
+  const url = stateSystemDatabaseUrl(env);
+  if (!url) {
+    throw new StateDatabaseError({
+      reason:
+        "CLAWQL_STATE_SYSTEM_DATABASE_URL is required to read or write rows with empty org_id",
+    });
+  }
+  if (!systemPool || systemPoolUrl !== url) {
+    systemPool = makePool(url);
+    systemPoolUrl = url;
+  }
+  return systemPool;
+}
+
+const ADMIN_SCHEMA_SQL = `
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_TENANT_ROLE}') THEN
+    CREATE ROLE ${CLAWQL_STATE_TENANT_ROLE} NOLOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_SYSTEM_ROLE}') THEN
+    CREATE ROLE ${CLAWQL_STATE_SYSTEM_ROLE} NOLOGIN;
+  END IF;
+END
+$$;
+
+CREATE TABLE IF NOT EXISTS ${CLAWQL_STATE_TABLE} (
+  home text NOT NULL,
+  path text NOT NULL,
+  org_id text,
+  version bigint NOT NULL,
+  body jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, path)
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_STATE_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_STATE_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_STATE_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_STATE_TABLE}'
+      AND policyname = 'clawql_state_tenant_iso'
+  ) THEN
+    CREATE POLICY clawql_state_tenant_iso ON ${CLAWQL_STATE_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_TENANT_ROLE}
+      USING (
+        org_id IS NOT NULL
+        AND org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      )
+      WITH CHECK (
+        org_id IS NOT NULL
+        AND org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_STATE_TABLE}'
+      AND policyname = 'clawql_state_system_iso'
+  ) THEN
+    CREATE POLICY clawql_state_system_iso ON ${CLAWQL_STATE_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_SYSTEM_ROLE}
+      USING (org_id IS NULL)
+      WITH CHECK (org_id IS NULL);
+  END IF;
+END
+$$;
+`;
+
+async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
+  const result = await client.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+    `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`
+  );
+  const row = result.rows[0];
+  if (!row || row.rolsuper || row.rolbypassrls) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_URL login role must not be a superuser or BYPASSRLS role",
+    });
+  }
+}
+
+async function assertLoginCannotOwnOrAssumeSystem(
+  client: PgClient,
+  kind: "app" | "system"
+): Promise<void> {
+  await assertLoginCannotBypassRls(client);
+  const owner = await client.query<{ owner: string | null; login: string }>(
+    `SELECT pg_get_userbyid(c.relowner) AS owner, current_user AS login
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relname = '${CLAWQL_STATE_TABLE}'`
+  );
+  if (owner.rows[0] && owner.rows[0].owner === owner.rows[0].login) {
+    throw new StateDatabaseError({
+      reason: "state database login role must not own clawql_state",
+    });
+  }
+  if (kind === "app") {
+    const member = await client.query<{ ok: boolean }>(
+      `SELECT pg_has_role(current_user, '${CLAWQL_STATE_SYSTEM_ROLE}', 'MEMBER') AS ok`
+    );
+    if (member.rows[0]?.ok) {
+      throw new StateDatabaseError({
+        reason: "org state login must not be a member of clawql_state_system",
+      });
+    }
+  }
+}
+
+async function schemaIsCurrent(client: PgClient): Promise<boolean> {
+  const result = await client.query<{
+    has_table: boolean;
+    rls_forced: boolean;
+    has_policy: boolean;
+  }>(
+    `SELECT
+       to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public'
+             AND table_name = '${CLAWQL_STATE_TABLE}'
+             AND column_name = 'home'
+         ) AS has_table,
+       EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_STATE_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AS rls_forced,
+       EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_STATE_TABLE}'
+           AND policyname = 'clawql_state_tenant_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_STATE_TABLE}'
+           AND policyname = 'clawql_state_system_iso'
+       ) AS has_policy`
+  );
+  const row = result.rows[0];
+  return Boolean(row?.has_table && row.rls_forced && row.has_policy);
+}
+
+async function withSchemaLock<T>(p: PgPool, fn: (client: PgClient) => Promise<T>): Promise<T> {
+  const client = await p.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [SCHEMA_LOCK_KEY]);
+    try {
+      return await fn(client);
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1::bigint)", [SCHEMA_LOCK_KEY]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+async function applySchema(p: PgPool): Promise<void> {
+  const client = await p.connect();
+  try {
+    await assertLoginCannotOwnOrAssumeSystem(client, "app");
+    if (!(await schemaIsCurrent(client))) {
+      throw new StateDatabaseError({
+        reason:
+          "clawql_state schema is missing; create it with the admin database role before starting the app",
+      });
+    }
+  } finally {
+    client.release();
+  }
+}
+
+/** Admin-only schema bootstrap. The app login never creates or alters the table. */
+export async function bootstrapStateSchemaAsAdmin(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  const url = stateAdminDatabaseUrl(env);
+  if (!url) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required to create clawql_state",
+    });
+  }
+  const admin = makePool(url);
+  try {
+    await withSchemaLock(admin, async (client) => {
+      await client.query(`
+        DO $$
+        BEGIN
+          IF to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
+             AND (
+               NOT EXISTS (
+                 SELECT 1 FROM information_schema.columns
+                 WHERE table_schema = 'public'
+                   AND table_name = '${CLAWQL_STATE_TABLE}'
+                   AND column_name = 'home'
+               )
+               OR NOT EXISTS (
+                 SELECT 1
+                 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE n.nspname = 'public'
+                   AND t.relname = '${CLAWQL_STATE_TABLE}'
+                   AND c.contype = 'p'
+                   AND pg_get_constraintdef(c.oid) = 'PRIMARY KEY (home, path)'
+               )
+             ) THEN
+            DROP TABLE ${CLAWQL_STATE_TABLE};
+          END IF;
+        END
+        $$;
+      `);
+      await client.query(ADMIN_SCHEMA_SQL);
+      await client.query(`GRANT ${CLAWQL_STATE_TENANT_ROLE} TO clawql_state_app`);
+      await client.query(`GRANT ${CLAWQL_STATE_SYSTEM_ROLE} TO clawql_state_system_login`);
+    });
+  } finally {
+    await admin.end().catch(() => undefined);
+  }
+}
+
+async function ensureSchema(env: NodeJS.ProcessEnv): Promise<PgPool> {
+  const p = getPool(env);
+  if (!schemaReady) {
+    if (!schemaApply) {
+      schemaApply = applySchema(p)
+        .then(() => {
+          schemaReady = true;
+        })
+        .finally(() => {
+          schemaApply = null;
+        });
+    }
+    try {
+      await schemaApply;
+    } catch (cause) {
+      if (cause instanceof StateDatabaseError) throw cause;
+      throw wrapDbError(cause, "schema");
+    }
+  }
+  return p;
+}
+
+async function withRoleTransaction<T>(
+  env: NodeJS.ProcessEnv,
+  orgId: string | null,
+  fn: (client: PgClient) => Promise<T>
+): Promise<T> {
+  let client: PgClient | undefined;
+  try {
+    await ensureSchema(env);
+    const p = orgId ? getPool(env) : getSystemPool(env);
+    client = await p.connect();
+    await assertLoginCannotOwnOrAssumeSystem(client, orgId ? "app" : "system");
+    await client.query("BEGIN");
+    if (orgId) {
+      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ORG_SETTING, orgId]);
+    } else {
+      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [CLAWQL_STATE_ORG_SETTING, ""]);
+    }
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (cause) {
+    if (client) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        /* connection may already be dead */
+      }
+    }
+    if (cause instanceof StateDatabaseError) throw cause;
+    if (cause instanceof Error && cause.message.startsWith("corrupt JSON")) throw cause;
+    if (cause instanceof Error && cause.message.startsWith("updateJsonObject")) throw cause;
+    throw wrapDbError(cause, client ? "query" : "connect");
+  } finally {
+    client?.release();
+  }
+}
+
+function parseBody(path: string, body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error(`corrupt JSON object file (expected object): ${path}`);
+  }
+  return body as Record<string, unknown>;
+}
+
+export async function readPostgresJsonObject(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown> | null> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+        [home, key]
+      );
+      if (result.rowCount === 0 || !result.rows[0]) return null;
+      return parseBody(path, result.rows[0].body);
+    });
+  });
+}
+
+export async function writePostgresJsonObject(
+  path: string,
+  value: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    await withRoleTransaction(env, orgId, async (client) => {
+      await client.query(
+        `INSERT INTO ${CLAWQL_STATE_TABLE} (home, path, org_id, version, body, updated_at)
+       VALUES ($1, $2, $3, 1, $4::jsonb, now())
+       ON CONFLICT (home, path) DO UPDATE SET
+         org_id = EXCLUDED.org_id,
+         version = ${CLAWQL_STATE_TABLE}.version + 1,
+         body = EXCLUDED.body,
+         updated_at = now()`,
+        [home, key, orgId, JSON.stringify(value)]
+      );
+    });
+  });
+}
+
+export async function updatePostgresJsonObject(
+  path: string,
+  change: (current: Record<string, unknown> | null) => Promise<Record<string, unknown>>,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown>> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    for (let attempt = 0; attempt < 10_000; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(attempt, 20)));
+      }
+      const snapshot = await withRoleTransaction(env, orgId, async (client) => {
+        const existing = await client.query<{ body: unknown; version: string }>(
+          `SELECT body, version FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+          [home, key]
+        );
+        if (existing.rowCount === 0 || !existing.rows[0]) {
+          return { current: null as Record<string, unknown> | null, version: 0n };
+        }
+        return {
+          current: parseBody(path, existing.rows[0].body),
+          version: BigInt(existing.rows[0].version),
+        };
+      });
+      const next = await change(snapshot.current);
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        throw new Error(`updateJsonObject change must return an object: ${path}`);
+      }
+      const wrote = await withRoleTransaction(env, orgId, async (client) => {
+        if (snapshot.version === 0n) {
+          const inserted = await client.query(
+            `INSERT INTO ${CLAWQL_STATE_TABLE} (home, path, org_id, version, body, updated_at)
+             VALUES ($1, $2, $3, 1, $4::jsonb, now())
+             ON CONFLICT (home, path) DO NOTHING`,
+            [home, key, orgId, JSON.stringify(next)]
+          );
+          return (inserted.rowCount ?? 0) > 0;
+        }
+        const updated = await client.query(
+          `UPDATE ${CLAWQL_STATE_TABLE}
+           SET body = $4::jsonb, version = version + 1, updated_at = now(), org_id = $3
+           WHERE home = $1 AND path = $2 AND version = $5`,
+          [home, key, orgId, JSON.stringify(next), snapshot.version.toString()]
+        );
+        return (updated.rowCount ?? 0) > 0;
+      });
+      if (wrote) return next;
+    }
+    throw new StateDatabaseError({
+      reason: `state update conflicted too many times: ${path}`,
+    });
+  });
+}
+
+export async function readPostgresJsonStateRow(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<JsonStateRow | null> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{
+        path: string;
+        org_id: string | null;
+        version: string;
+        body: unknown;
+      }>(
+        `SELECT path, org_id, version, body FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+        [home, key]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        path: row.path,
+        orgId: row.org_id,
+        version: BigInt(row.version),
+        body: parseBody(path, row.body),
+      };
+    });
+  });
+}
+
+/**
+ * Direct query used by tests to prove RLS. Sets the named role and org, then
+ * runs `sql`. Never used by product helpers.
+ */
+export async function queryStateAsRoleForTests(input: {
+  readonly role: "tenant" | "system" | "login";
+  readonly orgId?: string | null;
+  readonly sql: string;
+  readonly params?: unknown[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ rows: unknown[]; rowCount: number | null }> {
+  const env = input.env ?? process.env;
+  await ensureSchema(env);
+  const p = input.role === "system" ? getSystemPool(env) : getPool(env);
+  const client = await p.connect();
+  try {
+    await client.query("BEGIN");
+    if (input.role === "tenant") {
+      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
+      await client.query(`SELECT set_config($1, $2, true)`, [
+        CLAWQL_STATE_ORG_SETTING,
+        input.orgId ?? "",
+      ]);
+    } else if (input.role === "system") {
+      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
+    }
+    const result = await client.query(input.sql, input.params);
+    await client.query("COMMIT");
+    return { rows: result.rows, rowCount: result.rowCount };
+  } catch (cause) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      /* ignore */
+    }
+    throw wrapDbError(cause, "rls-test");
+  } finally {
+    client.release();
+  }
+}
+
+export async function resetStatePostgresPoolForTests(): Promise<void> {
+  if (pool) {
+    await pool.end().catch(() => undefined);
+    pool = null;
+    poolUrl = null;
+    schemaReady = false;
+    schemaApply = null;
+  }
+  if (systemPool) {
+    await systemPool.end().catch(() => undefined);
+    systemPool = null;
+    systemPoolUrl = null;
+  }
+}
+
+async function withAdminLock<T>(
+  env: NodeJS.ProcessEnv,
+  fn: (client: PgClient) => Promise<T>
+): Promise<T> {
+  const url = stateAdminDatabaseUrl(env);
+  if (!url) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required for schema admin",
+    });
+  }
+  const admin = makePool(url);
+  try {
+    return await withSchemaLock(admin, fn);
+  } finally {
+    await admin.end().catch(() => undefined);
+  }
+}
+
+/**
+ * Hold a database lock for the rest of this test file.
+ * Vitest runs files in parallel; truncate and drop must not overlap another file.
+ */
+export async function acquireStatePostgresTestLock(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  if (testSuiteLockClient) return;
+  const url = stateAdminDatabaseUrl(env);
+  if (!url) {
+    throw new StateDatabaseError({
+      reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required for schema admin",
+    });
+  }
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1::bigint)", [TEST_SUITE_LOCK_KEY]);
+    testSuiteLockClient = client;
+  } catch (cause) {
+    await client.end().catch(() => undefined);
+    throw cause;
+  }
+}
+
+export async function releaseStatePostgresTestLock(): Promise<void> {
+  const client = testSuiteLockClient;
+  testSuiteLockClient = null;
+  if (!client) return;
+  try {
+    await client.query("SELECT pg_advisory_unlock($1::bigint)", [TEST_SUITE_LOCK_KEY]);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+/** Admin path for tests. Truncates every row. */
+export async function truncateStateTableForTests(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await bootstrapStateSchemaAsAdmin(env);
+  await withAdminLock(env, async (client) => {
+    await client.query(`TRUNCATE ${CLAWQL_STATE_TABLE}`);
+  });
+}
+
+/** Drop the state table so the next helper call must see admin bootstrap again. */
+export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await withAdminLock(env, async (client) => {
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
+  });
+  schemaReady = false;
+}
+
+export class JsonStateStoreService extends Context.Service<
+  JsonStateStoreService,
+  {
+    readonly read: (
+      path: string
+    ) => Effect.Effect<Record<string, unknown> | null, StateDatabaseError>;
+    readonly write: (
+      path: string,
+      value: Record<string, unknown>
+    ) => Effect.Effect<void, StateDatabaseError>;
+  }
+>()("clawql/JsonStateStoreService") {}
+
+export const JsonStateStoreLive = Layer.succeed(JsonStateStoreService, {
+  read: (path) =>
+    Effect.tryPromise({
+      try: () => readPostgresJsonObject(path),
+      catch: (cause) => (cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "read")),
+    }),
+  write: (path, value) =>
+    Effect.tryPromise({
+      try: () => writePostgresJsonObject(path, value),
+      catch: (cause) => (cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "write")),
+    }),
+});

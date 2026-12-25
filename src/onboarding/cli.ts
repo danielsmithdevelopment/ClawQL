@@ -181,6 +181,7 @@ import {
   runOntologyMeta,
 } from "./ontology-cli.js";
 import { runMemoryLint, runMemoryMigrate, runMemoryQuery, runMemoryRebuild } from "./memory-cli.js";
+import { runStateMigrate } from "./state-cli.js";
 import { runSecurityCelld, runSecurityInject } from "./security-cli.js";
 import { runWormRepairDialect } from "./worm-cli.js";
 
@@ -197,6 +198,7 @@ type Command =
   | "release"
   | "ontology"
   | "memory"
+  | "state"
   | "sync"
   | "sandbox"
   | "network"
@@ -236,6 +238,7 @@ function parse(argv: string[]): {
     else if (a === "--http") flags.http = true;
     else if (a === "--json") flags.json = true;
     else if (a === "--from-env") flags.fromEnv = argv[++i] ?? ".env";
+    else if (a === "--from-files") flags.fromFiles = true;
     else if (a === "--home") flags.home = argv[++i] ?? "";
     else if (a === "--root") flags.root = argv[++i] ?? "";
     else if (a === "--url") flags.url = argv[++i] ?? "";
@@ -463,6 +466,7 @@ function parse(argv: string[]): {
     cmd === "release" ||
     cmd === "ontology" ||
     cmd === "memory" ||
+    cmd === "state" ||
     cmd === "sync" ||
     cmd === "sandbox" ||
     cmd === "network" ||
@@ -488,7 +492,7 @@ function parse(argv: string[]): {
     cmd === "payments" ||
     cmd === "security"
       ? positional.slice(2)
-      : cmd === "release" || cmd === "ontology" || cmd === "memory"
+      : cmd === "release" || cmd === "ontology" || cmd === "memory" || cmd === "state"
         ? positional.slice(2)
         : positional.slice(1);
   return { cmd, subcmd, flags, rest };
@@ -528,6 +532,7 @@ Usage:
   clawql memory migrate --okf-version 0.2 [--vault DIR] [--dry-run]
   clawql memory query --filter 'type == decision' [--vault DIR]
   clawql memory rebuild [--vault DIR] [--scan-root REL] [--json]
+  clawql state migrate --from-files [--dry-run] [--home DIR] [--json]
   clawql sync init | ensure | push | pull | status [--dry-run] [--force]
   clawql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
   clawql network init | verify | status [--home DIR] [--offer-derp]
@@ -2181,6 +2186,21 @@ async function main(): Promise<void> {
     console.error(
       "Usage: clawql ontology lint | generate --out DIR | init | create-entity <Name> | import --pack legal | scaffold --schema FILE | meta status|patterns|promote"
     );
+    process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "state") {
+    if (subcmd === "migrate") {
+      process.exitCode = await runStateMigrate({
+        fromFiles: Boolean(flags.fromFiles),
+        dryRun: Boolean(flags.dryRun),
+        home: typeof flags.home === "string" && flags.home ? flags.home : undefined,
+        json: Boolean(flags.json),
+      });
+      return;
+    }
+    console.error("Usage: clawql state migrate --from-files [--dry-run] [--home DIR] [--json]");
     process.exitCode = 1;
     return;
   }
