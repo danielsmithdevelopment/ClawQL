@@ -23,6 +23,14 @@ export type McpRequestContext = {
    * Never taken from a header, tool argument, or client name.
    */
   readonly aiProvider?: string;
+  /**
+   * T43: person who owns private notes this request may see.
+   * API keys: the key's `ownerUserId`. Turn tokens: the thread owner.
+   * Never taken from a header, tool argument, or `sub` on an older key.
+   */
+  readonly ownerUserId?: string;
+  /** Token class from verified claims (`agent-chat-turn`, …). */
+  readonly tokenUse?: string;
 };
 
 const mcpRequestAls = new AsyncLocalStorage<McpRequestContext>();

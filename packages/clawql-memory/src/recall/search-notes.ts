@@ -20,6 +20,11 @@ import { getObsidianVaultPath } from "../vault/config.js";
 import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
 import { keywordScore } from "./recall.js";
 import type { DocumentReleaseFilterMeta } from "./document-release.js";
+import {
+  canReadNoteMarkdown,
+  requesterUserIdFromMcpContext,
+} from "../visibility/can-read-note.js";
+import { markCurrentTurnIfPrivateNote } from "../visibility/private-thread.js";
 
 export type VaultNoteSearchHit = {
   readonly kind: "note";
@@ -49,9 +54,18 @@ export async function searchVaultNotesForMcp(input: {
     } catch {
       continue;
     }
+    const { isSharedCatalogPath, redactCatalogMarkdownForRequester } = await import(
+      "../visibility/catalog-redact.js"
+    );
+    if (isSharedCatalogPath(rel)) {
+      text = await redactCatalogMarkdownForRequester({ vault, markdown: text });
+    } else if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) {
+      continue;
+    }
     const score = keywordScore(input.query, text);
     if (score <= 0) continue;
     const labels = readIfcLabelsFromMarkdown(text);
+    await markCurrentTurnIfPrivateNote({ vault, markdown: text });
     scored.push({
       kind: "note",
       path: rel,

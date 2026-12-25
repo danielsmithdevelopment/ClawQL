@@ -229,6 +229,7 @@ export class IssuedApiKeyStore {
           teamId: input.teamId?.trim() || undefined,
           label: input.label?.trim() || undefined,
           aiProvider: input.aiProvider?.trim() || undefined,
+          ownerUserId: input.ownerUserId?.trim() || undefined,
           createdAt: this.now().toISOString(),
           expiresAt,
         };
@@ -447,6 +448,7 @@ export class IssuedApiKeyStore {
       orgId: record.orgId,
       virtualKeyId: record.id,
       ...(record.aiProvider?.trim() ? { aiProvider: record.aiProvider.trim() } : {}),
+      ...(record.ownerUserId?.trim() ? { ownerUserId: record.ownerUserId.trim() } : {}),
     };
   }
 

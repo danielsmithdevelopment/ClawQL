@@ -62,6 +62,27 @@ describe("agent-chat turn token", () => {
     expect(claims.aiProvider).toBe("anthropic");
   });
 
+  it("carries the thread owner on the turn token", async () => {
+    const env = {
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,
+      CLAWQL_MCP_OAUTH_ISSUER: "clawql:test-issuer",
+    } as NodeJS.ProcessEnv;
+    const minted = await Effect.runPromise(
+      mintAgentChatTurnTokenEffect({
+        orgId: "org_a",
+        sessionId: "acs_abc123",
+        actorSub: "user_1",
+        ownerUserId: "thread-owner",
+        env,
+      })
+    );
+    expect(minted.claims.ownerUserId).toBe("thread-owner");
+    const claims = await Effect.runPromise(
+      validateAgentChatTurnTokenEffect({ bearerToken: minted.accessToken, env })
+    );
+    expect(claims.ownerUserId).toBe("thread-owner");
+  });
+
   it("rejects tokens missing org or session binding", async () => {
     const env = {
       CLAWQL_MCP_OAUTH_SIGNING_SECRET: SECRET,

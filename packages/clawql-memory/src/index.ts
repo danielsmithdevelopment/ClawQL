@@ -10,3 +10,8 @@ export * from "./vault/read-guard.js";
 export * from "./crypto/shred.js";
 export * from "./erase/purge-derived.js";
 export * from "./okf/index.js";
+export * from "./visibility/can-read-note.js";
+export * from "./visibility/readable-paths.js";
+export * from "./visibility/private-thread.js";
+export * from "./visibility/change-visibility.js";
+export * from "./visibility/admin-private.js";

@@ -394,6 +394,8 @@ export type UploadManagedMemoryFileInput = {
   readonly bytes: Uint8Array;
   readonly contentType?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  /** T43: default `org` ("Everyone in the company"). */
+  readonly visibility?: "org" | "private";
 };
 
 export type UploadManagedMemoryFileResult = {
@@ -494,6 +496,8 @@ export const uploadManagedMemoryFileEffect = (
             },
           ],
           rebuild: { embeddings: false },
+          ownerUserId: input.session.userId,
+          visibility: input.visibility === "private" ? "private" : "org",
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });

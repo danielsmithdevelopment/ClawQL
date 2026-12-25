@@ -310,6 +310,8 @@ export function buildOkfMemoryFrontmatter(input: BuildOkfFrontmatterInput): OkfM
     clawql_ingest_created: createdAt,
     clawql_okf: true,
     okf_version: OKF_FORMAT_VERSION,
+    ...(input.ownerUserId?.trim() ? { ownerUserId: input.ownerUserId.trim() } : {}),
+    ...(input.visibility?.trim() ? { visibility: input.visibility.trim() } : {}),
   };
 }
 
@@ -398,6 +400,8 @@ export function ensureOkfFrontmatter(
     status: asStatus(parsed.status) ?? "current",
     supersededBy:
       parsed.superseded_by === null ? null : (asString(parsed.superseded_by) ?? undefined),
+    ownerUserId: asString(parsed.ownerUserId),
+    visibility: asString(parsed.visibility),
   });
 
   return `${serializeOkfMemoryFrontmatter(fm)}${body.replace(/^\n*/, "")}`;

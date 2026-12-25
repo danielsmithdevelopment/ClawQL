@@ -118,6 +118,7 @@ export const runCodingAgentTurnEffect = (input: {
       orgId: input.orgId,
       sessionId: session.id,
       actorSub: input.actor,
+      ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent ?? input.provider.id,
       localModel: false,
       env,

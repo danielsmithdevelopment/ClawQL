@@ -110,8 +110,11 @@ export type OkfMemoryFrontmatter = {
   okf_version?: string;
   /** T43: console user who owns the note. Missing means company-visible later. */
   ownerUserId?: string;
-  /** T43: who can see the note. Missing means `org`. */
-  visibility?: "org" | "private";
+  /**
+   * T43: who can see the note. Missing means `org`.
+   * Stored as written so an unreadable value stays unreadable.
+   */
+  visibility?: string;
 };
 
 export type BuildOkfFrontmatterInput = {
@@ -138,4 +141,8 @@ export type BuildOkfFrontmatterInput = {
   /** Model id for `generated.model` when not in `generated`. */
   model?: string;
   sessionId?: string;
+  /** T43 */
+  ownerUserId?: string;
+  /** T43 — `org` | `private`, or a preserved unreadable value. */
+  visibility?: string;
 };

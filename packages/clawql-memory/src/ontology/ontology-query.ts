@@ -25,6 +25,10 @@ import {
 import { ensureOntologyLegalEntitiesIndexed } from "./ontology-sync.js";
 import { countDynamicRecords, getDynamicEntity, listDynamicRecords } from "./ontology-dynamic.js";
 import { matchDynamicFilters } from "./dynamic-filter.js";
+import {
+  canReadNoteMarkdown,
+  requesterUserIdFromMcpContext,
+} from "../visibility/can-read-note.js";
 
 export type OntologySchema = string;
 
@@ -242,9 +246,10 @@ function rowToFields(row: MatterRow): Record<string, unknown> {
   };
 }
 
-async function snippetFor(vault: string, path: string): Promise<string> {
+async function snippetFor(vault: string, path: string): Promise<string | null> {
   try {
     const text = await readVaultTextFile(vault, path);
+    if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) return null;
     return stripVaultFrontmatter(text).slice(0, 280).trim() + "…";
   } catch {
     return "";
@@ -322,6 +327,7 @@ async function runLegalLayerOneRecall(
       const rows = queryMattersSql(handle.db, where, values, limit);
       for (const row of rows) {
         const snippet = await snippetFor(vault, row.vaultNotePath);
+        if (snippet === null) continue;
         hits.push({
           path: row.vaultNotePath,
           score: 1,
@@ -338,6 +344,7 @@ async function runLegalLayerOneRecall(
       for (const row of rows) {
         const { vaultNotePath, ...fields } = row;
         const snippet = vaultNotePath ? await snippetFor(vault, vaultNotePath) : "";
+        if (snippet === null) continue;
         hits.push({
           path: vaultNotePath || `ontology://legal/${input.schema}/${fields.id}`,
           score: 1,
@@ -425,6 +432,7 @@ async function runDynamicOntologyRecall(
     for (const row of matched) {
       const path = row.vaultNotePath ?? `ontology://dynamic/${input.schema}/${row.recordId}`;
       const snippet = row.vaultNotePath ? await snippetFor(vault, row.vaultNotePath) : "";
+      if (snippet === null) continue;
       hits.push({
         path,
         score: 1,

@@ -15,6 +15,7 @@ import {
 } from "clawql-core";
 import { Effect } from "effect";
 import { zipSync, strToU8 } from "fflate";
+import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 
@@ -239,6 +240,7 @@ const putZipEntry = (
 
 const readOrgTreeEffect = (input: {
   readonly orgRoot: string;
+  readonly requesterUserId: string;
 }): Effect.Effect<
   {
     readonly files: Record<string, Uint8Array>;
@@ -295,6 +297,16 @@ const readOrgTreeEffect = (input: {
             continue;
           }
           const buf = await readFile(abs);
+          if (
+            (rel.startsWith("Memory/") || rel.startsWith("Memory\\")) &&
+            /\.(md|cqk)$/i.test(rel)
+          ) {
+            const markdown = buf.toString("utf8");
+            if (!canReadNoteMarkdown(markdown, input.requesterUserId)) {
+              noteSkip(`org-home/${rel}`, "private_note");
+              continue;
+            }
+          }
           const lower = rel.toLowerCase();
           const zipPath = `org-home/${rel}`;
           if (lower.endsWith(".json") || lower.endsWith(".jsonl")) {
@@ -448,7 +460,10 @@ export const buildOrgDataExportZipEffect = (input: {
     );
     const orgRoot = yield* resolveOrgExportRootEffect({ orgId, env });
 
-    const tree = yield* readOrgTreeEffect({ orgRoot });
+    const tree = yield* readOrgTreeEffect({
+      orgRoot,
+      requesterUserId: input.session.userId,
+    });
     const audit = yield* listManagedAuditEffect({ orgId, env });
     const keyMetadata = extractKeyMetadata(tree.files);
 
@@ -470,6 +485,7 @@ export const buildOrgDataExportZipEffect = (input: {
         "Unparseable JSON files are skipped (listed under skipped) — raw buffers are never emitted.",
         `Size limits: at most ${ORG_EXPORT_MAX_FILES} files and ${Math.floor(ORG_EXPORT_MAX_UNCOMPRESSED_BYTES / (1024 * 1024))} MiB uncompressed before zip.`,
         "audit-view.json is the managed console audit feed for this org (not the full WORM store).",
+        "Private notes and documents are included only when the person who exports owns them. This is a product rule, not encryption.",
       ],
       limits: {
         maxFiles: ORG_EXPORT_MAX_FILES,

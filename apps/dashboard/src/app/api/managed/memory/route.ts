@@ -33,9 +33,25 @@ export async function GET(req: Request) {
 
   const url = new URL(req.url);
   const view = url.searchParams.get("view")?.trim();
+  if (view === "admin-private") {
+    const { listAdminPrivateNotesEffect } = await import("@/lib/managed/live/memory-visibility");
+    try {
+      const listed = await Effect.runPromise(
+        listAdminPrivateNotesEffect({ session: auth.session }),
+      );
+      return NextResponse.json(listed);
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      return NextResponse.json({ error: msg }, { status: msg.includes("not_billing_admin") ? 403 : 400 });
+    }
+  }
+
   if (view === "uploads") {
     const uploads = await Effect.runPromise(
-      listManagedMemoryUploadsEffect({ orgId: auth.session.orgId }),
+      listManagedMemoryUploadsEffect({
+        orgId: auth.session.orgId,
+        requesterUserId: auth.session.userId,
+      }),
     );
     return NextResponse.json(uploads);
   }
@@ -43,7 +59,10 @@ export async function GET(req: Request) {
   const id = url.searchParams.get("id")?.trim();
   if (id) {
     const result = await Effect.runPromise(
-      getManagedMemoryEffect(id, { orgId: auth.session.orgId }),
+      getManagedMemoryEffect(id, {
+        orgId: auth.session.orgId,
+        requesterUserId: auth.session.userId,
+      }),
     );
     if (!result.result) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -54,7 +73,12 @@ export async function GET(req: Request) {
   const query = url.searchParams.get("q") ?? undefined;
   const kind = url.searchParams.get("kind") ?? undefined;
   const listed = await Effect.runPromise(
-    listManagedMemoryEffect({ query, kind, orgId: auth.session.orgId }),
+    listManagedMemoryEffect({
+      query,
+      kind,
+      orgId: auth.session.orgId,
+      requesterUserId: auth.session.userId,
+    }),
   );
   return NextResponse.json(listed);
 }
@@ -92,6 +116,8 @@ export async function POST(req: Request) {
       if (!(file instanceof File)) {
         return NextResponse.json({ error: "file_required" }, { status: 400 });
       }
+      const visibilityRaw = String(form.get("visibility") ?? "org").trim();
+      const visibility = visibilityRaw === "private" ? "private" : "org";
       if (file.size > maxBytes) {
         return NextResponse.json(
           { error: "file_too_large", maxBytes },
@@ -105,6 +131,7 @@ export async function POST(req: Request) {
           filename: file.name || "upload.txt",
           bytes,
           contentType: file.type || null,
+          visibility,
         }),
       );
       return NextResponse.json(result);
@@ -125,6 +152,8 @@ export async function POST(req: Request) {
     subject?: string;
     acceptIrreversible?: boolean;
     acceptAuditKept?: boolean;
+    path?: string;
+    visibility?: string;
   };
 
   if (body.action === "upload") {
@@ -132,6 +161,51 @@ export async function POST(req: Request) {
       { error: "use_multipart", detail: "POST multipart/form-data with field file" },
       { status: 400 },
     );
+  }
+
+  if (body.action === "set_visibility") {
+    const path = (body.path ?? "").trim();
+    const visibility = body.visibility === "private" ? "private" : body.visibility === "org" ? "org" : null;
+    if (!path || !visibility) {
+      return NextResponse.json({ error: "path_and_visibility_required" }, { status: 400 });
+    }
+    try {
+      const { changeManagedNoteVisibilityEffect } = await import(
+        "@/lib/managed/live/memory-visibility"
+      );
+      const result = await Effect.runPromise(
+        changeManagedNoteVisibilityEffect({
+          session: auth.session,
+          path,
+          visibility,
+        }),
+      );
+      return NextResponse.json(result);
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      const status = msg.includes("not_found") ? 404 : 400;
+      return NextResponse.json({ error: msg }, { status });
+    }
+  }
+
+  if (body.action === "erase_private") {
+    const path = (body.path ?? body.subject ?? "").trim();
+    if (!path) {
+      return NextResponse.json({ error: "path_required" }, { status: 400 });
+    }
+    try {
+      const { eraseAdminPrivateNoteEffect } = await import("@/lib/managed/live/memory-visibility");
+      const result = await Effect.runPromise(
+        eraseAdminPrivateNoteEffect({ session: auth.session, path }),
+      );
+      return NextResponse.json(result);
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      return NextResponse.json(
+        { error: msg },
+        { status: msg.includes("not_billing_admin") ? 403 : 400 },
+      );
+    }
   }
 
   if (body.action !== "erase") {

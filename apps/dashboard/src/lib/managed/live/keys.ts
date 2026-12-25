@@ -119,6 +119,7 @@ export const issueManagedKeyEffect = (input: {
         scope: input.scope?.length ? input.scope : ["execute", "search", "memory"],
         expiresAt: input.expiresAt,
         aiProvider: input.aiProvider,
+        ownerUserId: input.subjectId,
         role: "operator",
       })
       .pipe(

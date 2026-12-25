@@ -22,6 +22,11 @@ import {
 } from "../okf/frontmatter.js";
 import { DEFAULT_OKF_MEMORY_TYPE } from "../okf/types.js";
 import { Effect } from "effect";
+import {
+  canReadNoteMarkdown,
+  defaultIngestAccess,
+  requesterUserIdFromMcpContext,
+} from "../visibility/can-read-note.js";
 
 export { slugifyTitle, extractIngestHashes };
 export type { EnterpriseCitation } from "./enterprise-citations.js";
@@ -99,6 +104,10 @@ export type MemoryIngestInput = {
   rebuild?: {
     embeddings?: boolean;
   };
+  /** T43: console user who owns the note. */
+  ownerUserId?: string;
+  /** T43: `org` or `private`. Missing uses the ingest default. */
+  visibility?: string;
 };
 
 /** Same shape as `memory_recall` / `loadVaultMerkleSnapshotFromDb`. */
@@ -267,6 +276,8 @@ function buildFrontmatter(title: string, input: MemoryIngestInput, when: string)
     sessionId: input.sessionId,
     verified: input.verified,
     sources: input.sources,
+    ownerUserId: input.ownerUserId,
+    visibility: input.visibility,
   });
 }
 
@@ -312,6 +323,15 @@ async function prepareMemoryIngestEffectiveInputImpl(
   };
 
   effective = await presidioRedactMemoryIngestInput(effective);
+  const access = defaultIngestAccess({
+    visibility: effective.visibility,
+    ownerUserId: effective.ownerUserId,
+  });
+  effective = {
+    ...effective,
+    ownerUserId: access.ownerUserId,
+    visibility: access.visibility,
+  };
   return { ok: true, title, effective, fileProvenance };
 }
 
@@ -392,6 +412,15 @@ async function writeMemoryIngestPageUnderLock(
     existing = await readVaultTextFile(vault, rel);
   } catch {
     // missing file → keep existing as ""
+  }
+
+  if (existing && !canReadNoteMarkdown(existing, requesterUserIdFromMcpContext())) {
+    return {
+      ok: false,
+      path: rel,
+      error: `Note not found: ${rel}`,
+      code: "not_found",
+    };
   }
 
   if (existing && extractIngestHashes(existing).has(hash)) {

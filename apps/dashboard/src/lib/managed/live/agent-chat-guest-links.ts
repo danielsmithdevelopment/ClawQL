@@ -501,6 +501,32 @@ export const createAgentChatGuestLinkEffect = (input: {
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError("Session not found", 404));
     }
+    const { resolveDashboardManagedHomeEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/org-home"),
+    );
+    const { agentChatThreadUsedPrivateNoteEffect } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/private-thread"),
+    );
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed("")));
+    const usedPrivate =
+      session.usedPrivateNote === true ||
+      (vault
+        ? yield* agentChatThreadUsedPrivateNoteEffect({
+            vault,
+            sessionId: session.id,
+          }).pipe(Effect.catch(() => Effect.succeed(false)))
+        : false);
+    if (usedPrivate) {
+      return yield* Effect.fail(
+        new AgentChatGuestLinkError(
+          "This thread used a private note or document, so it cannot be shared by guest link.",
+          403,
+        ),
+      );
+    }
     const now = input.now ?? new Date();
     let expiresAt: string;
     try {
@@ -674,6 +700,32 @@ export const readAgentChatGuestViewEffect = (input: {
     });
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError(INVALID_GUEST_LINK, 404));
+    }
+    const { resolveDashboardManagedHomeEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/org-home"),
+    );
+    const { agentChatThreadUsedPrivateNoteEffect } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/private-thread"),
+    );
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed("")));
+    const usedPrivate =
+      session.usedPrivateNote === true ||
+      (vault
+        ? yield* agentChatThreadUsedPrivateNoteEffect({
+            vault,
+            sessionId: session.id,
+          }).pipe(Effect.catch(() => Effect.succeed(false)))
+        : false);
+    if (usedPrivate) {
+      return yield* Effect.fail(
+        new AgentChatGuestLinkError(
+          "This thread used a private note or document, so it cannot be shared by guest link.",
+          403,
+        ),
+      );
     }
     return toAgentChatGuestView(session, record.expiresAt);
   });

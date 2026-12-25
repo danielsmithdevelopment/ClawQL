@@ -10,6 +10,7 @@ import { listVaultMarkdownRelPaths } from "./slug-index.js";
 import { stripVaultFrontmatter } from "./markdown.js";
 import { indexHubFileRel, memoryRecallScanRoot, okfIndexFileRel } from "./recall-scan-root.js";
 import { Effect } from "effect";
+import { noteAccessFromMarkdown } from "../visibility/can-read-note.js";
 
 function envInt(key: string, def: number): number {
   const v = process.env[key]?.trim();
@@ -129,6 +130,7 @@ function rowsFromLexicalUpserts(
   for (const u of upserts) {
     const rel = u.path.replace(/\\/g, "/");
     if (isIndexPagePath(rel) || rel === indexRel || rel === okfIndexRel) continue;
+    if (noteAccessFromMarkdown(u.text).visibility !== "org") continue;
     out.push({ rel, title: noteTitleFromMarkdown(rel, u.text) });
   }
   return out;
@@ -341,6 +343,18 @@ async function updateProviderIndexPageImpl(
   const notePaths = paths
     .filter((p) => !isIndexPagePath(p))
     .filter((p) => p !== indexRel && p !== okfIndexRel);
+  const { noteAccessFromMarkdown } = await import("../visibility/can-read-note.js");
+  const orgVisiblePaths: string[] = [];
+  for (const p of notePaths) {
+    try {
+      const body = await readVaultTextFile(vaultRoot, p);
+      if (noteAccessFromMarkdown(body).visibility === "org") orgVisiblePaths.push(p);
+    } catch {
+      /* skip unreadable notes */
+    }
+  }
+  notePaths.length = 0;
+  notePaths.push(...orgVisiblePaths);
   const deleteSet = new Set((opts.lexicalDeletes ?? []).map((p) => p.replace(/\\/g, "/")));
 
   // Seed titles from prior catalog + this write's plaintext when available.

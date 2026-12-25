@@ -227,6 +227,7 @@ export const MemoryIngestInputSchema = Schema.Struct({
     Schema.Boolean.annotate({ description: MEMORY_INGEST_APPEND_DESCRIPTION })
   ),
   rebuild: Schema.optional(MemoryRebuildSchema),
+  visibility: Schema.optional(Schema.String),
 });
 
 export type MemoryIngestInputDecoded = Schema.Schema.Type<typeof MemoryIngestInputSchema>;

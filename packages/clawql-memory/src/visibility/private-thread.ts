@@ -1,0 +1,85 @@
+/**
+ * Record that an Agent Chat thread read a private note. Guest links consult this.
+ * The file stores session ids only — never titles or note paths.
+ */
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import { Effect } from "effect";
+import { dirname, join } from "node:path";
+
+import { getMcpRequestContext } from "clawql-core";
+
+export const PRIVATE_THREAD_FILE = "agent-chat-private-threads.json";
+
+type PrivateThreadStore = {
+  version: 1;
+  sessions: Record<string, { usedPrivateNote: true; markedAt: string }>;
+};
+
+function emptyStore(): PrivateThreadStore {
+  return { version: 1, sessions: {} };
+}
+
+function storePathForVault(vault: string): string {
+  return join(vault, "Dashboard", PRIVATE_THREAD_FILE);
+}
+
+export const markAgentChatThreadUsedPrivateNoteEffect = (input: {
+  readonly vault: string;
+  readonly sessionId: string;
+}): Effect.Effect<void, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const sessionId = input.sessionId.trim();
+      if (!sessionId) return;
+      const path = storePathForVault(input.vault);
+      await updateJsonObject(path, (current) => {
+        const sessions =
+          current && typeof current === "object" && current.sessions && typeof current.sessions === "object"
+            ? { ...(current.sessions as PrivateThreadStore["sessions"]) }
+            : {};
+        sessions[sessionId] = { usedPrivateNote: true, markedAt: new Date().toISOString() };
+        return { version: 1, sessions };
+      });
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+export async function markCurrentTurnIfPrivateNote(input: {
+  readonly vault: string;
+  readonly markdown: string;
+}): Promise<void> {
+  const ctx = getMcpRequestContext();
+  if (ctx?.tokenUse !== "agent-chat-turn") return;
+  const sessionId = ctx.sessionId?.trim();
+  if (!sessionId) return;
+  const { parseNoteAccess, noteAccessFromMarkdown } = await import("./can-read-note.js");
+  const access = parseNoteAccess(noteAccessFromMarkdown(input.markdown));
+  if (access.visibility !== "private") return;
+  await Effect.runPromise(
+    markAgentChatThreadUsedPrivateNoteEffect({ vault: input.vault, sessionId })
+  );
+}
+
+export const agentChatThreadUsedPrivateNoteEffect = (input: {
+  readonly vault: string;
+  readonly sessionId: string;
+}): Effect.Effect<boolean, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const sessionId = input.sessionId.trim();
+      if (!sessionId) return false;
+      const parsed = await readJsonObjectFile(storePathForVault(input.vault));
+      if (!parsed || typeof parsed !== "object") return false;
+      const sessions = (parsed as PrivateThreadStore).sessions;
+      return Boolean(sessions?.[sessionId]?.usedPrivateNote);
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Org home is the parent of Memory/ when the vault root is the org folder. */
+export function orgHomeFromVault(vault: string): string {
+  const trimmed = vault.replace(/[/\\]+$/, "");
+  return trimmed.endsWith("/Memory") || trimmed.endsWith("\\Memory")
+    ? dirname(trimmed)
+    : trimmed;
+}

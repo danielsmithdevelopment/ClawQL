@@ -702,6 +702,9 @@ export const removeManagedTeamMemberEffect = (input: {
   readonly memberTenantId: string;
   readonly session: ManagedSession;
   readonly env?: NodeJS.ProcessEnv;
+  /** T43: required when the member owns private notes. */
+  readonly privateItems?: "delete" | "transfer";
+  readonly transferToUserId?: string;
 }): Effect.Effect<
   {
     readonly memberTenantId: string;
@@ -730,6 +733,41 @@ export const removeManagedTeamMemberEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/admin-private"),
+    );
+    const { resolveOrgMemoryRootEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/memory-vault"),
+    );
+    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed("")),
+    );
+    const privateItems = memoryRoot
+      ? yield* Effect.tryPromise({
+          try: () =>
+            listPrivateNoteMetaForAdmin({
+              memoryRoot,
+              ownerUserId: memberTenantId,
+            }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        })
+      : [];
+    if (privateItems.length > 0 && input.privateItems !== "delete" && input.privateItems !== "transfer") {
+      return yield* Effect.fail(new Error("private_items_choice_required"));
+    }
+    if (privateItems.length > 0) {
+      const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/memory-visibility"),
+      );
+      yield* applyRemovedMemberPrivateItemsEffect({
+        orgId: input.orgId,
+        memberUserId: memberTenantId,
+        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
+        transferToUserId: input.transferToUserId,
+        env,
+      });
+    }
+
     yield* removeOrgMemberEffect(
       {
         orgId: input.orgId,

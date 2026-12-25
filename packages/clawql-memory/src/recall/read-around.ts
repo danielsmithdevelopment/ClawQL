@@ -9,6 +9,11 @@ import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import { MemoryError } from "../effect/memory-errors.js";
 import { assertSafeVaultMemoryRead } from "../vault/read-guard.js";
 import { readVaultTextFileAtAbsolute } from "../vault/utils.js";
+import {
+  canReadNoteMarkdown,
+  requesterUserIdFromMcpContext,
+} from "../visibility/can-read-note.js";
+import { markCurrentTurnIfPrivateNote } from "../visibility/private-thread.js";
 
 export type DocSection = {
   /** Stable id: slug path (e.g. sec-protocols) or heading slug. */
@@ -290,6 +295,12 @@ export function executeReadAroundEffect(
           ino: checked.ino,
           dev: checked.dev,
         })
+      );
+      if (!canReadNoteMarkdown(markdown, requesterUserIdFromMcpContext())) {
+        return { ok: false, error: "not_found", path: checked.relativePath } satisfies ReadAroundResult;
+      }
+      yield* memoryFromPromise(() =>
+        markCurrentTurnIfPrivateNote({ vault, markdown: markdown! })
       );
       const result = yield* Effect.sync(() => readAroundFromMarkdown(markdown!, input));
       return { ...result, path: checked.relativePath };
