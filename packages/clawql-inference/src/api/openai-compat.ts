@@ -400,13 +400,22 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
     } = await import("clawql-core");
     const { Effect } = await import("effect");
     const existingCtx = getMcpRequestContext();
-    const { issuedKeyOrgFromHeaders, orgIdForHostedV1 } = await import("./issued-key-org.js");
+    const {
+      issuedKeyOrgFromHeaders,
+      orgIdForHostedV1,
+      hostedV1MissingOrg,
+      HOSTED_V1_MISSING_ORG_ERROR,
+    } = await import("./issued-key-org.js");
     const keyOrg = await issuedKeyOrgFromHeaders(req.headers, env);
     const orgId = orgIdForHostedV1({
       keyOrgId: keyOrg?.orgId,
       contextOrgId: existingCtx?.orgId ?? existingCtx?.tenantId,
       env,
     });
+    if (hostedV1MissingOrg(orgId, env)) {
+      sendOpenAiError(res, 403, HOSTED_V1_MISSING_ORG_ERROR, "invalid_request_error");
+      return;
+    }
     const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ orgId, env }));
     const localModel = isLocalInferenceModelId(gatewayCompleteModel);
     const resolvedProvider = localModel

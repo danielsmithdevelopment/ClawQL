@@ -8,6 +8,12 @@ import { toolMaySendDataOut } from "./local-only-outbound.js";
 describe("shared local-only outbound check", () => {
   it("treats reads as local and programs as outbound", () => {
     expect(toolMaySendDataOut("memory_recall")).toBe(false);
+    expect(toolMaySendDataOut("search_contracts")).toBe(false);
+    expect(toolMaySendDataOut("search_organizations")).toBe(false);
+    expect(toolMaySendDataOut("inspect_pdf")).toBe(false);
+    expect(toolMaySendDataOut("skills_list")).toBe(false);
+    expect(toolMaySendDataOut("search_webhook")).toBe(true);
+    expect(toolMaySendDataOut("inspect_remote")).toBe(true);
     expect(toolMaySendDataOut("execute")).toBe(true);
     expect(toolMaySendDataOut("execute_program")).toBe(true);
     expect(toolMaySendDataOut("notify")).toBe(true);

@@ -32,12 +32,13 @@ const LOCAL_READ_TOOLS = new Set([
   "clawql_console",
   "agent_chat_list_threads",
   "agent_chat_wait_child",
+  "search_contracts",
+  "search_organizations",
+  "inspect_pdf",
 ]);
 
 export function toolMaySendDataOut(toolName: string): boolean {
   if (LOCAL_READ_TOOLS.has(toolName)) return false;
-  if (toolName.startsWith("search_") || toolName.startsWith("skills_")) return false;
-  if (toolName.startsWith("inspect_")) return false;
   return true;
 }
 
