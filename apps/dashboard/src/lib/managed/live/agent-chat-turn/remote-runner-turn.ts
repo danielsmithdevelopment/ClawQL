@@ -330,6 +330,7 @@ export const runRemoteRunnerTurnEffect = (input: {
         ...(projectTurn.additionalDirectories.length > 0
           ? { additionalDirectories: [...projectTurn.additionalDirectories] }
           : {}),
+        lastSeq: session.runnerEventSeq ?? 0,
       },
     };
     const beforeCapture = yield* Effect.promise(() => captureWorkspaceSnapshot(input.workspaceAbs));

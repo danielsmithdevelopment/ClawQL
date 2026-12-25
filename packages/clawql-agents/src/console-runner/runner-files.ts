@@ -8,11 +8,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { runnerHome } from "./customer-workspace.js";
 
@@ -34,6 +35,16 @@ function runnerDir(env: NodeJS.ProcessEnv): string {
   return join(runnerHome(env), "runner");
 }
 
+/** Write a file by rename so a crash cannot leave a half-written state file. */
+export function writeFileAtomic(path: string, body: string, mode = 0o600): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(tmp, body, { mode });
+  chmodSync(tmp, mode);
+  renameSync(tmp, path);
+  chmodSync(path, mode);
+}
+
 export function ensureRunnerDir(env: NodeJS.ProcessEnv = process.env): string {
   const dir = runnerDir(env);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -51,8 +62,7 @@ export function writeRunnerCredentials(
   env: NodeJS.ProcessEnv = process.env
 ): void {
   const path = credentialsPath(env);
-  writeFileSync(path, `${JSON.stringify(credentials, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(path, 0o600);
+  writeFileAtomic(path, `${JSON.stringify(credentials, null, 2)}\n`, 0o600);
 }
 
 export function readRunnerCredentials(
@@ -90,7 +100,7 @@ export function writeRunnerProjects(
   projects: readonly RunnerProject[],
   env: NodeJS.ProcessEnv = process.env
 ): void {
-  writeFileSync(projectsPath(env), `${JSON.stringify({ projects }, null, 2)}\n`, { mode: 0o600 });
+  writeFileAtomic(projectsPath(env), `${JSON.stringify({ projects }, null, 2)}\n`, 0o600);
 }
 
 export function newProjectId(): string {
@@ -118,7 +128,53 @@ export function writeRunningSessions(
   sessions: Record<string, { seq: number }>,
   env: NodeJS.ProcessEnv = process.env
 ): void {
-  writeFileSync(runningPath(env), `${JSON.stringify({ sessions }, null, 2)}\n`, { mode: 0o600 });
+  writeFileAtomic(runningPath(env), `${JSON.stringify({ sessions }, null, 2)}\n`, 0o600);
+}
+
+type LastSeqFile = {
+  readonly sessions: Record<string, number>;
+};
+
+function lastSeqPath(env: NodeJS.ProcessEnv): string {
+  return join(ensureRunnerDir(env), "thread-last-seq.json");
+}
+
+export function readThreadLastSeqs(env: NodeJS.ProcessEnv = process.env): Record<string, number> {
+  const path = join(runnerDir(env), "thread-last-seq.json");
+  if (!existsSync(path)) return {};
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as LastSeqFile;
+  return parsed.sessions ?? {};
+}
+
+/** Highest seq this computer has already assigned to the thread. */
+export function readThreadLastSeq(sessionId: string, env: NodeJS.ProcessEnv = process.env): number {
+  let last = readThreadLastSeqs(env)[sessionId] ?? 0;
+  const running = readRunningSessions(env)[sessionId];
+  if (running) last = Math.max(last, running.seq);
+  for (const row of listOutbox(env)) {
+    try {
+      const envelope = JSON.parse(row.body) as { sessionId?: string; seq?: number };
+      if (envelope.sessionId === sessionId && typeof envelope.seq === "number") {
+        last = Math.max(last, envelope.seq);
+      }
+    } catch {
+      // A damaged outbox row is skipped; the stored last seq still applies.
+    }
+  }
+  return last;
+}
+
+export function rememberThreadLastSeq(
+  sessionId: string,
+  seq: number,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (!sessionId.trim() || !Number.isFinite(seq) || seq < 1) return;
+  const sessions = { ...readThreadLastSeqs(env) };
+  const previous = sessions[sessionId] ?? 0;
+  if (seq <= previous) return;
+  sessions[sessionId] = seq;
+  writeFileAtomic(lastSeqPath(env), `${JSON.stringify({ sessions }, null, 2)}\n`, 0o600);
 }
 
 function finishedPath(env: NodeJS.ProcessEnv): string {
@@ -136,10 +192,10 @@ export function writeFinishedCommands(
   commandIds: readonly string[],
   env: NodeJS.ProcessEnv = process.env
 ): void {
-  writeFileSync(
+  writeFileAtomic(
     finishedPath(env),
     `${JSON.stringify({ commandIds: commandIds.slice(-500) }, null, 2)}\n`,
-    { mode: 0o600 }
+    0o600
   );
 }
 
@@ -161,8 +217,44 @@ export function enqueueOutbox(
   if (outboxBytes(env) + Buffer.byteLength(body) > limitBytes) {
     throw new Error("Runner outbox is full.");
   }
-  const name = `${Date.now()}-${randomBytes(4).toString("hex")}.json`;
-  writeFileSync(join(ensureRunnerDir(env), "outbox", name), body, { mode: 0o600 });
+  const name = `${nextOutboxCounter(env)}.json`;
+  writeFileAtomic(join(ensureRunnerDir(env), "outbox", name), body, 0o600);
+}
+
+function counterPath(env: NodeJS.ProcessEnv): string {
+  return join(ensureRunnerDir(env), "outbox-counter.json");
+}
+
+function nextOutboxCounter(env: NodeJS.ProcessEnv): string {
+  const path = counterPath(env);
+  let next = 1;
+  if (existsSync(path)) {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { next?: number };
+    if (typeof parsed.next === "number" && Number.isFinite(parsed.next) && parsed.next >= 1) {
+      next = parsed.next;
+    }
+  }
+  writeFileAtomic(path, `${JSON.stringify({ next: next + 1 })}\n`, 0o600);
+  return String(next).padStart(12, "0");
+}
+
+export function quarantineOutboxSession(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const dir = join(ensureRunnerDir(env), "outbox");
+  const aside = join(ensureRunnerDir(env), "outbox-aside");
+  mkdirSync(aside, { recursive: true, mode: 0o700 });
+  let moved = 0;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json")) continue;
+    const path = join(dir, name);
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { sessionId?: string };
+    if (parsed.sessionId !== sessionId) continue;
+    renameSync(path, join(aside, name));
+    moved += 1;
+  }
+  return moved;
 }
 
 export function listOutbox(env: NodeJS.ProcessEnv = process.env): { name: string; body: string }[] {

@@ -105,6 +105,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
     /** T08: customer-computer project. Empty workspaceRoot means the runner chooses. */
     projectId: Schema.optionalKey(Schema.String),
+    /** Last runner event seq the cloud already stored for this thread. */
+    lastSeq: Schema.optionalKey(Schema.Number),
   }),
   Schema.Struct({
     type: Schema.Literal("session.prompt"),

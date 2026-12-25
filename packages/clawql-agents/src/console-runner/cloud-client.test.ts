@@ -17,12 +17,14 @@ type FakeCloud = {
   readonly commands: { seq: number; commandId: string; envelope: SessionEnvelope }[];
   close(): Promise<void>;
   setStatus(status: number): void;
+  setEventsStatus(status: number): void;
 };
 
 async function fakeCloud(): Promise<FakeCloud> {
   const events: SessionEnvelope[] = [];
   const commands: FakeCloud["commands"] = [];
   let status = 200;
+  let eventsStatus = 200;
   let acked = 0;
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -51,6 +53,16 @@ async function fakeCloud(): Promise<FakeCloud> {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
           envelopes: SessionEnvelope[];
         };
+        if (eventsStatus !== 200) {
+          const refused = body.envelopes.every(
+            (row) => row.event.type === "session.error" && row.event.code === "events_refused"
+          );
+          if (!refused) {
+            res.writeHead(eventsStatus, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "refused" }));
+            return;
+          }
+        }
         events.push(...body.envelopes);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ applied: body.envelopes.length }));
@@ -69,6 +81,9 @@ async function fakeCloud(): Promise<FakeCloud> {
     commands,
     setStatus(next) {
       status = next;
+    },
+    setEventsStatus(next) {
+      eventsStatus = next;
     },
     close: () =>
       new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
@@ -238,5 +253,99 @@ describe("runner cloud client", () => {
       (row) => row.event.type === "session.error" && row.event.code === "runner_restarted"
     );
     expect(restarted?.seq).toBe(5);
+  });
+
+  it("tells the cloud when a thread's events are set aside", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-cloud-aside-"));
+    const cloud = await fakeCloud();
+    const env = { CLAWQL_HOME: root, PATH: process.env.PATH ?? "" };
+    cloud.setEventsStatus(400);
+    cloud.commands.push({ seq: 1, commandId: "cmd_aside", envelope: startEnvelope("acs_aside") });
+    const abort = new AbortController();
+    const run = runCloudClient({
+      credentials: {
+        runnerId: "rnr_0123456789abcdef",
+        token: "clrnr_secret_token",
+        url: cloud.url,
+        label: "box",
+      },
+      env,
+      runnerVersion: "8.0.0",
+      allowLoopbackHttp: true,
+      signal: abort.signal,
+    });
+    const started = Date.now();
+    while (
+      !cloud.events.some(
+        (row) => row.event.type === "session.error" && row.event.code === "events_refused"
+      ) &&
+      Date.now() - started < 4000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    abort.abort();
+    await run.catch(() => undefined);
+    await cloud.close();
+    const refused = cloud.events.find(
+      (row) => row.event.type === "session.error" && row.event.code === "events_refused"
+    );
+    expect(refused?.sessionId).toBe("acs_aside");
+    expect(refused?.seq).toBeGreaterThan(0);
+  });
+
+  it("starts a later session.start after the remembered last seq", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-cloud-seq-"));
+    const cloud = await fakeCloud();
+    const env = { CLAWQL_HOME: root, PATH: process.env.PATH ?? "" };
+    cloud.commands.push({ seq: 1, commandId: "cmd_seq_1", envelope: startEnvelope("acs_seq") });
+    const abort = new AbortController();
+    const run = runCloudClient({
+      credentials: {
+        runnerId: "rnr_0123456789abcdef",
+        token: "clrnr_secret_token",
+        url: cloud.url,
+        label: "box",
+      },
+      env,
+      runnerVersion: "8.0.0",
+      allowLoopbackHttp: true,
+      signal: abort.signal,
+    });
+    const started = Date.now();
+    while (
+      cloud.events.filter((row) => row.event.type === "session.started").length < 1 &&
+      Date.now() - started < 4000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const firstLast = Math.max(...cloud.events.map((row) => row.seq), 0);
+    cloud.commands.push({
+      seq: 2,
+      commandId: "cmd_seq_2",
+      envelope: {
+        ...startEnvelope("acs_seq"),
+        event: {
+          type: "session.start",
+          orgId: "org_live",
+          workspaceRoot: "",
+          codingAgent: "opencode",
+          modelId: null,
+          lastSeq: 0,
+        },
+      },
+    });
+    const again = Date.now();
+    while (
+      cloud.events.filter((row) => row.event.type === "session.started").length < 2 &&
+      Date.now() - again < 4000
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    abort.abort();
+    await run.catch(() => undefined);
+    await cloud.close();
+    const starts = cloud.events.filter((row) => row.event.type === "session.started");
+    expect(starts).toHaveLength(2);
+    expect(starts[1]?.seq).toBeGreaterThan(firstLast);
   });
 });

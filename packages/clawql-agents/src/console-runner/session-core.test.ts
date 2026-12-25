@@ -43,6 +43,7 @@ async function startCore(input: {
   readonly mode?: "hosted" | "customer";
   readonly timeoutMs?: number;
   readonly projectFolder?: string;
+  readonly readLastSeq?: (sessionId: string) => number;
 }) {
   const seen: SessionEnvelope[] = [];
   const core = createConsoleRunnerCore({
@@ -53,6 +54,7 @@ async function startCore(input: {
     permissionTimeoutMs: input.timeoutMs,
     deltaFlushMs: 30,
     resolveProjectFolder: () => input.projectFolder ?? null,
+    readLastSeq: input.readLastSeq,
     emit: (envelope) => seen.push(envelope),
   });
   return { core, seen };
@@ -251,10 +253,77 @@ describe("console runner session core", () => {
   });
 
   it("refuses dangerous project folders", async () => {
+    const { homedir } = await import("node:os");
+    const { dirname } = await import("node:path");
     const root = await mkdtemp(join(tmpdir(), "clawql-core-deny-"));
     expect(() => assertProjectFolderAllowed("/", { CLAWQL_HOME: root })).toThrow(
       /cannot be a project/
     );
+    expect(() => assertProjectFolderAllowed(homedir(), { CLAWQL_HOME: root })).toThrow(
+      /cannot be a project/
+    );
+    expect(() => assertProjectFolderAllowed(dirname(homedir()), { CLAWQL_HOME: root })).toThrow(
+      /cannot be a project/
+    );
     expect(() => assertProjectFolderAllowed(join(root, "runner"), { CLAWQL_HOME: root })).toThrow();
+  });
+
+  it("allows a project folder under the home folder", async () => {
+    const { homedir } = await import("node:os");
+    const project = join(homedir(), `clawql-project-allow-${Date.now()}`);
+    await mkdir(project, { recursive: true });
+    try {
+      expect(assertProjectFolderAllowed(project, { CLAWQL_HOME: join(homedir(), ".ClawQL") })).toBe(
+        project
+      );
+    } finally {
+      execFileSync("rm", ["-rf", project]);
+    }
+  });
+
+  it("continues seq from the remembered last seq when lastSeq is stale", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-seq-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, fakeAcpAgent(commonHandlers), "utf8");
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({
+      root,
+      agentPath,
+      readLastSeq: () => 9,
+    });
+    await core.handle(
+      envelope("acs_seq", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        lastSeq: 5,
+      }),
+      "org_live"
+    );
+    expect(seen.find((row) => row.event.type === "session.started")?.seq).toBe(10);
+  });
+
+  it("sends unknown_session after the remembered last seq", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-unknown-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, fakeAcpAgent(commonHandlers), "utf8");
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({
+      root,
+      agentPath,
+      readLastSeq: () => 9,
+    });
+    await core.handle(
+      envelope("acs_missing", 1, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    const error = seen.find((row) => row.event.type === "session.error");
+    expect(error?.event.type).toBe("session.error");
+    if (error?.event.type === "session.error") {
+      expect(error.event.code).toBe("unknown_session");
+    }
+    expect(error?.seq).toBe(10);
   });
 });
