@@ -783,6 +783,10 @@ jobs:
       - name: Install dashboard deps
         run: npm ci --prefix apps/dashboard
 
+      - name: Install Playwright Chromium for dashboard layout tests
+        working-directory: apps/dashboard
+        run: npx playwright install chromium
+
       - name: Dashboard unit tests
         run: npm run test --prefix apps/dashboard
 
