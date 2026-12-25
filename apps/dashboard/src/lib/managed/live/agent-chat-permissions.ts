@@ -3,10 +3,11 @@
  * Local waiters wake immediately; any instance can decide via the journal.
  * Timeout or missing decision still resolves as reject-once (fail closed).
  */
-import { createHash } from "node:crypto";
-
 import type { AcpPermissionOutcome } from "clawql-agents";
+import { permissionArgumentDigest, permissionTimeoutMs } from "clawql-agents";
 import { Effect } from "effect";
+
+export { permissionArgumentDigest, permissionTimeoutMs };
 
 import {
   getAgentChatSessionEffect,
@@ -20,11 +21,6 @@ type Waiter = {
 const waiters = new Map<string, Waiter>();
 
 const POLL_MS = 100;
-
-export function permissionArgumentDigest(input: unknown): string {
-  const canonical = JSON.stringify(input ?? null);
-  return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
-}
 
 export {
   isHighTierAgentChatPermission,
@@ -119,15 +115,4 @@ export function resolveAgentPermission(
 /** Test helper: drop in-process waiters as if this process restarted. */
 export function clearAgentPermissionWaitersForTests(): void {
   waiters.clear();
-}
-
-/**
- * How long a parked permission waits for a person before fail-closed reject-once.
- * Default 30 minutes — long enough for E2 push + a short context switch; still
- * fail-closed. Override with CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS (ms, >= 50).
- */
-export function permissionTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = Number(env.CLAWQL_AGENT_CHAT_PERMISSION_TIMEOUT_MS ?? "");
-  if (Number.isFinite(raw) && raw >= 50) return raw;
-  return 30 * 60_000;
 }

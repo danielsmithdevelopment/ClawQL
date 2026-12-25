@@ -46,6 +46,7 @@ const SYNC_PAGES = [
   ["docs/getting-started/immutable-releases.md", "getting-started/immutable-releases"],
   ["docs/getting-started/migrate-to-8.0.md", "getting-started/migrate-to-8.0"],
   ["docs/getting-started/cloud.md", "getting-started/cloud"],
+  ["docs/getting-started/ontologiql-runner.md", "getting-started/ontologiql-runner"],
   ["docs/getting-started/agent-setup.md", "agent-setup"],
   ["docs/design/operator-target-architecture.md", "design/operator-target-architecture"],
   ["docs/ouroboros/daos-unified-architecture-specification-v2.7.md", "ouroboros/daos"],
