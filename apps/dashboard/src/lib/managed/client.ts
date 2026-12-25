@@ -502,7 +502,7 @@ export type ManagedAgentChatRepository = {
 export type ManagedAgentChatProvider = {
   readonly id: string;
   readonly label: string;
-  readonly kind: "local" | "coding-agent";
+  readonly kind: "local" | "coding-agent" | "cloud-model";
   readonly available: boolean;
   readonly models: readonly string[];
   readonly reason: string | null;

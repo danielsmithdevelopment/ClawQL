@@ -11,6 +11,8 @@ import { Effect } from "effect";
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
+import { randomBytes } from "node:crypto";
+
 import { ensureProjectWorktree, CustomerWorkspaceError } from "./customer-workspace.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
@@ -43,6 +45,8 @@ export type ConsoleRunnerCoreOptions = {
   readonly resolveProjectFolder?: (projectId: string) => string | null;
   readonly permissionTimeoutMs?: number;
   readonly deltaFlushMs?: number;
+  /** Last seq this computer already used for the thread. Survives reconnect. */
+  readonly readLastSeq?: (sessionId: string) => number;
 };
 
 type ParkedPermission = {
@@ -89,15 +93,31 @@ function runnerFailureText(error: unknown): string {
   return readableErrorText(error, "The coding agent stopped without an error message.");
 }
 
-function errorEnvelope(sessionId: string, code: string, message: string): SessionEnvelope {
+function errorEnvelope(
+  sessionId: string,
+  code: string,
+  message: string,
+  seq: number
+): SessionEnvelope {
   return {
     protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
     direction: "runner_to_console",
     sessionId,
-    seq: 1,
+    seq,
     at: nowIso(),
     event: { type: "session.error", code, message, retryable: false },
   };
+}
+
+/** Customer runners accept only https MCP addresses. A command would start a program. */
+export function customerMcpServers(
+  servers: readonly SessionMcpServer[]
+): readonly SessionMcpServer[] {
+  return servers.filter((server) => {
+    if (server.command) return false;
+    const url = server.url?.trim() ?? "";
+    return url.startsWith("https://");
+  });
 }
 
 export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): ConsoleRunnerCore {
@@ -180,7 +200,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     const chunks: string[] = [];
     let pendingDelta = "";
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
-    const messageId = `msg_${session.sessionId}`;
+    const messageId = `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`;
     const flushDelta = () => {
       if (deltaTimer) {
         clearTimeout(deltaTimer);
@@ -281,8 +301,10 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             mcpServers:
               session.codingAgent === "openclaw"
                 ? null
-                : (session.mcpServers as readonly AcpMcpServerRef[]),
-            additionalDirectories: session.additionalDirectories,
+                : ((mode === "customer"
+                    ? customerMcpServers(session.mcpServers)
+                    : session.mcpServers) as readonly AcpMcpServerRef[]),
+            additionalDirectories: mode === "customer" ? [] : session.additionalDirectories,
           });
           const applied = yield* applyAcpSessionModelEffect({
             sessionId: created.sessionId,
@@ -345,17 +367,25 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     const sink = emit ?? options.emit;
     const event = envelope.event as ConsoleToRunnerEvent;
     if (event.type === "session.start") {
+      const existing = sessions.get(envelope.sessionId);
+      const cloudLast = typeof event.lastSeq === "number" ? event.lastSeq : 0;
+      const remembered = Math.max(
+        options.readLastSeq?.(envelope.sessionId) ?? 0,
+        existing?.seq ?? 0
+      );
+      const startFrom = Math.max(cloudLast, remembered);
+      const startSeq = startFrom + 1;
       if (!event.orgId.trim() || event.orgId.trim() !== orgId) {
         sink(
           errorEnvelope(
             envelope.sessionId,
             "org_mismatch",
-            "Runner credential org does not match session.start."
+            "Runner credential org does not match session.start.",
+            startSeq
           )
         );
         return;
       }
-      const existing = sessions.get(envelope.sessionId);
       if (existing?.closeAcp) await existing.closeAcp();
       let workspaceRoot: string;
       try {
@@ -375,7 +405,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
                 : "workspace_unresolved",
             error instanceof Error
               ? error.message
-              : "Runner could not resolve the session workspace."
+              : "Runner could not resolve the session workspace.",
+            startSeq
           )
         );
         return;
@@ -383,13 +414,16 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       const session: LiveSession = {
         sessionId: envelope.sessionId,
         orgId: event.orgId.trim(),
-        seq: 0,
+        seq: startFrom,
         envelopes: [],
         workspaceRoot,
         codingAgent: event.codingAgent,
         modelId: event.modelId,
-        mcpServers: event.mcpServers ?? [],
-        additionalDirectories: event.additionalDirectories ?? [],
+        mcpServers:
+          mode === "customer"
+            ? customerMcpServers(event.mcpServers ?? [])
+            : (event.mcpServers ?? []),
+        additionalDirectories: mode === "customer" ? [] : (event.additionalDirectories ?? []),
         modelSecretRefs: event.modelSecretRefs ?? [],
         acpSessionId: null,
         closeAcp: null,
@@ -416,17 +450,20 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         errorEnvelope(
           envelope.sessionId,
           "org_mismatch",
-          "Runner credential org does not match this session."
+          "Runner credential org does not match this session.",
+          session.seq + 1
         )
       );
       return;
     }
     if (!session) {
+      const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
       sink(
         errorEnvelope(
           envelope.sessionId,
           "unknown_session",
-          "Runner has no live session for that id."
+          "Runner has no live session for that id.",
+          Math.max(1, remembered + 1)
         )
       );
       return;
