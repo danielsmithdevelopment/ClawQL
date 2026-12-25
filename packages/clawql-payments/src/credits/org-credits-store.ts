@@ -1,12 +1,14 @@
 /**
  * org-credits persistence. File mode keeps `$CLAWQL_HOME/Payments/org-credits.json`.
  * Postgres mode stores one encrypted row per org under `orgs/<orgId>/Payments/`.
+ * Companies are listed from those rows, so a leftover row stays visible.
  */
 
 import { join } from "node:path";
 import {
   decryptOrgCreditsBody,
   encryptOrgCreditsBody,
+  listPostgresJsonStatePaths,
   readJsonObjectFile,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
@@ -17,12 +19,15 @@ import {
 import { resolveClawqlHome, resolveOrgCreditsPath } from "../config/paths.js";
 import type { OrgCreditsFile, OrgRecord } from "./org.js";
 
+const ORG_CREDITS_ROW = /^orgs\/([^/]+)\/Payments\/org-credits\.json$/;
+
 function emptyFile(): OrgCreditsFile {
   return { version: 1, orgs: {} };
 }
 
 function parseFile(path: string, parsed: Record<string, unknown> | null): OrgCreditsFile {
   if (!parsed) return emptyFile();
+  if (parsed.deleted === true) return emptyFile();
   if (parsed.version !== 1) {
     throw new Error(`corrupt org credits store (expected version 1): ${path}`);
   }
@@ -58,19 +63,27 @@ function encryptFile(
   return encryptSecrets ? encryptOrgCreditsBody(body, env) : body;
 }
 
-async function loadIndexOrgIds(env: NodeJS.ProcessEnv): Promise<string[]> {
-  const path = resolveOrgCreditsPath(env);
-  const parsed = await readJsonObjectFile(path);
-  if (!parsed) return [];
-  if (Array.isArray(parsed.orgIds)) {
-    return parsed.orgIds.filter((id): id is string => typeof id === "string" && id.trim() !== "");
+function orgFromParsed(
+  orgId: string,
+  path: string,
+  parsed: Record<string, unknown> | null,
+  env: NodeJS.ProcessEnv
+): OrgRecord | undefined {
+  if (!parsed || parsed.deleted === true) return undefined;
+  const file = parseFile(path, decryptFile(parsed, env));
+  return file.orgs[orgId] ?? Object.values(file.orgs)[0];
+}
+
+async function listOrgIdsFromRows(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const rels = await listPostgresJsonStatePaths(env);
+  const ids: string[] = [];
+  for (const rel of rels) {
+    const match = ORG_CREDITS_ROW.exec(rel);
+    const orgId = match?.[1]?.trim() ?? "";
+    if (!orgId) continue;
+    ids.push(orgId);
   }
-  if (parsed.orgs && typeof parsed.orgs === "object" && !Array.isArray(parsed.orgs)) {
-    throw new Error(
-      `org-credits.json is still a combined file in Postgres mode; run state migrate --from-files`
-    );
-  }
-  return [];
+  return ids;
 }
 
 export async function loadOrgCreditsStore(
@@ -82,14 +95,10 @@ export async function loadOrgCreditsStore(
     if (!parsed) return emptyFile();
     return parseFile(path, decryptFile(parsed, env));
   }
-  const orgIds = await loadIndexOrgIds(env);
+  const orgIds = await listOrgIdsFromRows(env);
   const orgs: Record<string, OrgRecord> = {};
   for (const orgId of orgIds) {
-    const path = orgRowPath(env, orgId);
-    const parsed = await readJsonObjectFile(path);
-    if (!parsed) continue;
-    const file = parseFile(path, decryptFile(parsed, env));
-    const org = file.orgs[orgId] ?? Object.values(file.orgs)[0];
+    const org = await loadOrgCreditsRecord(orgId, env);
     if (org) orgs[orgId] = org;
   }
   return { version: 1, orgs };
@@ -107,15 +116,7 @@ export async function loadOrgCreditsRecord(
   }
   const path = orgRowPath(env, key);
   const parsed = await readJsonObjectFile(path);
-  if (!parsed) return undefined;
-  const file = parseFile(path, decryptFile(parsed, env));
-  return file.orgs[key] ?? Object.values(file.orgs)[0];
-}
-
-async function writeIndex(env: NodeJS.ProcessEnv, orgIds: string[]): Promise<void> {
-  const path = resolveOrgCreditsPath(env);
-  const next = { version: 1, orgIds: [...new Set(orgIds)].sort() };
-  await updateJsonObject(path, () => next);
+  return orgFromParsed(key, path, parsed, env);
 }
 
 async function writeOrgRow(
@@ -141,7 +142,7 @@ export async function saveOrgCreditsStore(
     await writeJsonObjectFileAtomic(path, encryptFile(file, env, false), { mode: 0o600 });
     return;
   }
-  const previous = await loadIndexOrgIds(env);
+  const previous = await listOrgIdsFromRows(env);
   const nextIds = Object.keys(file.orgs);
   for (const orgId of nextIds) {
     await writeOrgRow(env, orgId, file.orgs[orgId] ?? null);
@@ -149,7 +150,48 @@ export async function saveOrgCreditsStore(
   for (const orgId of previous) {
     if (!file.orgs[orgId]) await writeOrgRow(env, orgId, null);
   }
-  await writeIndex(env, nextIds);
+}
+
+export async function mutateOrgCreditsRecord<T>(
+  orgId: string,
+  env: NodeJS.ProcessEnv,
+  change: (
+    current: OrgRecord | undefined
+  ) =>
+    { next: OrgRecord | undefined; result: T } | Promise<{ next: OrgRecord | undefined; result: T }>
+): Promise<T> {
+  const key = orgId.trim().toLowerCase();
+  if (!key) throw new Error("orgId is required");
+  if (!usesPostgres(env)) {
+    return mutateOrgCreditsStore(env, async (file) => {
+      const changed = await change(file.orgs[key]);
+      if (!changed.next) delete file.orgs[key];
+      else file.orgs[key] = changed.next;
+      return changed.result;
+    });
+  }
+
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const before = await loadOrgCreditsRecord(key, env);
+    const working = before ? (JSON.parse(JSON.stringify(before)) as OrgRecord) : undefined;
+    const changed = await change(working);
+    const path = orgRowPath(env, key);
+    try {
+      await updateJsonObject(path, async (current) => {
+        const latest = orgFromParsed(key, path, current, env);
+        if (JSON.stringify(latest ?? null) !== JSON.stringify(before ?? null)) {
+          throw new Error("org-credits conflict");
+        }
+        if (!changed.next) return { version: 1, orgs: {}, deleted: true, orgId: key };
+        return encryptFile({ version: 1, orgs: { [key]: changed.next } }, env, true);
+      });
+      return changed.result;
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === "org-credits conflict") continue;
+      throw cause;
+    }
+  }
+  throw new Error("org-credits update conflicted too many times");
 }
 
 export async function mutateOrgCreditsStore<T>(
@@ -180,9 +222,8 @@ export async function mutateOrgCreditsStore<T>(
       const path = orgRowPath(env, orgId);
       try {
         await updateJsonObject(path, async (current) => {
-          const latest = current ? parseFile(path, decryptFile(current, env)) : emptyFile();
-          const latestOrg = latest.orgs[orgId] ?? Object.values(latest.orgs)[0];
-          if (JSON.stringify(latestOrg ?? null) !== JSON.stringify(beforeOrg ?? null)) {
+          const latest = orgFromParsed(orgId, path, current, env);
+          if (JSON.stringify(latest ?? null) !== JSON.stringify(beforeOrg ?? null)) {
             throw new Error("org-credits conflict");
           }
           if (!nextOrg) return { version: 1, orgs: {}, deleted: true, orgId };
@@ -195,25 +236,6 @@ export async function mutateOrgCreditsStore<T>(
         }
         throw cause;
       }
-    }
-    if (conflict) continue;
-    const nextIds = Object.keys(working.orgs).sort();
-    const beforeIds = Object.keys(before.orgs).sort();
-    if (JSON.stringify(nextIds) !== JSON.stringify(beforeIds)) {
-      await updateJsonObject(resolveOrgCreditsPath(env), async (current) => {
-        const latest = current && Array.isArray(current.orgIds) ? current.orgIds : [];
-        const latestIds = latest.filter((id): id is string => typeof id === "string").sort();
-        if (JSON.stringify(latestIds) !== JSON.stringify(beforeIds) && latestIds.length > 0) {
-          throw new Error("org-credits conflict");
-        }
-        return { version: 1, orgIds: nextIds };
-      }).catch((cause) => {
-        if (cause instanceof Error && cause.message === "org-credits conflict") {
-          conflict = true;
-          return { version: 1, orgIds: nextIds };
-        }
-        throw cause;
-      });
     }
     if (conflict) continue;
     return result;

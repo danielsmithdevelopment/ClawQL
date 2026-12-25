@@ -9,7 +9,6 @@ import {
   getMcpRequestContext,
   loadDocumentDataPolicyEffect,
   orgIdFromStatePath,
-  parseAgentSessionIndex,
   readJsonObjectFile,
   resolveDocumentDataPolicyPathEffect,
   resolveStateHome,
@@ -45,12 +44,10 @@ async function sessionIsLocalOnly(sessionId: string | undefined): Promise<boolea
   const journalPath = join(dirname(policyPath), "agent-sessions.json");
   try {
     if (shouldUsePostgresJsonState(journalPath)) {
-      const ids = parseAgentSessionIndex(await readJsonObjectFile(journalPath));
-      if (!ids.includes(id)) return false;
       const row = await readJsonObjectFile(
         join(dirname(journalPath), "agent-sessions", `${id}.json`)
       );
-      if (!row) return false;
+      if (!row || (row.deleted === true && typeof row.encryptedSecrets !== "string")) return false;
       const orgId = orgIdFromStatePath(journalPath, resolveStateHome());
       const session = decryptAgentSessionThread(row, orgId);
       return session.localOnly === true;

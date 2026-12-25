@@ -22,6 +22,6 @@ Postgres mode (`CLAWQL_STATE_DATABASE_URL`) moves allowlisted JSON stores into `
 
 `Payments/org-credits.json` moves to Postgres as one encrypted row per org (`orgs/<orgId>/Payments/org-credits.json`). Purchase tokens and Checkout session ids use the same AES-GCM scheme as connection secrets. File mode keeps the combined file when `CLAWQL_STATE_DATABASE_URL` is unset.
 
-`Dashboard/agent-sessions.json` moves to Postgres as an index plus one encrypted row per thread (`Dashboard/agent-sessions/<sessionId>.json`). File mode keeps the combined journal.
+`Dashboard/agent-sessions.json` moves to Postgres as one encrypted row per thread (`Dashboard/agent-sessions/<sessionId>.json`). Threads are listed from those rows. File mode keeps the combined journal.
 
 `npm run check:state-direct-reads` fails when a new direct `readFileSync` or `existsSync` appears for an allowlisted store.

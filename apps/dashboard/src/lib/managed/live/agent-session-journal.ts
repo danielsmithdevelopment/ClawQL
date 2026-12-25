@@ -7,12 +7,15 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import {
-  agentSessionIndexBody,
+  AGENT_SESSION_THREAD_KIND,
   decryptAgentSessionThread,
   encryptAgentSessionThread,
+  isSafeAgentSessionId,
+  listPostgresJsonStatePaths,
+  listPostgresJsonStatePathsForOrg,
   orgIdFromStatePath,
-  parseAgentSessionIndex,
   readJsonObjectFile,
+  relativeStatePath,
   resolveStateHome,
   shouldUsePostgresJsonState,
   updateJsonObject,
@@ -605,19 +608,58 @@ function journalOrgId(path: string, env: NodeJS.ProcessEnv): string | null {
   return orgIdFromStatePath(path, env.CLAWQL_HOME?.trim() || resolveStateHome(env));
 }
 
+function threadPrefixFor(journalPath: string, env: NodeJS.ProcessEnv): string {
+  const home = resolveStateHome(env);
+  const dir = relativeStatePath(journalPath, home).replace(/\/agent-sessions\.json$/, "");
+  return `${dir}/agent-sessions/`;
+}
+
+function threadIdFromRel(rel: string, prefix: string): string | null {
+  if (!rel.startsWith(prefix) || !rel.endsWith(".json")) return null;
+  const id = rel.slice(prefix.length, -".json".length);
+  return isSafeAgentSessionId(id) ? id : null;
+}
+
+function isThreadTombstone(row: Record<string, unknown>): boolean {
+  return row.deleted === true && typeof row.encryptedSecrets !== "string";
+}
+
+async function listThreadIds(journalPath: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const prefix = threadPrefixFor(journalPath, env);
+  const orgId = journalOrgId(journalPath, env);
+  const rels = orgId
+    ? await listPostgresJsonStatePathsForOrg(orgId, env)
+    : await listPostgresJsonStatePaths(env);
+  const ids: string[] = [];
+  for (const rel of rels) {
+    const id = threadIdFromRel(rel, prefix);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+async function readThreadSession(
+  journalPath: string,
+  sessionId: string,
+  env: NodeJS.ProcessEnv
+): Promise<AgentChatSession | null> {
+  if (!isSafeAgentSessionId(sessionId)) return null;
+  const row = await readJsonObjectFile(threadPathFor(journalPath, sessionId));
+  if (!row || isThreadTombstone(row)) return null;
+  const orgId = journalOrgId(journalPath, env);
+  return normalizeAgentChatSession(decryptAgentSessionThread(row, orgId, env));
+}
+
 async function readJournal(
   path: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<JournalFile> {
   if (shouldUsePostgresJsonState(path, env)) {
-    const parsed = await readJsonObjectFile(path);
-    const ids = parseAgentSessionIndex(parsed);
-    const orgId = journalOrgId(path, env);
+    const ids = await listThreadIds(path, env);
     const sessions: AgentChatSession[] = [];
     for (const id of ids) {
-      const row = await readJsonObjectFile(threadPathFor(path, id));
-      if (!row) continue;
-      sessions.push(normalizeAgentChatSession(decryptAgentSessionThread(row, orgId, env)));
+      const session = await readThreadSession(path, id, env);
+      if (session) sessions.push(session);
     }
     return { version: AGENT_CHAT_JOURNAL_VERSION, sessions };
   }
@@ -656,18 +698,26 @@ async function persistJournal(
       const before = prevById.get(session.id);
       if (before && JSON.stringify(before) === JSON.stringify(session)) continue;
       await updateJsonObject(threadPathFor(path, session.id), (current) => {
-        if (current && before) {
+        if (current && before && current.deleted !== true) {
           const latest = normalizeAgentChatSession(decryptAgentSessionThread(current, orgId, env));
           if (JSON.stringify(latest) !== JSON.stringify(before)) {
             throw new Error("agent-session conflict");
           }
+        } else if (current && !before && current.deleted !== true) {
+          throw new Error("agent-session conflict");
         }
         return encryptAgentSessionThread(session as unknown as Record<string, unknown>, orgId, env);
       });
     }
-    const prevIds = previous.map((session) => session.id);
-    if (JSON.stringify(prevIds) !== JSON.stringify(nextIds)) {
-      await updateJsonObject(path, () => agentSessionIndexBody(nextIds));
+    const nextIdSet = new Set(nextIds);
+    for (const before of previous) {
+      if (nextIdSet.has(before.id)) continue;
+      await updateJsonObject(threadPathFor(path, before.id), () => ({
+        version: AGENT_CHAT_JOURNAL_VERSION,
+        kind: AGENT_SESSION_THREAD_KIND,
+        id: before.id,
+        deleted: true,
+      }));
     }
     return;
   }
@@ -714,10 +764,23 @@ export const getAgentChatSessionEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession | null, Error> =>
-  // Archived threads stay openable by id; soft-deleted threads are gone from get.
-  listAgentChatSessionsEffect({ ...input, includeArchived: true }).pipe(
-    Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null)
-  );
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
+    const session = yield* Effect.tryPromise({
+      try: async () => {
+        if (shouldUsePostgresJsonState(path, env)) {
+          return readThreadSession(path, input.id, env);
+        }
+        const journal = await readJournal(path, env);
+        return journal.sessions.find((row) => row.id === input.id) ?? null;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    // Archived threads stay openable by id; soft-deleted threads are gone from get.
+    if (!session || session.deletedAt) return null;
+    return session;
+  });
 
 export const mutateAgentChatJournalEffect = <A>(input: {
   readonly orgId?: string | null;

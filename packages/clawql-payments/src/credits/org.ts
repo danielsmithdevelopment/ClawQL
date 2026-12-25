@@ -13,6 +13,7 @@ import { Context, Data, Effect, Layer } from "effect";
 import {
   loadOrgCreditsRecord,
   loadOrgCreditsStore,
+  mutateOrgCreditsRecord,
   mutateOrgCreditsStore,
   saveOrgCreditsStore,
 } from "./org-credits-store.js";
@@ -199,15 +200,22 @@ async function saveOrgCreditsFile(
   await saveOrgCreditsStore(file, env);
 }
 
-async function mutateOrgCreditsFile<T>(
+async function mutateOneOrgFile<T>(
+  orgId: string,
   env: NodeJS.ProcessEnv,
   change: (file: OrgCreditsFile) => T | Promise<T>
 ): Promise<T> {
-  return mutateOrgCreditsStore(env, async (file) => {
+  const key = orgId.trim().toLowerCase();
+  return mutateOrgCreditsRecord(key, env, async (current) => {
+    const file: OrgCreditsFile = {
+      version: 1,
+      orgs: current ? { [key]: current } : {},
+    };
     const migrated = migrateOrgCreditsFile(file, env);
     file.orgs = migrated.file.orgs;
     file.version = migrated.file.version;
-    return change(file);
+    const result = await change(file);
+    return { next: file.orgs[key], result };
   });
 }
 
@@ -274,7 +282,7 @@ async function createOrgImpl(
   const admin = input.billingAdminTenantId.trim();
   if (!admin) throw new Error("billingAdminTenantId is required");
 
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(orgId, env, (file) => {
     if (file.orgs[orgId]) throw new Error(`Org already exists: ${orgId}`);
 
     const now = new Date().toISOString();
@@ -371,7 +379,7 @@ async function patchOrgBillingImpl(
   input: PatchOrgBillingInput,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -464,8 +472,25 @@ async function getOrgImpl(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord | undefined> {
-  await loadOrgCreditsFile(env);
-  return loadOrgCreditsRecord(orgId, env);
+  const key = orgId.trim().toLowerCase();
+  const org = await loadOrgCreditsRecord(key, env);
+  if (!org) return undefined;
+  const migrated = migrateOrgCreditsFile(
+    { version: 1, orgs: { [key]: JSON.parse(JSON.stringify(org)) as OrgRecord } },
+    env
+  );
+  const next = migrated.file.orgs[key] ?? org;
+  if (migrated.changed) {
+    await mutateOrgCreditsRecord(key, env, async (current) => {
+      if (!current) return { next: undefined, result: undefined };
+      const again = migrateOrgCreditsFile(
+        { version: 1, orgs: { [key]: JSON.parse(JSON.stringify(current)) as OrgRecord } },
+        env
+      );
+      return { next: again.file.orgs[key] ?? current, result: undefined };
+    });
+  }
+  return next;
 }
 
 export function getOrgEffect(
@@ -589,7 +614,7 @@ async function deleteOrgImpl(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord | undefined> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(orgId, env, (file) => {
     const key = orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) return undefined;
@@ -621,7 +646,7 @@ async function setOrgRolePoliciesImpl(
   policies: OrgRolePolicy[],
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(orgId, env, (file) => {
     const key = orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${orgId}`);
@@ -676,7 +701,7 @@ async function addOrgMemberImpl(
   input: AddOrgMemberInput,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -859,7 +884,7 @@ async function setOrgSsoPolicyImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -935,7 +960,7 @@ async function inviteOrgMemberImpl(
     input.memberTenantId?.trim() ||
     `${input.orgId.trim().toLowerCase()}:${email.replace(/[^a-z0-9]+/gi, "-")}`;
 
-  return mutateOrgCreditsFile(env, async (file) => {
+  return mutateOneOrgFile(input.orgId, env, async (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -1046,7 +1071,7 @@ async function bindOrgMemberUserIdImpl(
   const fromId = input.fromMemberTenantId.trim();
   const toId = input.toMemberTenantId.trim();
   if (!fromId || !toId) throw new Error("member user id bind requires both ids");
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -1151,7 +1176,7 @@ async function setOrgSeatPolicyImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -1204,7 +1229,7 @@ async function setMemberReportsToImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  return mutateOrgCreditsFile(env, (file) => {
+  return mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -1393,7 +1418,7 @@ async function changeOrgMemberRoleImpl(
 ): Promise<OrgRecord> {
   const { parseOrgMemberRole, orgMemberRoleRank, resolveActorOrgRole, isOrgBillingAdmin } =
     await import("./team-invites.js");
-  const org = await mutateOrgCreditsFile(env, async (file) => {
+  const org = await mutateOneOrgFile(input.orgId, env, async (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
@@ -1531,7 +1556,7 @@ async function setMemberStatus(
   },
   env: NodeJS.ProcessEnv
 ): Promise<OrgRecord> {
-  const org = await mutateOrgCreditsFile(env, (file) => {
+  const org = await mutateOneOrgFile(input.orgId, env, (file) => {
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);

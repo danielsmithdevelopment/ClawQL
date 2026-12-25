@@ -1,6 +1,8 @@
 export * from "./sha256.js";
 export {
+  jsonObjectFileReadCountForTests,
   readJsonObjectFile,
+  resetJsonObjectFileReadCountForTests,
   updateJsonObject,
   writeJsonObjectFileAtomic,
   type UpdateJsonObjectChange,
@@ -19,8 +21,10 @@ export {
   isPostgresAllowlistedStatePath,
   resolveStateHome,
   listPostgresJsonStatePaths,
+  listPostgresJsonStatePathsForOrg,
   CLAWQL_STATE_PATH_READER_ROLE,
   orgIdFromStatePath,
+  relativeStatePath,
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,

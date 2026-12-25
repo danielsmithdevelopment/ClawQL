@@ -841,6 +841,32 @@ export async function updatePostgresJsonObject(
  * bodies. Callable only through the system role so a tenant query cannot
  * enumerate other orgs.
  */
+/**
+ * Relative paths visible to one org. Uses the tenant role so the query
+ * cannot see another org's rows.
+ */
+export async function listPostgresJsonStatePathsForOrg(
+  orgId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string[]> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const id = orgId.trim();
+    if (!id) {
+      throw new StateDatabaseError({
+        reason: "org id is required to list org state paths",
+      });
+    }
+    return withRoleTransaction(env, id, async (client) => {
+      const result = await client.query<{ path: string }>(
+        `SELECT path FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 ORDER BY path`,
+        [home]
+      );
+      return result.rows.map((row) => row.path);
+    });
+  });
+}
+
 export async function listPostgresJsonStatePaths(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string[]> {

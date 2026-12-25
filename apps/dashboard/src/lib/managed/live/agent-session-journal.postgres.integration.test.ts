@@ -2,9 +2,11 @@
  * Agent Chat journal against Postgres JSON state. Skips unless
  * CLAWQL_STATE_DATABASE_URL is set.
  */
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -13,9 +15,12 @@ import {
   queryStateAsRoleForTests,
   readJsonObjectFile,
   releaseStatePostgresTestLock,
+  jsonObjectFileReadCountForTests,
+  resetJsonObjectFileReadCountForTests,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  writeJsonObjectFileAtomic,
 } from "clawql-core";
 
 import {
@@ -232,6 +237,132 @@ describe.skipIf(!dbUrl)("agent session journal Postgres", () => {
       await expect(
         Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org-a", env: process.env }))
       ).rejects.toThrow(/state database unavailable/);
+    });
+  });
+
+  it("lets two processes create two threads at once", async () => {
+    await withPg(async (_home, env) => {
+      const dashboardRoot = fileURLToPath(new URL("../../../..", import.meta.url));
+      const vitestBin = fileURLToPath(
+        new URL("../../../../node_modules/vitest/vitest.mjs", import.meta.url)
+      );
+      const run = (title: string) =>
+        new Promise<void>((resolve, reject) => {
+          const child = spawn(
+            process.execPath,
+            [vitestBin, "run", "src/lib/managed/live/agent-session-create-worker.test.ts"],
+            {
+              cwd: dashboardRoot,
+              env: {
+                ...env,
+                CLAWQL_WORKER_CREATE_THREAD: "1",
+                CLAWQL_WORKER_THREAD_TITLE: title,
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+            }
+          );
+          let stderr = "";
+          child.stderr?.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("exit", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`worker ${title} exited ${code}: ${stderr}`));
+          });
+        });
+      await Promise.all([run("thread-a"), run("thread-b")]);
+      const listed = await Effect.runPromise(
+        listAgentChatSessionsEffect({ orgId: "org-race", env, includeArchived: true })
+      );
+      expect(listed.map((row) => row.title).sort()).toEqual(["thread-a", "thread-b"]);
+    });
+  }, 90_000);
+
+  it("lists a thread row left behind without an index entry", async () => {
+    await withPg(async (home, env) => {
+      const session = createAgentChatSession({
+        title: "Kept thread",
+        codingAgent: "Cursor",
+        providerId: "cursor",
+        providerLabel: "Cursor",
+        modelId: "Agent default",
+      });
+      await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: "org-a",
+          env,
+          mutate: (sessions) => ({ sessions: [session, ...sessions], result: session }),
+        })
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "orgs", "org-a", "Dashboard", "agent-sessions", "acs_leftover.json"),
+        {
+          id: "acs_leftover",
+          title: "Leftover thread",
+          status: "idle",
+          permissionPolicy: "approval-required",
+          codingAgent: null,
+          providerId: null,
+          providerLabel: null,
+          modelId: null,
+          reason: null,
+          createdByUserId: null,
+          createdAt: "2026-12-17T08:00:00.000Z",
+          updatedAt: "2026-12-17T08:00:00.000Z",
+          messages: [],
+          pendingPermission: null,
+          workspaceLabel: null,
+          activity: [],
+          changes: [],
+          queued: [],
+          checkpointRef: null,
+        }
+      );
+      const listed = await Effect.runPromise(
+        listAgentChatSessionsEffect({ orgId: "org-a", env, includeArchived: true })
+      );
+      expect(listed.map((row) => row.id).sort()).toEqual([session.id, "acs_leftover"].sort());
+      const loaded = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: "acs_leftover", orgId: "org-a", env })
+      );
+      expect(loaded?.title).toBe("Leftover thread");
+    });
+  });
+
+  it("reads one thread by id without loading 200 threads", async () => {
+    await withPg(async (home, env) => {
+      const dir = join(home, "orgs", "org-a", "Dashboard", "agent-sessions");
+      await mkdir(dir, { recursive: true });
+      for (let i = 0; i < 200; i++) {
+        const id = `acs_${String(i).padStart(3, "0")}`;
+        await writeJsonObjectFileAtomic(join(dir, `${id}.json`), {
+          id,
+          title: `Thread ${i}`,
+          status: "idle",
+          permissionPolicy: "approval-required",
+          codingAgent: null,
+          providerId: null,
+          providerLabel: null,
+          modelId: null,
+          reason: null,
+          createdByUserId: null,
+          createdAt: "2026-12-17T08:00:00.000Z",
+          updatedAt: "2026-12-17T08:00:00.000Z",
+          messages: [],
+          pendingPermission: null,
+          workspaceLabel: null,
+          activity: [],
+          changes: [],
+          queued: [],
+          checkpointRef: null,
+        });
+      }
+      resetJsonObjectFileReadCountForTests();
+      const loaded = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: "acs_042", orgId: "org-a", env })
+      );
+      expect(loaded?.title).toBe("Thread 42");
+      expect(jsonObjectFileReadCountForTests()).toBeLessThan(5);
     });
   });
 });

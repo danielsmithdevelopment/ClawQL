@@ -1,9 +1,11 @@
 /**
  * org-credits against Postgres JSON state. Skips unless CLAWQL_STATE_DATABASE_URL is set.
  */
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   acquireStatePostgresTestLock,
@@ -14,9 +16,10 @@ import {
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  writeJsonObjectFileAtomic,
 } from "clawql-core";
 
-import { createOrg, getOrg, patchOrgBilling, resetOrgCreditsForTests } from "./org.js";
+import { createOrg, getOrg, listOrgs, patchOrgBilling, resetOrgCreditsForTests } from "./org.js";
 
 const dbUrl = stateDatabaseUrl();
 
@@ -172,6 +175,60 @@ describe.skipIf(!dbUrl)("org-credits Postgres", () => {
       process.env.CLAWQL_STATE_DATABASE_URL = down.CLAWQL_STATE_DATABASE_URL;
       await resetStatePostgresPoolForTests();
       await expect(getOrg("org-a", down)).rejects.toThrow(/state database unavailable/);
+    });
+  });
+
+  it("lets two processes create two companies at once", async () => {
+    await withPg(async (_home, env) => {
+      const worker = fileURLToPath(new URL("./org-credits-create-worker.ts", import.meta.url));
+      const run = (orgId: string) =>
+        new Promise<void>((resolve, reject) => {
+          const child = spawn(process.execPath, ["--import", "tsx", worker], {
+            env: { ...env, CLAWQL_WORKER_ORG_ID: orgId },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stderr = "";
+          child.stderr?.on("data", (chunk) => {
+            stderr += String(chunk);
+          });
+          child.on("exit", (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`worker ${orgId} exited ${code}: ${stderr}`));
+          });
+        });
+      await Promise.all([run("org-race-a"), run("org-race-b")]);
+      const listed = (await listOrgs(env)).map((org) => org.orgId).sort();
+      expect(listed).toEqual(["org-race-a", "org-race-b"]);
+      expect((await getOrg("org-race-a", env))?.orgId).toBe("org-race-a");
+      expect((await getOrg("org-race-b", env))?.orgId).toBe("org-race-b");
+    });
+  }, 60_000);
+
+  it("lists a company row left behind without an index entry", async () => {
+    await withPg(async (home, env) => {
+      await createOrg({ orgId: "org-kept", billingAdminTenantId: "admin-kept" }, env);
+      await writeJsonObjectFileAtomic(
+        join(home, "orgs", "org-left", "Payments", "org-credits.json"),
+        {
+          version: 1,
+          orgs: {
+            "org-left": {
+              orgId: "org-left",
+              displayName: "org-left",
+              poolTenantId: "org:org-left:pool",
+              billingAdminTenantIds: ["admin-left"],
+              rolePolicies: [{ roleId: "staff", defaultGrantCents: 5000 }],
+              members: [],
+              periodEndPolicy: "expire_to_pool",
+              createdAt: "2026-12-17T08:00:00.000Z",
+              updatedAt: "2026-12-17T08:00:00.000Z",
+            },
+          },
+        }
+      );
+      const listed = (await listOrgs(env)).map((org) => org.orgId).sort();
+      expect(listed).toEqual(["org-kept", "org-left"]);
+      expect((await getOrg("org-left", env))?.orgId).toBe("org-left");
     });
   });
 });
