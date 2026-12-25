@@ -214,6 +214,17 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
     await Effect.runPromise(appendMcpToolAttemptEffect(toolName, args[0]));
 
     const mcpCtxStart = getMcpRequestContext();
+    const { sessionBlocksOutboundTools, toolMaySendDataOut, LOCAL_ONLY_OUTBOUND_ERROR } =
+      await import("./local-only-outbound.js");
+    if (toolMaySendDataOut(toolName) && (await sessionBlocksOutboundTools())) {
+      await Effect.runPromise(
+        appendMcpToolResultEffect(toolName, false, LOCAL_ONLY_OUTBOUND_ERROR)
+      );
+      return {
+        content: [{ type: "text" as const, text: LOCAL_ONLY_OUTBOUND_ERROR }],
+        isError: true,
+      } as TResult;
+    }
     const scopeDecision = decideAtrToolScope(toolName, mcpCtxStart?.atrScopeTokens);
     if (!scopeDecision.allow) {
       const reason = scrubTextWithEnvSecretsSync(scopeDecision.reason);

@@ -79,13 +79,8 @@ import {
   handleAgentChatWaitChildToolInput,
 } from "./agent-chat-env-tools.js";
 import { getMcpRequestContext, tenantScopedSessionId } from "./mcp-request-context.js";
-import {
-  decideDocumentRelease,
-  destinationFromAiProvider,
-  isDocumentNote,
-  loadDocumentDataPolicyEffect,
-  noteProcessRegisteredCapabilityTools,
-} from "clawql-core";
+import { noteProcessRegisteredCapabilityTools } from "clawql-core";
+import { LOCAL_ONLY_OUTBOUND_ERROR, sessionBlocksOutboundTools } from "./local-only-outbound.js";
 import { resolveOrgConnectionHome } from "../provider-vault/org-connection-secrets.js";
 
 /** Lazily loaded when INSTANCE_SPEC/tier enables the matching surface (§11.1 zero-import). */
@@ -255,41 +250,19 @@ export async function handleClawqlExecuteToolInput(
       const mcpCtx = getMcpRequestContext();
       const sessionId = tenantScopedSessionId(mcpCtx);
       const tenantId = mcpCtx?.tenantId?.trim();
-      if (sessionId) {
-        const { getSessionLabelsSync } = yield* Effect.promise(() => import("clawql-api"));
-        const labels = getSessionLabelsSync(sessionId);
-        const policy = yield* loadDocumentDataPolicyEffect({
-          orgId: mcpCtx?.orgId ?? mcpCtx?.tenantId,
-        });
-        const labelList = [...labels];
-        const destination = destinationFromAiProvider(mcpCtx?.aiProvider);
-        const documentSession = isDocumentNote({ labels: labelList });
-        const readLocalOnly =
-          labelList.some((label) => label.trim().toLowerCase() === "data:local-only") ||
-          (documentSession && policy.documents !== "cloud_allowed") ||
-          (documentSession &&
-            destination.kind === "third-party" &&
-            !!destination.provider &&
-            !decideDocumentRelease({
-              policy,
-              labels: labelList,
-              isDocument: true,
-              destination,
-            }).release);
-        if (readLocalOnly) {
-          return {
-            content: [
-              {
-                type: "text" as const,
-                text: JSON.stringify({
-                  ok: false,
-                  error:
-                    "This session read local-only document text, so calls that send data outside are refused.",
-                }),
-              },
-            ],
-          };
-        }
+      const blocked = yield* Effect.promise(() => sessionBlocksOutboundTools());
+      if (blocked) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({
+                ok: false,
+                error: LOCAL_ONLY_OUTBOUND_ERROR,
+              }),
+            },
+          ],
+        };
       }
       const useCelld = yield* Effect.promise(() => coreCelldProxyEnabledAsync());
       if (useCelld) {

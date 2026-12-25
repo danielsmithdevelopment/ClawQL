@@ -198,6 +198,7 @@ type Command =
   | "release"
   | "ontology"
   | "memory"
+  | "documents"
   | "state"
   | "sync"
   | "sandbox"
@@ -466,6 +467,7 @@ function parse(argv: string[]): {
     cmd === "release" ||
     cmd === "ontology" ||
     cmd === "memory" ||
+    cmd === "documents" ||
     cmd === "state" ||
     cmd === "sync" ||
     cmd === "sandbox" ||
@@ -612,6 +614,11 @@ ontology (ADR 0009 — enterprise Ontology + meta-ontology v0.1):
   generate        Emit read MCP tools.json + TypeScript stub (--out DIR)
   scaffold        Layer 2: scaffold CQE entity from JSON Schema
   meta            Layer 3: status | patterns | promote
+
+documents (self-hosted, no API key):
+  policy          Show whether cloud models may read uploads
+  allow-cloud     Allow named providers: --provider anthropic,openai
+  keep-local      Keep uploads off every AI provider
 
 memory (OKF v0.2 vault):
   lint            Validate OKF trust signals (--check-stale, --open-prs)
@@ -2187,6 +2194,15 @@ async function main(): Promise<void> {
       "Usage: clawql ontology lint | generate --out DIR | init | create-entity <Name> | import --pack legal | scaffold --schema FILE | meta status|patterns|promote"
     );
     process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "documents") {
+    const { runDocumentsPolicyCli } = await import("./documents-policy-cli.js");
+    process.exitCode = await runDocumentsPolicyCli({
+      action: subcmd,
+      providers: typeof flags.provider === "string" ? flags.provider : undefined,
+    });
     return;
   }
 

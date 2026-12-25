@@ -83,9 +83,14 @@ function scopeFromReq(req: VirtualKeyRequest): string | undefined {
 }
 
 /** Provider comes from the verified virtual key only. */
-function withKeyProvider<T>(req: VirtualKeyRequest, fn: () => Promise<T>): Promise<T> {
-  const aiProvider = req.virtualKey?.aiProvider?.trim() || undefined;
-  return runWithMcpRequestContext({ aiProvider }, fn);
+async function withKeyProvider<T>(req: VirtualKeyRequest, fn: () => Promise<T>): Promise<T> {
+  const { issuedKeyOrgFromHeaders } = await import("../api/issued-key-org.js");
+  const keyOrg = await issuedKeyOrgFromHeaders(req.headers);
+  const aiProvider = req.virtualKey?.aiProvider?.trim() || keyOrg?.aiProvider || undefined;
+  return runWithMcpRequestContext(
+    { aiProvider, ...(keyOrg?.orgId ? { orgId: keyOrg.orgId, tenantId: keyOrg.orgId } : {}) },
+    fn
+  );
 }
 
 export function createMemoryRouter(options: CreateMemoryRouterOptions = {}): express.Router {
