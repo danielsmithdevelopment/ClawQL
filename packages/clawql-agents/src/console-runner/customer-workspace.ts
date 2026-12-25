@@ -22,16 +22,9 @@ export function runnerHome(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(homedir(), ".ClawQL");
 }
 
-function blockedRoots(env: NodeJS.ProcessEnv): string[] {
+function secretRoots(env: NodeJS.ProcessEnv): string[] {
   const home = homedir();
-  return [
-    resolve(home),
-    resolve("/"),
-    runnerHome(env),
-    resolve(home, ".ssh"),
-    resolve(home, ".aws"),
-    resolve(home, ".config"),
-  ];
+  return [runnerHome(env), resolve(home, ".ssh"), resolve(home, ".aws"), resolve(home, ".config")];
 }
 
 function isInside(parent: string, child: string): boolean {
@@ -39,7 +32,7 @@ function isInside(parent: string, child: string): boolean {
   return child === parent || child.startsWith(root);
 }
 
-/** Refuse home, /, and anything inside ~/.ClawQL, ~/.ssh, ~/.aws, or ~/.config. */
+/** Refuse home itself and /, and anything inside ~/.ClawQL, ~/.ssh, ~/.aws, or ~/.config. */
 export function assertProjectFolderAllowed(
   folder: string,
   env: NodeJS.ProcessEnv = process.env
@@ -49,20 +42,15 @@ export function assertProjectFolderAllowed(
     throw new CustomerWorkspaceError("project_missing", "That folder does not exist.");
   }
   const real = realpathSync(resolved);
-  for (const blocked of blockedRoots(env)) {
-    if (real === blocked || isInside(blocked, real)) {
-      if (blocked === resolve("/") && real !== resolve("/")) continue;
-      throw new CustomerWorkspaceError(
-        "project_refused",
-        "That folder cannot be a project. Choose a project folder, not your home folder or a secrets folder."
-      );
-    }
+  const refused =
+    "That folder cannot be a project. Choose a project folder, not your home folder or a secrets folder.";
+  if (real === resolve(homedir()) || real === resolve("/")) {
+    throw new CustomerWorkspaceError("project_refused", refused);
   }
-  if (real === resolve("/")) {
-    throw new CustomerWorkspaceError(
-      "project_refused",
-      "That folder cannot be a project. Choose a project folder, not your home folder or a secrets folder."
-    );
+  for (const blocked of secretRoots(env)) {
+    if (real === blocked || isInside(blocked, real)) {
+      throw new CustomerWorkspaceError("project_refused", refused);
+    }
   }
   return real;
 }

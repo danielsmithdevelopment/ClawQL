@@ -13,6 +13,7 @@ import { projectDisplayName, runnerHome } from "./customer-workspace.js";
 import {
   enqueueOutbox,
   listOutbox,
+  quarantineOutboxSession,
   readFinishedCommands,
   readRunnerProjects,
   readRunningSessions,
@@ -21,6 +22,10 @@ import {
   writeRunningSessions,
   type RunnerCredentials,
 } from "./runner-files.js";
+
+const POLL_TIMEOUT_MS = 40_000;
+const REQUEST_TIMEOUT_MS = 15_000;
+const EVENT_BATCH_BYTES = 900_000;
 
 export const RUNNER_DISCONNECTED =
   "This computer was disconnected. Run `ontologiql runner pair` again.";
@@ -33,6 +38,13 @@ export type CloudClientOptions = {
   readonly log?: (line: string) => void;
   readonly signal?: AbortSignal;
   readonly allowLoopbackHttp?: boolean;
+  readonly resolveLaunch?: (
+    codingAgent: string | null,
+    orgId?: string | null
+  ) =>
+    | { command: string; args?: readonly string[]; env?: NodeJS.ProcessEnv }
+    | null
+    | Promise<{ command: string; args?: readonly string[]; env?: NodeJS.ProcessEnv } | null>;
 };
 
 export class RunnerDisconnectedError extends Error {
@@ -84,32 +96,110 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     "content-type": "application/json",
   });
 
-  const request = async (path: string, init: RequestInit): Promise<Response> => {
-    const response = await fetchImpl(new URL(path, base), init);
+  const request = async (
+    path: string,
+    init: RequestInit,
+    timeoutMs = REQUEST_TIMEOUT_MS
+  ): Promise<Response> => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const response = await fetchImpl(new URL(path, base), { ...init, signal });
     if (response.status === 401) throw new RunnerDisconnectedError();
     return response;
   };
 
-  const postEvents = async (envelopes: SessionEnvelope[]): Promise<void> => {
-    if (envelopes.length === 0) return;
+  const postBatch = async (
+    envelopes: SessionEnvelope[]
+  ): Promise<
+    { ok: true } | { ok: false; status: number; expectedSeq?: number; sessionId: string }
+  > => {
+    const response = await request("/api/runner/v1/events", {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ envelopes }),
+    });
+    if (response.status === 503 || response.status >= 500) {
+      throw new Error("channel unavailable");
+    }
+    if (response.ok) return { ok: true };
+    const sessionId = envelopes[0]?.sessionId ?? "";
+    let expectedSeq: number | undefined;
+    try {
+      const body = (await response.json()) as { expectedSeq?: number };
+      if (typeof body.expectedSeq === "number") expectedSeq = body.expectedSeq;
+    } catch {
+      expectedSeq = undefined;
+    }
+    return { ok: false, status: response.status, expectedSeq, sessionId };
+  };
+
+  let flushChain = Promise.resolve();
+  const flushOutbox = (): Promise<void> => {
+    const run = flushChain.then(() => flushOutboxNow());
+    flushChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  };
+
+  const flushOutboxNow = async (): Promise<void> => {
     let attempt = 0;
     while (!options.signal?.aborted) {
+      const rows = listOutbox(env);
+      if (rows.length === 0) return;
+      const decoded = rows.map((row) => ({
+        row,
+        envelope: decodeSessionEnvelopeSync(JSON.parse(row.body)),
+      }));
+      const sessionId = decoded[0]?.envelope.sessionId;
+      if (!sessionId) return;
+      const batch: typeof decoded = [];
+      let bytes = 2;
+      for (const item of decoded) {
+        if (item.envelope.sessionId !== sessionId) break;
+        const size = Buffer.byteLength(item.row.body);
+        if (batch.length > 0 && bytes + size > EVENT_BATCH_BYTES) break;
+        batch.push(item);
+        bytes += size;
+      }
       try {
-        const response = await request("/api/runner/v1/events", {
-          method: "POST",
-          headers: headers(),
-          body: JSON.stringify({ envelopes }),
-        });
-        if (response.status === 503 || response.status >= 500) {
-          throw new Error("channel unavailable");
+        const result = await postBatch(batch.map((item) => item.envelope));
+        if (result.ok) {
+          for (const item of batch) removeOutbox(item.row.name, env);
+          attempt = 0;
+          continue;
         }
-        if (response.status === 409) {
-          throw new Error("event gap");
+        if (result.status === 409 && result.expectedSeq != null) {
+          let dropped = 0;
+          for (const item of batch) {
+            if (item.envelope.seq < result.expectedSeq) {
+              removeOutbox(item.row.name, env);
+              dropped += 1;
+            }
+          }
+          const stillHaveExpected = listOutbox(env).some((row) => {
+            const envelope = decodeSessionEnvelopeSync(JSON.parse(row.body));
+            return envelope.sessionId === sessionId && envelope.seq === result.expectedSeq;
+          });
+          if (dropped === 0 && !stillHaveExpected) {
+            const moved = quarantineOutboxSession(sessionId, env);
+            log(
+              `Runner set aside ${moved} event(s) for thread ${sessionId} because the cloud expected seq ${result.expectedSeq}.`
+            );
+          }
+          attempt = 0;
+          continue;
         }
-        if (!response.ok) {
-          throw new Error(`events ${response.status}`);
+        if (result.status === 400 || result.status === 403 || result.status === 413) {
+          const moved = quarantineOutboxSession(sessionId, env);
+          log(
+            `Runner set aside ${moved} event(s) for thread ${sessionId} after status ${result.status}.`
+          );
+          attempt = 0;
+          continue;
         }
-        return;
+        throw new Error(`events ${result.status}`);
       } catch (error) {
         if (error instanceof RunnerDisconnectedError) throw error;
         await sleep(backoffMs(attempt), options.signal);
@@ -118,24 +208,20 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     }
   };
 
-  const flushOutbox = async (): Promise<void> => {
-    const rows = listOutbox(env);
-    if (rows.length === 0) return;
-    const envelopes = rows.map((row) => decodeSessionEnvelopeSync(JSON.parse(row.body)));
-    await postEvents(envelopes);
-    for (const row of rows) removeOutbox(row.name, env);
-  };
-
   const projects = readRunnerProjects(env);
   const core = createConsoleRunnerCore({
     env: { ...env, CLAWQL_HOME: env.CLAWQL_HOME?.trim() || runnerHome(env) },
     hostLabel: options.credentials.label || undefined,
     workspaceMode: "customer",
-    resolveLaunch: (agent, orgId) => resolveConsoleRunnerLaunch(agent, orgId, env),
+    resolveLaunch: (agent, orgId) =>
+      options.resolveLaunch
+        ? options.resolveLaunch(agent, orgId)
+        : resolveConsoleRunnerLaunch(agent, orgId, env),
     resolveProjectFolder: (projectId) =>
       readRunnerProjects(env).find((project) => project.id === projectId)?.folder ?? null,
     emit: (envelope) => {
       enqueueOutbox(envelope, env);
+      void flushOutbox().catch(() => undefined);
       const current = readRunningSessions(env);
       if (envelope.event.type === "session.started") {
         current[envelope.sessionId] = { seq: envelope.seq };
@@ -198,10 +284,14 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
       let ack = 0;
       while (!options.signal?.aborted) {
         await flushOutbox();
-        const commands = await request(`/api/runner/v1/commands?ack=${ack}`, {
-          method: "GET",
-          headers: { authorization: `Bearer ${options.credentials.token}` },
-        });
+        const commands = await request(
+          `/api/runner/v1/commands?ack=${ack}`,
+          {
+            method: "GET",
+            headers: { authorization: `Bearer ${options.credentials.token}` },
+          },
+          POLL_TIMEOUT_MS
+        );
         if (commands.status === 503) throw new Error("commands unavailable");
         if (!commands.ok) throw new Error(`commands ${commands.status}`);
         const body = (await commands.json()) as {
@@ -214,9 +304,16 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
           const session = core.sessions.get(envelope.sessionId);
           const orgId =
             envelope.event.type === "session.start" ? envelope.event.orgId : (session?.orgId ?? "");
-          await core.handle(envelope, orgId);
           finished.add(command.commandId);
           writeFinishedCommands([...finished], env);
+          ack = Math.max(ack, command.seq);
+          if (envelope.event.type === "session.prompt") {
+            void core.handle(envelope, orgId).catch((error: unknown) => {
+              log(error instanceof Error ? error.message : "Runner turn failed.");
+            });
+          } else {
+            await core.handle(envelope, orgId);
+          }
           await flushOutbox();
         }
       }

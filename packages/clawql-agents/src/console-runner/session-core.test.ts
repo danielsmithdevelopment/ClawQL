@@ -257,4 +257,17 @@ describe("console runner session core", () => {
     );
     expect(() => assertProjectFolderAllowed(join(root, "runner"), { CLAWQL_HOME: root })).toThrow();
   });
+
+  it("allows a project folder under the home folder", async () => {
+    const { homedir } = await import("node:os");
+    const project = join(homedir(), `clawql-project-allow-${Date.now()}`);
+    await mkdir(project, { recursive: true });
+    try {
+      expect(assertProjectFolderAllowed(project, { CLAWQL_HOME: join(homedir(), ".ClawQL") })).toBe(
+        project
+      );
+    } finally {
+      execFileSync("rm", ["-rf", project]);
+    }
+  });
 });

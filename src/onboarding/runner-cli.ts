@@ -2,7 +2,7 @@
  * `ontologiql runner` — pair this computer and keep an outbound channel open.
  * The pairing token is stored with mode 0600 and is never printed.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, platform } from "node:os";
 import { dirname, join } from "node:path";
@@ -49,9 +49,18 @@ function cliEntry(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "cli.js");
 }
 
+function xmlEscape(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
 export function writeLaunchAgent(env: NodeJS.ProcessEnv = process.env): string {
   const dir = launchAgentsDir(env);
   mkdirSync(dir, { recursive: true });
+  const pathValue = xmlEscape(env.PATH ?? process.env.PATH ?? "/usr/bin:/bin");
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -60,15 +69,23 @@ export function writeLaunchAgent(env: NodeJS.ProcessEnv = process.env): string {
   <string>${LAUNCH_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${process.execPath}</string>
-    <string>${cliEntry()}</string>
+    <string>${xmlEscape(process.execPath)}</string>
+    <string>${xmlEscape(cliEntry())}</string>
     <string>runner</string>
     <string>up</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>${pathValue}</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>Crashed</key>
+    <true/>
+  </dict>
 </dict>
 </plist>
 `;
@@ -77,7 +94,26 @@ export function writeLaunchAgent(env: NodeJS.ProcessEnv = process.env): string {
   return path;
 }
 
+export function startLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
+  if (platform() !== "darwin" || env.CLAWQL_RUNNER_LAUNCH_AGENTS_DIR) return;
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (uid == null) return;
+  spawnSync("launchctl", ["bootout", `gui/${uid}/${LAUNCH_LABEL}`], { stdio: "ignore" });
+  const loaded = spawnSync("launchctl", ["bootstrap", `gui/${uid}`, launchAgentPath(env)], {
+    stdio: "ignore",
+  });
+  if (loaded.status !== 0) {
+    throw new Error("The runner login item was saved, but it did not start.");
+  }
+}
+
 export function removeLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
+  if (platform() === "darwin" && !env.CLAWQL_RUNNER_LAUNCH_AGENTS_DIR) {
+    const uid = typeof process.getuid === "function" ? process.getuid() : null;
+    if (uid != null) {
+      spawnSync("launchctl", ["bootout", `gui/${uid}/${LAUNCH_LABEL}`], { stdio: "ignore" });
+    }
+  }
   const path = launchAgentPath(env);
   if (existsSync(path)) rmSync(path);
 }
@@ -212,9 +248,9 @@ export async function runRunnerCli(input: {
     }
     if (input.flags.background === true) {
       if (platform() === "darwin" || env.CLAWQL_RUNNER_LAUNCH_AGENTS_DIR) {
-        const path = writeLaunchAgent(env);
-        console.log(`Runner will start at login (${LAUNCH_LABEL}).`);
-        void path;
+        writeLaunchAgent(env);
+        startLaunchAgent(env);
+        console.log(`Runner started (${LAUNCH_LABEL}).`);
         return 0;
       }
       const child = spawn(process.execPath, [cliEntry(), "runner", "up"], {
@@ -223,6 +259,17 @@ export async function runRunnerCli(input: {
         env,
       });
       child.unref();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (child.exitCode != null || child.pid == null) {
+        console.error("Runner did not stay running.");
+        return 1;
+      }
+      try {
+        process.kill(child.pid, 0);
+      } catch {
+        console.error("Runner did not stay running.");
+        return 1;
+      }
       console.log("Runner started in the background.");
       return 0;
     }
