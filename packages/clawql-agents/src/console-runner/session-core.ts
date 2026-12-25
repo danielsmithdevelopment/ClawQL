@@ -156,7 +156,7 @@ function promptWithEarlierConversation(
 ): { readonly prompt: string; readonly trimmedNotice: string | null } {
   const prior = readThreadTranscript(sessionId, env);
   if (prior.length === 0) return { prompt: text, trimmedNotice: null };
-  let rows = [...prior];
+  const rows = [...prior];
   let trimmedNotice: string | null = null;
   const render = (list: typeof rows) =>
     [
