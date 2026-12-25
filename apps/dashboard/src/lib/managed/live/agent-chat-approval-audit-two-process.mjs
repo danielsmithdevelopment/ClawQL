@@ -3,25 +3,50 @@
  * Vitest starts this script through close-inherited-fds.sh so flush children
  * cannot inherit the suite runner's descriptors.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dashboardRoot = join(here, "..", "..", "..", "..");
 const wrapper = join(here, "close-inherited-fds.sh");
 const worker = join(here, "agent-chat-approval-audit-flush-worker.ts");
 
-function tsxLoader() {
+/**
+ * Bundle the worker as ESM so package imports use the `import` condition.
+ * `tsx` loads those packages through `require`, which selects a CJS build whose
+ * `createRequire(import.meta.url)` receives undefined.
+ */
+async function bundleFlushWorker() {
   const require = createRequire(join(dashboardRoot, "package.json"));
-  try {
-    return pathToFileURL(require.resolve("tsx")).href;
-  } catch {
-    return "tsx";
+  const esbuild = require.resolve("esbuild/bin/esbuild");
+  const outfile = join(
+    dashboardRoot,
+    "node_modules",
+    ".cache",
+    `t45-flush-worker-${process.pid}.mjs`
+  );
+  await mkdir(dirname(outfile), { recursive: true });
+  const built = spawnSync(
+    esbuild,
+    [
+      worker,
+      "--bundle",
+      "--platform=node",
+      "--format=esm",
+      "--packages=external",
+      `--alias:@=${join(dashboardRoot, "src")}`,
+      `--outfile=${outfile}`,
+    ],
+    { cwd: dashboardRoot, encoding: "utf8" }
+  );
+  if (built.status !== 0) {
+    throw new Error(built.stderr?.trim() || built.stdout?.trim() || "flush worker bundle failed");
   }
+  return outfile;
 }
 
 function required(name) {
@@ -32,22 +57,18 @@ function required(name) {
   return value;
 }
 
-function spawnFlush(env, orgId, readyPath, goPath) {
-  const child = spawn(
-    "bash",
-    [wrapper, process.execPath, "--import", tsxLoader(), worker],
-    {
-      cwd: dashboardRoot,
-      env: {
-        ...env,
-        NODE_OPTIONS: "",
-        CLAWQL_FLUSH_ORG_ID: orgId,
-        CLAWQL_FLUSH_READY: readyPath,
-        CLAWQL_FLUSH_GO: goPath,
-      },
-      stdio: ["ignore", "ignore", "pipe"],
-    }
-  );
+function spawnFlush(env, orgId, readyPath, goPath, workerBundle) {
+  const child = spawn("bash", [wrapper, process.execPath, workerBundle], {
+    cwd: dashboardRoot,
+    env: {
+      ...env,
+      NODE_OPTIONS: "",
+      CLAWQL_FLUSH_ORG_ID: orgId,
+      CLAWQL_FLUSH_READY: readyPath,
+      CLAWQL_FLUSH_GO: goPath,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
   const stderr = [];
   let spawnError = null;
   child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
@@ -58,7 +79,8 @@ function spawnFlush(env, orgId, readyPath, goPath) {
     });
     child.on("exit", (code) => {
       if (code === 0) resolve();
-      else reject(new Error(Buffer.concat(stderr).toString("utf8") || `flush worker exited ${code}`));
+      else
+        reject(new Error(Buffer.concat(stderr).toString("utf8") || `flush worker exited ${code}`));
     });
   });
   void done.catch(() => undefined);
@@ -103,7 +125,9 @@ async function waitForReady(workers, readyPaths, timeoutMs) {
     .filter(Boolean)
     .join("\n");
   throw new Error(
-    details ? `flush workers did not signal ready:\n${details}` : "flush workers did not signal ready"
+    details
+      ? `flush workers did not signal ready:\n${details}`
+      : "flush workers did not signal ready"
   );
 }
 
@@ -116,8 +140,9 @@ async function main() {
   const goPath = join(home, "flush-go");
   const flushLockPath = join(home, "orgs", orgId, "Dashboard", "audit-missed.json.flush.lock");
   await writeFile(holdPath, "hold\n", "utf8");
-  const first = spawnFlush(process.env, orgId, readyA, goPath);
-  const second = spawnFlush(process.env, orgId, readyB, goPath);
+  const workerBundle = await bundleFlushWorker();
+  const first = spawnFlush(process.env, orgId, readyA, goPath, workerBundle);
+  const second = spawnFlush(process.env, orgId, readyB, goPath, workerBundle);
   try {
     await waitForReady([first, second], [readyA, readyB], 45_000);
     await writeFile(goPath, "go\n", "utf8");
@@ -146,6 +171,7 @@ async function main() {
     await rm(holdPath, { force: true });
     if (first.child.exitCode === null) first.child.kill();
     if (second.child.exitCode === null) second.child.kill();
+    await rm(workerBundle, { force: true });
   }
 }
 
