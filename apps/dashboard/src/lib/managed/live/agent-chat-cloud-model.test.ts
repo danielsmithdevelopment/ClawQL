@@ -9,10 +9,18 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   ADD_YOUR_API_KEY_MESSAGE,
+  CUT_OFF_LABEL,
   OLDER_MESSAGES_LEFT_OUT,
+  conversationLimitsForModel,
   historyForCloudModel,
   listCloudModelProvidersEffect,
 } from "@/lib/managed/live/agent-chat-cloud-model";
+import { CONTINUITY_CLOUD_MODEL_LOST } from "@/lib/managed/live/agent-chat-continuity";
+import { reconcileOrphanAgentChatSessionsEffect } from "@/lib/managed/live/agent-chat-turn";
+import {
+  createAgentChatSession,
+  mutateAgentChatJournalEffect,
+} from "@/lib/managed/live/agent-session-journal";
 import { normalizeAgentChatProviderKind } from "@/lib/managed/live/agent-chat-local";
 import {
   sendAgentChatTurnEffect,
@@ -76,7 +84,17 @@ function liveEnv(home: string, baseUrl: string, extra: NodeJS.ProcessEnv = {}): 
   };
 }
 
-type FakeMode = "ok" | "slow" | "401" | "credit" | "429" | "long" | "down" | "timeout";
+type FakeMode =
+  | "ok"
+  | "slow"
+  | "401"
+  | "credit"
+  | "429"
+  | "long"
+  | "down"
+  | "timeout"
+  | "assistant-first"
+  | "length";
 
 type SeenRequest = {
   readonly key: string;
@@ -171,6 +189,11 @@ async function handleFake(
     res.end(JSON.stringify({ choices: [{ message: { content: "late" } }] }));
     return;
   }
+  if (mode === "assistant-first") {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "conversation must start with user" } }));
+    return;
+  }
   const parsed = JSON.parse(body || "{}") as { stream?: boolean };
   if (parsed.stream) {
     res.writeHead(200, { "content-type": "text/event-stream" });
@@ -179,8 +202,12 @@ async function handleFake(
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
       if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    const finishReason = mode === "length" ? "length" : null;
     res.write(
-      `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 11, completion_tokens: 4 } })}\n\n`
+      `data: ${JSON.stringify({
+        choices: [{ finish_reason: finishReason, delta: {} }],
+        usage: { prompt_tokens: 11, completion_tokens: 4 },
+      })}\n\n`
     );
     res.write("data: [DONE]\n\n");
     res.end();
@@ -570,12 +597,244 @@ describe("cloud-model turns", () => {
       text: `turn-${index}`,
       at: new Date().toISOString(),
     }));
-    const history = historyForCloudModel({
-      messages,
-    } as AgentChatSession);
+    const history = historyForCloudModel(
+      {
+        messages,
+      } as AgentChatSession,
+      { messageLimit: 24, charLimit: 24_000 }
+    );
     expect(history.dropped).toBe(true);
     expect(history.messages[0]?.content).not.toBe("turn-0");
+    expect(history.messages[0]?.role).toBe("user");
     expect(OLDER_MESSAGES_LEFT_OUT).toBe("Older messages were left out");
+  });
+
+  it("never sends a conversation that starts with an assistant message", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({
+      seen,
+      modeFor: (body) => {
+        const parsed = JSON.parse(body || "{}") as {
+          messages?: Array<{ role?: string }>;
+        };
+        if (parsed.messages?.[0]?.role === "assistant") return "assistant-first";
+        return "ok";
+      },
+    });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const messages = Array.from({ length: 30 }, (_, index) => ({
+        id: `m${index}`,
+        role: index % 2 === 0 ? ("operator" as const) : ("agent" as const),
+        text: `turn-${index}`,
+        at: new Date().toISOString(),
+      }));
+      const session = await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: ORG_A,
+          env,
+          mutate: (sessions) => {
+            const row = {
+              ...createAgentChatSession({
+                title: "History trim",
+                codingAgent: "OpenCode",
+                providerId: "openai",
+                providerLabel: "OpenAI",
+                modelId: "cloud-test-model",
+                createdByUserId: "dana",
+              }),
+              status: "idle" as const,
+              messages,
+            };
+            return { sessions: [row, ...sessions], result: row };
+          },
+        })
+      );
+      const trimmed = historyForCloudModel(session, { messageLimit: 24, charLimit: 24_000 });
+      expect(trimmed.messages[0]?.role).toBe("user");
+      await sendCloud({
+        env,
+        orgId: ORG_A,
+        prompt: "Continue",
+        sessionId: session.id,
+      });
+      const completion = seen.find((row) => row.url.includes("completions"));
+      expect(completion).toBeTruthy();
+      const body = JSON.parse(completion?.body ?? "{}") as {
+        messages?: Array<{ role?: string }>;
+      };
+      expect(body.messages?.[0]?.role).toBe("user");
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("keeps a long paste in history until the model context budget is exceeded", () => {
+    const paste = "x".repeat(50_000);
+    const limits = conversationLimitsForModel({
+      modelId: "cloud-test-model",
+      cacheEntry: {
+        models: ["cloud-test-model"],
+        fetchedAt: new Date().toISOString(),
+        contextTokensByModel: { "cloud-test-model": 128_000 },
+      },
+    });
+    expect(limits.charLimit).toBeGreaterThan(50_000);
+    const history = historyForCloudModel(
+      {
+        messages: [
+          { id: "1", role: "operator", text: paste, at: new Date().toISOString() },
+          { id: "2", role: "agent", text: "ok", at: new Date().toISOString() },
+          { id: "3", role: "operator", text: "next", at: new Date().toISOString() },
+        ],
+      } as AgentChatSession,
+      limits
+    );
+    expect(history.messages.some((row) => row.content === paste)).toBe(true);
+  });
+
+  it("marks idle timeouts and length limits as Cut off but keeps the partial reply", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const server = createServer((req, res) => {
+      void (async () => {
+        const url = req.url ?? "";
+        if (req.method === "GET" && url.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "cloud-test-model" }] }));
+          return;
+        }
+        await readBody(req);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial answer" } }] })}\n\n`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      })().catch(() => undefined);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    try {
+      const env = liveEnv(home, `http://127.0.0.1:${address.port}/v1`, {
+        CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS: "120",
+      });
+      const session = await sendCloud({ env, orgId: ORG_A, prompt: "Wait for idle cutoff" });
+      expect(session.messages.some((message) => message.text === "Partial answer")).toBe(true);
+      expect(session.messages.some((message) => message.text === CUT_OFF_LABEL)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      );
+    }
+  });
+
+  it("honors a shared stop request from another server replica", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const server = createServer((req, res) => {
+      void (async () => {
+        const url = req.url ?? "";
+        if (req.method === "GET" && url.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "cloud-test-model" }] }));
+          return;
+        }
+        await readBody(req);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}\n\n`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 10_000));
+      })().catch(() => undefined);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    try {
+      const env = liveEnv(home, `http://127.0.0.1:${address.port}/v1`);
+      const started = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Please stream",
+          providerId: "openai",
+          modelId: "cloud-test-model",
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+          detach: true,
+        })
+      );
+      for (let i = 0; i < 40; i += 1) {
+        const partial = await Effect.runPromise(
+          readAgentChatPartialEffect({ orgId: ORG_A, sessionId: started.id, env })
+        );
+        if (partial?.text.includes("Partial")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: ORG_A,
+          env,
+          mutate: (sessions) => {
+            const current = sessions.find((row) => row.id === started.id);
+            if (!current) return { sessions, result: null };
+            const next = { ...current, turnStopRequestedAt: new Date().toISOString() };
+            return {
+              sessions: sessions.map((row) => (row.id === next.id ? next : row)),
+              result: next,
+            };
+          },
+        })
+      );
+      let current = started;
+      for (let i = 0; i < 60; i += 1) {
+        current =
+          (await Effect.runPromise(
+            getAgentChatSessionEffect({ id: started.id, orgId: ORG_A, env })
+          )) ?? current;
+        if (current.messages.some((message) => message.text === "Stopped")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(current.messages.some((message) => message.text === "Stopped")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      );
+    }
+  }, 20_000);
+
+  it("marks a working cloud thread blocked after console restart", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "http://127.0.0.1:9");
+    const created = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG_A,
+        env,
+        mutate: (sessions) => {
+          const session = {
+            ...createAgentChatSession({
+              title: "Cloud orphan",
+              codingAgent: "OpenCode",
+              providerId: "openai",
+              providerLabel: "OpenAI",
+              modelId: "cloud-test-model",
+              createdByUserId: "dana",
+            }),
+            status: "working" as const,
+          };
+          return { sessions: [session, ...sessions], result: session };
+        },
+      })
+    );
+    await Effect.runPromise(reconcileOrphanAgentChatSessionsEffect({ orgId: ORG_A, env }));
+    const latest = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: created.id, orgId: ORG_A, env })
+    );
+    expect(latest?.status).toBe("blocked");
+    expect(latest?.messages.some((row) => row.text === CONTINUITY_CLOUD_MODEL_LOST)).toBe(true);
   });
 
   it("keeps history when switching a thread between cloud and local", async () => {

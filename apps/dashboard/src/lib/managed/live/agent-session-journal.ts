@@ -296,6 +296,8 @@ export type AgentChatSession = {
   readonly runnerEventSeq?: number;
   /** T14: where the cloud-model key came from. Launch records `"org"` only. */
   readonly keySource?: "org" | null;
+  /** Set when Stop is requested so any dashboard replica can cancel an in-flight cloud turn. */
+  readonly turnStopRequestedAt?: string | null;
 };
 
 type JournalFile = {
@@ -567,6 +569,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
         ? row.runnerEventSeq
         : 0,
     keySource: row.keySource === "org" ? "org" : null,
+    turnStopRequestedAt: normalizeOptionalString(row.turnStopRequestedAt),
   };
 }
 
@@ -927,6 +930,7 @@ export function createAgentChatSession(input: {
     projectId: null,
     localOnly: false,
     keySource: null,
+    turnStopRequestedAt: null,
   };
 }
 

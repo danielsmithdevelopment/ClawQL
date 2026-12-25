@@ -41,13 +41,25 @@ function retryAfterSuffix(res: Response): string {
   return retry ? ` retry-after ${retry}` : "";
 }
 
+function openAiFinishReason(
+  raw: string | null | undefined
+): "stop" | "length" | "error" | "unknown" {
+  if (raw === "stop") return "stop";
+  if (raw === "length" || raw === "max_tokens") return "length";
+  return "unknown";
+}
+
 async function* parseOpenAiSseStream(
   body: ReadableStream<Uint8Array>,
-  onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void
+  options?: {
+    readonly onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
+    readonly onStreamFinish?: InferenceCompleteOptions["onStreamFinish"];
+  }
 ): AsyncIterable<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let finishReason: "stop" | "length" | "error" | "unknown" = "unknown";
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -60,29 +72,47 @@ async function* parseOpenAiSseStream(
         if (!trimmed.startsWith("data:")) continue;
         const payload = trimmed.slice(5).trim();
         if (!payload || payload === "[DONE]") continue;
+        let parsed: {
+          error?: { message?: string };
+          choices?: Array<{
+            delta?: { content?: string };
+            finish_reason?: string | null;
+          }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+        };
         try {
-          const parsed = JSON.parse(payload) as {
-            choices?: Array<{ delta?: { content?: string } }>;
-            usage?: { prompt_tokens?: number; completion_tokens?: number };
-          };
-          if (
-            onUsage &&
-            parsed.usage &&
-            (parsed.usage.prompt_tokens !== undefined ||
-              parsed.usage.completion_tokens !== undefined)
-          ) {
-            onUsage({
-              inputTokens: parsed.usage.prompt_tokens ?? 0,
-              outputTokens: parsed.usage.completion_tokens ?? 0,
-            });
-          }
-          const text = parsed.choices?.[0]?.delta?.content;
-          if (text) yield text;
+          parsed = JSON.parse(payload) as typeof parsed;
         } catch {
-          // ignore malformed SSE chunks
+          continue;
         }
+        if (parsed.error) {
+          const message =
+            typeof parsed.error.message === "string"
+              ? parsed.error.message
+              : "stream error from provider";
+          options?.onStreamFinish?.({ stopReason: "error", errorMessage: message });
+          throw new Error(message);
+        }
+        if (
+          options?.onUsage &&
+          parsed.usage &&
+          (parsed.usage.prompt_tokens !== undefined ||
+            parsed.usage.completion_tokens !== undefined)
+        ) {
+          options.onUsage({
+            inputTokens: parsed.usage.prompt_tokens ?? 0,
+            outputTokens: parsed.usage.completion_tokens ?? 0,
+          });
+        }
+        const choiceFinish = parsed.choices?.[0]?.finish_reason;
+        if (choiceFinish) {
+          finishReason = openAiFinishReason(choiceFinish);
+        }
+        const text = parsed.choices?.[0]?.delta?.content;
+        if (text) yield text;
       }
     }
+    options?.onStreamFinish?.({ stopReason: finishReason });
   } finally {
     reader.releaseLock();
   }
@@ -138,8 +168,13 @@ export function createOpenAiCompatibleAdapter(
           `${provider} HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
         );
       }
-      const body = (await res.json()) as OpenAiChatResponse;
+      const body = (await res.json()) as OpenAiChatResponse & {
+        choices?: Array<{ finish_reason?: string | null; message?: { content?: string | null } }>;
+      };
       const content = body.choices?.[0]?.message?.content ?? "";
+      options?.onStreamFinish?.({
+        stopReason: openAiFinishReason(body.choices?.[0]?.finish_reason),
+      });
       return {
         content,
         model: body.model ?? model,
@@ -168,7 +203,10 @@ export function createOpenAiCompatibleAdapter(
       if (!res.body) {
         throw new Error(`${provider} stream response missing body`);
       }
-      yield* parseOpenAiSseStream(res.body, options?.onUsage);
+      yield* parseOpenAiSseStream(res.body, {
+        onUsage: options?.onUsage,
+        onStreamFinish: options?.onStreamFinish,
+      });
     },
     async proxyChatCompletion(upstreamModel, body, options) {
       if (!config.apiKey) throw missingKeyError(config);

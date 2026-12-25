@@ -46,6 +46,7 @@ import {
 export const ADD_YOUR_API_KEY_MESSAGE = "Add your API key";
 export const OLDER_MESSAGES_LEFT_OUT = "Older messages were left out";
 export const CLOUD_MODEL_LIST_FAILED = "Could not load the model list. Type a model name.";
+export const CUT_OFF_LABEL = "Cut off";
 
 export const CLOUD_MODEL_PROVIDER_IDS = ["anthropic", "openai", "google", "xai"] as const;
 export type CloudModelProviderId = (typeof CLOUD_MODEL_PROVIDER_IDS)[number];
@@ -95,13 +96,23 @@ const CLOUD_MODEL_SPECS: readonly CloudModelSpec[] = [
 ];
 
 const MODEL_LIST_TTL_MS = 60 * 60 * 1000;
-const CONVERSATION_MESSAGE_LIMIT = 24;
-const CONVERSATION_CHAR_LIMIT = 24_000;
-const DEFAULT_TURN_MS = 90_000;
+const MODEL_LIST_FAIL_TTL_MS = 60 * 1000;
+const MODEL_LIST_FETCH_TIMEOUT_MS = 5_000;
+const DEFAULT_CONVERSATION_MESSAGE_LIMIT = 200;
+const DEFAULT_CONVERSATION_CHAR_LIMIT = 512_000;
+const CHARS_PER_CONTEXT_TOKEN = 4;
+const DEFAULT_STREAM_IDLE_MS = 90_000;
+
+type ModelListCacheEntry = {
+  readonly models: string[];
+  readonly fetchedAt: string;
+  readonly failedAt?: string;
+  readonly contextTokensByModel?: Record<string, number>;
+};
 
 type ModelListCache = {
   version: 1;
-  providers: Record<string, { models: string[]; fetchedAt: string }>;
+  providers: Record<string, ModelListCacheEntry>;
 };
 
 export function isCloudModelProviderId(
@@ -119,9 +130,33 @@ function cloudModelBaseUrl(spec: CloudModelSpec, env: NodeJS.ProcessEnv): string
   return (override || spec.defaultBaseUrl).replace(/\/$/, "");
 }
 
-function turnTimeoutMs(env: NodeJS.ProcessEnv): number {
+function streamIdleTimeoutMs(env: NodeJS.ProcessEnv): number {
   const raw = Number(env.CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS ?? "");
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TURN_MS;
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STREAM_IDLE_MS;
+}
+
+export type CloudConversationLimits = {
+  readonly messageLimit: number;
+  readonly charLimit: number;
+};
+
+export function conversationLimitsForModel(input: {
+  readonly modelId: string;
+  readonly cacheEntry?: ModelListCacheEntry | null;
+}): CloudConversationLimits {
+  const contextTokens = input.cacheEntry?.contextTokensByModel?.[input.modelId.trim()];
+  const charLimit =
+    typeof contextTokens === "number" && contextTokens > 0
+      ? Math.max(32_000, Math.floor(contextTokens * CHARS_PER_CONTEXT_TOKEN * 0.75))
+      : DEFAULT_CONVERSATION_CHAR_LIMIT;
+  return {
+    messageLimit: DEFAULT_CONVERSATION_MESSAGE_LIMIT,
+    charLimit,
+  };
+}
+
+export function sessionStopRequested(session: AgentChatSession): boolean {
+  return Boolean(session.turnStopRequestedAt?.trim());
 }
 
 /** Org vault only. Host / server keys are never used for cloud-model turns. */
@@ -209,30 +244,55 @@ export function cloudModelErrorMessage(input: {
   return text.trim() || "The model provider request failed.";
 }
 
-function parseOpenAiModels(body: unknown): string[] {
-  if (!body || typeof body !== "object" || !("data" in body)) return [];
-  const data = (body as { data?: unknown }).data;
-  if (!Array.isArray(data)) return [];
-  return data
-    .map((row) => {
-      if (!row || typeof row !== "object") return "";
-      const id = (row as { id?: unknown }).id;
-      return typeof id === "string" ? id.trim() : "";
-    })
-    .filter(Boolean);
+function contextTokensFromRow(row: Record<string, unknown>): number | undefined {
+  const candidates = [
+    row.context_window,
+    row.contextWindow,
+    row.max_context_tokens,
+    row.maxContextTokens,
+  ];
+  for (const value of candidates) {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  }
+  return undefined;
 }
 
-function parseAnthropicModels(body: unknown): string[] {
-  if (!body || typeof body !== "object") return [];
+function parseOpenAiModels(body: unknown): { readonly models: string[]; readonly contextTokensByModel: Record<string, number> } {
+  if (!body || typeof body !== "object" || !("data" in body)) {
+    return { models: [], contextTokensByModel: {} };
+  }
   const data = (body as { data?: unknown }).data;
-  if (!Array.isArray(data)) return [];
-  return data
-    .map((row) => {
-      if (!row || typeof row !== "object") return "";
-      const id = (row as { id?: unknown }).id;
-      return typeof id === "string" ? id.trim() : "";
-    })
-    .filter(Boolean);
+  if (!Array.isArray(data)) return { models: [], contextTokensByModel: {} };
+  const models: string[] = [];
+  const contextTokensByModel: Record<string, number> = {};
+  for (const row of data) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as Record<string, unknown>;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    models.push(id);
+    const context = contextTokensFromRow(item);
+    if (context) contextTokensByModel[id] = context;
+  }
+  return { models, contextTokensByModel };
+}
+
+function parseAnthropicModels(body: unknown): { readonly models: string[]; readonly contextTokensByModel: Record<string, number> } {
+  if (!body || typeof body !== "object") return { models: [], contextTokensByModel: {} };
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data)) return { models: [], contextTokensByModel: {} };
+  const models: string[] = [];
+  const contextTokensByModel: Record<string, number> = {};
+  for (const row of data) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as Record<string, unknown>;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    models.push(id);
+    const context = contextTokensFromRow(item);
+    if (context) contextTokensByModel[id] = context;
+  }
+  return { models, contextTokensByModel };
 }
 
 const cachePathEffect = (orgId: string, env: NodeJS.ProcessEnv): Effect.Effect<string, Error> =>
@@ -267,6 +327,8 @@ const writeModelCacheEffect = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly providerId: string;
   readonly models: readonly string[];
+  readonly contextTokensByModel?: Record<string, number>;
+  readonly failed?: boolean;
 }): Effect.Effect<void, never> =>
   Effect.gen(function* () {
     const path = yield* cachePathEffect(input.orgId, input.env).pipe(
@@ -274,14 +336,25 @@ const writeModelCacheEffect = (input: {
     );
     if (!path) return;
     const current = yield* readModelCacheEffect(input.orgId, input.env);
+    const now = new Date().toISOString();
+    const prior = current.providers[input.providerId];
+  const nextEntry: ModelListCacheEntry = input.failed
+      ? {
+          models: prior?.models ?? [],
+          fetchedAt: prior?.fetchedAt ?? now,
+          failedAt: now,
+          contextTokensByModel: prior?.contextTokensByModel,
+        }
+      : {
+          models: [...input.models],
+          fetchedAt: now,
+          contextTokensByModel: input.contextTokensByModel,
+        };
     const next: ModelListCache = {
       version: 1,
       providers: {
         ...current.providers,
-        [input.providerId]: {
-          models: [...input.models],
-          fetchedAt: new Date().toISOString(),
-        },
+        [input.providerId]: nextEntry,
       },
     };
     yield* Effect.tryPromise({
@@ -290,30 +363,46 @@ const writeModelCacheEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => undefined));
   });
 
+type ProviderModelList = {
+  readonly models: readonly string[];
+  readonly contextTokensByModel: Record<string, number>;
+};
+
 const fetchProviderModelsEffect = (input: {
   readonly spec: CloudModelSpec;
   readonly apiKey: string;
   readonly env: NodeJS.ProcessEnv;
-}): Effect.Effect<readonly string[], Error> =>
+}): Effect.Effect<ProviderModelList, Error> =>
   Effect.tryPromise({
     try: async () => {
       const base = cloudModelBaseUrl(input.spec, input.env);
-      const headers: Record<string, string> =
-        input.spec.adapter === "anthropic"
-          ? {
-              "x-api-key": input.apiKey,
-              "anthropic-version": "2023-06-01",
-            }
-          : { Authorization: `Bearer ${input.apiKey}` };
-      const res = await fetch(`${base}/models`, { method: "GET", headers });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), MODEL_LIST_FETCH_TIMEOUT_MS);
+      timer.unref?.();
+      try {
+        const headers: Record<string, string> =
+          input.spec.adapter === "anthropic"
+            ? {
+                "x-api-key": input.apiKey,
+                "anthropic-version": "2023-06-01",
+              }
+            : { Authorization: `Bearer ${input.apiKey}` };
+        const res = await fetch(`${base}/models`, {
+          method: "GET",
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const body = (await res.json()) as unknown;
+        const parsed =
+          input.spec.adapter === "anthropic" ? parseAnthropicModels(body) : parseOpenAiModels(body);
+        if (parsed.models.length === 0) throw new Error("empty model list");
+        return parsed;
+      } finally {
+        clearTimeout(timer);
       }
-      const body = (await res.json()) as unknown;
-      const models =
-        input.spec.adapter === "anthropic" ? parseAnthropicModels(body) : parseOpenAiModels(body);
-      if (models.length === 0) throw new Error("empty model list");
-      return models;
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
@@ -332,6 +421,10 @@ export const listCloudModelProvidersEffect = (
         })
       : null;
     const cache = orgId?.trim() ? yield* readModelCacheEffect(orgId, env) : null;
+    const pendingFetches: Array<{
+      readonly spec: CloudModelSpec;
+      readonly orgKey: { readonly key: string; readonly envKey: AgentChatModelEnvKey };
+    }> = [];
     for (const spec of CLOUD_MODEL_SPECS) {
       if (!orgId?.trim() || !secrets) {
         rows.push({
@@ -369,61 +462,109 @@ export const listCloudModelProvidersEffect = (
         });
         continue;
       }
-      const cached = cache?.providers[spec.id];
-      const fresh =
-        cached &&
-        Array.isArray(cached.models) &&
-        cached.models.length > 0 &&
-        Date.now() - Date.parse(cached.fetchedAt) < MODEL_LIST_TTL_MS;
-      if (fresh && cached) {
-        rows.push({
-          id: spec.id,
-          label: spec.label,
-          kind: "cloud-model",
-          available: true,
-          models: cached.models,
-          reason: null,
-          credentialSource: "org_vault",
-        });
-        continue;
-      }
-      const listed = yield* fetchProviderModelsEffect({
-        spec,
-        apiKey: orgKey.key,
-        env,
-      }).pipe(Effect.result);
-      if (listed._tag === "Success") {
-        yield* writeModelCacheEffect({
-          orgId,
-          env,
-          providerId: spec.id,
-          models: listed.success,
-        });
-        rows.push({
-          id: spec.id,
-          label: spec.label,
-          kind: "cloud-model",
-          available: true,
-          models: listed.success,
-          reason: null,
-          credentialSource: "org_vault",
-        });
-      } else {
-        rows.push({
-          id: spec.id,
-          label: spec.label,
-          kind: "cloud-model",
-          available: true,
-          models: [],
-          reason: CLOUD_MODEL_LIST_FAILED,
-          credentialSource: "org_vault",
-        });
-      }
+      pendingFetches.push({ spec, orgKey });
     }
+
+    const settled = yield* Effect.all(
+      pendingFetches.map((item) =>
+        Effect.gen(function* () {
+          const cached = cache?.providers[item.spec.id];
+          const failedRecently =
+            cached?.failedAt &&
+            Date.now() - Date.parse(cached.failedAt) < MODEL_LIST_FAIL_TTL_MS;
+          if (failedRecently) {
+            return {
+              spec: item.spec,
+              row: {
+                id: item.spec.id,
+                label: item.spec.label,
+                kind: "cloud-model" as const,
+                available: true,
+                models: cached?.models ?? [],
+                reason: CLOUD_MODEL_LIST_FAILED,
+                credentialSource: "org_vault" as const,
+              },
+            };
+          }
+          const fresh =
+            cached &&
+            Array.isArray(cached.models) &&
+            cached.models.length > 0 &&
+            Date.now() - Date.parse(cached.fetchedAt) < MODEL_LIST_TTL_MS;
+          if (fresh && cached) {
+            return {
+              spec: item.spec,
+              row: {
+                id: item.spec.id,
+                label: item.spec.label,
+                kind: "cloud-model" as const,
+                available: true,
+                models: cached.models,
+                reason: null,
+                credentialSource: "org_vault" as const,
+              },
+            };
+          }
+          const listed = yield* fetchProviderModelsEffect({
+            spec: item.spec,
+            apiKey: item.orgKey.key,
+            env,
+          }).pipe(Effect.result);
+          if (listed._tag === "Success") {
+            yield* writeModelCacheEffect({
+              orgId: orgId!,
+              env,
+              providerId: item.spec.id,
+              models: listed.success.models,
+              contextTokensByModel: listed.success.contextTokensByModel,
+            });
+            return {
+              spec: item.spec,
+              row: {
+                id: item.spec.id,
+                label: item.spec.label,
+                kind: "cloud-model" as const,
+                available: true,
+                models: [...listed.success.models],
+                reason: null,
+                credentialSource: "org_vault" as const,
+              },
+            };
+          }
+          yield* writeModelCacheEffect({
+            orgId: orgId!,
+            env,
+            providerId: item.spec.id,
+            models: cached?.models ?? [],
+            failed: true,
+          });
+          return {
+            spec: item.spec,
+            row: {
+              id: item.spec.id,
+              label: item.spec.label,
+              kind: "cloud-model" as const,
+              available: true,
+              models: cached?.models ?? [],
+              reason: CLOUD_MODEL_LIST_FAILED,
+              credentialSource: "org_vault" as const,
+            },
+          };
+        })
+      ),
+      { concurrency: "unbounded" }
+    );
+    for (const item of settled) rows.push(item.row);
     return rows;
   });
 
-export function historyForCloudModel(session: AgentChatSession): {
+export function historyForCloudModel(
+  session: AgentChatSession,
+  limits: CloudConversationLimits = {
+    messageLimit: DEFAULT_CONVERSATION_MESSAGE_LIMIT,
+    charLimit: DEFAULT_CONVERSATION_CHAR_LIMIT,
+  }
+): {
   readonly messages: { role: "user" | "assistant"; content: string }[];
   readonly dropped: boolean;
 } {
@@ -435,12 +576,16 @@ export function historyForCloudModel(session: AgentChatSession): {
     }));
   let kept = turns;
   let dropped = false;
-  while (kept.length > CONVERSATION_MESSAGE_LIMIT) {
+  while (kept.length > limits.messageLimit) {
     kept = kept.slice(1);
     dropped = true;
   }
-  while (kept.reduce((sum, row) => sum + row.content.length, 0) > CONVERSATION_CHAR_LIMIT) {
+  while (kept.reduce((sum, row) => sum + row.content.length, 0) > limits.charLimit) {
     if (kept.length <= 1) break;
+    kept = kept.slice(1);
+    dropped = true;
+  }
+  while (kept.length > 0 && kept[0].role === "assistant") {
     kept = kept.slice(1);
     dropped = true;
   }
@@ -458,23 +603,44 @@ function createAdapter(spec: CloudModelSpec, apiKey: string, env: NodeJS.Process
   });
 }
 
-function abortSignals(timeoutMs: number): {
+function streamIdleSignals(idleMs: number): {
   readonly controller: AbortController;
-  readonly timedOut: () => boolean;
+  readonly bump: () => void;
+  readonly idleTimedOut: () => boolean;
   readonly dispose: () => void;
 } {
   const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-  timer.unref?.();
+  let idleTimedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bump = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      idleTimedOut = true;
+      controller.abort();
+    }, idleMs);
+    timer.unref?.();
+  };
+  bump();
   return {
     controller,
-    timedOut: () => timedOut,
-    dispose: () => clearTimeout(timer),
+    bump,
+    idleTimedOut: () => idleTimedOut,
+    dispose: () => {
+      if (timer) clearTimeout(timer);
+    },
   };
+}
+
+async function cloudTurnShouldStop(input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  if (liveTurnStopped(input.sessionId)) return true;
+  const row = await Effect.runPromise(
+    getAgentChatSessionEffect({ id: input.sessionId, orgId: input.orgId, env: input.env })
+  );
+  return row ? sessionStopRequested(row) : false;
 }
 
 export const completeCloudModelAgentChatTurnEffect = (input: {
@@ -524,7 +690,12 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       });
     }
 
-    const history = historyForCloudModel(session);
+    const modelCache = yield* readModelCacheEffect(input.orgId, input.env);
+    const limits = conversationLimitsForModel({
+      modelId: input.modelId,
+      cacheEntry: modelCache.providers[spec.id],
+    });
+    const history = historyForCloudModel(session, limits);
     if (history.dropped) {
       const already = session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT);
       if (!already) {
@@ -568,72 +739,128 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       });
     }
 
-    session = { ...session, keySource: "org" };
+    session = { ...session, keySource: "org", turnStopRequestedAt: null };
     const adapter = createAdapter(spec, orgKey.key, input.env);
-    const timeout = abortSignals(turnTimeoutMs(input.env));
+    const idle = streamIdleSignals(streamIdleTimeoutMs(input.env));
     attachLiveCancel(session.id, async () => {
-      timeout.controller.abort();
+      idle.controller.abort();
     });
-    if (liveTurnStopped(session.id)) timeout.controller.abort();
+    if (
+      yield* Effect.promise(() =>
+        cloudTurnShouldStop({ sessionId: session.id, orgId: input.orgId, env: input.env })
+      )
+    ) {
+      idle.controller.abort();
+    }
 
     const messageId = `cloud_${session.id}`;
     let seq = 0;
     let partial = "";
     let promptTokens = 0;
     let completionTokens = 0;
+    let streamFinishReason: "stop" | "length" | "error" | "unknown" = "unknown";
 
     const streamed = yield* Effect.tryPromise({
       try: async () => {
-        if (adapter.streamComplete) {
-          for await (const delta of adapter.streamComplete(input.modelId, chatMessages, {
-            signal: timeout.controller.signal,
-            onUsage: (usage) => {
-              promptTokens = usage.inputTokens;
-              completionTokens = usage.outputTokens;
-            },
-          })) {
-            if (liveTurnStopped(session.id) || timeout.controller.signal.aborted) break;
-            partial += delta;
-            seq += 1;
-            await Effect.runPromise(
-              noteAgentChatDeltaEffect({
-                orgId: input.orgId,
-                sessionId: session.id,
-                messageId,
-                textDelta: delta,
-                seq,
-                env: input.env,
-              })
-            );
-          }
-          return;
-        }
-        const completed = await adapter.complete(input.modelId, chatMessages, {
-          signal: timeout.controller.signal,
-        });
-        partial = completed.content;
-        promptTokens = completed.usage?.inputTokens ?? 0;
-        completionTokens = completed.usage?.outputTokens ?? 0;
-        seq += 1;
-        await Effect.runPromise(
-          noteAgentChatDeltaEffect({
-            orgId: input.orgId,
+        const finishHook = (info: {
+          readonly stopReason: "stop" | "length" | "error" | "unknown";
+        }) => {
+          streamFinishReason = info.stopReason;
+        };
+        const stopPoll = setInterval(() => {
+          void cloudTurnShouldStop({
             sessionId: session.id,
-            messageId,
-            textDelta: partial,
-            seq,
+            orgId: input.orgId,
             env: input.env,
-          })
-        );
+          }).then((shouldStop) => {
+            if (shouldStop) idle.controller.abort();
+          });
+        }, 100);
+        stopPoll.unref?.();
+        try {
+          if (adapter.streamComplete) {
+            for await (const delta of adapter.streamComplete(input.modelId, chatMessages, {
+              signal: idle.controller.signal,
+              onUsage: (usage) => {
+                promptTokens = usage.inputTokens;
+                completionTokens = usage.outputTokens;
+              },
+              onStreamFinish: finishHook,
+            })) {
+              if (
+                await cloudTurnShouldStop({
+                  sessionId: session.id,
+                  orgId: input.orgId,
+                  env: input.env,
+                })
+              ) {
+                break;
+              }
+              if (idle.controller.signal.aborted) break;
+              partial += delta;
+              seq += 1;
+              idle.bump();
+              await Effect.runPromise(
+                noteAgentChatDeltaEffect({
+                  orgId: input.orgId,
+                  sessionId: session.id,
+                  messageId,
+                  textDelta: delta,
+                  seq,
+                  env: input.env,
+                })
+              );
+            }
+            return;
+          }
+          const completed = await adapter.complete(input.modelId, chatMessages, {
+            signal: idle.controller.signal,
+            onStreamFinish: finishHook,
+          });
+          partial = completed.content;
+          promptTokens = completed.usage?.inputTokens ?? 0;
+          completionTokens = completed.usage?.outputTokens ?? 0;
+          seq += 1;
+          idle.bump();
+          await Effect.runPromise(
+            noteAgentChatDeltaEffect({
+              orgId: input.orgId,
+              sessionId: session.id,
+              messageId,
+              textDelta: partial,
+              seq,
+              env: input.env,
+            })
+          );
+        } finally {
+          clearInterval(stopPoll);
+        }
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.result);
 
+    idle.dispose();
+    const storedPartial = yield* readAgentChatPartialEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => null));
+    const reply = (partial || storedPartial?.text || "").trim();
+
+    const current =
+      (yield* getAgentChatSessionEffect({
+        id: session.id,
+        orgId: input.orgId,
+        env: input.env,
+      })) ?? session;
+    const userStopped = liveTurnStopped(session.id) || sessionStopRequested(current);
+    const idleCutOff = idle.idleTimedOut() && reply.length > 0;
+    const lengthCutOff = streamFinishReason === "length";
+    const cutOff = idleCutOff || lengthCutOff;
+
     if (streamed._tag === "Failure") {
       const error = streamed.failure;
-      timeout.dispose();
-      const stopped = liveTurnStopped(session.id);
-      if (!stopped) {
+      if (!userStopped && streamFinishReason === "error") {
         yield* clearAgentChatPartialEffect({
           orgId: input.orgId,
           sessionId: session.id,
@@ -643,14 +870,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         const reason = cloudModelErrorMessage({
           error,
           secrets: [orgKey.key],
-          timedOut: timeout.timedOut(),
         });
-        const current =
-          (yield* getAgentChatSessionEffect({
-            id: session.id,
-            orgId: input.orgId,
-            env: input.env,
-          })) ?? session;
         const wormEntryId = savedAuditId(
           yield* Effect.promise(() =>
             audit(
@@ -681,6 +901,39 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           reason,
           pendingPermission: null,
           keySource: "org" as const,
+          turnStopRequestedAt: null,
+          updatedAt: new Date().toISOString(),
+        };
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, input.env, blocked),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        return yield* Effect.fail(new Error(reason));
+      }
+      if (!userStopped && !idleCutOff && !reply) {
+        yield* clearAgentChatPartialEffect({
+          orgId: input.orgId,
+          sessionId: session.id,
+          env: input.env,
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        endLiveTurn(session.id);
+        const reason = cloudModelErrorMessage({
+          error,
+          secrets: [orgKey.key],
+          timedOut: idle.idleTimedOut(),
+        });
+        const blocked = {
+          ...appendAgentChatActivity(
+            appendAgentChatMessage(current, "system", reason),
+            "status",
+            "Cloud turn failed",
+            reason
+          ),
+          status: "blocked" as const,
+          reason,
+          pendingPermission: null,
+          keySource: "org" as const,
+          turnStopRequestedAt: null,
           updatedAt: new Date().toISOString(),
         };
         yield* Effect.tryPromise({
@@ -691,14 +944,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       }
     }
 
-    timeout.dispose();
-    const storedPartial = yield* readAgentChatPartialEffect({
-      orgId: input.orgId,
-      sessionId: session.id,
-      env: input.env,
-    }).pipe(Effect.orElseSucceed(() => null));
-    const reply = (partial || storedPartial?.text || "").trim();
-    const stopped = liveTurnStopped(session.id) || timeout.controller.signal.aborted;
     yield* clearAgentChatPartialEffect({
       orgId: input.orgId,
       sessionId: session.id,
@@ -706,14 +951,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       env: input.env,
     }).pipe(Effect.orElseSucceed(() => undefined));
 
-    const current =
-      (yield* getAgentChatSessionEffect({
-        id: session.id,
-        orgId: input.orgId,
-        env: input.env,
-      })) ?? session;
-
-    if (stopped && !timeout.timedOut()) {
+    if (userStopped) {
       const stoppedSession = {
         ...appendAgentChatActivity(
           appendAgentChatMessage(
@@ -729,6 +967,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         reason: null,
         pendingPermission: null,
         keySource: "org" as const,
+        turnStopRequestedAt: null,
         updatedAt: new Date().toISOString(),
       };
       endLiveTurn(session.id);
@@ -736,29 +975,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         try: () => saveSession(input.orgId, input.env, stoppedSession),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
-    }
-
-    if (timeout.timedOut() && !reply) {
-      endLiveTurn(session.id);
-      const reason = cloudModelErrorMessage({ error: new Error("timeout"), timedOut: true });
-      const blocked = {
-        ...appendAgentChatActivity(
-          appendAgentChatMessage(current, "system", reason),
-          "status",
-          "Cloud turn failed",
-          reason
-        ),
-        status: "blocked" as const,
-        reason,
-        pendingPermission: null,
-        keySource: "org" as const,
-        updatedAt: new Date().toISOString(),
-      };
-      yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, input.env, blocked),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      return yield* Effect.fail(new Error(reason));
     }
 
     if (!reply) {
@@ -769,6 +985,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         status: "blocked" as const,
         reason,
         pendingPermission: null,
+        turnStopRequestedAt: null,
         updatedAt: new Date().toISOString(),
       };
       yield* Effect.tryPromise({
@@ -776,6 +993,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
       return yield* Effect.fail(new Error(reason));
+    }
+
+    let withReply = appendAgentChatMessage(current, "agent", reply);
+    if (cutOff) {
+      withReply = appendAgentChatMessage(withReply, "system", CUT_OFF_LABEL);
     }
 
     const wormEntryId = savedAuditId(
@@ -792,10 +1014,10 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     );
     const finished = {
       ...appendAgentChatActivity(
-        appendAgentChatMessage(current, "agent", reply),
+        withReply,
         "status",
-        "Cloud turn completed",
-        `${input.provider.label} · ${input.modelId}`,
+        cutOff ? CUT_OFF_LABEL : "Cloud turn completed",
+        cutOff ? CUT_OFF_LABEL : `${input.provider.label} · ${input.modelId}`,
         {
           policyDecision: {
             outcome: "allowed",
@@ -808,6 +1030,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       reason: null,
       pendingPermission: null,
       keySource: "org" as const,
+      turnStopRequestedAt: null,
       updatedAt: new Date().toISOString(),
     };
     endLiveTurn(session.id);

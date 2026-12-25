@@ -78,15 +78,27 @@ function requestBody(
   };
 }
 
+function anthropicFinishReason(
+  raw: string | null | undefined
+): "stop" | "length" | "error" | "unknown" {
+  if (raw === "end_turn") return "stop";
+  if (raw === "max_tokens") return "length";
+  return "unknown";
+}
+
 async function* parseAnthropicSseStream(
   body: ReadableStream<Uint8Array>,
-  onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void
+  options?: {
+    readonly onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
+    readonly onStreamFinish?: InferenceCompleteOptions["onStreamFinish"];
+  }
 ): AsyncIterable<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let inputTokens = 0;
   let outputTokens = 0;
+  let finishReason: "stop" | "length" | "error" | "unknown" = "unknown";
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -99,26 +111,40 @@ async function* parseAnthropicSseStream(
         if (!trimmed.startsWith("data:")) continue;
         const payload = trimmed.slice(5).trim();
         if (!payload) continue;
+        let parsed: {
+          type?: string;
+          error?: { message?: string };
+          delta?: { type?: string; text?: string; stop_reason?: string };
+          usage?: { input_tokens?: number; output_tokens?: number };
+          message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+        };
         try {
-          const parsed = JSON.parse(payload) as {
-            type?: string;
-            delta?: { type?: string; text?: string };
-            usage?: { input_tokens?: number; output_tokens?: number };
-            message?: { usage?: { input_tokens?: number; output_tokens?: number } };
-          };
-          const usage = parsed.usage ?? parsed.message?.usage;
-          if (usage) {
-            if (usage.input_tokens !== undefined) inputTokens = usage.input_tokens;
-            if (usage.output_tokens !== undefined) outputTokens = usage.output_tokens;
-            onUsage?.({ inputTokens, outputTokens });
-          }
-          const text = parsed.delta?.text;
-          if (parsed.delta?.type === "text_delta" && text) yield text;
+          parsed = JSON.parse(payload) as typeof parsed;
         } catch {
-          // ignore malformed SSE chunks
+          continue;
         }
+        if (parsed.type === "error") {
+          const message =
+            typeof parsed.error?.message === "string"
+              ? parsed.error.message
+              : "stream error from provider";
+          options?.onStreamFinish?.({ stopReason: "error", errorMessage: message });
+          throw new Error(message);
+        }
+        const usage = parsed.usage ?? parsed.message?.usage;
+        if (usage) {
+          if (usage.input_tokens !== undefined) inputTokens = usage.input_tokens;
+          if (usage.output_tokens !== undefined) outputTokens = usage.output_tokens;
+          options?.onUsage?.({ inputTokens, outputTokens });
+        }
+        if (parsed.type === "message_delta" && parsed.delta?.stop_reason) {
+          finishReason = anthropicFinishReason(parsed.delta.stop_reason);
+        }
+        const text = parsed.delta?.text;
+        if (parsed.delta?.type === "text_delta" && text) yield text;
       }
     }
+    options?.onStreamFinish?.({ stopReason: finishReason });
   } finally {
     reader.releaseLock();
   }
@@ -144,7 +170,10 @@ export function createAnthropicAdapter(config: ProviderAdapterConfig): Inference
           `anthropic HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
         );
       }
-      const body = (await res.json()) as AnthropicMessageResponse;
+      const body = (await res.json()) as AnthropicMessageResponse & { stop_reason?: string };
+      options?.onStreamFinish?.({
+        stopReason: anthropicFinishReason(body.stop_reason),
+      });
       const content =
         body.content?.find((block) => block.type === "text")?.text ??
         body.content?.map((block) => block.text ?? "").join("") ??
@@ -179,7 +208,10 @@ export function createAnthropicAdapter(config: ProviderAdapterConfig): Inference
       if (!res.body) {
         throw new Error("anthropic stream response missing body");
       }
-      yield* parseAnthropicSseStream(res.body, options?.onUsage);
+      yield* parseAnthropicSseStream(res.body, {
+        onUsage: options?.onUsage,
+        onStreamFinish: options?.onStreamFinish,
+      });
     },
   };
 }
