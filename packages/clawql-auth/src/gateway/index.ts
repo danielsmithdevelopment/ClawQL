@@ -14,6 +14,7 @@ export {
   type AuthMode,
   type AtrClaims,
   type ApiKeyClaimsResolver,
+  type ApiKeyClaimsResolveResult,
   type GatewayAuthConfig,
   type AuthHeaderSource,
 } from "../gateway.js";

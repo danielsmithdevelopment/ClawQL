@@ -1,17 +1,18 @@
 /**
- * File-backed issued API key registry (enterprise team / org keys).
+ * Issued API key registry (enterprise team / org keys).
  * Path is chosen by the host (e.g. `$CLAWQL_HOME/Auth/api-keys.json`).
+ * Reads and writes go through the shared JSON helper, which uses Postgres
+ * when `CLAWQL_STATE_DATABASE_URL` is set.
  *
  * Effect is the primary surface: {@link IssuedApiKeyStoreService} + {@link createIssuedApiKeyStoreLayer}
  * mirror {@link GatewayAuthService} / {@link IdJagIssuerService}. Mutating operations (issue / revoke /
  * the best-effort `lastUsedAt` touch) share one {@link Effect.Semaphore} permit per store instance so
- * concurrent issue/revoke never clobber the JSON file — an Effect-native replacement for a Promise chain
+ * concurrent issue/revoke never clobber the store — an Effect-native replacement for a Promise chain
  * mutex.
  */
 
-import { existsSync, readFileSync } from "node:fs";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
-import { writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import type { Named, OrgId, PrincipalId } from "clawql-gdp";
 
 import {
@@ -53,27 +54,15 @@ function errMsg(cause: unknown): string {
 }
 
 /**
- * Module-internal sync read; wrapped by {@link loadIssuedApiKeyStoreEffect}.
- * ENOENT → empty; corrupt / wrong shape throws (fail closed — never degrade to empty).
+ * Missing → empty; corrupt / wrong shape throws (fail closed — never degrade to empty).
+ * Always reads through {@link readJsonObjectFile} so a Postgres write is visible
+ * even when an old file is still on disk.
  */
-function loadIssuedApiKeyStoreSync(path: string): IssuedApiKeyStoreFile {
-  if (!existsSync(path)) return emptyStore();
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return emptyStore();
-    throw e;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`corrupt API key store: ${path}`, { cause });
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`corrupt API key store (expected object): ${path}`);
-  }
+function parseIssuedApiKeyStore(
+  parsed: Record<string, unknown> | null,
+  path: string
+): IssuedApiKeyStoreFile {
+  if (!parsed) return emptyStore();
   const file = parsed as IssuedApiKeyStoreFile;
   if (!Array.isArray(file.keys)) {
     throw new Error(`corrupt API key store (expected keys array): ${path}`);
@@ -81,24 +70,45 @@ function loadIssuedApiKeyStoreSync(path: string): IssuedApiKeyStoreFile {
   return { version: 1, keys: file.keys };
 }
 
-/** Effect: load the store file. Missing → empty; corrupt → {@link ApiKeyStoreError}. */
+async function loadIssuedApiKeyStore(path: string): Promise<IssuedApiKeyStoreFile> {
+  return parseIssuedApiKeyStore(await readJsonObjectFile(path), path);
+}
+
+/** Effect: load the store. Missing → empty; corrupt → {@link ApiKeyStoreError}. */
 export function loadIssuedApiKeyStoreEffect(
   path: string
 ): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
-  return Effect.try({
-    try: () => loadIssuedApiKeyStoreSync(path),
+  return Effect.tryPromise({
+    try: () => loadIssuedApiKeyStore(path),
     catch: (cause) =>
       new ApiKeyStoreError({ reason: `Failed to load API key store: ${errMsg(cause)}`, cause }),
   });
 }
 
-/** Effect: atomically persist the store file (`0o600`, temp → fsync → rename). */
+/** Effect: atomically persist the store (`0o600` on disk; Postgres row when configured). */
 export function saveIssuedApiKeyStoreEffect(
   path: string,
   store: IssuedApiKeyStoreFile
 ): Effect.Effect<void, ApiKeyStoreError> {
   return Effect.tryPromise({
     try: () => writeJsonObjectFileAtomic(path, store, { mode: 0o600 }),
+    catch: (cause) =>
+      new ApiKeyStoreError({ reason: `Failed to save API key store: ${errMsg(cause)}`, cause }),
+  });
+}
+
+function mutateIssuedApiKeyStoreEffect(
+  path: string,
+  change: (store: IssuedApiKeyStoreFile) => IssuedApiKeyStoreFile
+): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
+  return Effect.tryPromise({
+    try: async () => {
+      const next = await updateJsonObject(path, (current) => {
+        const store = parseIssuedApiKeyStore(current, path);
+        return change(store) as unknown as Record<string, unknown>;
+      });
+      return parseIssuedApiKeyStore(next, path);
+    },
     catch: (cause) =>
       new ApiKeyStoreError({ reason: `Failed to save API key store: ${errMsg(cause)}`, cause }),
   });
@@ -173,7 +183,6 @@ export class IssuedApiKeyStore {
   issue(input: IssueApiKeyInput): Effect.Effect<IssueApiKeyResult, ApiKeyStoreError> {
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
         const id = yield* generateApiKeyIdEffect();
         const salt = yield* generateApiKeySaltEffect();
         const secretPart = yield* generateApiKeySecretPartEffect();
@@ -201,8 +210,10 @@ export class IssuedApiKeyStore {
           expiresAt,
         };
 
-        store.keys.push(record);
-        yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
+        yield* mutateIssuedApiKeyStoreEffect(this.options.path, (store) => ({
+          version: 1,
+          keys: [...store.keys, record],
+        }));
 
         yield* emitEffect(this.eventSink, {
           type: "API_KEY_ISSUED",
@@ -222,11 +233,9 @@ export class IssuedApiKeyStore {
 
   /**
    * Validate a presented secret. Never fails — invalid presented secrets resolve to an
-   * `{ ok: false, reason }` result, matching the pre-Effect sync API. The audit emit and
-   * `lastUsedAt` touch run on a detached daemon fiber (`notify` / forked `touchLastUsed`) so this
-   * Effect has no async suspension points and stays runnable via `Effect.runSync` — required by
-   * {@link asClaimsResolver}, whose `ApiKeyClaimsResolver` shape (defined in `../gateway.ts`) is a
-   * synchronous host boundary.
+   * `{ ok: false, reason }` result, matching the pre-Effect API. The audit emit and
+   * `lastUsedAt` touch run on a detached daemon fiber (`notify` / forked `touchLastUsed`).
+   * The store load is asynchronous so Postgres can answer after a write.
    */
   validate(presented: string): Effect.Effect<ValidateApiKeyResult> {
     return Effect.gen({ self: this }, function* () {
@@ -312,11 +321,16 @@ export class IssuedApiKeyStore {
   private touchLastUsed(keyId: string): Effect.Effect<void, ApiKeyStoreError> {
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
-        const key = store.keys.find((k) => k.id === keyId);
-        if (!key) return;
-        key.lastUsedAt = this.now().toISOString();
-        yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
+        yield* mutateIssuedApiKeyStoreEffect(this.options.path, (store) => {
+          const key = store.keys.find((k) => k.id === keyId);
+          if (!key) return store;
+          return {
+            version: 1,
+            keys: store.keys.map((k) =>
+              k.id === keyId ? { ...k, lastUsedAt: this.now().toISOString() } : k
+            ),
+          };
+        });
       })
     );
   }
@@ -324,21 +338,30 @@ export class IssuedApiKeyStore {
   revoke(keyId: string): Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError> {
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
-        const key = store.keys.find((k) => k.id === keyId);
-        if (!key) return null;
-        if (!key.revokedAt) {
-          key.revokedAt = this.now().toISOString();
-          yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
+        const before = yield* loadIssuedApiKeyStoreEffect(this.options.path);
+        const existing = before.keys.find((k) => k.id === keyId);
+        if (!existing) return null;
+        if (existing.revokedAt) return existing;
+        const next = yield* mutateIssuedApiKeyStoreEffect(this.options.path, (current) => {
+          const key = current.keys.find((k) => k.id === keyId);
+          if (!key || key.revokedAt) return current;
+          const revoked: IssuedApiKeyRecord = { ...key, revokedAt: this.now().toISOString() };
+          return {
+            version: 1,
+            keys: current.keys.map((k) => (k.id === keyId ? revoked : k)),
+          };
+        });
+        const revoked = next.keys.find((k) => k.id === keyId) ?? null;
+        if (revoked?.revokedAt && !existing.revokedAt) {
           yield* emitEffect(this.eventSink, {
             type: "API_KEY_REVOKED",
-            keyId: key.id,
-            orgId: key.orgId,
-            teamId: key.teamId,
-            timestamp: key.revokedAt,
+            keyId: revoked.id,
+            orgId: revoked.orgId,
+            teamId: revoked.teamId,
+            timestamp: revoked.revokedAt,
           });
         }
-        return key;
+        return revoked;
       })
     );
   }
@@ -352,13 +375,12 @@ export class IssuedApiKeyStore {
       Effect.gen({ self: this }, function* () {
         const needle = orgId.trim();
         if (!needle) return 0;
-        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
-        const before = store.keys.length;
-        store.keys = store.keys.filter((k) => (k.orgId ?? "").trim() !== needle);
-        const removed = before - store.keys.length;
-        if (removed > 0) {
-          yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
-        }
+        let removed = 0;
+        yield* mutateIssuedApiKeyStoreEffect(this.options.path, (store) => {
+          const keys = store.keys.filter((k) => (k.orgId ?? "").trim() !== needle);
+          removed = store.keys.length - keys.length;
+          return { version: 1, keys };
+        });
         return removed;
       })
     );
@@ -384,30 +406,33 @@ export class IssuedApiKeyStore {
   ): Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError> {
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        const store = yield* loadIssuedApiKeyStoreEffect(this.options.path);
-        const key = store.keys.find((k) => k.id === keyId);
-        if (!key || key.revokedAt) return null;
-        const next = aiProvider?.trim() || undefined;
-        const updated: IssuedApiKeyRecord = { ...key, aiProvider: next };
-        store.keys = store.keys.map((k) => (k.id === keyId ? updated : k));
-        yield* saveIssuedApiKeyStoreEffect(this.options.path, store);
+        const next = yield* mutateIssuedApiKeyStoreEffect(this.options.path, (current) => {
+          const key = current.keys.find((k) => k.id === keyId);
+          if (!key || key.revokedAt) return current;
+          const provider = aiProvider?.trim() || undefined;
+          const updated: IssuedApiKeyRecord = { ...key, aiProvider: provider };
+          return {
+            version: 1,
+            keys: current.keys.map((k) => (k.id === keyId ? updated : k)),
+          };
+        });
+        const updated = next.keys.find((k) => k.id === keyId);
+        if (!updated || updated.revokedAt) return null;
         return updated;
       })
     );
   }
 
   /**
-   * Sync {@link ApiKeyClaimsResolver} for gateway `apiKey` mode — a forced host boundary
-   * (`../gateway.ts`'s `resolveAtrClaimsFromHeaders` is synchronous). This thin façade runs
-   * {@link validate}'s sync-safe Effect via `Effect.runSync`.
+   * Async {@link ApiKeyClaimsResolver} for gateway `apiKey` mode.
    * Returns `null` when the presented string is not an issued `cqk_` key
    * (so static `CLAWQL_API_KEY` / other resolvers can still match).
    */
   asClaimsResolver(): ApiKeyClaimsResolver {
-    return (presented) => {
-      const parsed = Effect.runSync(parseApiKeySecretEffect(presented));
+    return async (presented) => {
+      const parsed = await Effect.runPromise(parseApiKeySecretEffect(presented));
       if (!parsed) return null;
-      const result = Effect.runSync(this.validate(presented));
+      const result = await Effect.runPromise(this.validate(presented));
       if (!result.ok) {
         return { ok: false, error: `Issued API key rejected: ${result.reason}` };
       }

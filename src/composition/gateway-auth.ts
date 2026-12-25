@@ -13,6 +13,12 @@ import {
   type GatewayAuthConfig,
 } from "clawql-auth/gateway";
 import { createAgentChatTurnBearerValidator } from "clawql-auth";
+import {
+  listPostgresJsonStatePaths,
+  readJsonObjectFile,
+  shouldUsePostgresJsonState,
+  stateDatabaseUrl,
+} from "clawql-core";
 import { Effect } from "effect";
 import { validateVirtualKey } from "clawql-inference/keys";
 import { resolveHostAuthEventSink } from "./auth-process-worm-sink.js";
@@ -59,7 +65,14 @@ function truthyEnv(raw: string | undefined): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
-function listOrgIssuedApiKeyStorePaths(home: string): string[] {
+async function issuedStorePresent(path: string): Promise<boolean> {
+  if (shouldUsePostgresJsonState(path)) {
+    return (await readJsonObjectFile(path)) !== null;
+  }
+  return existsSync(path);
+}
+
+function listOrgIssuedApiKeyStorePathsFromDisk(home: string): string[] {
   const orgsRoot = join(home, "orgs");
   if (!existsSync(orgsRoot)) return [];
   try {
@@ -72,10 +85,20 @@ function listOrgIssuedApiKeyStorePaths(home: string): string[] {
   }
 }
 
-function resolveIssuedApiKeyStorePath(
+async function listOrgIssuedApiKeyStorePaths(home: string): Promise<string[]> {
+  if (stateDatabaseUrl()) {
+    const rels = await listPostgresJsonStatePaths();
+    return rels
+      .filter((rel) => /^orgs\/[^/]+\/Auth\/api-keys\.json$/.test(rel))
+      .map((rel) => join(home, rel));
+  }
+  return listOrgIssuedApiKeyStorePathsFromDisk(home);
+}
+
+async function resolveIssuedApiKeyStorePath(
   env: NodeJS.ProcessEnv,
   orgPaths?: string[]
-): string | undefined {
+): Promise<string | undefined> {
   const explicit = env.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ?? env.CLAWQL_API_KEYS_PATH?.trim();
   if (explicit) return explicit;
   if (env.CLAWQL_AUTH_ISSUED_API_KEYS?.trim() === "1") {
@@ -85,21 +108,21 @@ function resolveIssuedApiKeyStorePath(
   const home = env.CLAWQL_HOME?.trim();
   if (home) {
     const homeDefault = join(home, "Auth", "api-keys.json");
-    if (existsSync(homeDefault)) return homeDefault;
+    if (await issuedStorePresent(homeDefault)) return homeDefault;
     // Shared multi-tenant console writes keys under orgs/<orgId>/Auth/api-keys.json.
-    const listed = orgPaths ?? listOrgIssuedApiKeyStorePaths(home);
+    const listed = orgPaths ?? (await listOrgIssuedApiKeyStorePaths(home));
     if (listed[0]) return listed[0];
   }
   return undefined;
 }
 
-function resolveIssuedApiKeyStorePaths(env: NodeJS.ProcessEnv): string[] {
+async function resolveIssuedApiKeyStorePaths(env: NodeJS.ProcessEnv): Promise<string[]> {
   const explicit = env.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ?? env.CLAWQL_API_KEYS_PATH?.trim();
   if (explicit) return [explicit];
   const home = env.CLAWQL_HOME?.trim();
-  const orgPaths = home ? listOrgIssuedApiKeyStorePaths(home) : [];
+  const orgPaths = home ? await listOrgIssuedApiKeyStorePaths(home) : [];
   const paths: string[] = [];
-  const primary = resolveIssuedApiKeyStorePath(env, orgPaths);
+  const primary = await resolveIssuedApiKeyStorePath(env, orgPaths);
   if (primary) paths.push(primary);
   if (home && (truthyEnv(env.CLAWQL_MANAGED_MULTI_TENANT) || env.CLAWQL_MANAGED_ORG_ID?.trim())) {
     for (const p of orgPaths) {
@@ -117,9 +140,9 @@ function createIssuedStoreAuth(path: string, env: NodeJS.ProcessEnv): ClawQLAuth
   });
 }
 
-function dropIssuedStoresMissingFiles(): void {
+async function dropIssuedStoresMissingFiles(): Promise<void> {
   for (const path of [...issuedStores.keys()]) {
-    if (!existsSync(path)) issuedStores.delete(path);
+    if (!(await issuedStorePresent(path))) issuedStores.delete(path);
   }
 }
 
@@ -142,21 +165,24 @@ function attachFirstIssuedStoreApiKeys(auth: ClawQLAuth): void {
   }
 }
 
-function tryIssuedStoreClaims(
+async function tryIssuedStoreClaims(
   stores: Iterable<ClawQLAuth>,
   presented: string,
   headers: Parameters<ApiKeyClaimsResolver>[1]
-): { hit: ReturnType<ApiKeyClaimsResolver>; sawIssuedMiss: boolean } {
+): Promise<{
+  hit: Awaited<ReturnType<ApiKeyClaimsResolver>>;
+  sawIssuedMiss: boolean;
+}> {
   let sawIssuedMiss = false;
   for (const auth of stores) {
-    const hit = auth.apiKeys?.asClaimsResolver()(presented, headers) ?? null;
+    const hit = (await auth.apiKeys?.asClaimsResolver()(presented, headers)) ?? null;
     if (hit?.ok) return { hit, sawIssuedMiss };
     if (hit && hit.ok === false) sawIssuedMiss = true;
   }
   return { hit: null, sawIssuedMiss };
 }
 
-function rescanIssuedStoresForMiss(): ClawQLAuth[] {
+async function rescanIssuedStoresForMiss(): Promise<ClawQLAuth[]> {
   const now = Date.now();
   if (
     lastIssuedStoreRescanAtMs !== 0 &&
@@ -165,8 +191,11 @@ function rescanIssuedStoresForMiss(): ClawQLAuth[] {
     return [];
   }
   lastIssuedStoreRescanAtMs = now;
-  dropIssuedStoresMissingFiles();
-  return addIssuedStoresForNewPaths(resolveIssuedApiKeyStorePaths(issuedStoreEnv), issuedStoreEnv);
+  await dropIssuedStoresMissingFiles();
+  return addIssuedStoresForNewPaths(
+    await resolveIssuedApiKeyStorePaths(issuedStoreEnv),
+    issuedStoreEnv
+  );
 }
 
 /** Process-wide gateway auth (issued keys + WORM sink when configured). */
@@ -176,7 +205,34 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
     issuedStoreEnv = env;
     issuedStores.clear();
     lastIssuedStoreRescanAtMs = 0;
-    addIssuedStoresForNewPaths(resolveIssuedApiKeyStorePaths(env), env);
+    const explicit = env.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ?? env.CLAWQL_API_KEYS_PATH?.trim();
+    const home = env.CLAWQL_HOME?.trim();
+    const orgPaths = home && !stateDatabaseUrl() ? listOrgIssuedApiKeyStorePathsFromDisk(home) : [];
+    const paths: string[] = [];
+    if (explicit) {
+      paths.push(explicit);
+    } else if (!stateDatabaseUrl()) {
+      if (env.CLAWQL_AUTH_ISSUED_API_KEYS?.trim() === "1" && home) {
+        paths.push(join(home, "Auth", "api-keys.json"));
+      } else if (home) {
+        const homeDefault = join(home, "Auth", "api-keys.json");
+        if (existsSync(homeDefault)) paths.push(homeDefault);
+        else if (orgPaths[0]) paths.push(orgPaths[0]);
+      }
+    }
+    if (
+      home &&
+      !stateDatabaseUrl() &&
+      (truthyEnv(env.CLAWQL_MANAGED_MULTI_TENANT) || env.CLAWQL_MANAGED_ORG_ID?.trim())
+    ) {
+      for (const p of orgPaths) {
+        if (!paths.includes(p)) paths.push(p);
+      }
+    }
+    addIssuedStoresForNewPaths(
+      paths.filter((path) => !shouldUsePostgresJsonState(path, env)),
+      env
+    );
     const inference = createInferenceVirtualKeyClaimsResolver(env);
     gatewayAuth = createClawQLAuth({
       mode: base.mode,
@@ -184,14 +240,20 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
       oidc: base.oidc,
       // Custom resolver walks every org store. Do not bind a single store here —
       // a not_found on the first file would otherwise fail closed before later orgs.
-      apiKeyClaimsResolver: (presented, headers) => {
-        dropIssuedStoresMissingFiles();
-        const known = tryIssuedStoreClaims(issuedStores.values(), presented, headers);
+      apiKeyClaimsResolver: async (presented, headers) => {
+        await dropIssuedStoresMissingFiles();
+        if (issuedStores.size === 0) {
+          addIssuedStoresForNewPaths(
+            await resolveIssuedApiKeyStorePaths(issuedStoreEnv),
+            issuedStoreEnv
+          );
+        }
+        const known = await tryIssuedStoreClaims(issuedStores.values(), presented, headers);
         if (known.hit?.ok) return known.hit;
         let sawIssuedMiss = known.sawIssuedMiss;
-        const added = rescanIssuedStoresForMiss();
+        const added = await rescanIssuedStoresForMiss();
         if (gatewayAuth) attachFirstIssuedStoreApiKeys(gatewayAuth);
-        const fresh = tryIssuedStoreClaims(added, presented, headers);
+        const fresh = await tryIssuedStoreClaims(added, presented, headers);
         if (fresh.hit?.ok) return fresh.hit;
         if (fresh.sawIssuedMiss) sawIssuedMiss = true;
         if (sawIssuedMiss) {

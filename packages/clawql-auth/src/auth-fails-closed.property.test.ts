@@ -76,19 +76,25 @@ function applyNearMiss(miss: NearMiss): Record<string, string | undefined> {
 }
 
 describe("P5 gateway credential fails closed", () => {
-  it("correct key allows; near-miss presentations deny", () => {
+  it("correct key allows; near-miss presentations deny", async () => {
     // Pin intended lenient forms first.
     expect(
-      resolveAtrClaimsFromHeaders({ authorization: `Bearer ${CORRECT_KEY}` }, apiKeyConfig).ok
+      (await resolveAtrClaimsFromHeaders({ authorization: `Bearer ${CORRECT_KEY}` }, apiKeyConfig))
+        .ok
     ).toBe(true);
     expect(
-      resolveAtrClaimsFromHeaders({ authorization: `bearer ${CORRECT_KEY}` }, apiKeyConfig).ok
+      (await resolveAtrClaimsFromHeaders({ authorization: `bearer ${CORRECT_KEY}` }, apiKeyConfig))
+        .ok
     ).toBe(true);
-    expect(resolveAtrClaimsFromHeaders({ authorization: CORRECT_KEY }, apiKeyConfig).ok).toBe(true);
-    expect(resolveAtrClaimsFromHeaders({ "x-api-key": CORRECT_KEY }, apiKeyConfig).ok).toBe(true);
+    expect(
+      (await resolveAtrClaimsFromHeaders({ authorization: CORRECT_KEY }, apiKeyConfig)).ok
+    ).toBe(true);
+    expect((await resolveAtrClaimsFromHeaders({ "x-api-key": CORRECT_KEY }, apiKeyConfig)).ok).toBe(
+      true
+    );
 
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         fc.oneof(
           fc.record({
             kind: fc.constant("byte_flip" as const),
@@ -109,9 +115,9 @@ describe("P5 gateway credential fails closed", () => {
           fc.constant({ kind: "auth_ok_x_api_key_wrong" as const }),
           fc.constant({ kind: "empty_x_api_key_with_auth" as const })
         ),
-        (miss) => {
+        async (miss) => {
           const headers = applyNearMiss(miss);
-          const decision = resolveAtrClaimsFromHeaders(headers, apiKeyConfig);
+          const decision = await resolveAtrClaimsFromHeaders(headers, apiKeyConfig);
           expect(decision.ok).toBe(false);
         }
       ),
@@ -119,24 +125,32 @@ describe("P5 gateway credential fails closed", () => {
     );
   });
 
-  it("documents intended lenient Authorization forms (lowercase Bearer / raw key)", () => {
+  it("documents intended lenient Authorization forms (lowercase Bearer / raw key)", async () => {
     // Allow-paths by design: header values are trimmed, Bearer is matched
     // case-insensitively, and Authorization without `Bearer ` is the raw key.
     expect(
-      resolveAtrClaimsFromHeaders({ authorization: `bearer ${CORRECT_KEY}` }, apiKeyConfig).ok
+      (await resolveAtrClaimsFromHeaders({ authorization: `bearer ${CORRECT_KEY}` }, apiKeyConfig))
+        .ok
     ).toBe(true);
-    expect(resolveAtrClaimsFromHeaders({ authorization: CORRECT_KEY }, apiKeyConfig).ok).toBe(true);
     expect(
-      resolveAtrClaimsFromHeaders({ authorization: ` Bearer ${CORRECT_KEY} ` }, apiKeyConfig).ok
+      (await resolveAtrClaimsFromHeaders({ authorization: CORRECT_KEY }, apiKeyConfig)).ok
+    ).toBe(true);
+    expect(
+      (
+        await resolveAtrClaimsFromHeaders(
+          { authorization: ` Bearer ${CORRECT_KEY} ` },
+          apiKeyConfig
+        )
+      ).ok
     ).toBe(true);
   });
 });
 
 describe("P5 regression seeds", () => {
-  it("c7f033118-adjacent: missing API key stays deny (credential remove)", () => {
-    const denied = resolveAtrClaimsFromHeaders({}, apiKeyConfig);
+  it("c7f033118-adjacent: missing API key stays deny (credential remove)", async () => {
+    const denied = await resolveAtrClaimsFromHeaders({}, apiKeyConfig);
     expect(denied.ok).toBe(false);
-    const still = resolveAtrClaimsFromHeaders({ authorization: "Bearer " }, apiKeyConfig);
+    const still = await resolveAtrClaimsFromHeaders({ authorization: "Bearer " }, apiKeyConfig);
     expect(still.ok).toBe(false);
   });
 });

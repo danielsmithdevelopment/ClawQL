@@ -84,15 +84,19 @@ export type AtrClaims = {
   aiProvider?: string;
 };
 
+export type ApiKeyClaimsResolveResult =
+  { ok: true; claims: AtrClaims } | { ok: false; error: string } | null;
+
 /**
- * Optional sync resolver for presented API keys that are not the static
- * `CLAWQL_API_KEY` (e.g. clawql-inference virtual keys). Injected by the MCP
- * HTTP process so `clawql-auth` stays free of an inference dependency.
+ * Resolver for presented API keys that are not the static
+ * `CLAWQL_API_KEY` (e.g. issued `cqk_` keys or clawql-inference virtual keys).
+ * Injected by the MCP HTTP process so `clawql-auth` stays free of an inference
+ * dependency. May return a Promise so issued-key checks can read Postgres.
  */
 export type ApiKeyClaimsResolver = (
   presented: string,
   headers: AuthHeaderSource
-) => { ok: true; claims: AtrClaims } | { ok: false; error: string } | null;
+) => ApiKeyClaimsResolveResult | Promise<ApiKeyClaimsResolveResult>;
 
 export type GatewayAuthConfig = {
   mode: AuthMode;
@@ -200,13 +204,14 @@ function headerValue(headers: AuthHeaderSource, name: string): string | undefine
 }
 
 /**
- * Sync claim resolution for `noAuth` / `apiKey` (internal helper).
- * For `oidc`, returns an error directing callers to {@link resolveAtrClaimsFromHeadersEffect}.
+ * Claim resolution for `noAuth` / `apiKey`. Asynchronous so issued API keys can
+ * be read from Postgres. For `oidc`, returns an error directing callers to
+ * {@link resolveAtrClaimsFromHeadersEffect}.
  */
-export function resolveAtrClaimsFromHeaders(
+export async function resolveAtrClaimsFromHeaders(
   headers: AuthHeaderSource = {},
   config: GatewayAuthConfig = Effect.runSync(loadGatewayAuthConfig())
-): { ok: true; claims: AtrClaims } | { ok: false; error: string } {
+): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string }> {
   if (config.mode === "oidc" || config.mode === "mcpOAuth") {
     return {
       ok: false,
@@ -238,7 +243,7 @@ export function resolveAtrClaimsFromHeaders(
   // Prefer VK over static CLAWQL_API_KEY so managed gateways that set both to the
   // same secret still get tenant claims (not spoofable client headers).
   if (config.apiKeyClaimsResolver) {
-    const resolved = config.apiKeyClaimsResolver(presented, headers);
+    const resolved = await config.apiKeyClaimsResolver(presented, headers);
     if (resolved) return resolved;
   }
 
@@ -265,7 +270,7 @@ export function resolveAtrClaimsFromHeaders(
 }
 
 /**
- * Effect claim resolution — supports `oidc` JWT verify plus sync modes.
+ * Effect claim resolution — supports `oidc` JWT verify plus `noAuth` / `apiKey`.
  * Failures surface on the typed {@link GatewayAuthError} channel.
  */
 export function resolveAtrClaimsFromHeadersEffect(
@@ -292,7 +297,14 @@ export function resolveAtrClaimsFromHeadersEffect(
       );
     }
 
-    const result = resolveAtrClaimsFromHeaders(headers, config);
+    const result = yield* Effect.tryPromise({
+      try: () => resolveAtrClaimsFromHeaders(headers, config),
+      catch: (cause) =>
+        new GatewayAuthError({
+          reason: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    });
     if (result.ok) return result.claims;
     return yield* Effect.fail(new GatewayAuthError({ reason: result.error }));
   });

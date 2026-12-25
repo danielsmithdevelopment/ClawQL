@@ -983,7 +983,8 @@ jobs:
           NODE_OPTIONS='--max-old-space-size=8192' npm run build -w clawql-memory &&
           npm run build -w clawql-mcp-events &&
           npm run build -w clawql-supabase &&
-          npm run build -w clawql-payments
+          npm run build -w clawql-payments &&
+          npm run build -w clawql-inference
 
       - name: Bootstrap clawql_state as the admin role
         run: |
@@ -1000,7 +1001,10 @@ jobs:
           npx vitest run \
             packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
             packages/clawql-core/src/utils/postgres-json-state.test.ts \
-            src/onboarding/state-cli.test.ts
+            src/onboarding/state-cli.test.ts \
+            packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
+            packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
+            src/composition/gateway-auth.postgres.integration.test.ts
           (
             cd apps/dashboard &&
             npx vitest run src/lib/managed/live/runners-postgres-race.test.ts

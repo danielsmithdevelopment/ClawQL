@@ -120,7 +120,7 @@ describe("IssuedApiKeyStore", () => {
       })
     );
 
-    const result = resolveAtrClaimsFromHeaders(
+    const result = await resolveAtrClaimsFromHeaders(
       { "x-api-key": issued.secret },
       {
         mode: "apiKey",
@@ -137,7 +137,7 @@ describe("IssuedApiKeyStore", () => {
     }
 
     // Non-cqk keys fall through (null) so static CLAWQL_API_KEY can match
-    const fallthrough = store.asClaimsResolver()("static-env-key", {});
+    const fallthrough = await store.asClaimsResolver()("static-env-key", {});
     expect(fallthrough).toBeNull();
   });
 

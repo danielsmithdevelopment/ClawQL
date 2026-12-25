@@ -16,6 +16,7 @@ export {
   releaseStatePostgresTestLock,
   isDiskOnlySecretStatePath,
   isPostgresAllowlistedStatePath,
+  listPostgresJsonStatePaths,
   orgIdFromStatePath,
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,

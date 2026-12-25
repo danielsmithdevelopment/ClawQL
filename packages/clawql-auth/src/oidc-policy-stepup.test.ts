@@ -63,12 +63,12 @@ describe("clawql-auth oidc", () => {
     expect(Effect.runSync(resolveAuthMode())).toBe("oidc");
   });
 
-  it("sync resolve rejects oidc (async required)", () => {
+  it("sync resolve rejects oidc (async required)", async () => {
     stash("CLAWQL_AUTH_MODE");
     stash("CLAWQL_AUTH_OIDC_HS256_SECRET");
     process.env.CLAWQL_AUTH_MODE = "oidc";
     process.env.CLAWQL_AUTH_OIDC_HS256_SECRET = "test-secret-at-least-32-chars!!";
-    const r = resolveAtrClaimsFromHeaders({}, Effect.runSync(loadGatewayAuthConfig()));
+    const r = await resolveAtrClaimsFromHeaders({}, Effect.runSync(loadGatewayAuthConfig()));
     expect(r.ok).toBe(false);
   });
 
@@ -192,13 +192,13 @@ describe("clawql-auth step-up", () => {
     }
   });
 
-  it("createClawQLAuth exposes step-up + policy", () => {
+  it("createClawQLAuth exposes step-up + policy", async () => {
     const auth = createClawQLAuth({
       mode: "noAuth",
       secretStore: { kind: "memory" },
     });
     expect(auth.mode).toBe("noAuth");
-    const r = auth.resolveClaims({});
+    const r = await auth.resolveClaims({});
     expect(r.ok).toBe(true);
     expect(Effect.runSync(auth.stepUp.totp.generateSecret()).length).toBeGreaterThan(10);
   });

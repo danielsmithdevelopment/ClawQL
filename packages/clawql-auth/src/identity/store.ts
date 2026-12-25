@@ -1,13 +1,14 @@
 /**
- * File-backed ClawQL user identity store (linked IdP subjects → `usr_…`).
+ * ClawQL user identity store (linked IdP subjects → `usr_…`).
  * Path is chosen by the host (default `$CLAWQL_HOME/Auth/identities.json`).
+ * Reads and writes go through the shared JSON helper, which uses Postgres
+ * when `CLAWQL_STATE_DATABASE_URL` is set.
  */
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
-import { writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 
 import type {
   ClawqlUserRecord,
@@ -51,31 +52,23 @@ export const defaultIdentitiesPathEffect = (
   });
 
 /**
- * ENOENT → empty; corrupt / wrong shape throws (fail closed — never degrade to empty).
+ * Missing → empty; corrupt / wrong shape throws (fail closed — never degrade to empty).
+ * Always reads through {@link readJsonObjectFile}.
  */
-function loadIdentityStoreSync(path: string): IdentityStoreFile {
-  if (!existsSync(path)) return emptyStore();
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return emptyStore();
-    throw e;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`corrupt identity store: ${path}`, { cause });
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`corrupt identity store (expected object): ${path}`);
-  }
+function parseIdentityStore(
+  parsed: Record<string, unknown> | null,
+  path: string
+): IdentityStoreFile {
+  if (!parsed) return emptyStore();
   const file = parsed as IdentityStoreFile;
   if (!Array.isArray(file.users)) {
     throw new Error(`corrupt identity store (expected users array): ${path}`);
   }
   return { version: 1, users: file.users };
+}
+
+async function loadIdentityStore(path: string): Promise<IdentityStoreFile> {
+  return parseIdentityStore(await readJsonObjectFile(path), path);
 }
 
 function findByLinked(
@@ -141,17 +134,10 @@ export function createIdentityStoreLayer(
   const mutex = Semaphore.makeUnsafe(1);
 
   const load = (): Effect.Effect<IdentityStoreFile, IdentityStoreError> =>
-    Effect.try({
-      try: () => loadIdentityStoreSync(options.path),
+    Effect.tryPromise({
+      try: () => loadIdentityStore(options.path),
       catch: (cause) =>
         new IdentityStoreError({ reason: `Failed to load identities: ${errMsg(cause)}`, cause }),
-    });
-
-  const persist = (store: IdentityStoreFile): Effect.Effect<void, IdentityStoreError> =>
-    Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(options.path, store, { mode: 0o600 }),
-      catch: (cause) =>
-        new IdentityStoreError({ reason: `Failed to save identities: ${errMsg(cause)}`, cause }),
     });
 
   const mutate = <A>(
@@ -161,10 +147,34 @@ export function createIdentityStoreLayer(
   ): Effect.Effect<A, IdentityStoreError> =>
     mutex.withPermits(1)(
       Effect.gen(function* () {
-        const current = yield* load();
-        const { store, value } = yield* fn(current);
-        yield* persist(store);
-        return value;
+        let value: A | undefined;
+        let captured = false;
+        yield* Effect.tryPromise({
+          try: async () => {
+            await updateJsonObject(options.path, async (current) => {
+              const parsed = parseIdentityStore(current, options.path);
+              const result = await Effect.runPromise(fn(parsed));
+              value = result.value;
+              captured = true;
+              return result.store as unknown as Record<string, unknown>;
+            });
+          },
+          catch: (cause) =>
+            cause instanceof IdentityStoreError
+              ? cause
+              : new IdentityStoreError({
+                  reason: `Failed to save identities: ${errMsg(cause)}`,
+                  cause,
+                }),
+        });
+        if (!captured) {
+          return yield* Effect.fail(
+            new IdentityStoreError({
+              reason: "Failed to save identities: mutation produced no value",
+            })
+          );
+        }
+        return value as A;
       })
     );
 

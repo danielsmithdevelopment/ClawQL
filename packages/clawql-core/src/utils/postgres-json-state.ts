@@ -442,6 +442,18 @@ BEGIN
   END IF;
 END
 $$;
+
+CREATE OR REPLACE FUNCTION clawql_list_state_paths(p_home text)
+RETURNS TABLE(path text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT s.path FROM ${CLAWQL_STATE_TABLE} s WHERE s.home = p_home ORDER BY s.path;
+$$;
+
+REVOKE ALL ON FUNCTION clawql_list_state_paths(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clawql_list_state_paths(text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -517,6 +529,11 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_STATE_TABLE}'
            AND policyname = 'clawql_state_system_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public'
+           AND p.proname = 'clawql_list_state_paths'
        ) AS has_policy`
   );
   const row = result.rows[0];
@@ -765,6 +782,43 @@ export async function updatePostgresJsonObject(
     throw new StateDatabaseError({
       reason: `state update conflicted too many times: ${path}`,
     });
+  });
+}
+
+/**
+ * Relative `clawql_state.path` values for `home`. Returns names only, never
+ * bodies. Callable only through the system role so a tenant query cannot
+ * enumerate other orgs.
+ */
+export async function listPostgresJsonStatePaths(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string[]> {
+  return runStatePromise(async () => {
+    await ensureSchema(env);
+    const home = resolveStateHome(env);
+    const p = getSystemPool(env);
+    const client = await p.connect();
+    try {
+      await assertLoginCannotOwnOrAssumeSystem(client, "system");
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
+      const result = await client.query<{ path: string }>(
+        `SELECT path FROM clawql_list_state_paths($1)`,
+        [home]
+      );
+      await client.query("COMMIT");
+      return result.rows.map((row) => row.path);
+    } catch (cause) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        /* connection may already be dead */
+      }
+      if (cause instanceof StateDatabaseError) throw cause;
+      throw wrapDbError(cause, "list");
+    } finally {
+      client.release();
+    }
   });
 }
 

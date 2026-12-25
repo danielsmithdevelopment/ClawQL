@@ -22,10 +22,10 @@ describe("clawql-auth gateway", () => {
     else process.env.CLAWQL_API_KEY = prevKey;
   });
 
-  it("defaults to noAuth with admin claims", () => {
+  it("defaults to noAuth with admin claims", async () => {
     delete process.env.CLAWQL_AUTH_MODE;
     expect(Effect.runSync(resolveAuthMode())).toBe("noAuth");
-    const r = resolveAtrClaimsFromHeaders({});
+    const r = await resolveAtrClaimsFromHeaders({});
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.claims.role).toBe("admin");
@@ -33,45 +33,45 @@ describe("clawql-auth gateway", () => {
     }
   });
 
-  it("apiKey mode rejects missing key", () => {
+  it("apiKey mode rejects missing key", async () => {
     process.env.CLAWQL_AUTH_MODE = "apiKey";
     process.env.CLAWQL_API_KEY = "secret";
-    const bad = resolveAtrClaimsFromHeaders({}, Effect.runSync(loadGatewayAuthConfig()));
+    const bad = await resolveAtrClaimsFromHeaders({}, Effect.runSync(loadGatewayAuthConfig()));
     expect(bad.ok).toBe(false);
 
-    const good = resolveAtrClaimsFromHeaders(
+    const good = await resolveAtrClaimsFromHeaders(
       { authorization: "Bearer secret" },
       Effect.runSync(loadGatewayAuthConfig())
     );
     expect(good.ok).toBe(true);
   });
 
-  it("apiKey mode rejects wrong-length and wrong-value keys (timing-safe compare)", () => {
+  it("apiKey mode rejects wrong-length and wrong-value keys (timing-safe compare)", async () => {
     process.env.CLAWQL_AUTH_MODE = "apiKey";
     process.env.CLAWQL_API_KEY = "correct-length-key!!";
-    const short = resolveAtrClaimsFromHeaders(
+    const short = await resolveAtrClaimsFromHeaders(
       { "x-api-key": "short" },
       Effect.runSync(loadGatewayAuthConfig())
     );
     expect(short.ok).toBe(false);
-    const wrong = resolveAtrClaimsFromHeaders(
+    const wrong = await resolveAtrClaimsFromHeaders(
       { "x-api-key": "correct-length-key!?" },
       Effect.runSync(loadGatewayAuthConfig())
     );
     expect(wrong.ok).toBe(false);
   });
 
-  it("does not trust x-clawql-role without a valid API key", () => {
+  it("does not trust x-clawql-role without a valid API key", async () => {
     process.env.CLAWQL_AUTH_MODE = "apiKey";
     process.env.CLAWQL_API_KEY = "secret";
-    const spoof = resolveAtrClaimsFromHeaders(
+    const spoof = await resolveAtrClaimsFromHeaders(
       { "x-clawql-role": "admin", "x-api-key": "nope" },
       Effect.runSync(loadGatewayAuthConfig())
     );
     expect(spoof.ok).toBe(false);
   });
 
-  it("apiKeyClaimsResolver accepts virtual keys and ignores spoofed role headers", () => {
+  it("apiKeyClaimsResolver accepts virtual keys and ignores spoofed role headers", async () => {
     const config: GatewayAuthConfig = {
       mode: "apiKey",
       apiKeyClaimsResolver: (presented) => {
@@ -88,7 +88,7 @@ describe("clawql-auth gateway", () => {
         };
       },
     };
-    const ok = resolveAtrClaimsFromHeaders(
+    const ok = await resolveAtrClaimsFromHeaders(
       {
         authorization: "Bearer clawql-vk-test",
         "x-clawql-role": "admin",
@@ -105,7 +105,7 @@ describe("clawql-auth gateway", () => {
     }
   });
 
-  it("prefers resolver over static CLAWQL_API_KEY when both match", () => {
+  it("prefers resolver over static CLAWQL_API_KEY when both match", async () => {
     const config: GatewayAuthConfig = {
       mode: "apiKey",
       apiKey: "shared-secret",
@@ -123,7 +123,7 @@ describe("clawql-auth gateway", () => {
         };
       },
     };
-    const ok = resolveAtrClaimsFromHeaders({ "x-api-key": "shared-secret" }, config);
+    const ok = await resolveAtrClaimsFromHeaders({ "x-api-key": "shared-secret" }, config);
     expect(ok.ok).toBe(true);
     if (ok.ok) {
       expect(ok.claims.tenantId).toBe("team-from-vk");
@@ -131,13 +131,13 @@ describe("clawql-auth gateway", () => {
     }
   });
 
-  it("falls back to static key when resolver returns null", () => {
+  it("falls back to static key when resolver returns null", async () => {
     const config: GatewayAuthConfig = {
       mode: "apiKey",
       apiKey: "static-only",
       apiKeyClaimsResolver: () => null,
     };
-    const ok = resolveAtrClaimsFromHeaders({ authorization: "Bearer static-only" }, config);
+    const ok = await resolveAtrClaimsFromHeaders({ authorization: "Bearer static-only" }, config);
     expect(ok.ok).toBe(true);
     if (ok.ok) {
       expect(ok.claims.sub).toBe("api-key");
@@ -145,7 +145,7 @@ describe("clawql-auth gateway", () => {
     }
   });
 
-  it("allows apiKey mode with resolver and no static CLAWQL_API_KEY", () => {
+  it("allows apiKey mode with resolver and no static CLAWQL_API_KEY", async () => {
     const config: GatewayAuthConfig = {
       mode: "apiKey",
       apiKeyClaimsResolver: (presented) => {
@@ -162,8 +162,8 @@ describe("clawql-auth gateway", () => {
         };
       },
     };
-    expect(resolveAtrClaimsFromHeaders({}, config).ok).toBe(false);
-    const ok = resolveAtrClaimsFromHeaders({ "x-api-key": "vk-only" }, config);
+    expect((await resolveAtrClaimsFromHeaders({}, config)).ok).toBe(false);
+    const ok = await resolveAtrClaimsFromHeaders({ "x-api-key": "vk-only" }, config);
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(ok.claims.tenantId).toBe("solo");
   });
