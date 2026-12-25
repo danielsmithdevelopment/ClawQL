@@ -6,6 +6,7 @@ import {
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
 import { SETTINGS_NETWORK, SETTINGS_ORG, SETTINGS_PRIVACY } from "@/lib/managed/fixtures-ops";
+import { resolveConsoleOrigin } from "@/lib/managed/console-origin";
 import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
 
 export type ManagedSettingsOrg = {
@@ -44,7 +45,13 @@ export function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
       return fromEnv.replace(/^https?:\/\//, "").replace(/\/$/, "");
     }
   }
-  return "cloud.clawql.com";
+  try {
+    return new URL(resolveConsoleOrigin(env)).host;
+  } catch {
+    return resolveConsoleOrigin(env)
+      .replace(/^https?:\/\//, "")
+      .replace(/\/$/, "");
+  }
 }
 
 function emptySettings(env: NodeJS.ProcessEnv, orgId?: string): ManagedSettingsBundle {

@@ -10,6 +10,7 @@ import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
+import { PRODUCT_CLOUD_HOST } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
 
 type Section = "general" | "signin" | "privacy" | "network" | "advanced";
@@ -72,7 +73,7 @@ export function SettingsPage() {
 
   const org = settings?.org ?? {
     name: orgName,
-    consoleAddress: "cloud.clawql.com",
+    consoleAddress: PRODUCT_CLOUD_HOST,
     dataRegion: "—",
     timeZone: "—",
     securityContact: "",

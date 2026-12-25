@@ -34,6 +34,7 @@ describe("managed settings-save atomic / fail-closed", () => {
       ...process.env,
       CLAWQL_HOME: home,
       CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
     };
     const session = testSession("org_settings_atomic");
@@ -71,6 +72,7 @@ describe("managed settings-save atomic / fail-closed", () => {
       ...process.env,
       CLAWQL_HOME: home,
       CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
     };
     const session = testSession("org_settings_corrupt");

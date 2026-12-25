@@ -420,6 +420,14 @@
           "sensitive": true
         },
         {
+          "key": "CLAWQL_ORG_ID",
+          "sensitive": false
+        },
+        {
+          "key": "CLAWQL_IDP_ARCHIVE_SINGLE_TENANT",
+          "sensitive": false
+        },
+        {
           "key": "CLAWQL_MCP_INTERNAL_URL",
           "sensitive": false
         },
@@ -1745,6 +1753,22 @@
     {
       "title": "12. Dashboard — Agent Chat + OpenClaw bridge (dashboard/ only)",
       "keys": [
+        {
+          "key": "CLAWQL_CONSOLE_ORIGIN",
+          "sensitive": false
+        },
+        {
+          "key": "CLAWQL_PASSKEY_RP_ID",
+          "sensitive": false
+        },
+        {
+          "key": "CLAWQL_HOSTED_BILLING",
+          "sensitive": false
+        },
+        {
+          "key": "CLAWQL_MANAGED_MULTI_TENANT",
+          "sensitive": false
+        },
         {
           "key": "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET",
           "sensitive": true

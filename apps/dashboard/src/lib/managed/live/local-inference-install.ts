@@ -4,6 +4,8 @@
  * Mistral 5 Nano stays off the laptop path.
  */
 
+import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
+
 export type LocalInferenceInstallSelection = {
   readonly platform: string | null;
   readonly memoryBytes: number | null;
@@ -51,7 +53,7 @@ export function planLocalInferenceInstall(
     : bytes != null && bytes >= GLIMMER_VRAM_FLOOR_BYTES;
   const runtime = apple ? "mlx" : "llamacpp";
   const checkpoint = apple ? "mlx-4bit" : "Q4_K_M";
-  const origin = selection.consoleOrigin.replace(/\/$/, "") || "https://cloud.clawql.com";
+  const origin = selection.consoleOrigin.replace(/\/$/, "") || PRODUCT_CLOUD_ORIGIN;
   const command = [
     "clawql inference local-setup",
     `CLAWQL_INFERENCE_CORS_ORIGIN=${origin} clawql inference serve`,

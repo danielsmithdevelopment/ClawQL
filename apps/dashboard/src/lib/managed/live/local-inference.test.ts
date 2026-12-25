@@ -42,7 +42,7 @@ describe("local inference store and verify", () => {
         authKey,
         controlPlane: "tailscale",
         certTier: "own-domain",
-        hostHeader: "cloud.clawql.com",
+        hostHeader: "cloud.ontologiql.com",
         env,
       }),
     );
@@ -178,7 +178,7 @@ describe("local inference store and verify", () => {
         controlPlane: "headscale",
         certTier: "airgap",
         loginServer: "https://headscale.example.test",
-        hostHeader: "cloud.clawql.com",
+        hostHeader: "cloud.ontologiql.com",
         env: selfHosted,
       }),
     );

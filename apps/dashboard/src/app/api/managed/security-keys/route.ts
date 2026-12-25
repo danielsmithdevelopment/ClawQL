@@ -14,6 +14,7 @@ import {
   issueRevokeChallengeEffect,
   listApproveCredentialsEffect,
   originFromRequest,
+  refuseHostedPasskeyHost,
   rpIdFromRequest,
   verifyAndRevokeCredentialEffect,
   verifyEnrollResponseEffect,
@@ -83,6 +84,8 @@ export async function POST(req: Request) {
       credentialId?: string;
     };
 
+    const refusedHost = refuseHostedPasskeyHost(req);
+    if (refusedHost) return refusedHost;
     const rpId = rpIdFromRequest(req);
     const origin = originFromRequest(req);
 

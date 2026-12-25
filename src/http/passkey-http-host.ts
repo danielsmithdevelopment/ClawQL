@@ -15,6 +15,15 @@ export function isPasskeyHttpEnabled(env: NodeJS.ProcessEnv = process.env): bool
   return v === "1" || v === "true" || v === "yes";
 }
 
+export function resolvePasskeyHttpBinding(
+  env: NodeJS.ProcessEnv = process.env
+): { readonly rpId: string; readonly origin: string } | null {
+  const rpId = env.CLAWQL_PASSKEY_RP_ID?.trim();
+  const origin = env.CLAWQL_PASSKEY_ORIGIN?.trim() || env.CLAWQL_CONSOLE_ORIGIN?.trim();
+  if (!rpId || !origin) return null;
+  return { rpId, origin };
+}
+
 async function resolvePasskeyCredentialStore(): Promise<PasskeyCredentialStore> {
   if (!processPasskeyStore) {
     const auth = await import("clawql-auth");
@@ -33,14 +42,14 @@ export async function attachHostPasskeyRoutes(
   const env = options.env ?? process.env;
   if (!isPasskeyHttpEnabled(env)) return false;
 
-  const rpId = env.CLAWQL_PASSKEY_RP_ID?.trim();
-  const origin = env.CLAWQL_PASSKEY_ORIGIN?.trim();
-  if (!rpId || !origin) {
+  const binding = resolvePasskeyHttpBinding(env);
+  if (!binding) {
     process.stderr.write(
-      "[clawql] CLAWQL_PASSKEY_ENABLED=1 requires CLAWQL_PASSKEY_RP_ID and CLAWQL_PASSKEY_ORIGIN\n"
+      "[clawql] CLAWQL_PASSKEY_ENABLED=1 requires CLAWQL_PASSKEY_RP_ID and CLAWQL_PASSKEY_ORIGIN (or CLAWQL_CONSOLE_ORIGIN)\n"
     );
     return false;
   }
+  const { rpId, origin } = binding;
 
   const auth = await import("clawql-auth");
   auth.attachPasskeyRoutes(app, {

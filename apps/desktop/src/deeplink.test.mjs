@@ -11,15 +11,19 @@ describe('desktop deeplink', () => {
   it('parses clawql:// and https app links', () => {
     assert.equal(parseApprovalDeepLink('clawql://review/rev_change'), 'rev_change')
     assert.equal(
-      parseApprovalDeepLink('https://cloud.clawql.com/app/review/rev_skill'),
+      parseApprovalDeepLink('https://cloud.ontologiql.com/app/review/rev_skill'),
       'rev_skill',
     )
     assert.equal(
-      parseApprovalDeepLink('https://acme.cloud.clawql.com/app/review/rev_decision?x=1'),
+      parseApprovalDeepLink('https://cloud.example/app/review/rev_other'),
       null,
     )
     assert.equal(
-      parseApprovalDeepLink('https://cloud.clawql.com/home?requestId=rev_x'),
+      parseApprovalDeepLink('https://acme.cloud.ontologiql.com/app/review/rev_decision?x=1'),
+      null,
+    )
+    assert.equal(
+      parseApprovalDeepLink('https://cloud.ontologiql.com/home?requestId=rev_x'),
       'rev_x',
     )
   })
@@ -37,11 +41,11 @@ describe('desktop deeplink', () => {
       '.',
       'clawql://review/rev_a',
       '--dev',
-      'https://cloud.clawql.com/app/review/rev_b',
+      'https://cloud.ontologiql.com/app/review/rev_b',
     ])
     assert.deepEqual(urls, [
       'clawql://review/rev_a',
-      'https://cloud.clawql.com/app/review/rev_b',
+      'https://cloud.ontologiql.com/app/review/rev_b',
     ])
   })
 })

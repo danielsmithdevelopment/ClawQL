@@ -38,7 +38,11 @@ export function resolvePairingConsoleOrigin(
   requested: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const configured = env.CLAWQL_PUBLIC_APP_ORIGIN?.trim().replace(/\/$/, "");
+  const configured =
+    env.CLAWQL_PUBLIC_APP_ORIGIN?.trim().replace(/\/$/, "") ||
+    (env.CLAWQL_MANAGED_MULTI_TENANT?.trim() === "1"
+      ? env.CLAWQL_CONSOLE_ORIGIN?.trim().replace(/\/$/, "")
+      : undefined);
   const raw = (configured || requested).replace(/\/$/, "");
   let url: URL;
   try {

@@ -109,7 +109,7 @@ describe("remove local inference endpoint", () => {
     const issued = await Effect.runPromise(
       issueLocalInferencePairingEffect({
         orgId: "org_local",
-        consoleOrigin: "https://cloud.clawql.com",
+        consoleOrigin: "https://cloud.ontologiql.com",
         env,
         now: 1_000_000,
       })

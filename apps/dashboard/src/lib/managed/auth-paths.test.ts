@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { isAuthPublicPath, safeNextPath } from "./auth-paths";
 
-const ORIGIN = "https://cloud.clawql.com";
+const ORIGIN = "https://cloud.ontologiql.com";
 
 describe("auth-paths", () => {
   it("marks login / logout / reset / callback / confirm public", () => {

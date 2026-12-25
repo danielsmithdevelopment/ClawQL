@@ -7,7 +7,7 @@ import {
   requireManagedAdminSession,
   type ApprovalProofInput,
 } from "@/lib/api-auth";
-import { originFromRequest, rpIdFromRequest } from "@/lib/managed/approve-webauthn";
+import { originFromRequest, refuseHostedPasskeyHost, rpIdFromRequest } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
 import {
@@ -56,6 +56,8 @@ export async function POST(req: Request) {
       correlationId?: string;
     };
 
+    const refusedHost = refuseHostedPasskeyHost(req);
+    if (refusedHost) return refusedHost;
     const rpId = rpIdFromRequest(req);
     const origin = originFromRequest(req);
 

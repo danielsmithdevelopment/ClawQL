@@ -28,7 +28,7 @@ describe("console surface", () => {
     expect(isManagedConsole()).toBe(false);
   });
 
-  it("treats managed / cloud as cloud.clawql.com", () => {
+  it("treats managed / cloud as cloud.ontologiql.com", () => {
     expect(readConsoleSurface({ CLAWQL_CONSOLE_SURFACE: "managed" })).toBe("managed");
     expect(readConsoleSurface({ CLAWQL_CONSOLE_SURFACE: "cloud" })).toBe("managed");
     expect(isManagedConsole({ CLAWQL_CONSOLE_SURFACE: "managed" })).toBe(true);

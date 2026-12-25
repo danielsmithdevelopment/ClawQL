@@ -4,7 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 
-const gateway = process.env.CLAWQL_E2E_GATEWAY_BASE ?? 'https://acme.cloud.clawql.com'
+const gateway = process.env.CLAWQL_E2E_GATEWAY_BASE ?? 'https://acme.cloud.ontologiql.com'
 const localGateway = process.env.CLAWQL_E2E_GATEWAY_LOCAL ?? 'http://127.0.0.1:3040'
 
 export function digestArgs(args) {

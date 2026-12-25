@@ -8,7 +8,12 @@ const heldOutFixtures = join(root, "src/classifier/held-out/fixtures");
 const classifierFixtures = join(root, "src/classifier/fixtures");
 
 export default defineConfig({
-  entry: ["src/index.ts", "src/streams-slim.ts", "src/classifier/index.ts"],
+  entry: [
+    "src/index.ts",
+    "src/streams-slim.ts",
+    "src/classifier/index.ts",
+    "src/product-identity.ts",
+  ],
   format: ["esm", "cjs"],
   dts: true,
   sourcemap: true,

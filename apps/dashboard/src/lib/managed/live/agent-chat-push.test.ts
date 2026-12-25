@@ -19,10 +19,10 @@ describe("Agent Chat park push (E2)", () => {
   it("builds a deep link into the agent-chat thread", () => {
     expect(
       agentChatParkDeepLink({
-        apiBase: "https://cloud.clawql.com/",
+        apiBase: "https://cloud.ontologiql.com/",
         sessionId: "acs_demo",
       })
-    ).toBe("https://cloud.clawql.com/app/agent-chat/acs_demo");
+    ).toBe("https://cloud.ontologiql.com/app/agent-chat/acs_demo");
   });
 
   it("builds one Expo message per device token", () => {
@@ -31,7 +31,7 @@ describe("Agent Chat park push (E2)", () => {
       sessionId: "acs_1",
       permissionId: "perm_1",
       prompt: "Allow network?",
-      apiBase: "https://cloud.clawql.com",
+      apiBase: "https://cloud.ontologiql.com",
     });
     expect(messages).toHaveLength(2);
     expect(messages[0]?.data.type).toBe("agent_chat_approval");
@@ -47,7 +47,7 @@ describe("Agent Chat park push (E2)", () => {
       CLAWQL_HOME: home,
       CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
-      CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.clawql.com",
+      CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.ontologiql.com",
     };
     await Effect.runPromise(
       registerManagedPushDeviceEffect({
@@ -78,7 +78,7 @@ describe("Agent Chat park push (E2)", () => {
       data: { type: string; url: string };
     }>;
     expect(body[0]?.data.type).toBe("agent_chat_approval");
-    expect(body[0]?.data.url).toBe("https://cloud.clawql.com/app/agent-chat/acs_park");
+    expect(body[0]?.data.url).toBe("https://cloud.ontologiql.com/app/agent-chat/acs_park");
   });
 
   it("skips when push is disabled", async () => {
@@ -99,19 +99,19 @@ describe("Agent Chat turn-complete push", () => {
   it("builds a deep link and omits prompt secrets from the payload", () => {
     expect(
       agentChatTurnCompleteDeepLink({
-        apiBase: "https://cloud.clawql.com/",
+        apiBase: "https://cloud.ontologiql.com/",
         sessionId: "acs_done",
       })
-    ).toBe("https://cloud.clawql.com/app/agent-chat/acs_done");
+    ).toBe("https://cloud.ontologiql.com/app/agent-chat/acs_done");
     const messages = buildAgentChatTurnCompletePushMessages({
       tokens: ["ExponentPushToken[a]"],
       sessionId: "acs_done",
-      apiBase: "https://cloud.clawql.com",
+      apiBase: "https://cloud.ontologiql.com",
     });
     expect(messages).toHaveLength(1);
     expect(messages[0]?.data.type).toBe("agent_chat_turn_complete");
     expect(messages[0]?.data.sessionId).toBe("acs_done");
-    expect(messages[0]?.data.url).toBe("https://cloud.clawql.com/app/agent-chat/acs_done");
+    expect(messages[0]?.data.url).toBe("https://cloud.ontologiql.com/app/agent-chat/acs_done");
     const serialized = JSON.stringify(messages);
     expect(serialized).not.toMatch(/sk-|api[_-]?key|password|Bearer /i);
     expect(messages[0]?.body).not.toMatch(/prompt/i);
@@ -125,7 +125,7 @@ describe("Agent Chat turn-complete push", () => {
       CLAWQL_HOME: home,
       CLAWQL_MANAGED_MULTI_TENANT: "0",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
-      CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.clawql.com",
+      CLAWQL_PUBLIC_APP_ORIGIN: "https://cloud.ontologiql.com",
     };
     await Effect.runPromise(
       registerManagedPushDeviceEffect({
@@ -154,7 +154,7 @@ describe("Agent Chat turn-complete push", () => {
       body: string;
     }>;
     expect(body[0]?.data.type).toBe("agent_chat_turn_complete");
-    expect(body[0]?.data.url).toBe("https://cloud.clawql.com/app/agent-chat/acs_complete");
+    expect(body[0]?.data.url).toBe("https://cloud.ontologiql.com/app/agent-chat/acs_complete");
     expect(JSON.stringify(body)).not.toMatch(/sk-secret|OPENAI_API_KEY/);
   });
 

@@ -23,7 +23,7 @@ describe("POST /api/auth/session wire", () => {
     }
     process.env.CLAWQL_CONSOLE_SURFACE = "managed";
     process.env.NODE_ENV = "production";
-    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.clawql.com";
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.ontologiql.com";
     stub = await startSupabaseStub();
     process.env.NEXT_PUBLIC_SUPABASE_URL = stub.baseUrl;
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = stub.anonKey;
@@ -47,11 +47,11 @@ describe("POST /api/auth/session wire", () => {
     stub!.users.set(token, { id: "u1", email: "a@b.co" });
 
     const res = await POST(
-      new Request("https://cloud.clawql.com/api/auth/session", {
+      new Request("https://cloud.ontologiql.com/api/auth/session", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
-          origin: "https://cloud.clawql.com",
+          host: "cloud.ontologiql.com",
+          origin: "https://cloud.ontologiql.com",
           "content-type": "text/plain",
         },
         body: JSON.stringify({ accessToken: token }),
@@ -70,11 +70,11 @@ describe("POST /api/auth/session wire", () => {
     // Not registered in stub → /auth/v1/user 401
 
     const res = await POST(
-      new Request("https://cloud.clawql.com/api/auth/session", {
+      new Request("https://cloud.ontologiql.com/api/auth/session", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
-          origin: "https://cloud.clawql.com",
+          host: "cloud.ontologiql.com",
+          origin: "https://cloud.ontologiql.com",
           "content-type": "application/json",
         },
         body: JSON.stringify({ accessToken: token, expiresIn: 99999999 }),
@@ -97,11 +97,11 @@ describe("POST /api/auth/session wire", () => {
     });
 
     const res = await POST(
-      new Request("https://cloud.clawql.com/api/auth/session", {
+      new Request("https://cloud.ontologiql.com/api/auth/session", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
-          origin: "https://cloud.clawql.com",
+          host: "cloud.ontologiql.com",
+          origin: "https://cloud.ontologiql.com",
           "content-type": "application/json",
         },
         body: JSON.stringify({

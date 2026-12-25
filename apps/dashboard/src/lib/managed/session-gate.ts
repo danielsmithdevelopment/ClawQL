@@ -1,5 +1,5 @@
 /**
- * UI session gate for managed cloud.clawql.com.
+ * UI session gate for managed cloud.ontologiql.com.
  * When mock auth is disallowed, document navigations without a session cookie
  * redirect to /login. API credential checks stay in middleware separately.
  */

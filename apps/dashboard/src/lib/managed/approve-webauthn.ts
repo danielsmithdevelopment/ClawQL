@@ -11,6 +11,7 @@ import { mkdir, readFile, rename, unlink, writeFile, appendFile } from "node:fs/
 import { dirname, join } from "node:path";
 import { Effect } from "effect";
 
+import { isHostedMultiTenant } from "@/lib/managed/hosted-mode";
 import { orgScopedHomeEffect } from "@/lib/managed/org-home";
 
 export type ApproveCredentialRecord = {
@@ -1071,14 +1072,54 @@ export function resolveReviewChangeHashEffect(input: {
   });
 }
 
-export function rpIdFromRequest(req: Request): string {
+function requestHostname(req: Request): string {
   const host = (req.headers.get("host") ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
-  const hostname = host.replace(/:\d+$/, "");
+  return host.replace(/:\d+$/, "");
+}
+
+function hostedConsoleHostname(env: NodeJS.ProcessEnv): string {
+  const origin = env.CLAWQL_CONSOLE_ORIGIN?.trim() ?? "";
+  try {
+    return new URL(origin).hostname.toLowerCase();
+  } catch {
+    return origin.replace(/^https?:\/\//, "").replace(/\/$/, "").toLowerCase();
+  }
+}
+
+/** Hosted passkey calls must arrive on the configured console host. */
+export function refuseHostedPasskeyHost(
+  req: Request,
+  env: NodeJS.ProcessEnv = process.env
+): Response | null {
+  if (!isHostedMultiTenant(env)) return null;
+  const hostname = requestHostname(req);
+  const allowed = hostedConsoleHostname(env);
+  const rpId = env.CLAWQL_PASSKEY_RP_ID?.trim().toLowerCase() ?? "";
+  if (hostname && (hostname === allowed || hostname === rpId)) return null;
+  return Response.json({ error: "Forbidden host" }, { status: 403 });
+}
+
+export function rpIdFromRequest(req: Request, env: NodeJS.ProcessEnv = process.env): string {
+  if (isHostedMultiTenant(env)) {
+    const rpId = env.CLAWQL_PASSKEY_RP_ID?.trim();
+    if (!rpId) {
+      throw new Error("CLAWQL_PASSKEY_RP_ID is required when CLAWQL_MANAGED_MULTI_TENANT=1");
+    }
+    return rpId;
+  }
+  const hostname = requestHostname(req);
   if (!hostname || hostname === "127.0.0.1") return "localhost";
   return hostname;
 }
 
-export function originFromRequest(req: Request): string {
+export function originFromRequest(req: Request, env: NodeJS.ProcessEnv = process.env): string {
+  if (isHostedMultiTenant(env)) {
+    const origin = env.CLAWQL_CONSOLE_ORIGIN?.trim();
+    if (!origin) {
+      throw new Error("CLAWQL_CONSOLE_ORIGIN is required when CLAWQL_MANAGED_MULTI_TENANT=1");
+    }
+    return origin.replace(/\/$/, "");
+  }
   const proto = (req.headers.get("x-forwarded-proto") ?? "http").split(",")[0]?.trim() || "http";
   const host = (req.headers.get("host") ?? "localhost").split(",")[0]?.trim() || "localhost";
   return `${proto}://${host}`;

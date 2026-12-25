@@ -143,7 +143,7 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
   }
   // Paths only — never use fixture GATEWAY_BASE (acme.cloud…).
   const emptyGateway = {
-    base: 'https://cloud.clawql.com',
+    base: 'https://cloud.ontologiql.com',
     endpoints: [
       { path: '/v1', description: 'OpenAI-compatible inference' },
       { path: '/mcp', description: 'Every connected tool for MCP clients (Claude, Cursor, …)' },
@@ -195,7 +195,7 @@ export async function installEmptyOrgApiMocks(page: Page): Promise<void> {
     '/api/managed/settings': {
       org: {
         name: EMPTY_ORG_SESSION.orgName,
-        consoleAddress: 'cloud.clawql.com',
+        consoleAddress: 'cloud.ontologiql.com',
         dataRegion: '—',
         timeZone: '—',
         securityContact: '',

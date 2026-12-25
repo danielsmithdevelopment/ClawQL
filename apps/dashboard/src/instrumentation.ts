@@ -9,6 +9,8 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "edge") return;
   const { assertNoProdManagedHarnessFlagsSync } = await import("@/lib/managed/prod-harness-refuse");
   assertNoProdManagedHarnessFlagsSync();
+  const { assertHostedConsoleStartup } = await import("@/lib/managed/hosted-startup");
+  assertHostedConsoleStartup();
   try {
     const { maybeInitDashboardOtelTracing } = await import("@/lib/managed/error-capture");
     await maybeInitDashboardOtelTracing();

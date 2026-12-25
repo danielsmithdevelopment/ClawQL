@@ -82,6 +82,8 @@ docker run -d --name "$NAME" -p "${HOST_PORT}:3040" \
   -e HOSTNAME=0.0.0.0 \
   -e CLAWQL_CONSOLE_SURFACE=managed \
   -e CLAWQL_MANAGED_MULTI_TENANT=1 \
+  -e CLAWQL_CONSOLE_ORIGIN="http://127.0.0.1:${HOST_PORT}" \
+  -e CLAWQL_PASSKEY_RP_ID=localhost \
   -e CLAWQL_SUPABASE_URL="http://host.docker.internal:${STUB_PORT}" \
   -e CLAWQL_SUPABASE_ANON_KEY="$ANON_KEY" \
   "$IMAGE"

@@ -11,6 +11,7 @@ export async function GET() {
     process.env.CLAWQL_PUBLIC_GATEWAY_URL?.trim() ||
     process.env.NEXT_PUBLIC_CLAWQL_GATEWAY_URL?.trim() ||
     process.env.CLAWQL_MANAGED_GATEWAY_URL?.trim() ||
+    process.env.CLAWQL_CONSOLE_ORIGIN?.trim() ||
     "http://127.0.0.1:18080";
   let gatewayOk = false;
   try {
@@ -22,7 +23,7 @@ export async function GET() {
     gatewayOk = false;
   }
   const stripeWebhook = Boolean(
-    process.env.STRIPE_WEBHOOK_SECRET?.trim() || process.env.CLAWQL_STRIPE_WEBHOOK_SECRET?.trim(),
+    process.env.STRIPE_WEBHOOK_SECRET?.trim() || process.env.CLAWQL_STRIPE_WEBHOOK_SECRET?.trim()
   );
   return NextResponse.json({
     ok: gatewayOk,

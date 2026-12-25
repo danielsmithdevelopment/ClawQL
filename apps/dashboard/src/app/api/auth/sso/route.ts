@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { isManagedConsole } from "@/lib/console-surface";
 import { SSO_CODE_VERIFIER_COOKIE, sessionCookieSecure } from "@/lib/managed/auth-cookies";
 import { safeNextPath } from "@/lib/managed/auth-paths";
+import { resetLinkOrigin } from "@/lib/managed/console-origin";
 import { codeChallengeS256, generateCodeVerifier } from "@/lib/managed/pkce";
 import {
   buildSsoAuthorizeUrl,
@@ -33,8 +34,9 @@ export async function GET(req: Request) {
     );
   }
 
-  const next = safeNextPath(url.searchParams.get("next"), "/", url.origin);
-  const callback = new URL("/auth/callback", url.origin);
+  const origin = resetLinkOrigin(process.env, { requestOrigin: url.origin });
+  const next = safeNextPath(url.searchParams.get("next"), "/", origin);
+  const callback = new URL("/auth/callback", origin);
   callback.searchParams.set("next", next);
 
   const verifier = generateCodeVerifier();

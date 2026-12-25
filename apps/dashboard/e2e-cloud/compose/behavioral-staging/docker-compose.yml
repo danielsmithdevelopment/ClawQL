@@ -102,6 +102,7 @@ services:
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_CONSOLE_ORIGIN:-http://127.0.0.1:13040}
+      CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
       CLAWQL_CLIENT_IP_SOURCE: none
       # Explicitly absent: CLAWQL_E2E_HARNESS must never be set here.
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_staging

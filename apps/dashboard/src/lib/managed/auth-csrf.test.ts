@@ -16,7 +16,7 @@ describe("auth-csrf", () => {
       prev[k] = process.env[k];
       delete process.env[k];
     }
-    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.clawql.com";
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.ontologiql.com";
   });
 
   afterEach(() => {
@@ -34,18 +34,18 @@ describe("auth-csrf", () => {
   });
 
   it("allowlists console origins only", () => {
-    expect(isAllowedConsoleOrigin("https://cloud.clawql.com")).toBe(true);
+    expect(isAllowedConsoleOrigin("https://cloud.ontologiql.com")).toBe(true);
     expect(isAllowedConsoleOrigin("http://localhost:3040")).toBe(true);
     expect(isAllowedConsoleOrigin("https://evil.example")).toBe(false);
     expect(isAllowedConsoleOrigin(null)).toBe(false);
   });
 
   it("rejects POST without JSON content-type (login CSRF text/plain)", async () => {
-    const req = new Request("https://cloud.clawql.com/api/auth/session", {
+    const req = new Request("https://cloud.ontologiql.com/api/auth/session", {
       method: "POST",
       headers: {
-        host: "cloud.clawql.com",
-        origin: "https://cloud.clawql.com",
+        host: "cloud.ontologiql.com",
+        origin: "https://cloud.ontologiql.com",
         "content-type": "text/plain",
       },
       body: '{"accessToken":"x"}',
@@ -56,10 +56,10 @@ describe("auth-csrf", () => {
   });
 
   it("rejects POST from foreign Origin", () => {
-    const req = new Request("https://cloud.clawql.com/api/auth/login", {
+    const req = new Request("https://cloud.ontologiql.com/api/auth/login", {
       method: "POST",
       headers: {
-        host: "cloud.clawql.com",
+        host: "cloud.ontologiql.com",
         origin: "https://evil.example",
         "content-type": "application/json",
       },
@@ -71,11 +71,11 @@ describe("auth-csrf", () => {
   });
 
   it("allows same-origin JSON POST", () => {
-    const req = new Request("https://cloud.clawql.com/api/auth/login", {
+    const req = new Request("https://cloud.ontologiql.com/api/auth/login", {
       method: "POST",
       headers: {
-        host: "cloud.clawql.com",
-        origin: "https://cloud.clawql.com",
+        host: "cloud.ontologiql.com",
+        origin: "https://cloud.ontologiql.com",
         "content-type": "application/json",
       },
       body: "{}",
@@ -84,10 +84,10 @@ describe("auth-csrf", () => {
   });
 
   it("managed mutating cookie POST rejects sibling-subdomain Origin (SEC-03)", () => {
-    const req = new Request("https://cloud.clawql.com/api/managed/memory", {
+    const req = new Request("https://cloud.ontologiql.com/api/managed/memory", {
       method: "POST",
       headers: {
-        host: "cloud.clawql.com",
+        host: "cloud.ontologiql.com",
         origin: "https://docs.clawql.com",
         "content-type": "multipart/form-data; boundary=x",
       },
@@ -99,10 +99,10 @@ describe("auth-csrf", () => {
   });
 
   it("managed mutating Bearer POST may omit Origin", () => {
-    const req = new Request("https://cloud.clawql.com/api/managed/team", {
+    const req = new Request("https://cloud.ontologiql.com/api/managed/team", {
       method: "POST",
       headers: {
-        host: "cloud.clawql.com",
+        host: "cloud.ontologiql.com",
         authorization: "Bearer cqk_test_token_value",
         "content-type": "application/json",
       },
@@ -112,11 +112,11 @@ describe("auth-csrf", () => {
   });
 
   it("managed mutating cookie POST allows console Origin", () => {
-    const req = new Request("https://cloud.clawql.com/api/managed/connections", {
+    const req = new Request("https://cloud.ontologiql.com/api/managed/connections", {
       method: "POST",
       headers: {
-        host: "cloud.clawql.com",
-        origin: "https://cloud.clawql.com",
+        host: "cloud.ontologiql.com",
+        origin: "https://cloud.ontologiql.com",
         "content-type": "application/json",
       },
       body: "{}",

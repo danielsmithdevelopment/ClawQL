@@ -25,7 +25,7 @@ npm run dev:managed
 Sets `CLAWQL_CONSOLE_SURFACE=managed` so `/review` serves the Acme fixture queue (same surface as mobile). Deep links:
 
 - `clawql://review/:id`
-- `https://cloud.clawql.com/app/review/:id`
+- `https://cloud.ontologiql.com/app/review/:id`
 
 Cold-start argv and second-instance / macOS `open-url` navigate to `http://127.0.0.1:3040/review?requestId=…`.
 

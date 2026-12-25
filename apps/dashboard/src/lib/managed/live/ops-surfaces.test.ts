@@ -106,6 +106,7 @@ describe("managed ops surfaces", () => {
       ...process.env,
       CLAWQL_HOME: home,
       CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
     };
     const session: ManagedSession = {

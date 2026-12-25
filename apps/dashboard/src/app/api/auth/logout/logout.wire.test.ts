@@ -30,7 +30,7 @@ describe("logout wire", () => {
     process.env.NODE_ENV = "production";
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key";
-    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.clawql.com";
+    process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.ontologiql.com";
   });
 
   afterEach(() => {
@@ -51,17 +51,17 @@ describe("logout wire", () => {
   }
 
   const csrfHeaders = {
-    host: "cloud.clawql.com",
-    origin: "https://cloud.clawql.com",
+    host: "cloud.ontologiql.com",
+    origin: "https://cloud.ontologiql.com",
     "content-type": "application/json",
   } as const;
 
   it("GET /logout does not clear session cookies", async () => {
     const { GET } = await import("@/app/logout/route");
     const res = await GET(
-      new Request("https://cloud.clawql.com/logout", {
+      new Request("https://cloud.ontologiql.com/logout", {
         headers: {
-          host: "cloud.clawql.com",
+          host: "cloud.ontologiql.com",
           cookie: "clawql-supabase-access-token=tok; clawql-supabase-refresh-token=rt",
         },
       })
@@ -89,10 +89,10 @@ describe("logout wire", () => {
 
     const { POST } = await import("@/app/logout/route");
     const res = await POST(
-      new Request("https://cloud.clawql.com/logout", {
+      new Request("https://cloud.ontologiql.com/logout", {
         method: "POST",
         headers: {
-          host: "cloud.clawql.com",
+          host: "cloud.ontologiql.com",
           "content-type": "application/json",
           cookie: "clawql-supabase-access-token=access-tok; clawql-supabase-refresh-token=rt",
         },
@@ -117,7 +117,7 @@ describe("logout wire", () => {
 
     const { POST } = await import("./route");
     const res = await POST(
-      new Request("https://cloud.clawql.com/api/auth/logout", {
+      new Request("https://cloud.ontologiql.com/api/auth/logout", {
         method: "POST",
         headers: {
           ...csrfHeaders,
@@ -150,7 +150,7 @@ describe("logout wire", () => {
 
     const { POST } = await import("@/app/logout/route");
     const res = await POST(
-      new Request("https://cloud.clawql.com/logout", {
+      new Request("https://cloud.ontologiql.com/logout", {
         method: "POST",
         headers: {
           ...csrfHeaders,
@@ -197,7 +197,7 @@ describe("logout wire", () => {
 
     const { POST } = await import("./route");
     const res = await POST(
-      new Request("https://cloud.clawql.com/api/auth/logout", {
+      new Request("https://cloud.ontologiql.com/api/auth/logout", {
         method: "POST",
         headers: {
           ...csrfHeaders,
@@ -241,7 +241,7 @@ describe("logout wire", () => {
 
     const { POST } = await import("@/app/logout/route");
     const res = await POST(
-      new Request("https://cloud.clawql.com/logout", {
+      new Request("https://cloud.ontologiql.com/logout", {
         method: "POST",
         headers: {
           ...csrfHeaders,
@@ -269,7 +269,7 @@ describe("logout wire", () => {
 
     const { POST } = await import("./route");
     const res = await POST(
-      new Request("https://cloud.clawql.com/api/auth/logout", {
+      new Request("https://cloud.ontologiql.com/api/auth/logout", {
         method: "POST",
         headers: {
           ...csrfHeaders,

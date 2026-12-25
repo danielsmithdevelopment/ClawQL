@@ -24,6 +24,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
+import { connectionLinkOrigin } from "@/lib/managed/console-origin";
 import {
   CONNECTION_FRESH_SIGN_IN_SECONDS,
   ConnectionAccountsError,
@@ -57,17 +58,15 @@ type OAuthPendingFile = {
 const emptyPending = (): OAuthPendingFile => ({ version: 1, flows: {} });
 
 function consoleOrigin(env: NodeJS.ProcessEnv): string {
-  const configured = env.CLAWQL_CONSOLE_ORIGIN?.trim();
-  if (configured) return configured.replace(/\/$/, "");
-  const node = (env.NODE_ENV ?? "").trim().toLowerCase();
-  if (node !== "production") {
-    return "http://127.0.0.1:3000";
+  try {
+    return connectionLinkOrigin(env);
+  } catch {
+    throw new ConnectionAccountsError(
+      "CLAWQL_CONSOLE_ORIGIN required to start OAuth",
+      500,
+      "console_origin_required"
+    );
   }
-  throw new ConnectionAccountsError(
-    "CLAWQL_CONSOLE_ORIGIN required to start OAuth",
-    500,
-    "console_origin_required"
-  );
 }
 
 /** Redirect URL — never derived from request Host. */

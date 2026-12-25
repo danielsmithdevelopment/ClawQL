@@ -27,7 +27,9 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root =
+  process.env.CLAWQL_WORDING_SCAN_ROOT?.trim() ||
+  join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** @type {{ id: string, re: RegExp, tip: string }[]} */
 const BANNED = [
@@ -77,6 +79,13 @@ const BANNED = [
     tip: 'Avoid "harness" outside allowlisted benchmark methodology pages. Prefer "test suite" / "starter" / "agent host".',
   },
 ];
+
+/** Marketing site stays on the previous public addresses until T41b. */
+const WWW_NEW_ADDRESS = {
+  id: "www-new-address",
+  re: /(?:cloud\.)?ontologiql\.com|docs\.ontologiql\.com/i,
+  tip: "Leave apps/www on the previous address until T41b. Do not import the new host into the marketing site.",
+};
 
 const SCAN_ROOTS = ["apps/www/src", "apps/dashboard/src/components"];
 
@@ -210,14 +219,62 @@ function lineNumberAt(src, index) {
   return line;
 }
 
+function resolveImportPath(fromRel, spec) {
+  if (!spec.startsWith(".")) return null;
+  const base = join(dirname(fromRel), spec);
+  const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`];
+  for (const candidate of candidates) {
+    const abs = join(root, candidate);
+    if (existsSync(abs) && statSync(abs).isFile()) return candidate.replace(/\\/g, "/");
+  }
+  return null;
+}
+
+function exportedStringConstants(src) {
+  const values = new Map();
+  const re = /export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*(["'`])((?:\\.|(?!\2).)*)\2/g;
+  let m;
+  while ((m = re.exec(src))) {
+    values.set(m[1], m[3]);
+  }
+  return values;
+}
+
+function importedStringValues(rel, src) {
+  const values = [];
+  const importRe = /import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+["']([^"']+)["']/g;
+  let m;
+  while ((m = importRe.exec(src))) {
+    const target = resolveImportPath(rel, m[2]);
+    if (!target) continue;
+    const exported = exportedStringConstants(readFileSync(join(root, target), "utf8"));
+    const withoutImports = src.replace(
+      /import\s+(?:type\s+)?\{[^}]+\}\s+from\s+["'][^"']+["']/g,
+      ""
+    );
+    for (const part of m[1].split(",")) {
+      const bits = part.trim().split(/\s+as\s+/);
+      const imported = bits[0]?.trim();
+      const local = (bits[1] ?? bits[0])?.trim();
+      if (!imported || !local || !exported.has(imported)) continue;
+      if (!new RegExp(`\\b${local}\\b`).test(withoutImports)) continue;
+      values.push({ text: exported.get(imported), index: m.index });
+    }
+  }
+  return values;
+}
+
 function scanFile(rel) {
   if (isAllowlisted(rel)) return [];
   const abs = join(root, rel);
   const src = readFileSync(abs, "utf8");
-  const chunks = extractVisibleChunks(src);
+  const chunks = [...extractVisibleChunks(src), ...importedStringValues(rel, src)];
   const hits = [];
+  const bans = rel.replace(/\\/g, "/").startsWith("apps/www/")
+    ? [...BANNED, WWW_NEW_ADDRESS]
+    : BANNED;
   for (const chunk of chunks) {
-    for (const ban of BANNED) {
+    for (const ban of bans) {
       if (ban.re.test(chunk.text)) {
         hits.push({
           file: rel,

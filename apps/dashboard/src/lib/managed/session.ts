@@ -1,5 +1,5 @@
 /**
- * Managed cloud.clawql.com console session.
+ * Managed cloud.ontologiql.com console session.
  * Prefers Supabase Auth; falls back to Acme fixture when mock is allowed.
  * Production managed never honors harness / mock flags (V1 / audit 8.01).
  *
