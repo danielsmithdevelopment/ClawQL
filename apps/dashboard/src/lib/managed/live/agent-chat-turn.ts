@@ -23,4 +23,5 @@ export {
   recordBrowserLocalReplyEffect,
   peekBrowserLocalCompleteEffect,
   takeBrowserLocalCompleteEffect,
+  claimBrowserLocalCompleteEffect,
 } from "./agent-chat-turn/browser-local";

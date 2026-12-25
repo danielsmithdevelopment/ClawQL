@@ -6,10 +6,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   createAgentChatGuestLinkEffect,
+  GUEST_SECRET_REDACTIONS,
   guestViewContainsSecrets,
   hashAgentChatGuestToken,
   mintAgentChatGuestToken,
   readAgentChatGuestViewEffect,
+  redactAgentChatGuestText,
   refuseAgentChatGuestWrite,
   resolveAgentChatGuestLinkPathEffect,
   revokeAgentChatGuestLinkEffect,
@@ -316,5 +318,78 @@ describe("Agent Chat guest links", () => {
     expect(view.messages[0]?.text).toContain("[API key omitted]");
     expect(view.messages[0]?.text).not.toContain(fakeKey);
     expect(guestViewContainsSecrets(view, [fakeKey])).toBe(false);
+  });
+
+  it.each([
+    ["cqk", "cqk_aaaaaaaaaaaaaaaa_fakesecretvalue123"],
+    ["clpair", "clpair_orgdemo.abcdefghijklmnopqrstuvwxyz012345"],
+    ["clrnr", "clrnr_orgdemo.runner1.abcdefghijklmnopqrstuvwxyz012345"],
+    [
+      "github_pat",
+      "github_pat_11AAAAAAA0abcdefghijklmnopqrstuv_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUV",
+    ],
+    ["gho", "gho_abcdefghijklmnopqrstuvwxyz0123456789AB"],
+    ["aiza", "AIzaSyA-fakeGoogleApiKey0123456789abcde"],
+    ["sk_live", "sk_live_fakeStripeKey0123456789"],
+    [
+      "private-key",
+      "-----BEGIN PRIVATE KEY-----\nMIIBfakeprivatekeyblock\n-----END PRIVATE KEY-----",
+    ],
+    ["bearer", "Bearer fakeBearerTokenValue123"],
+    ["sk", "sk-fakeabcdefghijklmnopqrstuvwxyz012345"],
+    ["ghp", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+  ] as const)("redacts %s from guest-visible text", (id, secret) => {
+    expect(GUEST_SECRET_REDACTIONS.some((row) => row.id === id)).toBe(true);
+    const redacted = redactAgentChatGuestText(`please use ${secret} now`);
+    expect(redacted).not.toContain(secret);
+    expect(redacted).toMatch(/omitted/);
+  });
+
+  it("redacts each shared secret pattern inside a guest-visible message", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_guest_keys";
+    const secrets = [
+      "cqk_aaaaaaaaaaaaaaaa_fakesecretvalue123",
+      "clpair_orgdemo.abcdefghijklmnopqrstuvwxyz012345",
+      "clrnr_orgdemo.runner1.abcdefghijklmnopqrstuvwxyz012345",
+      "github_pat_11AAAAAAA0abcdefghijklmnopqrstuv_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUV",
+      "gho_abcdefghijklmnopqrstuvwxyz0123456789AB",
+      "AIzaSyA-fakeGoogleApiKey0123456789abcde",
+      "sk_live_fakeStripeKey0123456789",
+      "Bearer fakeBearerTokenValue123",
+    ];
+    const saved = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => {
+          let next = createAgentChatSession({
+            title: "Key seed",
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            createdByUserId: "user_member",
+          });
+          next = appendAgentChatMessage(next, "operator", secrets.join(" "));
+          return { sessions: replaceAgentChatSession(sessions, next), result: next };
+        },
+      })
+    );
+    const created = await Effect.runPromise(
+      createAgentChatGuestLinkEffect({
+        orgId,
+        sessionId: saved.id,
+        actorUserId: "user_member",
+        actor: "member@example.com",
+        ttlMs: 60 * 60 * 1000,
+        env,
+      })
+    );
+    const view = await Effect.runPromise(
+      readAgentChatGuestViewEffect({ orgId, token: created.token, env })
+    );
+    expect(guestViewContainsSecrets(view, secrets)).toBe(false);
   });
 });

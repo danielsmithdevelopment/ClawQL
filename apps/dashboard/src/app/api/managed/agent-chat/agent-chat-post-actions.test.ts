@@ -41,6 +41,7 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "watch_pull_request",
   "record_local_reply",
   "record_local_failure",
+  "claim_local_complete",
 ] as const;
 
 describe("Agent Chat POST action lookup", () => {

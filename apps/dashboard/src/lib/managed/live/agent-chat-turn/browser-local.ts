@@ -11,12 +11,15 @@ import {
   appendAgentChatActivity,
   appendAgentChatMessage,
   getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
-import { audit, notifyTurnCompleteIfEnabled, saveSession } from "./save";
+import { audit, notifyTurnCompleteIfEnabled } from "./save";
 
 export {
+  claimBrowserLocalCompleteEffect,
   peekBrowserLocalCompleteEffect,
   takeBrowserLocalCompleteEffect,
 } from "@/lib/managed/live/agent-chat-browser-local";
@@ -91,34 +94,52 @@ export const recordBrowserLocalReplyEffect = (input: {
         env
       )
     );
-    const finished = {
-      ...appendAgentChatActivity(
-        appendAgentChatMessage(session, "agent", reply),
-        "status",
-        "Local turn completed",
-        "Completed in the joined browser. The hosted console did not fetch the node.",
-        {
-          policyDecision: {
-            outcome: "allowed" as const,
-            ruleId: AGENT_CHAT_RULE.localTurn,
-          },
-          wormEntryId,
+    const saved = yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === input.sessionId);
+        if (!current) {
+          throw new Error("Session not found");
         }
-      ),
-      status: "idle" as const,
-      reason: null,
-      pendingPermission: null,
-      updatedAt: new Date().toISOString(),
-    };
+        assertOwnerAndWaiting({
+          session: current,
+          actorUserId: input.actorUserId,
+          isAdmin: input.isAdmin,
+        });
+        if (current.providerId !== "local") {
+          throw new Error("Browser local replies are only for the local provider.");
+        }
+        const finished = {
+          ...appendAgentChatActivity(
+            appendAgentChatMessage(current, "agent", reply),
+            "status",
+            "Local turn completed",
+            "Completed in the joined browser. The hosted console did not fetch the node.",
+            {
+              policyDecision: {
+                outcome: "allowed" as const,
+                ruleId: AGENT_CHAT_RULE.localTurn,
+              },
+              wormEntryId,
+            }
+          ),
+          status: "idle" as const,
+          reason: null,
+          pendingPermission: null,
+          updatedAt: new Date().toISOString(),
+        };
+        return {
+          sessions: replaceAgentChatSession(sessions, finished),
+          result: finished,
+        };
+      },
+    });
     endLiveTurn(session.id);
     yield* clearBrowserLocalCompleteEffect({
       orgId: input.orgId,
       sessionId: session.id,
       env,
-    });
-    const saved = yield* Effect.tryPromise({
-      try: () => saveSession(input.orgId, env, finished),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     notifyTurnCompleteIfEnabled({
       orgId: input.orgId,
@@ -168,33 +189,52 @@ export const recordBrowserLocalFailureEffect = (input: {
     const wormEntryId = yield* Effect.promise(() =>
       audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
     );
-    const blocked = {
-      ...appendAgentChatActivity(
-        appendAgentChatMessage(session, "system", reason),
-        "status",
-        "Local turn failed",
-        reason,
-        {
-          policyDecision: {
-            outcome: "blocked",
-            ruleId: AGENT_CHAT_RULE.localTurnFailed,
-          },
-          wormEntryId,
+    const saved = yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === input.sessionId);
+        if (!current) {
+          throw new Error("Session not found");
         }
-      ),
-      status: "blocked" as const,
-      reason,
-      pendingPermission: null,
-      updatedAt: new Date().toISOString(),
-    };
+        assertOwnerAndWaiting({
+          session: current,
+          actorUserId: input.actorUserId,
+          isAdmin: input.isAdmin,
+        });
+        if (current.providerId !== "local") {
+          throw new Error("Browser local failures are only for the local provider.");
+        }
+        const blocked = {
+          ...appendAgentChatActivity(
+            appendAgentChatMessage(current, "system", reason),
+            "status",
+            "Local turn failed",
+            reason,
+            {
+              policyDecision: {
+                outcome: "blocked",
+                ruleId: AGENT_CHAT_RULE.localTurnFailed,
+              },
+              wormEntryId,
+            }
+          ),
+          status: "blocked" as const,
+          reason,
+          pendingPermission: null,
+          updatedAt: new Date().toISOString(),
+        };
+        return {
+          sessions: replaceAgentChatSession(sessions, blocked),
+          result: blocked,
+        };
+      },
+    });
     endLiveTurn(session.id);
     yield* clearBrowserLocalCompleteEffect({
       orgId: input.orgId,
       sessionId: session.id,
       env,
     });
-    return yield* Effect.tryPromise({
-      try: () => saveSession(input.orgId, env, blocked),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+    return saved;
   });

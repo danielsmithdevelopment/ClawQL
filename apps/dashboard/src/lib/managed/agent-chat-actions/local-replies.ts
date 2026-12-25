@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import { sessionIsAdmin } from "@/lib/api-auth";
 import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
+  claimBrowserLocalCompleteEffect,
   recordBrowserLocalFailureEffect,
   recordBrowserLocalReplyEffect,
 } from "@/lib/managed/live/agent-chat-turn";
@@ -23,6 +24,25 @@ function isSessionForbiddenExit(exit: {
   const name = "name" in first ? String((first as { name?: unknown }).name ?? "") : "";
   const tag = "_tag" in first ? String((first as { _tag?: unknown })._tag ?? "") : "";
   return name === "AgentChatSessionForbiddenError" || tag === "AgentChatSessionForbiddenError";
+}
+
+export async function handleClaimLocalComplete(ctx: AgentChatActionContext): Promise<Response> {
+  const { auth, body } = ctx;
+  if (!body.sessionId?.trim() || !body.claimId?.trim()) {
+    return NextResponse.json({ error: "sessionId and claimId are required" }, { status: 400 });
+  }
+  const claimed = await Effect.runPromiseExit(
+    claimBrowserLocalCompleteEffect({
+      orgId: auth.session.orgId,
+      sessionId: body.sessionId.trim(),
+      actorUserId: auth.session.userId,
+      claimId: body.claimId.trim(),
+    })
+  );
+  if (claimed._tag === "Failure") {
+    return NextResponse.json({ browserComplete: null, source: "live" });
+  }
+  return NextResponse.json({ browserComplete: claimed.value, source: "live" });
 }
 
 export async function handleRecordLocalReply(ctx: AgentChatActionContext): Promise<Response> {

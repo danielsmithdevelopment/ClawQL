@@ -4,9 +4,9 @@
  * is journaled here. The hosted server never fetches the node.
  *
  * Pending handoffs live in the org-scoped managed store so a second console
- * server or a restart can still return them to the session owner.
+ * server or a restart can still return them to the person who sent the turn.
  */
-import { updateJsonObject } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { isLoopbackHostname } from "@/lib/managed/local-inference-url";
@@ -28,6 +28,8 @@ export type BrowserLocalCompleteHandoff = {
 type StoredHandoff = BrowserLocalCompleteHandoff & {
   readonly ownerUserId: string;
   readonly expiresAt: string;
+  readonly claimedBy?: string;
+  readonly claimedAt?: string;
 };
 
 type HandoffFile = {
@@ -36,6 +38,8 @@ type HandoffFile = {
 };
 
 export const BROWSER_LOCAL_HANDOFF_TTL_MS = 10 * 60 * 1000;
+/** A crashed tab can lose its claim after this lease so another tab can resume. */
+export const BROWSER_LOCAL_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
 const resolveHandoffPathEffect = (input: {
   readonly orgId: string;
@@ -74,10 +78,20 @@ function parseHandoffFile(parsed: Record<string, unknown> | null): HandoffFile {
         messages,
         ownerUserId: row.ownerUserId,
         expiresAt: row.expiresAt,
+        ...(typeof row.claimedBy === "string" && row.claimedBy.trim()
+          ? { claimedBy: row.claimedBy.trim() }
+          : {}),
+        ...(typeof row.claimedAt === "string" && row.claimedAt.trim()
+          ? { claimedAt: row.claimedAt.trim() }
+          : {}),
       };
     }
   }
   return { version: 1, handoffs };
+}
+
+function serializeHandoffFile(file: HandoffFile): Record<string, unknown> {
+  return { version: 1, handoffs: file.handoffs };
 }
 
 const updateHandoffFileEffect = (input: {
@@ -91,11 +105,24 @@ const updateHandoffFileEffect = (input: {
       try: () =>
         updateJsonObject(path, (current) => {
           const file = input.change(parseHandoffFile(current));
-          return { version: 1, handoffs: file.handoffs };
+          return serializeHandoffFile(file);
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return parseHandoffFile(next);
+  });
+
+const readHandoffFileEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<HandoffFile, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveHandoffPathEffect(input);
+    const parsed = yield* Effect.tryPromise({
+      try: () => readJsonObjectFile(path),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return parseHandoffFile(parsed);
   });
 
 function publicHandoff(row: StoredHandoff): BrowserLocalCompleteHandoff {
@@ -106,6 +133,29 @@ function ownerMatches(row: StoredHandoff, actorUserId: string | null | undefined
   const owner = row.ownerUserId.trim();
   const actor = actorUserId?.trim() || "";
   return Boolean(owner && actor && owner === actor);
+}
+
+function handoffExpired(row: StoredHandoff, now: Date): boolean {
+  return Date.parse(row.expiresAt) <= now.getTime();
+}
+
+function claimIsHeldByOther(row: StoredHandoff, claimId: string, now: Date): boolean {
+  const heldBy = row.claimedBy?.trim() || "";
+  if (!heldBy || heldBy === claimId) return false;
+  const claimedAt = Date.parse(row.claimedAt ?? "");
+  if (!Number.isFinite(claimedAt)) return false;
+  return now.getTime() - claimedAt < BROWSER_LOCAL_CLAIM_LEASE_MS;
+}
+
+function dropExpiredHandoffs(
+  handoffs: Record<string, StoredHandoff>,
+  now: Date
+): Record<string, StoredHandoff> {
+  const next: Record<string, StoredHandoff> = {};
+  for (const [sessionId, row] of Object.entries(handoffs)) {
+    if (!handoffExpired(row, now)) next[sessionId] = row;
+  }
+  return next;
 }
 
 export const rememberBrowserLocalCompleteEffect = (input: {
@@ -124,7 +174,7 @@ export const rememberBrowserLocalCompleteEffect = (input: {
       change: (file) => ({
         version: 1,
         handoffs: {
-          ...file.handoffs,
+          ...dropExpiredHandoffs(file.handoffs, now),
           [input.sessionId]: {
             ...input.handoff,
             ownerUserId: input.ownerUserId?.trim() || "",
@@ -144,25 +194,61 @@ export const peekBrowserLocalCompleteEffect = (input: {
 }): Effect.Effect<BrowserLocalCompleteHandoff | null, Error> =>
   Effect.gen(function* () {
     const now = input.now ?? new Date();
-    let visible: BrowserLocalCompleteHandoff | null = null;
+    const file = yield* readHandoffFileEffect({ orgId: input.orgId, env: input.env });
+    const row = file.handoffs[input.sessionId];
+    if (!row) return null;
+    if (handoffExpired(row, now)) return null;
+    if (!ownerMatches(row, input.actorUserId)) return null;
+    return publicHandoff(row);
+  });
+
+/** Opening a thread must still succeed when the handoff store cannot be read. */
+export const peekBrowserLocalCompleteOrNullEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<BrowserLocalCompleteHandoff | null, never> =>
+  peekBrowserLocalCompleteEffect(input).pipe(Effect.orElseSucceed(() => null));
+
+export const claimBrowserLocalCompleteEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId?: string | null;
+  readonly claimId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<BrowserLocalCompleteHandoff | null, Error> =>
+  Effect.gen(function* () {
+    const now = input.now ?? new Date();
+    const claimId = input.claimId.trim();
+    if (!claimId) return null;
+    let claimed: BrowserLocalCompleteHandoff | null = null;
     yield* updateHandoffFileEffect({
       orgId: input.orgId,
       env: input.env,
       change: (file) => {
-        visible = null;
+        claimed = null;
         const row = file.handoffs[input.sessionId];
         if (!row) return file;
-        if (Date.parse(row.expiresAt) <= now.getTime()) {
-          const handoffs = { ...file.handoffs };
+        const handoffs = { ...file.handoffs };
+        if (handoffExpired(row, now)) {
           delete handoffs[input.sessionId];
           return { version: 1, handoffs };
         }
         if (!ownerMatches(row, input.actorUserId)) return file;
-        visible = publicHandoff(row);
-        return file;
+        if (claimIsHeldByOther(row, claimId, now)) return file;
+        handoffs[input.sessionId] = {
+          ...row,
+          claimedBy: claimId,
+          claimedAt: now.toISOString(),
+        };
+        claimed = publicHandoff(row);
+        return { version: 1, handoffs };
       },
     });
-    return visible;
+    return claimed;
   });
 
 export const takeBrowserLocalCompleteEffect = (input: {
@@ -183,7 +269,7 @@ export const takeBrowserLocalCompleteEffect = (input: {
         const row = file.handoffs[input.sessionId];
         if (!row) return file;
         const handoffs = { ...file.handoffs };
-        if (Date.parse(row.expiresAt) <= now.getTime()) {
+        if (handoffExpired(row, now)) {
           delete handoffs[input.sessionId];
           return { version: 1, handoffs };
         }

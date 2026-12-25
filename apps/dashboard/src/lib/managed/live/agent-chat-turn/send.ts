@@ -536,6 +536,7 @@ export const sendAgentChatTurnEffect = (input: {
       const metered = yield* completeLocalAgentChatTurnEffect({
         orgId: input.orgId,
         actor: input.actor,
+        actorUserId: input.actorUserId,
         env,
         session,
         provider,

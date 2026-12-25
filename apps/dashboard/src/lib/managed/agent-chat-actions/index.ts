@@ -1,6 +1,10 @@
 import { handleHostedBrowser } from "./browser";
 import { handleCreateGuestLink, handleRevokeGuestLink } from "./guest-links";
-import { handleRecordLocalFailure, handleRecordLocalReply } from "./local-replies";
+import {
+  handleClaimLocalComplete,
+  handleRecordLocalFailure,
+  handleRecordLocalReply,
+} from "./local-replies";
 import {
   handleApproveChallenge,
   handleDecidePermission,
@@ -65,6 +69,7 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "watch_pull_request",
   "record_local_reply",
   "record_local_failure",
+  "claim_local_complete",
 ] as const;
 
 export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = {
@@ -102,6 +107,7 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   watch_pull_request: handleWatchPullRequest,
   record_local_reply: handleRecordLocalReply,
   record_local_failure: handleRecordLocalFailure,
+  claim_local_complete: handleClaimLocalComplete,
 };
 
 export { resolveAgentChatPostHandler } from "./resolve-post-handler";

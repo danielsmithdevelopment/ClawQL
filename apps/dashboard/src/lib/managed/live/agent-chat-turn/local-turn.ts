@@ -43,6 +43,7 @@ export function historyForLocal(
 export const completeLocalAgentChatTurnEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
   readonly env: NodeJS.ProcessEnv;
   readonly session: AgentChatSession;
   readonly provider: AgentChatProvider;
@@ -79,7 +80,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
         yield* rememberBrowserLocalCompleteEffect({
           orgId: input.orgId,
           sessionId: session.id,
-          ownerUserId: session.createdByUserId,
+          ownerUserId: input.actorUserId,
           handoff: meshHandoff,
           env,
         });

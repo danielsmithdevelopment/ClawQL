@@ -14,6 +14,7 @@ import { AgentChatSessionForbiddenError } from "./agent-chat-session-lifecycle";
 import {
   appendAgentChatActivity,
   createAgentChatSession,
+  getAgentChatSessionEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
 } from "./agent-session-journal";
@@ -148,5 +149,43 @@ describe("record local reply ownership", () => {
 
   it("exports the forbidden error type used by the 403 path", () => {
     expect(new AgentChatSessionForbiddenError().name).toBe("AgentChatSessionForbiddenError");
+  });
+
+  it("records only one reply when two tabs answer the same waiting turn", async () => {
+    const env = liveEnv(await tempHome());
+    const sessionId = await seedWaitingThread({
+      orgId: "org_owner",
+      env,
+      ownerUserId: "user_owner",
+    });
+    const results = await Promise.allSettled([
+      Effect.runPromise(
+        recordBrowserLocalReplyEffect({
+          orgId: "org_owner",
+          sessionId,
+          reply: "first tab",
+          actor: "owner@example.test",
+          actorUserId: "user_owner",
+          env,
+        })
+      ),
+      Effect.runPromise(
+        recordBrowserLocalReplyEffect({
+          orgId: "org_owner",
+          sessionId,
+          reply: "second tab",
+          actor: "owner@example.test",
+          actorUserId: "user_owner",
+          env,
+        })
+      ),
+    ]);
+    expect(results.filter((row) => row.status === "fulfilled")).toHaveLength(1);
+    const saved = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: sessionId, orgId: "org_owner", env })
+    );
+    const replies = saved?.messages.filter((message) => message.role === "agent") ?? [];
+    expect(replies).toHaveLength(1);
+    expect(saved?.status).toBe("idle");
   });
 });
