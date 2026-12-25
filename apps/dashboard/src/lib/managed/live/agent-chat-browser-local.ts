@@ -56,7 +56,9 @@ function parseHandoffFile(parsed: Record<string, unknown> | null): HandoffFile {
       const row = value as Record<string, unknown>;
       if (typeof row.url !== "string" || typeof row.model !== "string") continue;
       if (typeof row.ownerUserId !== "string" || typeof row.expiresAt !== "string") continue;
-      const messages = Array.isArray(row.messages)
+      const messages: Array<{ role: "user" | "assistant"; content: string }> = Array.isArray(
+        row.messages
+      )
         ? row.messages.flatMap((item) => {
             if (!item || typeof item !== "object") return [];
             const message = item as Record<string, unknown>;
