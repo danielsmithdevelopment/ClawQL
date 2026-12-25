@@ -3,9 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createOrg, resetOrgCreditsForTests } from "../credits/org.js";
-import { existingOrgIdForBillingAdminCheckout } from "./checkout-repayment-org.js";
+import {
+  listBillingAdminCheckoutOrgsWithStripeCustomer,
+  orgHasActiveStripeSubscription,
+  resolveSignedInCheckoutOrg,
+} from "./checkout-repayment-org.js";
 
-describe("existingOrgIdForBillingAdminCheckout", () => {
+describe("signed-in checkout org choice", () => {
   let env: NodeJS.ProcessEnv;
 
   beforeEach(async () => {
@@ -14,49 +18,131 @@ describe("existingOrgIdForBillingAdminCheckout", () => {
     await resetOrgCreditsForTests(env);
   });
 
-  it("returns the billing-admin org when the user administers one org", async () => {
-    await createOrg(
-      {
-        orgId: "acme",
-        billingAdminTenantId: "usr_admin",
-        stripeCustomerId: "cus_acme",
-        displayName: "Acme",
-      },
-      env
-    );
-    expect(await existingOrgIdForBillingAdminCheckout("usr_admin", env)).toBe("acme");
-  });
-
-  it("prefers an org with a Stripe customer when the user is admin on several", async () => {
+  it("lists every billing-admin org that has a Stripe customer", async () => {
     await createOrg(
       { orgId: "no-stripe", billingAdminTenantId: "usr_admin", displayName: "No Stripe" },
       env
     );
     await createOrg(
       {
-        orgId: "with-stripe",
+        orgId: "alpha",
         billingAdminTenantId: "usr_admin",
-        stripeCustomerId: "cus_reuse",
-        displayName: "With Stripe",
+        stripeCustomerId: "cus_alpha",
+        displayName: "Alpha Co",
       },
       env
     );
-    expect(await existingOrgIdForBillingAdminCheckout("usr_admin", env)).toBe("with-stripe");
-  });
-
-  it("returns undefined when the billing-admin org has no Stripe customer", async () => {
     await createOrg(
-      { orgId: "newco", billingAdminTenantId: "usr_admin", displayName: "New Co" },
+      {
+        orgId: "beta",
+        billingAdminTenantId: "usr_admin",
+        stripeCustomerId: "cus_beta",
+        displayName: "Beta Co",
+      },
       env
     );
-    expect(await existingOrgIdForBillingAdminCheckout("usr_admin", env)).toBeUndefined();
+    const orgs = await listBillingAdminCheckoutOrgsWithStripeCustomer("usr_admin", env);
+    expect(orgs.map((row) => row.orgId).sort()).toEqual(["alpha", "beta"]);
   });
 
-  it("returns undefined when the user is not a billing admin", async () => {
+  it("requires an explicit choice when the buyer administers multiple orgs with Stripe customers", async () => {
     await createOrg(
-      { orgId: "acme", billingAdminTenantId: "other", stripeCustomerId: "cus_x" },
+      {
+        orgId: "alpha",
+        billingAdminTenantId: "usr_admin",
+        stripeCustomerId: "cus_alpha",
+      },
       env
     );
-    expect(await existingOrgIdForBillingAdminCheckout("usr_member", env)).toBeUndefined();
+    await createOrg(
+      {
+        orgId: "beta",
+        billingAdminTenantId: "usr_admin",
+        stripeCustomerId: "cus_beta",
+      },
+      env
+    );
+    const resolved = await resolveSignedInCheckoutOrg({ userId: "usr_admin", env });
+    expect(resolved.kind).toBe("needs_choice");
+    if (resolved.kind === "needs_choice") {
+      expect(resolved.orgs).toHaveLength(2);
+    }
+  });
+
+  it("accepts new company when the buyer has existing Stripe customers", async () => {
+    await createOrg(
+      {
+        orgId: "alpha",
+        billingAdminTenantId: "usr_admin",
+        stripeCustomerId: "cus_alpha",
+      },
+      env
+    );
+    const resolved = await resolveSignedInCheckoutOrg({
+      userId: "usr_admin",
+      newCompany: true,
+      env,
+    });
+    expect(resolved.kind).toBe("new_company");
+  });
+
+  it("resolves a chosen existing org for repayment checkout", async () => {
+    await createOrg(
+      {
+        orgId: "alpha",
+        billingAdminTenantId: "usr_admin",
+        stripeCustomerId: "cus_alpha",
+        stripeSubscriptionStatus: "canceled",
+      },
+      env
+    );
+    await createOrg(
+      {
+        orgId: "beta",
+        billingAdminTenantId: "usr_admin",
+        stripeCustomerId: "cus_beta",
+      },
+      env
+    );
+    const resolved = await resolveSignedInCheckoutOrg({
+      userId: "usr_admin",
+      existingOrgId: "beta",
+      env,
+    });
+    expect(resolved.kind).toBe("existing");
+    if (resolved.kind === "existing") {
+      expect(resolved.org.orgId).toBe("beta");
+    }
+  });
+
+  it("detects active Stripe subscriptions for the billing portal redirect", () => {
+    expect(
+      orgHasActiveStripeSubscription({
+        orgId: "x",
+        billingAdminTenantId: "u",
+        poolTenantId: "p",
+        billingAdminTenantIds: ["u"],
+        rolePolicies: [],
+        members: [],
+        periodEndPolicy: "expire_to_pool",
+        createdAt: "",
+        updatedAt: "",
+        stripeSubscriptionStatus: "active",
+      })
+    ).toBe(true);
+    expect(
+      orgHasActiveStripeSubscription({
+        orgId: "x",
+        billingAdminTenantId: "u",
+        poolTenantId: "p",
+        billingAdminTenantIds: ["u"],
+        rolePolicies: [],
+        members: [],
+        periodEndPolicy: "expire_to_pool",
+        createdAt: "",
+        updatedAt: "",
+        stripeSubscriptionStatus: "canceled",
+      })
+    ).toBe(false);
   });
 });

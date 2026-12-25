@@ -61,7 +61,7 @@ function readOnlyWindow(input: {
   now: number;
   reason: string;
 }): OrgBillingAccess {
-  const start = input.periodEnd ?? input.readOnlySinceUnix ?? null;
+  const start = input.readOnlySinceUnix ?? input.periodEnd ?? null;
   const deletionAt = start != null ? start + READ_ONLY_RETENTION_DAYS * 86400 : null;
   return {
     orgId: input.orgId,
@@ -149,10 +149,11 @@ export function billingAccessFromOrg(input: BillingAccessInput): OrgBillingAcces
   }
 
   if (ended || unpaid || (input.cancelAtPeriodEnd && periodEnd != null && now >= periodEnd)) {
+    const windowStart: number | null = input.readOnlySinceUnix ?? periodEnd ?? null;
     return readOnlyWindow({
       orgId: input.orgId,
       status,
-      periodEnd,
+      periodEnd: windowStart,
       readOnlySinceUnix: input.readOnlySinceUnix,
       now,
       reason:
@@ -251,6 +252,7 @@ export async function loadOrgBillingAccess(
     stripeSubscriptionStatus: org.stripeSubscriptionStatus,
     cancelAtPeriodEnd: org.cancelAtPeriodEnd,
     stripeCurrentPeriodEnd: org.stripeCurrentPeriodEnd,
+    readOnlySinceUnix: org.billingReadOnlySinceUnix ?? null,
     nowUnix: nowUnixFrom(env),
     hosted,
     env,

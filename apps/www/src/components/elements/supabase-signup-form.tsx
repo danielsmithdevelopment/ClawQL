@@ -1,5 +1,6 @@
 'use client'
 
+import { CheckoutOrgChoice } from '@/components/elements/checkout-org-choice'
 import { type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
 import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { hostedPricingCopy } from '@/lib/pricing'
@@ -8,7 +9,12 @@ import {
   selfServeCheckoutApiUrl,
   selfServeCheckoutRedirectUrls,
 } from '@/lib/self-serve-checkout'
-import { supabaseSignUpWithPassword } from '@/lib/supabase-auth'
+import {
+  CheckoutOrgChoiceRequiredError,
+  type CheckoutOrgOption,
+  signedInCheckoutHandoff,
+} from '@/lib/signed-in-checkout'
+import { supabaseSignUpWithPassword, type SupabaseAuthSession } from '@/lib/supabase-auth'
 import { clsx } from 'clsx/lite'
 import { useState, type ComponentProps, type FormEvent } from 'react'
 import { Button } from './button'
@@ -25,7 +31,35 @@ export function SupabaseSignupForm({
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [createdMessage, setCreatedMessage] = useState<string | null>(null)
+  const [authSession, setAuthSession] = useState<SupabaseAuthSession | null>(null)
+  const [orgChoices, setOrgChoices] = useState<CheckoutOrgOption[] | null>(null)
+  const [orgChoiceValue, setOrgChoiceValue] = useState('__new_company__')
   const checkoutReady = isSignupStripeCheckoutActive()
+
+  async function redirectToStripeHandoff(session: { accessToken: string; email?: string }) {
+    const api = selfServeCheckoutApiUrl()
+    if (!api) {
+      setError('Checkout API is not configured.')
+      return
+    }
+    const { successUrl, cancelUrl, billingReturnUrl } = selfServeCheckoutRedirectUrls()
+    const choice =
+      orgChoiceValue === '__new_company__'
+        ? ({ type: 'new_company' } as const)
+        : ({ type: 'existing', orgId: orgChoiceValue } as const)
+    const handoff = await signedInCheckoutHandoff({
+      checkoutSessionApiUrl: api,
+      accessToken: session.accessToken,
+      plan: checkoutPlan,
+      orgName: orgName.trim(),
+      ownerEmail: (session.email ?? email).trim(),
+      successUrl,
+      cancelUrl,
+      billingReturnUrl,
+      choice: orgChoices ? choice : undefined,
+    })
+    window.location.assign(handoff.url)
+  }
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -33,6 +67,11 @@ export function SupabaseSignupForm({
     setCreatedMessage(null)
     setPending(true)
     try {
+      if (orgChoices && authSession) {
+        await redirectToStripeHandoff(authSession)
+        return
+      }
+
       const session = await supabaseSignUpWithPassword({
         email: email.trim(),
         password,
@@ -50,31 +89,28 @@ export function SupabaseSignupForm({
         setError('Checkout API is not configured.')
         return
       }
-      const { successUrl, cancelUrl } = selfServeCheckoutRedirectUrls()
-      const res = await fetch(api, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${session.accessToken}` },
-        body: JSON.stringify({
-          plan: checkoutPlan,
-          orgName: orgName.trim(),
-          ownerEmail: (session.email ?? email).trim(),
-          successUrl,
-          cancelUrl,
-          billingMode: 'stripe_checkout',
-        }),
-      })
-      const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string }
-      if (!res.ok || !body.url) {
-        setError(body.error || `Checkout failed (${res.status})`)
-        return
+
+      setAuthSession(session)
+      try {
+        await redirectToStripeHandoff(session)
+      } catch (err) {
+        if (err instanceof CheckoutOrgChoiceRequiredError) {
+          setOrgChoices(err.orgs)
+          if (err.orgs.length === 1) {
+            setOrgChoiceValue(err.orgs[0]!.orgId)
+          }
+          return
+        }
+        throw err
       }
-      window.location.assign(body.url)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Signup failed')
     } finally {
       setPending(false)
     }
   }
+
+  const choosingOrg = Boolean(orgChoices?.length)
 
   return (
     <form
@@ -89,49 +125,63 @@ export function SupabaseSignupForm({
         Create your ClawQL account
         {checkoutReady ? ` — ${hostedPricingCopy.body}` : ` — ${hostedPricingCopy.body}`}
       </p>
-      <label className="flex flex-col gap-1.5 text-sm/7">
-        <span className="font-medium text-mist-950 dark:text-white">Organization name</span>
-        <input
-          type="text"
-          name="orgName"
-          required
-          autoComplete="organization"
-          value={orgName}
-          onChange={(ev) => setOrgName(ev.target.value)}
-          placeholder="Acme Corp"
-          className="rounded-lg border border-black/10 bg-white px-3 py-2 text-mist-950 dark:border-white/10 dark:bg-black/20 dark:text-white"
-        />
-      </label>
-      <label className="flex flex-col gap-1.5 text-sm/7">
-        <span className="font-medium text-mist-950 dark:text-white">Work email</span>
-        <input
-          type="email"
-          name="email"
-          required
-          autoComplete="email"
-          value={email}
-          onChange={(ev) => setEmail(ev.target.value)}
-          placeholder="you@company.com"
-          className="rounded-lg border border-black/10 bg-white px-3 py-2 text-mist-950 dark:border-white/10 dark:bg-black/20 dark:text-white"
-        />
-      </label>
-      <label className="flex flex-col gap-1.5 text-sm/7">
-        <span className="font-medium text-mist-950 dark:text-white">Password</span>
-        <input
-          type="password"
-          name="password"
-          required
-          minLength={8}
-          autoComplete="new-password"
-          value={password}
-          onChange={(ev) => setPassword(ev.target.value)}
-          className="rounded-lg border border-black/10 bg-white px-3 py-2 text-mist-950 dark:border-white/10 dark:bg-black/20 dark:text-white"
-        />
-      </label>
+      {!choosingOrg ? (
+        <>
+          <label className="flex flex-col gap-1.5 text-sm/7">
+            <span className="font-medium text-mist-950 dark:text-white">Organization name</span>
+            <input
+              type="text"
+              name="orgName"
+              required
+              autoComplete="organization"
+              value={orgName}
+              onChange={(ev) => setOrgName(ev.target.value)}
+              placeholder="Acme Corp"
+              className="rounded-lg border border-black/10 bg-white px-3 py-2 text-mist-950 dark:border-white/10 dark:bg-black/20 dark:text-white"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-sm/7">
+            <span className="font-medium text-mist-950 dark:text-white">Work email</span>
+            <input
+              type="email"
+              name="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(ev) => setEmail(ev.target.value)}
+              placeholder="you@company.com"
+              className="rounded-lg border border-black/10 bg-white px-3 py-2 text-mist-950 dark:border-white/10 dark:bg-black/20 dark:text-white"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-sm/7">
+            <span className="font-medium text-mist-950 dark:text-white">Password</span>
+            <input
+              type="password"
+              name="password"
+              required
+              minLength={8}
+              autoComplete="new-password"
+              value={password}
+              onChange={(ev) => setPassword(ev.target.value)}
+              className="rounded-lg border border-black/10 bg-white px-3 py-2 text-mist-950 dark:border-white/10 dark:bg-black/20 dark:text-white"
+            />
+          </label>
+        </>
+      ) : (
+        <CheckoutOrgChoice orgs={orgChoices ?? []} value={orgChoiceValue} onChange={setOrgChoiceValue} />
+      )}
       {error ? <p className="text-sm text-red-600 dark:text-red-400">{error}</p> : null}
       {createdMessage ? <p className="text-sm text-emerald-700 dark:text-emerald-400">{createdMessage}</p> : null}
       <Button type="submit" disabled={pending} className="w-full">
-        {pending ? 'Creating account…' : checkoutReady ? 'Create account & checkout' : 'Create account'}
+        {pending
+          ? choosingOrg
+            ? 'Redirecting…'
+            : 'Creating account…'
+          : choosingOrg
+            ? 'Continue to billing'
+            : checkoutReady
+              ? 'Create account & checkout'
+              : 'Create account'}
       </Button>
     </form>
   )

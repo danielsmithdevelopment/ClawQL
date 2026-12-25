@@ -24,3 +24,8 @@ export function managedConsoleLoginUrl(
 export function checkoutSuccessUrl(env: NodeJS.ProcessEnv = process.env): string {
   return managedConsoleLoginUrl(env, '/?checkout=complete')
 }
+
+/** Stripe billing portal return — not the post-checkout success handoff. */
+export function billingPortalReturnUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return managedConsoleLoginUrl(env, '/settings')
+}

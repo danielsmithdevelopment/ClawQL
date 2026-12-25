@@ -154,6 +154,7 @@ describe("StripeBillingService.createCheckoutSession", () => {
     );
 
     expect(result).toEqual({
+      kind: "checkout",
       id: "cs_test_123",
       url: "https://checkout.stripe.com/c/pay/cs_test_123",
       plan: "clock-small",

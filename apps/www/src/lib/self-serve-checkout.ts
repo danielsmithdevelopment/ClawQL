@@ -1,7 +1,7 @@
 /** Build-time / runtime flags for www self-serve Stripe Checkout CTA. */
 
 import { hostedSelfServeCheckoutOpen } from './pricing'
-import { checkoutSuccessUrl } from './managed-console'
+import { billingPortalReturnUrl, checkoutSuccessUrl } from './managed-console'
 import { site } from './site'
 
 export function isSelfServeCheckoutConfigured(
@@ -29,7 +29,7 @@ export function selfServeCheckoutApiUrl(
 /** Absolute success / cancel URLs for Stripe Checkout Session create. */
 export function selfServeCheckoutRedirectUrls(
   env: NodeJS.ProcessEnv = process.env,
-): { successUrl: string; cancelUrl: string } {
+): { successUrl: string; cancelUrl: string; billingReturnUrl: string } {
   const origin =
     typeof window !== 'undefined'
       ? window.location.origin
@@ -38,5 +38,6 @@ export function selfServeCheckoutRedirectUrls(
   return {
     successUrl: checkoutSuccessUrl(env),
     cancelUrl: `${origin}${basePath}${site.urls.signup}/`,
+    billingReturnUrl: billingPortalReturnUrl(env),
   }
 }

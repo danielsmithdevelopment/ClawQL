@@ -105,10 +105,12 @@ export type CheckoutSessionInput = {
 export type CheckoutSessionVerifiedInput = Omit<CheckoutSessionInput, "supabaseUserId">;
 
 export type CheckoutSessionResult = {
-  id: string;
+  /** `billing_portal` when an active customer should manage billing in Stripe instead of Checkout. */
+  kind?: "checkout" | "billing_portal";
+  id?: string;
   url: string;
-  plan: CheckoutSessionPlan;
-  priceId: string;
+  plan?: CheckoutSessionPlan;
+  priceId?: string;
 };
 
 /** CPC metadata for self-serve Checkout → provisionOrg (stripe-products-ops §4). */
@@ -462,12 +464,14 @@ export function stripeBillingLiveLayer(
               })
             );
           }
-          return {
+          const result: CheckoutSessionResult = {
+            kind: "checkout",
             id: session.id,
             url: session.url,
             plan: validated.plan,
             priceId,
           };
+          return result;
         });
 
       /** Non-supabase path — never binds clawql_supabase_user_id (raw supabaseUserId ignored). */

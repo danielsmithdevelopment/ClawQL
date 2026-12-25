@@ -125,6 +125,8 @@ export type OrgRecord = {
   /** Stripe price id last mapped from a subscription event. */
   stripePriceId?: string;
   stripeCurrentPeriodEnd?: number;
+  /** Unix seconds when read-only billing access began (unpaid without ended_at). */
+  billingReadOnlySinceUnix?: number;
   cancelAtPeriodEnd?: boolean;
   reminderDaysSent?: number[];
   /** Unix seconds when the day-83 reminder was successfully sent. */
@@ -340,6 +342,7 @@ export type PatchOrgBillingInput = {
   stripeSubscriptionStatus?: string | null;
   stripePriceId?: string | null;
   stripeCurrentPeriodEnd?: number | null;
+  billingReadOnlySinceUnix?: number | null;
   cancelAtPeriodEnd?: boolean | null;
   reminderDaysSent?: number[] | null;
   reminder83SentAtUnix?: number | null;
@@ -383,6 +386,10 @@ async function patchOrgBillingImpl(
   if (input.stripeCurrentPeriodEnd === null) delete org.stripeCurrentPeriodEnd;
   else if (input.stripeCurrentPeriodEnd !== undefined) {
     org.stripeCurrentPeriodEnd = input.stripeCurrentPeriodEnd;
+  }
+  if (input.billingReadOnlySinceUnix === null) delete org.billingReadOnlySinceUnix;
+  else if (input.billingReadOnlySinceUnix !== undefined) {
+    org.billingReadOnlySinceUnix = input.billingReadOnlySinceUnix;
   }
   if (input.cancelAtPeriodEnd === null) delete org.cancelAtPeriodEnd;
   else if (input.cancelAtPeriodEnd !== undefined) {
