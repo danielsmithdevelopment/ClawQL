@@ -1,11 +1,10 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { createReadStream, existsSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { promisify } from "node:util";
 
 import { loadPendingExecution, parkMandateExecute } from "clawql-api";
 import { Effect } from "effect";
@@ -143,113 +142,41 @@ async function waitForAudit(
   return records;
 }
 
-function dashboardRoot(): string {
-  const cwdWorker = join(
-    process.cwd(),
-    "src/lib/managed/live/agent-chat-approval-audit-flush-worker.ts"
-  );
-  if (existsSync(cwdWorker)) return process.cwd();
-  return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
-}
+const execFileAsync = promisify(execFile);
 
-function tsxLoader(): string {
-  const require = createRequire(join(dashboardRoot(), "package.json"));
-  try {
-    return pathToFileURL(require.resolve("tsx")).href;
-  } catch {
-    return "tsx";
-  }
-}
-
-function spawnFlushProcess(
+async function runTwoProcessFlush(
   env: NodeJS.ProcessEnv,
   orgId: string,
-  readyPath: string,
-  goPath: string
-) {
-  const root = dashboardRoot();
-  const worker = join(root, "src/lib/managed/live/agent-chat-approval-audit-flush-worker.ts");
-  const child = spawn(process.execPath, ["--import", tsxLoader(), worker], {
-    cwd: root,
-    env: {
-      ...env,
-      NODE_OPTIONS: "",
-      CLAWQL_FLUSH_ORG_ID: orgId,
-      CLAWQL_FLUSH_READY: readyPath,
-      CLAWQL_FLUSH_GO: goPath,
-    },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  const stderr: Buffer[] = [];
-  let spawnError: Error | null = null;
-  child.stderr?.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-  const done = new Promise<void>((resolve, reject) => {
-    child.on("error", (cause) => {
-      spawnError = cause instanceof Error ? cause : new Error(String(cause));
-      reject(spawnError);
-    });
-    child.on("exit", (code) => {
-      if (code === 0) resolve();
-      else
-        reject(new Error(Buffer.concat(stderr).toString("utf8") || `flush worker exited ${code}`));
-    });
-  });
-  void done.catch(() => undefined);
-  return {
-    child,
-    done,
-    stderrText: () => Buffer.concat(stderr).toString("utf8"),
-    spawnErrorText: () => spawnError?.message ?? "",
-  };
-}
-
-async function waitForFlushWorkersReady(
-  workers: ReadonlyArray<{
-    readonly child: ChildProcess;
-    readonly stderrText: () => string;
-    readonly spawnErrorText: () => string;
-  }>,
-  readyPaths: readonly string[],
-  timeoutMs: number
+  holdPath: string
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    for (const worker of workers) {
-      if (worker.spawnErrorText()) {
-        throw new Error(worker.spawnErrorText());
+  const root = process.cwd();
+  const live = join(root, "src/lib/managed/live");
+  try {
+    await execFileAsync(
+      "bash",
+      [
+        join(live, "close-inherited-fds.sh"),
+        process.execPath,
+        join(live, "agent-chat-approval-audit-two-process.mjs"),
+      ],
+      {
+        cwd: root,
+        timeout: 55_000,
+        env: {
+          ...env,
+          NODE_OPTIONS: "",
+          CLAWQL_FLUSH_ORG_ID: orgId,
+          CLAWQL_AGENT_CHAT_FLUSH_HOLD: holdPath,
+        },
       }
-      if (worker.child.exitCode !== null) {
-        throw new Error(
-          worker.stderrText().trim() ||
-            `flush worker exited ${worker.child.exitCode} before signaling ready`
-        );
-      }
-    }
-    let ready = true;
-    for (const path of readyPaths) {
-      try {
-        const pid = (await readFile(path, "utf8")).trim();
-        if (!/^\d+$/.test(pid)) {
-          ready = false;
-          break;
-        }
-      } catch {
-        ready = false;
-        break;
-      }
-    }
-    if (ready) return;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    );
+  } catch (cause) {
+    const detail =
+      cause && typeof cause === "object" && "stderr" in cause
+        ? String((cause as { stderr?: string }).stderr ?? "").trim()
+        : "";
+    throw new Error(detail || (cause instanceof Error ? cause.message : String(cause)));
   }
-  const details = workers
-    .map((worker) => worker.stderrText().trim())
-    .filter(Boolean)
-    .join("\n");
-  throw new Error(
-    details
-      ? `flush workers did not signal ready:\n${details}`
-      : "flush workers did not signal ready"
-  );
 }
 
 async function readMissedIds(home: string, orgId: string): Promise<string[]> {
@@ -723,51 +650,8 @@ describe("T45 no approval without an audit record", () => {
     const queuedIds = await readMissedIds(home, orgId);
     expect(queuedIds).toHaveLength(2);
 
-    const readyA = join(home, "flush-ready-a");
-    const readyB = join(home, "flush-ready-b");
-    const goPath = join(home, "flush-go");
     const holdPath = join(home, "flush-hold");
-    const flushLockPath = `${missedAuditPath(home, orgId)}.flush.lock`;
-    await writeFile(holdPath, "hold\n", "utf8");
-    const first = spawnFlushProcess(
-      { ...env, CLAWQL_AGENT_CHAT_FLUSH_HOLD: holdPath },
-      orgId,
-      readyA,
-      goPath
-    );
-    const second = spawnFlushProcess(
-      { ...env, CLAWQL_AGENT_CHAT_FLUSH_HOLD: holdPath },
-      orgId,
-      readyB,
-      goPath
-    );
-    try {
-      await waitForFlushWorkersReady([first, second], [readyA, readyB], 45_000);
-      await writeFile(goPath, "go\n", "utf8");
-      await waitUntil(async () => {
-        for (const worker of [first, second]) {
-          if (worker.child.exitCode !== null) {
-            throw new Error(
-              worker.stderrText().trim() ||
-                `flush worker exited ${worker.child.exitCode} before the hold`
-            );
-          }
-        }
-        const held = (await readdir(home)).filter((name) => /^flush-hold\.\d+$/.test(name));
-        if (held.length >= 2) return true;
-        // With the file lock, only one process enters the flush and holds.
-        return held.length >= 1 && existsSync(flushLockPath);
-      }, 45_000);
-      await rm(holdPath, { force: true });
-      await Promise.all([first.done, second.done]);
-    } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(detail);
-    } finally {
-      await rm(holdPath, { force: true });
-      if (first.child.exitCode === null) first.child.kill();
-      if (second.child.exitCode === null) second.child.kill();
-    }
+    await runTwoProcessFlush(env, orgId, holdPath);
 
     const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
     for (const missedId of queuedIds) {
