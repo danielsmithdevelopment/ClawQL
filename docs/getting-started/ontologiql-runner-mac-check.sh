@@ -5,10 +5,28 @@
 # Do not treat this script as a Mac sandbox pass until the pasted block is reviewed.
 set -eu
 
-pass() { echo "PASS $1"; }
-fail() { echo "FAIL $1"; FAILED=1; }
-skip() { echo "SKIP $1"; }
+RESULTS=""
+record() {
+  RESULTS="${RESULTS}$1
+"
+  echo "$1"
+}
+pass() { record "PASS $1"; }
+fail() { record "FAIL $1"; FAILED=1; }
+skip() { record "SKIP $1"; }
 FAILED=0
+
+print_paste_block() {
+  echo
+  echo "----- paste this block -----"
+  echo "Platform: $(uname -s)"
+  echo "Keychain: blocked"
+  printf "%s" "$RESULTS"
+  echo "Mac sandbox: not claimed passed by this script"
+  echo "Failed: $FAILED"
+  echo "----- end paste block -----"
+  echo "This script does not claim the Mac sandbox passed."
+}
 
 echo "Platform: $(uname -s)"
 
@@ -25,12 +43,13 @@ if [ "$(uname -s)" != "Darwin" ]; then
   skip "make a normal edit and commit"
   skip "agent turns"
   echo "Linux CI skips real sandbox-exec checks."
-  echo "This script does not claim the Mac sandbox passed."
+  print_paste_block
   exit 0
 fi
 
 if ! command -v sandbox-exec >/dev/null 2>&1; then
   fail "sandbox-exec is missing"
+  print_paste_block
   exit 1
 fi
 
@@ -94,6 +113,7 @@ fi
 
 if [ ! -s "$PROFILE" ]; then
   fail "could not write the sandbox profile"
+  print_paste_block
   exit 1
 fi
 
@@ -107,6 +127,7 @@ if run_sandboxed /usr/bin/true >/dev/null 2>&1; then
 else
   fail "sandboxed command works"
   echo "A sandboxed command could not run. Later blocked checks are not a pass."
+  print_paste_block
   exit 1
 fi
 
@@ -192,6 +213,10 @@ if command -v node >/dev/null 2>&1; then
     FAILED=1
   fi
   echo "$AGENT_OUT"
+  if [ -n "$AGENT_OUT" ]; then
+    RESULTS="${RESULTS}${AGENT_OUT}
+"
+  fi
   if echo "$AGENT_OUT" | grep -q '^FAIL '; then
     FAILED=1
   fi
@@ -199,12 +224,5 @@ else
   fail "agent turns need node"
 fi
 
-echo
-echo "----- paste this block -----"
-echo "Platform: $(uname -s)"
-echo "Keychain: blocked"
-echo "Mac sandbox: not claimed passed by this script"
-echo "Failed: $FAILED"
-echo "----- end paste block -----"
-echo "This script does not claim the Mac sandbox passed."
+print_paste_block
 exit "$FAILED"

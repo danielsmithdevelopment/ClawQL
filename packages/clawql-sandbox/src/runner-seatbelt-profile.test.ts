@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { buildRunnerAgentSeatbeltProfile } from "./seatbelt-profile.js";
+import {
+  buildRunnerAgentSeatbeltProfile,
+  RUNNER_KEYCHAIN_MACH_SERVICES,
+} from "./seatbelt-profile.js";
 
 describe("runner agent seatbelt profile", () => {
   it("keeps deny rules after the work-folder allow, including names with spaces and quotes", () => {
@@ -33,6 +36,12 @@ describe("runner agent seatbelt profile", () => {
     expect(profile).toContain("/Users/dev/Library/Keychains");
     expect(profile).toContain('(deny mach-lookup (global-name "com.apple.securityd"))');
     expect(profile).not.toContain('(allow mach-lookup (global-name "com.apple.securityd"))');
+    for (const name of RUNNER_KEYCHAIN_MACH_SERVICES) {
+      expect(profile).toContain(`(deny mach-lookup (global-name "${name}"))`);
+      expect(profile).not.toContain(`(allow mach-lookup (global-name "${name}"))`);
+    }
+    expect(profile).toContain('(deny mach-lookup (global-name "com.apple.securityd.xpc"))');
+    expect(profile).toContain('(deny mach-lookup (global-name "com.apple.secd"))');
   });
 
   it("allows ~/.claude.json only for Claude and keeps the Keychain blocked", () => {
