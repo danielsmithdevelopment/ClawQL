@@ -71,6 +71,8 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly actorSub?: string | null;
+  readonly codingAgent?: string | null;
+  readonly localModel?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatMcpInjection> =>
   Effect.gen(function* () {
@@ -95,10 +97,15 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
     }
 
     if (agentChatTurnTokenSigningConfigured(env)) {
+      const { aiProviderForConsoleAgent } = yield* Effect.promise(() => import("clawql-agents"));
       const minted = yield* mintAgentChatTurnTokenEffect({
         orgId,
         sessionId,
         actorSub: input.actorSub,
+        aiProvider: aiProviderForConsoleAgent({
+          agentId: input.codingAgent,
+          localModel: input.localModel === true,
+        }),
         env,
       }).pipe(
         Effect.map((row) => ({ ok: true as const, row })),

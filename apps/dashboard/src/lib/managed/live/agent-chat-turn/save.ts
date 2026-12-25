@@ -5,7 +5,15 @@ import { randomBytes } from "node:crypto";
 import { access, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { readJsonObjectFile, updateJsonObject, withWxFileLock } from "clawql-core";
+import {
+  destinationFromAiProvider,
+  labelsFromNoteText,
+  loadDocumentDataPolicyEffect,
+  readJsonObjectFile,
+  threadUsedLocalOnlyDocumentText,
+  updateJsonObject,
+  withWxFileLock,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import { persistAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -22,6 +30,7 @@ import {
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import { notifyAgentChatTurnCompleteEffect } from "@/lib/managed/live/agent-chat-push";
 import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
@@ -66,6 +75,10 @@ export async function saveSession(
   session: AgentChatSession,
   replaceQueue = false
 ): Promise<AgentChatSession> {
+  const policy = orgId?.trim()
+    ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
+    : await Effect.runPromise(loadDocumentDataPolicyEffect({ env }));
+  const { aiProviderForConsoleAgent } = await import("clawql-agents");
   return Effect.runPromise(
     mutateAgentChatJournalEffect({
       orgId,
@@ -89,7 +102,27 @@ export async function saveSession(
           (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
             ? (session.changes ?? current?.changes ?? [])
             : (current?.changes ?? []);
-        const next = current ? { ...session, messages, queued, activity, changes } : session;
+        const merged = current ? { ...session, messages, queued, activity, changes } : session;
+        const texts = [
+          ...merged.messages.map((message) => message.text),
+          ...(merged.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+        ];
+        const maybeDocument = texts.some(
+          (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
+        );
+        const provider = aiProviderForConsoleAgent({
+          agentId: merged.providerId,
+          localModel: merged.providerId === "local",
+        });
+        const destination = destinationFromAiProvider(provider === "unknown" ? null : provider);
+        const usedLocalOnly =
+          maybeDocument &&
+          (threadUsedLocalOnlyDocumentText({ texts, policy, destination }) ||
+            (destination.kind === "org-computer" && policy.documents !== "cloud_allowed"));
+        const next = {
+          ...merged,
+          localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,
+        };
         return {
           sessions: replaceAgentChatSession(sessions, next),
           result: next,

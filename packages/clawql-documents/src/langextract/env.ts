@@ -71,17 +71,16 @@ export function resolveLangextractModelId(agentModel?: string): string {
   return configured;
 }
 
-/** Regulated tier refuses non-local backends unless allowlisted. */
-export function assertLangextractBackendAllowed(backend: string): void {
-  const tier = process.env.CLAWQL_TIER?.trim().toLowerCase();
-  if (tier !== "regulated") return;
+function langextractBackendIsLocal(backend: string): boolean {
   const b = backend.trim().toLowerCase();
-  const local = b === "ollama" || b === "local" || b === "none" || b === "demo";
-  if (local) return;
-  const allow = langextractBackendAllowlist();
-  if (allow.includes(b)) return;
+  return b === "ollama" || b === "local" || b === "none" || b === "demo";
+}
+
+/** Document reading allows only local backends. Regulated tier keeps the same local rule. */
+export function assertLangextractBackendAllowed(backend: string): void {
+  const b = backend.trim().toLowerCase();
+  if (langextractBackendIsLocal(b)) return;
   throw new Error(
-    `CLAWQL_TIER=regulated refuses LangExtract backend "${backend}"; ` +
-      "use ollama/local or set LANGEXTRACT_BACKEND_ALLOWLIST"
+    `Document reading refuses LangExtract backend "${backend}"; use a local backend (ollama/local).`
   );
 }

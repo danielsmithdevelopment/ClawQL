@@ -96,12 +96,12 @@ describe("T02 console memory isolation", () => {
     const noteAbs = join(home, "orgs", "org-a", uploaded.notePath);
     expect(await readFile(noteAbs, "utf8")).toContain(token);
 
-    const recallA = await runWithMcpRequestContext({ orgId: "org-a" }, () =>
+    const recallA = await runWithMcpRequestContext({ orgId: "org-a", aiProvider: "local" }, () =>
       handleMemoryRecallToolInput({ query: token, sources: ["vault"], minScore: 0.05, limit: 20 })
     );
     expect(recallHasToken(recallA.content[0]!.text, token)).toBe(true);
 
-    const recallB = await runWithMcpRequestContext({ orgId: "org-b" }, () =>
+    const recallB = await runWithMcpRequestContext({ orgId: "org-b", aiProvider: "local" }, () =>
       handleMemoryRecallToolInput({ query: token, sources: ["vault"], minScore: 0.05, limit: 20 })
     );
     expect(recallHasToken(recallB.content[0]!.text, token)).toBe(false);

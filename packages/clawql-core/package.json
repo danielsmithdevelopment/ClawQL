@@ -28,6 +28,11 @@
       "import": "./dist/product-identity.js",
       "require": "./dist/product-identity.cjs"
     },
+    "./data-policy": {
+      "types": "./dist/data-policy/index.d.ts",
+      "import": "./dist/data-policy/index.js",
+      "require": "./dist/data-policy/index.cjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

@@ -112,3 +112,13 @@ export {
   writeContainedUtf8File,
 } from "./contained-path.js";
 export { resolveRunnerModelSecretEnv } from "./model-secrets.js";
+export {
+  CONSOLE_RUNNER_AGENT_AI_PROVIDER,
+  CONSOLE_RUNNER_AGENT_IDS,
+  KNOWN_API_KEY_AI_PROVIDERS,
+  aiProviderForConsoleAgent,
+  consoleRunnerAgentIdFromStored,
+  isConsoleRunnerAgentId,
+  isKnownApiKeyAiProvider,
+} from "./launch-table.js";
+export type { ConsoleRunnerAgentId, ConsoleRunnerAiProvider } from "./launch-table.js";

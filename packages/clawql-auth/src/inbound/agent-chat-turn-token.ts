@@ -73,10 +73,12 @@ function buildClaims(input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly actorSub?: string | null;
+  readonly aiProvider?: string | null;
 }): AtrClaims {
   const orgId = input.orgId.trim();
   const sessionId = input.sessionId.trim();
   const actor = input.actorSub?.trim() || "";
+  const aiProvider = input.aiProvider?.trim() || "";
   return {
     sub: actor || `agent-chat:${sessionId}`,
     role: "operator",
@@ -85,6 +87,7 @@ function buildClaims(input: {
     tenantId: orgId,
     sessionId,
     tokenUse: AGENT_CHAT_TURN_TOKEN_USE,
+    ...(aiProvider ? { aiProvider } : {}),
   };
 }
 
@@ -118,6 +121,7 @@ export const mintAgentChatTurnTokenEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly actorSub?: string | null;
+  readonly aiProvider?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowMs?: number;
 }): Effect.Effect<AgentChatTurnTokenMintResult, AgentChatTurnTokenError | McpOAuthSigningError> =>
@@ -136,6 +140,7 @@ export const mintAgentChatTurnTokenEffect = (input: {
       orgId,
       sessionId,
       actorSub: input.actorSub,
+      aiProvider: input.aiProvider,
     });
     const ttlSeconds = resolveTtlSeconds(env);
     const nowMs = input.nowMs ?? Date.now();

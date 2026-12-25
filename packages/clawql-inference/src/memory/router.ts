@@ -3,6 +3,7 @@
  */
 
 import express, { type Response } from "express";
+import { runWithMcpRequestContext } from "clawql-core";
 import type { MemoryIngestInput } from "clawql-memory/ingest/ingest";
 import type { MemoryRecallInput } from "clawql-memory/recall/recall";
 import type { VirtualKeyRequest } from "../api/auth.js";
@@ -81,6 +82,12 @@ function scopeFromReq(req: VirtualKeyRequest): string | undefined {
   return resolveMemoryScope(req.virtualKey);
 }
 
+/** Provider comes from the verified virtual key only. */
+function withKeyProvider<T>(req: VirtualKeyRequest, fn: () => Promise<T>): Promise<T> {
+  const aiProvider = req.virtualKey?.aiProvider?.trim() || undefined;
+  return runWithMcpRequestContext({ aiProvider }, fn);
+}
+
 export function createMemoryRouter(options: CreateMemoryRouterOptions = {}): express.Router {
   const router = express.Router();
   const ingest = options.ingest ?? runMemoryGatewayIngest;
@@ -114,7 +121,7 @@ export function createMemoryRouter(options: CreateMemoryRouterOptions = {}): exp
     if (req.virtualKey?.team && !parsed.agentId) {
       parsed.agentId = `vk:${req.virtualKey.team}`;
     }
-    const result = await ingest(parsed);
+    const result = await withKeyProvider(req, () => ingest(parsed));
     if (!result.ok) {
       sendOpenAiError(res, 502, result.error ?? "ingest failed", "server_error");
       return;
@@ -128,7 +135,7 @@ export function createMemoryRouter(options: CreateMemoryRouterOptions = {}): exp
       sendOpenAiError(res, 400, parsed.error, "invalid_request_error");
       return;
     }
-    const result = await search(parsed, scopeFromReq(req));
+    const result = await withKeyProvider(req, () => search(parsed, scopeFromReq(req)));
     if (!result.ok) {
       sendOpenAiError(res, 502, result.error ?? "search failed", "server_error");
       return;
@@ -139,7 +146,7 @@ export function createMemoryRouter(options: CreateMemoryRouterOptions = {}): exp
   router.get("/memory/:slug", async (req: VirtualKeyRequest, res: Response) => {
     const raw = req.params.slug;
     const slug = Array.isArray(raw) ? (raw[0] ?? "") : (raw ?? "");
-    const result = await get(slug, scopeFromReq(req));
+    const result = await withKeyProvider(req, () => get(slug, scopeFromReq(req)));
     if (!result.ok) {
       sendOpenAiError(res, result.status ?? 502, result.error, "invalid_request_error");
       return;

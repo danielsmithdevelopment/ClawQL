@@ -25,6 +25,11 @@ export type VirtualKey = {
    * Enrichment/list/search only see notes under `Memory/<scope>/`.
    */
   memoryScope?: string;
+  /**
+   * T24: AI provider this key sends text to. Never taken from a header or
+   * request body. Unset refuses document text.
+   */
+  aiProvider?: string;
   createdAt: string;
   revokedAt?: string;
 };
@@ -44,6 +49,8 @@ export type VirtualKeyContext = {
   budgetUsd?: number;
   memoryEnrichment?: boolean;
   memoryScope?: string;
+  /** Verified key aiProvider. Never copied from a header or argument. */
+  aiProvider?: string;
 };
 
 export type KeyValidationResult =

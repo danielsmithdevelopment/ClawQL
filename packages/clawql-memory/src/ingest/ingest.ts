@@ -461,6 +461,8 @@ async function writeMemoryIngestPageUnderLock(
       },
       { vaultRoot: vault }
     );
+    const { stampLocalOnlyOnIngestedNote } = await import("./local-only-stamp.js");
+    await stampLocalOnlyOnIngestedNote(vault, rel, effective);
     return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
   }
 
@@ -497,6 +499,8 @@ async function writeMemoryIngestPageUnderLock(
     },
     { vaultRoot: vault }
   );
+  const { stampLocalOnlyOnIngestedNote } = await import("./local-only-stamp.js");
+  await stampLocalOnlyOnIngestedNote(vault, rel, effective);
   return { ok: true, path: rel, wormRef: sealedWormRef ?? undefined };
 }
 

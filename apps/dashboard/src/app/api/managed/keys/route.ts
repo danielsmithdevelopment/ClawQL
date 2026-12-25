@@ -27,9 +27,7 @@ export async function GET(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const result = await Effect.runPromise(
-    listManagedKeysEffect({ orgId: auth.session.orgId }),
-  );
+  const result = await Effect.runPromise(listManagedKeysEffect({ orgId: auth.session.orgId }));
   return NextResponse.json(result);
 }
 
@@ -53,6 +51,7 @@ export async function POST(req: Request) {
     scope?: string[];
     teamId?: string;
     expiresAt?: string;
+    aiProvider?: string | null;
     /** Rejected when present and not equal to the trusted session/env org (IDOR). */
     orgId?: string;
   };
@@ -99,9 +98,51 @@ export async function POST(req: Request) {
     return NextResponse.json(revokeResult.value);
   }
 
+  if (body.action === "set_ai_provider") {
+    if (!body.keyId?.trim()) {
+      return NextResponse.json({ error: "keyId required" }, { status: 400 });
+    }
+    const { setManagedKeyAiProviderEffect } = await import("@/lib/managed/live/keys");
+    const setResult = await Effect.runPromise(
+      setManagedKeyAiProviderEffect({
+        keyId: body.keyId.trim(),
+        orgId,
+        aiProvider: body.aiProvider ?? null,
+        actor: session.userId,
+      }).pipe(
+        Effect.map((value) => ({ ok: true as const, value })),
+        Effect.catch((e) =>
+          Effect.succeed({
+            ok: false as const,
+            reason:
+              e && typeof e === "object" && "reason" in e
+                ? String((e as { reason: string }).reason)
+                : "Could not set aiProvider",
+          })
+        )
+      )
+    );
+    if (!setResult.ok) {
+      return NextResponse.json({ error: setResult.reason }, { status: 400 });
+    }
+    return NextResponse.json(setResult.value);
+  }
+
   const name = body.name?.trim();
   if (!name) {
     return NextResponse.json({ error: "name required" }, { status: 400 });
+  }
+  if (typeof body.aiProvider === "string" && body.aiProvider.trim()) {
+    const { isKnownApiKeyAiProvider, CONSOLE_RUNNER_AGENT_IDS } = await import("clawql-agents");
+    const raw = body.aiProvider.trim().toLowerCase();
+    const allowed =
+      isKnownApiKeyAiProvider(raw) || (CONSOLE_RUNNER_AGENT_IDS as readonly string[]).includes(raw);
+    if (!allowed) {
+      return NextResponse.json(
+        { error: "aiProvider must be a known provider, an agent id, local, or unset" },
+        { status: 400 }
+      );
+    }
   }
 
   const exit = await Effect.runPromiseExit(
@@ -112,6 +153,7 @@ export async function POST(req: Request) {
       teamId: body.teamId,
       scope: body.scope,
       expiresAt: body.expiresAt,
+      aiProvider: typeof body.aiProvider === "string" ? body.aiProvider : undefined,
     })
   );
   if (exit._tag === "Failure") {

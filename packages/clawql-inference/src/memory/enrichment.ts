@@ -134,13 +134,16 @@ async function maybeEnrichMessagesImpl(opts: {
     return { kind: "skip", reason: "store_down" };
   }
 
-  const hits = result.hits?.length
-    ? result.hits
-    : (result.results ?? []).map((r) => ({
+  const { filterInferenceMemoryRecall } = await import("./document-release.js");
+  const filtered = await filterInferenceMemoryRecall(result);
+  const hits = filtered.hits?.length
+    ? filtered.hits
+    : (filtered.results ?? []).map((r) => ({
         id: r.path,
         path: r.path,
         snippet: r.snippet,
         score: r.score,
+        ifcLabels: r.ifcLabels,
       }));
 
   const scoped = hits.filter((h) => {

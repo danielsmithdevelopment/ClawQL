@@ -388,6 +388,55 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       ? `${resolved.provider}/${resolved.model}`
       : gatewayModelId;
 
+    const { isLocalInferenceModelId } = await import("../policy/local-only.js");
+    const {
+      decideDocumentRelease,
+      decideReleaseForText,
+      destinationFromAiProvider,
+      labelsFromNoteText,
+      loadDocumentDataPolicyEffect,
+      runWithMcpRequestContext,
+      getMcpRequestContext,
+    } = await import("clawql-core");
+    const { Effect } = await import("effect");
+    const existingCtx = getMcpRequestContext();
+    const orgId =
+      existingCtx?.orgId ??
+      existingCtx?.tenantId ??
+      env.CLAWQL_MANAGED_ORG_ID?.trim() ??
+      env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() ??
+      undefined;
+    const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ orgId, env }));
+    const localModel = isLocalInferenceModelId(gatewayCompleteModel);
+    const resolvedProvider = localModel
+      ? "local"
+      : resolved?.provider?.trim() || keyContext?.aiProvider?.trim() || null;
+    const destination = localModel
+      ? ({ kind: "org-computer" } as const)
+      : destinationFromAiProvider(resolvedProvider);
+    const messagesRefuseDocuments = (rows: ChatMessage[]): boolean =>
+      rows.some((message) => {
+        const text = typeof message.content === "string" ? message.content : "";
+        if (!decideReleaseForText({ text, policy, destination }).release) return true;
+        const pathMatch = text.match(/Memory\/uploads\/[^\s"'`]+/i);
+        if (!pathMatch) return false;
+        return !decideDocumentRelease({
+          policy,
+          labels: labelsFromNoteText(text),
+          isDocument: true,
+          destination,
+        }).release;
+      });
+    if (messagesRefuseDocuments(messages)) {
+      sendOpenAiError(
+        res,
+        403,
+        "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
+        "invalid_request_error"
+      );
+      return;
+    }
+
     if (registry && !resolved) {
       sendOpenAiError(res, 404, `Model '${modelRaw}' is not available`, "invalid_request_error");
       return;
@@ -405,18 +454,35 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
     };
 
     try {
-      const enrich = await maybeEnrichMessages({
-        messages,
-        req,
-        env,
-        virtualKey: keyContext,
-        correlationId,
-      });
+      const enrich = await runWithMcpRequestContext(
+        {
+          aiProvider: resolvedProvider ?? undefined,
+          orgId,
+          tenantId: existingCtx?.tenantId,
+        },
+        () =>
+          maybeEnrichMessages({
+            messages,
+            req,
+            env,
+            virtualKey: keyContext,
+            correlationId,
+          })
+      );
       if (enrich.kind === "fail_closed") {
         sendOpenAiError(res, 502, enrich.error, "server_error");
         return;
       }
       const effectiveMessages = enrich.kind === "inject" ? enrich.messages : messages;
+      if (messagesRefuseDocuments(effectiveMessages)) {
+        sendOpenAiError(
+          res,
+          403,
+          "Your company has not allowed cloud AI models to read documents, so this answer did not use them.",
+          "invalid_request_error"
+        );
+        return;
+      }
       const memoryIds = enrich.kind === "inject" ? enrich.memoryIds : undefined;
       if (memoryIds?.length) {
         res.setHeader("x-clawql-memory-ids", memoryIds.join(","));
@@ -480,15 +546,23 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
           }
         }
 
-        const result = await options.gateway.complete({
-          model: gatewayCompleteModel,
-          messages: effectiveMessages,
-          correlationId,
-          team: keyContext?.team,
-          virtualKeyId: keyContext?.id,
-          maxTokens: body.max_tokens,
-          cacheIntent,
-        });
+        const result = await runWithMcpRequestContext(
+          {
+            aiProvider: resolvedProvider ?? undefined,
+            orgId,
+            tenantId: existingCtx?.tenantId,
+          },
+          () =>
+            options.gateway.complete({
+              model: gatewayCompleteModel,
+              messages: effectiveMessages,
+              correlationId,
+              team: keyContext?.team,
+              virtualKeyId: keyContext?.id,
+              maxTokens: body.max_tokens,
+              cacheIntent,
+            })
+        );
         await streamBufferedCompletion(res, {
           model: publicModelId,
           correlationId,
@@ -497,15 +571,23 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         return;
       }
 
-      const result = await options.gateway.complete({
-        model: gatewayCompleteModel,
-        messages: effectiveMessages,
-        correlationId,
-        team: keyContext?.team,
-        virtualKeyId: keyContext?.id,
-        maxTokens: body.max_tokens,
-        cacheIntent,
-      });
+      const result = await runWithMcpRequestContext(
+        {
+          aiProvider: resolvedProvider ?? undefined,
+          orgId,
+          tenantId: existingCtx?.tenantId,
+        },
+        () =>
+          options.gateway.complete({
+            model: gatewayCompleteModel,
+            messages: effectiveMessages,
+            correlationId,
+            team: keyContext?.team,
+            virtualKeyId: keyContext?.id,
+            maxTokens: body.max_tokens,
+            cacheIntent,
+          })
+      );
 
       if (correlationId) res.setHeader("X-Correlation-Id", correlationId);
 

@@ -19,11 +19,7 @@ const resolveKeysPathEffect = (input: {
     segments: ["Auth", "api-keys.json"],
     overrideEnvKey: "CLAWQL_API_KEYS_PATH",
     env: input.env,
-  }).pipe(
-    Effect.mapError(
-      (e) => new Error(e.detail ?? e.reason),
-    ),
-  );
+  }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
 function formatExpiry(expiresAt: string | undefined): string {
   if (!expiresAt) return "No expiry";
@@ -60,13 +56,11 @@ export function mapIssuedKeyToUi(record: {
   };
 }
 
-export const listManagedKeysEffect = (
-  input: {
-    /** Session org — required for live listing (BB1); never fall back to env-only listing of all orgs. */
-    readonly orgId: string;
-    readonly env?: NodeJS.ProcessEnv;
-  },
-): Effect.Effect<{ readonly keys: ApiKeyItem[]; readonly source: "live" | "fixture" }> => {
+export const listManagedKeysEffect = (input: {
+  /** Session org — required for live listing (BB1); never fall back to env-only listing of all orgs. */
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly keys: ApiKeyItem[]; readonly source: "live" | "fixture" }> => {
   const env = input.env ?? process.env;
   const orgId = input.orgId.trim();
   return resolveWithFallbackEffect({
@@ -94,6 +88,7 @@ export const issueManagedKeyEffect = (input: {
   readonly teamId?: string;
   readonly scope?: string[];
   readonly expiresAt?: string;
+  readonly aiProvider?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   { readonly key: ApiKeyItem; readonly secret: string; readonly source: "live" },
@@ -112,7 +107,7 @@ export const issueManagedKeyEffect = (input: {
       Effect.mapError((e) => ({
         _tag: "ManagedKeysError" as const,
         reason: e.message,
-      })),
+      }))
     );
     const store = createIssuedApiKeyStore({ path });
     const result = yield* store
@@ -123,6 +118,7 @@ export const issueManagedKeyEffect = (input: {
         teamId: input.teamId,
         scope: input.scope?.length ? input.scope : ["execute", "search", "memory"],
         expiresAt: input.expiresAt,
+        aiProvider: input.aiProvider,
         role: "operator",
       })
       .pipe(
@@ -154,7 +150,7 @@ export const revokeManagedKeyEffect = (input: {
       Effect.mapError((e) => ({
         _tag: "ManagedKeysError" as const,
         reason: e.message,
-      })),
+      }))
     );
     const store = createIssuedApiKeyStore({ path });
     const existing = yield* store.findById(input.keyId).pipe(
@@ -164,7 +160,7 @@ export const revokeManagedKeyEffect = (input: {
             ? String((e as { reason: unknown }).reason)
             : "Failed to load API key";
         return { _tag: "ManagedKeysError" as const, reason };
-      }),
+      })
     );
     if (!existing || existing.revokedAt) {
       return yield* Effect.fail({
@@ -197,4 +193,90 @@ export const revokeManagedKeyEffect = (input: {
       });
     }
     return { ok: true as const, keyId: input.keyId };
+  });
+
+export const setManagedKeyAiProviderEffect = (input: {
+  readonly keyId: string;
+  readonly orgId: string;
+  readonly aiProvider: string | null;
+  readonly actor: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly ok: true; readonly keyId: string; readonly aiProvider: string | null },
+  { readonly _tag: "ManagedKeysError"; readonly reason: string }
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const trusted = input.orgId.trim();
+    const path = yield* resolveKeysPathEffect({ orgId: trusted, env }).pipe(
+      Effect.mapError((e) => ({
+        _tag: "ManagedKeysError" as const,
+        reason: e.message,
+      }))
+    );
+    const store = createIssuedApiKeyStore({ path });
+    const existing = yield* store.findById(input.keyId).pipe(
+      Effect.mapError((e) => ({
+        _tag: "ManagedKeysError" as const,
+        reason: e.reason,
+      }))
+    );
+    if (!existing || existing.revokedAt) {
+      return yield* Effect.fail({
+        _tag: "ManagedKeysError" as const,
+        reason: `Unknown key: ${input.keyId}`,
+      });
+    }
+    if (existing.orgId && existing.orgId !== trusted) {
+      return yield* Effect.fail({
+        _tag: "ManagedKeysError" as const,
+        reason: "org_mismatch",
+      });
+    }
+    const raw = input.aiProvider?.trim() || "";
+    if (raw) {
+      const { isKnownApiKeyAiProvider, CONSOLE_RUNNER_AGENT_IDS } = yield* Effect.promise(
+        () => import("clawql-agents")
+      );
+      const allowed =
+        isKnownApiKeyAiProvider(raw) ||
+        (CONSOLE_RUNNER_AGENT_IDS as readonly string[]).includes(raw.toLowerCase());
+      if (!allowed) {
+        return yield* Effect.fail({
+          _tag: "ManagedKeysError" as const,
+          reason: "aiProvider must be a known provider, an agent id, local, or unset",
+        });
+      }
+    }
+    const { appendManagedAuditRuntimeStrictEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/impersonation")
+    );
+    yield* appendManagedAuditRuntimeStrictEffect(
+      {
+        orgId: trusted,
+        actor: input.actor,
+        action: "api_key.ai_provider",
+        outcome: raw ? `aiProvider=${raw}` : "aiProvider unset",
+        tone: "ok",
+      },
+      env
+    ).pipe(
+      Effect.mapError((e) => ({
+        _tag: "ManagedKeysError" as const,
+        reason: e.message,
+      }))
+    );
+    const updated = yield* store.setAiProvider(input.keyId, raw || null).pipe(
+      Effect.mapError((e) => ({
+        _tag: "ManagedKeysError" as const,
+        reason: e.reason,
+      }))
+    );
+    if (!updated) {
+      return yield* Effect.fail({
+        _tag: "ManagedKeysError" as const,
+        reason: `Unknown key: ${input.keyId}`,
+      });
+    }
+    return { ok: true as const, keyId: input.keyId, aiProvider: raw || null };
   });

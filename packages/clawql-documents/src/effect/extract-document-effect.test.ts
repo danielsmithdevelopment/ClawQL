@@ -24,6 +24,7 @@ describe("executeExtractDocumentEffect", () => {
 
   it("remote path posts then parses sidecar JSON", async () => {
     process.env.LANGEXTRACT_BASE_URL = "http://langextract.test";
+    process.env.CLAWQL_DOCUMENT_INTERNAL_HOSTS = "langextract.test";
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({
@@ -61,5 +62,18 @@ describe("executeExtractDocumentEffect", () => {
       "http://langextract.test/extract",
       expect.objectContaining({ method: "POST" })
     );
+    delete process.env.CLAWQL_DOCUMENT_INTERNAL_HOSTS;
+  });
+
+  it("refuses a LangExtract host that is not local or operator-listed", async () => {
+    process.env.LANGEXTRACT_BASE_URL = "http://langextract:8090";
+    delete process.env.CLAWQL_DOCUMENT_INTERNAL_HOSTS;
+    const result = await Effect.runPromise(
+      executeExtractDocumentEffect({ text: "Box 1 85000.00", schema_preset: "w2" }).pipe(
+        Effect.provide(documentsServicesLiveLayer())
+      )
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/CLAWQL_DOCUMENT_INTERNAL_HOSTS/);
   });
 });

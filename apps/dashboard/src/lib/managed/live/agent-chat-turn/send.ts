@@ -1,7 +1,10 @@
 /**
  * Agent Chat send-turn orchestration.
  */
+import { destinationFromAiProvider, threadUsedLocalOnlyDocumentText } from "clawql-core";
 import { Effect } from "effect";
+import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
+import { loadDocumentDataPolicyEffect } from "clawql-core";
 
 import { sessionWorkspaceLabel } from "@/lib/managed/live/agent-chat-workspace-invariant";
 import { captureGitBeforeState } from "@/lib/managed/live/agent-chat-git-checkpoint";
@@ -163,6 +166,31 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* Effect.fail(
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
+    }
+    if (provider.kind !== "local") {
+      const policy = input.orgId?.trim()
+        ? yield* loadManagedDocumentDataPolicyEffect({ orgId: input.orgId, env })
+        : yield* loadDocumentDataPolicyEffect({ env });
+      const { aiProviderForConsoleAgent } = yield* Effect.promise(() => import("clawql-agents"));
+      const threadProvider = aiProviderForConsoleAgent({
+        agentId: providerId,
+        localModel: false,
+      });
+      const destination = destinationFromAiProvider(
+        threadProvider === "unknown" ? null : threadProvider
+      );
+      const texts = [
+        ...(existing?.messages ?? []).map((message) => message.text),
+        ...(existing?.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+        prompt,
+      ];
+      if (existing?.localOnly || threadUsedLocalOnlyDocumentText({ texts, policy, destination })) {
+        return yield* Effect.fail(
+          new Error(
+            "This thread used local-only document text. Start a new thread to use a cloud model or coding agent."
+          )
+        );
+      }
     }
     const priorProviderId = existing?.providerId ?? null;
     const priorModelId = existing?.modelId ?? null;

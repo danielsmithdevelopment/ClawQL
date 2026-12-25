@@ -1063,6 +1063,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             sub?: string;
             sessionId?: string;
             tokenUse?: string;
+            aiProvider?: string;
           };
         }
       ).clawqlClaims;
@@ -1118,6 +1119,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
                   orgId: claimsForScope?.orgId?.trim() || tenantId,
                   sub: claimSub,
                   agentId: claimSub,
+                  aiProvider: claimsForScope?.aiProvider?.trim() || undefined,
                 },
                 () => transport!.handleRequest(req, res, req.body)
               )
@@ -1295,6 +1297,7 @@ export async function startMcpHttpServer(): Promise<void> {
             tenantId: claims.tenantId,
             orgId: claims.orgId?.trim() || claims.tenantId,
             sub: claims.sub,
+            aiProvider: claims.aiProvider?.trim() || undefined,
           })),
           Effect.catch(() => Effect.succeed(false as const))
         )

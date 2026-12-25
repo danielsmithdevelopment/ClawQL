@@ -17,6 +17,7 @@ import { VaultConfigService } from "../effect/vault-config-service.js";
 import { memoryServicesLiveLayer } from "../effect/memory-effect-runtime.js";
 
 import { defineRegisteringProviderPlugin, type ProviderPlugin } from "clawql-core";
+import { filterMemoryRecallResult, filterReadAroundResult } from "../recall/document-release.js";
 
 export const MEMORY_PLUGIN_ID = "clawql-memory";
 
@@ -88,7 +89,7 @@ export async function handleMemoryRecallToolInput(
     filterKeys: parsed.filters ? Object.keys(parsed.filters) : undefined,
     confidenceMinimum: parsed.confidenceMinimum,
   });
-  const result = await runMemoryRecall(parsed);
+  const result = await filterMemoryRecallResult(await runMemoryRecall(parsed));
   return {
     content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
   };
@@ -105,13 +106,14 @@ export async function handleReadAroundToolInput(
     chunkChars: input.chunkText?.length,
     tokenBudget: input.tokenBudget,
   });
-  const result = await Effect.runPromise(
+  const raw = await Effect.runPromise(
     Effect.gen(function* () {
       const cfg = yield* VaultConfigService;
       const vault = cfg.getObsidianVaultPath() ?? undefined;
       return yield* executeReadAroundEffect(vault, input);
     }).pipe(Effect.provide(memoryServicesLiveLayer()))
   );
+  const result = await filterReadAroundResult(raw, input.markdown);
   return {
     content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
   };

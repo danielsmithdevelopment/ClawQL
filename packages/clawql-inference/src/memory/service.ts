@@ -152,7 +152,8 @@ export const MemoryGatewayLive = Layer.succeed(MemoryGatewayService, {
   search: (input, scope) =>
     Effect.tryPromise({
       try: async () => {
-        const result = await runMemoryRecall(input);
+        const { filterInferenceMemoryRecall } = await import("./document-release.js");
+        const result = await filterInferenceMemoryRecall(await runMemoryRecall(input));
         if (!result.ok || !scope) return result;
         const results = filterScopedHits(result.results ?? [], scope);
         const hits = filterScopedHits(result.hits ?? [], scope);
@@ -190,6 +191,15 @@ export const MemoryGatewayLive = Layer.succeed(MemoryGatewayService, {
         const vault = requireVault();
         const rel = resolveMemoryRelPath(slug, scope);
         const content = await readVaultTextFile(vault, rel);
+        const { decideInferenceMemoryGet } = await import("./document-release.js");
+        const decision = await decideInferenceMemoryGet({ path: rel, content });
+        if (!decision.release) {
+          return {
+            ok: false as const,
+            error: decision.withheldReason,
+            status: 403,
+          };
+        }
         return {
           ok: true as const,
           path: rel,

@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  decideReleaseForText,
+  destinationFromAiProvider,
+  LOCAL_ONLY_DOCUMENT_POLICY,
+} from "clawql-core";
 import type { InferenceRecord } from "../store/types.js";
 import type { ExportFilter } from "./types.js";
 
@@ -59,6 +64,30 @@ export function matchesExportFilter(
   const okfByCorrelation = opts.okfByCorrelation;
 
   if (opts.erasedContentHashes && recordHitsErasureDenyList(record, opts.erasedContentHashes)) {
+    return false;
+  }
+
+  const exportDestination = destinationFromAiProvider(null);
+  for (const m of record.messages) {
+    if (typeof m.content !== "string") continue;
+    if (
+      !decideReleaseForText({
+        text: m.content,
+        policy: LOCAL_ONLY_DOCUMENT_POLICY,
+        destination: exportDestination,
+      }).release
+    ) {
+      return false;
+    }
+  }
+  if (
+    record.response &&
+    !decideReleaseForText({
+      text: record.response,
+      policy: LOCAL_ONLY_DOCUMENT_POLICY,
+      destination: exportDestination,
+    }).release
+  ) {
     return false;
   }
 

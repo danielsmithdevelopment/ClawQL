@@ -117,15 +117,26 @@ export const runCodingAgentTurnEffect = (input: {
       orgId: input.orgId,
       sessionId: session.id,
       actorSub: input.actor,
+      codingAgent: session.codingAgent ?? input.provider.id,
+      localModel: false,
       env,
     });
-    const projectTurn = yield* resolveProjectTurnAttachmentsEffect({
-      orgId: input.orgId,
-      repositoryId: session.repository?.repositoryId,
-      fullName: session.repository?.fullName,
-      workspaceAbs: workspace,
-      env,
-    });
+    const projectTurn = session.localOnly
+      ? {
+          servers: [],
+          additionalDirectories: [],
+          customerNotes: [
+            "Custom MCP servers were not attached because this thread used local-only document text.",
+          ],
+          skillNotes: [],
+        }
+      : yield* resolveProjectTurnAttachmentsEffect({
+          orgId: input.orgId,
+          repositoryId: session.repository?.repositoryId,
+          fullName: session.repository?.fullName,
+          workspaceAbs: workspace,
+          env,
+        });
     const mcpInjection = mcpInjectionForCodingAgent(
       provider.id,
       mergeProjectMcpInjection(gatewayInjection, projectTurn)

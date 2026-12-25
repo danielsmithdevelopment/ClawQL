@@ -44,6 +44,8 @@ export type IssueApiKeyInput = {
   label?: string;
   /** Absolute expiry; omit for non-expiring. */
   expiresAt?: Date | string;
+  /** T24: AI provider the key's app sends text to. Unset means not recorded. */
+  aiProvider?: string;
 };
 
 export type IssueApiKeyResult = {

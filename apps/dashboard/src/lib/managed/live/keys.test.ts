@@ -10,6 +10,7 @@ import {
   listManagedKeysEffect,
   mapIssuedKeyToUi,
   revokeManagedKeyEffect,
+  setManagedKeyAiProviderEffect,
 } from "./keys";
 
 describe("managed keys live layer", () => {
@@ -50,9 +51,7 @@ describe("managed keys live layer", () => {
     expect(issued.key.name).toBe("ci-bot");
     expect(issued.source).toBe("live");
 
-    const listed = await Effect.runPromise(
-      listManagedKeysEffect({ orgId: "org_test", env }),
-    );
+    const listed = await Effect.runPromise(listManagedKeysEffect({ orgId: "org_test", env }));
     expect(listed.source).toBe("live");
     expect(listed.keys.some((k) => k.id === issued.key.id)).toBe(true);
   });
@@ -114,15 +113,79 @@ describe("managed keys live layer", () => {
         subjectId: "user_a",
         orgId: "org_a",
         env,
-      }),
+      })
     );
-    const listedA = await Effect.runPromise(
-      listManagedKeysEffect({ orgId: "org_a", env }),
-    );
+    const listedA = await Effect.runPromise(listManagedKeysEffect({ orgId: "org_a", env }));
     expect(listedA.keys.some((k) => k.id === issued.key.id)).toBe(true);
-    const listedB = await Effect.runPromise(
-      listManagedKeysEffect({ orgId: "org_b", env }),
-    );
+    const listedB = await Effect.runPromise(listManagedKeysEffect({ orgId: "org_b", env }));
     expect(listedB.keys.some((k) => k.id === issued.key.id)).toBe(false);
+  });
+
+  it("writes the aiProvider audit record before the key changes", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "clawql-managed-keys-audit-"));
+    const env = {
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_HOME: dir,
+      CLAWQL_MANAGED_ORG_ID: "org_test",
+    };
+    const issued = await Effect.runPromise(
+      issueManagedKeyEffect({
+        name: "provider-bot",
+        subjectId: "user_ci",
+        scope: ["execute"],
+        env,
+      })
+    );
+    const updated = await Effect.runPromise(
+      setManagedKeyAiProviderEffect({
+        keyId: issued.key.id,
+        orgId: "org_test",
+        aiProvider: "anthropic",
+        actor: "admin_1",
+        env,
+      })
+    );
+    expect(updated.aiProvider).toBe("anthropic");
+    const audit = await readFile(
+      join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"),
+      "utf8"
+    );
+    expect(audit).toContain("api_key.ai_provider");
+  });
+
+  it("does not change aiProvider when the durable audit record fails", async () => {
+    const { mkdir, readFile, rm } = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "clawql-managed-keys-audit-fail-"));
+    const env = {
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_HOME: dir,
+      CLAWQL_MANAGED_ORG_ID: "org_test",
+    };
+    const issued = await Effect.runPromise(
+      issueManagedKeyEffect({
+        name: "provider-bot",
+        subjectId: "user_ci",
+        scope: ["execute"],
+        env,
+      })
+    );
+    await rm(join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"), { force: true });
+    await mkdir(join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"), {
+      recursive: true,
+    });
+    await expect(
+      Effect.runPromise(
+        setManagedKeyAiProviderEffect({
+          keyId: issued.key.id,
+          orgId: "org_test",
+          aiProvider: "anthropic",
+          actor: "admin_1",
+          env,
+        })
+      )
+    ).rejects.toThrow();
+    const store = await readFile(join(dir, "orgs", "org_test", "Auth", "api-keys.json"), "utf8");
+    expect(store).not.toContain("anthropic");
   });
 });

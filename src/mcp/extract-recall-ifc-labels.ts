@@ -4,7 +4,7 @@
  */
 
 /** Native tools that return vault-note IFC labels in their JSON body. */
-export const NOTE_READ_IFC_LABEL_TOOLS = new Set(["memory_recall", "read_around"]);
+export const NOTE_READ_IFC_LABEL_TOOLS = new Set(["memory_recall", "read_around", "search"]);
 
 export function extractRecallIfcLabelsFromToolResult(result: unknown): string[] {
   if (!result || typeof result !== "object") return [];

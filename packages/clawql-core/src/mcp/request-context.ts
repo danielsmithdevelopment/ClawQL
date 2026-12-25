@@ -18,6 +18,11 @@ export type McpRequestContext = {
   readonly agentId?: string;
   /** Scope list from claims (gRPC auth context). */
   readonly scope?: readonly string[];
+  /**
+   * T24: AI provider from verified API-key or turn-token claims.
+   * Never taken from a header, tool argument, or client name.
+   */
+  readonly aiProvider?: string;
 };
 
 const mcpRequestAls = new AsyncLocalStorage<McpRequestContext>();

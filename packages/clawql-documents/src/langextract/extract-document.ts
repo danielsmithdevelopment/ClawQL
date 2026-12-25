@@ -1,8 +1,12 @@
 import { logMcpToolShape } from "clawql-api/mcp/tool-shape-log";
+import {
+  decideDocumentRelease,
+  DOCUMENT_UPLOAD_LABEL,
+  loadDocumentDataPolicyEffect,
+} from "clawql-core";
 import { Effect } from "effect";
 import {
   assertLangextractBackendAllowed,
-  langextractBaseUrl,
   langextractToolEnabled,
   resolveLangextractBackend,
   resolveLangextractModelId,
@@ -47,6 +51,8 @@ export type ExtractDocumentResult = {
     jsonl_path?: string;
     html_path?: string;
   };
+  /** Provenance labels for document-tool output (T24 step 4). */
+  ifcLabels?: string[];
   error?: string;
 };
 
@@ -404,6 +410,22 @@ async function postLangextractHttpImpl(
   const { prompt_description, examples } = resolvePromptAndExamples(input);
   const backend = resolveLangextractBackend(input.backend);
   assertLangextractBackendAllowed(backend);
+  const { getMcpRequestContext } = await import("clawql-core");
+  const ctx = getMcpRequestContext();
+  const policy = await Effect.runPromise(
+    loadDocumentDataPolicyEffect({ orgId: ctx?.orgId ?? ctx?.tenantId })
+  );
+  const decision = decideDocumentRelease({
+    policy,
+    labels: [DOCUMENT_UPLOAD_LABEL],
+    isDocument: true,
+    destination: { kind: "org-computer" },
+  });
+  if (!decision.release) {
+    throw new Error(
+      `Document reading refuses LangExtract backend "${backend}"; use a local backend (ollama/local).`
+    );
+  }
   const body = {
     text: input.text,
     prompt_description,
@@ -455,12 +477,8 @@ export function parseLangextractHttpResponse(
 
 /** Promise façade — prefer {@link executeExtractDocumentEffect} for Effect callers. */
 async function extractDocumentImpl(input: ExtractDocumentInput): Promise<ExtractDocumentResult> {
-  const baseUrl = langextractBaseUrl();
-  if (!baseUrl) {
-    return heuristicExtract(input);
-  }
-  const response = await postLangextractHttp(input, baseUrl);
-  return parseLangextractHttpResponse(response);
+  const { executeExtractDocumentEffect } = await import("../effect/extract-document-effect.js");
+  return Effect.runPromise(executeExtractDocumentEffect(input));
 }
 
 export function extractDocumentEffect(

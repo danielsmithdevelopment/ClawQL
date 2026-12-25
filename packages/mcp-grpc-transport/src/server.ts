@@ -149,6 +149,7 @@ export type GrpcAuthorizeResult = {
   readonly tenantId?: string;
   readonly orgId?: string;
   readonly sub?: string;
+  readonly aiProvider?: string;
 };
 
 export type GrpcAuthContext = {
@@ -159,6 +160,7 @@ export type GrpcAuthContext = {
   /** Verified subject from claims (`sub`) — required for gRPC-T1 / D6 G4. */
   readonly sub?: string;
   readonly agentId?: string;
+  readonly aiProvider?: string;
 };
 
 /**
@@ -186,6 +188,7 @@ export function grpcAuthContextFromAuthorizeResult(result: GrpcAuthorizeResult):
     orgId: result.orgId?.trim() || result.tenantId,
     sub,
     agentId: sub,
+    aiProvider: result.aiProvider?.trim() || undefined,
   };
 }
 

@@ -1,6 +1,6 @@
 import { logMcpToolShape } from "clawql-api/mcp/tool-shape-log";
 import { Effect } from "effect";
-import { classifierBaseUrl, classifierMinConfidence, idpClassifierToolEnabled } from "./env.js";
+import { classifierMinConfidence, idpClassifierToolEnabled } from "./env.js";
 import { classifyDocumentToolZodShape, decodeClassifyDocumentInput } from "../schema/index.js";
 
 /** @deprecated Prefer {@link classifyDocumentToolZodShape}. */
@@ -21,6 +21,8 @@ export type ClassifyDocumentResult = {
   model_version?: string;
   needs_hitl?: boolean;
   min_confidence?: number;
+  /** Provenance labels for document-tool output (T24 step 4). */
+  ifcLabels?: string[];
   error?: string;
 };
 
@@ -139,14 +141,9 @@ export function parseClassifierHttpResponse(
   }
 }
 
-/** Promise façade — prefer {@link executeClassifyDocumentEffect} for Effect callers. */
 async function classifyDocumentImpl(input: ClassifyDocumentInput): Promise<ClassifyDocumentResult> {
-  const baseUrl = classifierBaseUrl();
-  if (!baseUrl) {
-    return heuristicClassify(input);
-  }
-  const response = await postClassifierHttp(input, baseUrl);
-  return parseClassifierHttpResponse(input, response);
+  const { executeClassifyDocumentEffect } = await import("../effect/classify-document-effect.js");
+  return Effect.runPromise(executeClassifyDocumentEffect(input));
 }
 
 export function classifyDocumentEffect(

@@ -16,5 +16,6 @@ export * from "./execute-batch/index.js";
 export * from "./egress/index.js";
 export * from "./utils/index.js";
 export * from "./data-policy/index.js";
+export * from "./data-policy/load-policy.js";
 export * from "./org/index.js";
 export * from "./product-identity.js";

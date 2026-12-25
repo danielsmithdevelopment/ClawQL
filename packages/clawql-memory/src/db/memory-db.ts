@@ -36,6 +36,14 @@ import {
 } from "../embedding/embedding.js";
 import { loadPostgresChunkVectorsByPaths, upsertPostgresChunkVectors } from "../vector/pgvector.js";
 import {
+  decideDocumentRelease,
+  destinationFromAiProvider,
+  getMcpRequestContext,
+  isDocumentNote,
+  loadDocumentDataPolicyEffect,
+} from "clawql-core";
+import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
+import {
   rebuildSqliteMemoryArtifacts,
   syncMemoryArtifactsToPostgres,
   type MemoryArtifactPayload,
@@ -668,15 +676,31 @@ export function syncMemoryDbFromDocumentsEffect(
       const toEmbedTexts: string[] = [];
       const toEmbedRef: { pi: number; ci: number }[] = [];
 
+      const embedPolicy = await Effect.runPromise(
+        loadDocumentDataPolicyEffect({
+          orgId: getMcpRequestContext()?.orgId ?? getMcpRequestContext()?.tenantId,
+        })
+      );
+      const httpEmbedDestination = destinationFromAiProvider(null);
+
       for (const { doc, path, bodySha } of dirty) {
         const plan = planVaultMarkdownChunks(doc.text);
+        const labels = readIfcLabelsFromMarkdown(doc.text);
+        const skipHttpEmbed =
+          embedConfig?.provider === "http" &&
+          !decideDocumentRelease({
+            policy: embedPolicy,
+            labels,
+            isDocument: isDocumentNote({ path, labels }),
+            destination: httpEmbedDestination,
+          }).release;
         const oldMap = oldEmbByPath.get(path) ?? new Map<string, OldChunkEmb>();
         const chunks: PlannedChunk[] = [];
 
         for (const c of plan.chunks) {
           const id = vaultChunkId(path, CHUNK_STRATEGY_PARAGRAPH_V1, c.ordinal, c.contentSha256);
 
-          if (embedConfig) {
+          if (embedConfig && !skipHttpEmbed) {
             if (vb === "sqlite") {
               const prev = oldMap.get(id);
               if (prev && prev.model === embedConfig.model) {

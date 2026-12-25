@@ -40,6 +40,7 @@ services:
       CLASSIFIER_BASE_URL: http://classifier:8080
       CLASSIFIER_MIN_CONFIDENCE: ${CLASSIFIER_MIN_CONFIDENCE:-0.85}
       LANGEXTRACT_BASE_URL: http://langextract:8090
+      CLAWQL_DOCUMENT_INTERNAL_HOSTS: classifier,langextract
       CLAWQL_PDF_INSPECTOR_FILE_ROOTS: /fixtures:/vault/Memory
       CLAWQL_ANYDOC_FILE_ROOTS: /fixtures:/vault/Memory
       CLAWQL_LABEL_STUDIO_URL: http://label-studio:8080

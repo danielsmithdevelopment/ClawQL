@@ -26,7 +26,7 @@ function isIndexPagePath(rel: string): boolean {
 
 type Row = { rel: string; title: string };
 
-function noteTitleFromMarkdown(rel: string, text: string): string {
+export function noteTitleFromMarkdown(rel: string, text: string): string {
   const body = stripVaultFrontmatter(text);
   for (const line of body.split("\n")) {
     const t = line.trimStart();
