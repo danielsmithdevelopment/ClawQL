@@ -19,7 +19,6 @@ import { withSemanticCache, type WithSemanticCacheOptions } from "./cache/cached
 import { createSemanticCacheStoreEffect } from "./cache/postgres-pgvector-store.js";
 import { loadSemanticCacheConfig } from "./cache/types.js";
 import { InMemorySemanticCacheStore } from "./cache/in-memory.js";
-import { loadFallbackConfig } from "./fallback/config.js";
 import { withFallbackChain, type WithFallbackChainOptions } from "./fallback/fallback-gateway.js";
 import { withEntitlementEnforcement } from "./entitlements/enforced-gateway.js";
 import { withTokenEfficiency } from "./efficiency/efficiency-gateway.js";
@@ -173,12 +172,10 @@ function composeInferenceGateway(
   options: CreateInferenceGatewayOptions
 ): InferenceGateway {
   const env = options.env;
-  const fallbackConfig =
-    options.fallback === false ? null : (options.fallback?.config ?? loadFallbackConfig(env));
   const withFallback =
-    options.fallback === false || !fallbackConfig
+    options.fallback === false
       ? inner
-      : withFallbackChain(inner, { config: fallbackConfig });
+      : withFallbackChain(inner, { env, config: options.fallback?.config });
 
   let semanticOptions = options.semanticCache;
   if (semanticOptions !== false && !semanticOptions?.cache) {

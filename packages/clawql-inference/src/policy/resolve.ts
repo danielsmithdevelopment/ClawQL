@@ -24,7 +24,7 @@ export type InferencePolicyView = {
   policyVersion?: string;
   escalation: ReturnType<typeof loadModelEscalationConfig>;
   cache: ReturnType<typeof loadSemanticCacheConfig>;
-  fallback: ReturnType<typeof loadFallbackConfig>;
+  fallback: Awaited<ReturnType<typeof loadFallbackConfig>>;
   keys: ReturnType<typeof loadKeysConfig>;
   store: {
     backend: InferenceStoreBackend | "postgres";
@@ -86,7 +86,9 @@ function resolveExportDefaults(
   };
 }
 
-export function resolveInferencePolicy(env: NodeJS.ProcessEnv = process.env): InferencePolicyView {
+export async function resolveInferencePolicy(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<InferencePolicyView> {
   const loaded = loadInferencePolicyManifestSync(env);
   const effectiveEnv = resolveInferenceEffectiveEnv(env);
   const backend = resolveStoreBackend(effectiveEnv);
@@ -102,7 +104,7 @@ export function resolveInferencePolicy(env: NodeJS.ProcessEnv = process.env): In
     policyVersion,
     escalation: loadModelEscalationConfig(effectiveEnv),
     cache: loadSemanticCacheConfig(effectiveEnv),
-    fallback: loadFallbackConfig(effectiveEnv),
+    fallback: await loadFallbackConfig(effectiveEnv),
     keys: loadKeysConfig(effectiveEnv),
     store: {
       backend,

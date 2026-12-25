@@ -116,12 +116,12 @@ function envFlagOn(env: NodeJS.ProcessEnv, key: string): boolean {
  * Audit 6.03: refuse unauthenticated non-loopback binds unless explicitly allowed.
  * Regulated tier always requires virtual-key enforcement.
  */
-export function assertInferenceBindAuthPolicy(
+export async function assertInferenceBindAuthPolicy(
   host: string,
   env: NodeJS.ProcessEnv = process.env
-): void {
+): Promise<void> {
   const regulated = env.CLAWQL_TIER?.trim().toLowerCase() === "regulated";
-  const keysOn = keysEnforcementActive(env);
+  const keysOn = await keysEnforcementActive(env);
   if (regulated && !keysOn) {
     throw new Error(
       "CLAWQL_TIER=regulated requires inference virtual-key enforcement " +
@@ -182,7 +182,7 @@ async function runInferenceHttpServerImpl(
   const app = createInferenceHttpApp({ gateway, registry, env });
   const port = options.port ?? resolveInferencePort(env);
   const host = options.host ?? resolveInferenceHost(env);
-  assertInferenceBindAuthPolicy(host, env);
+  await assertInferenceBindAuthPolicy(host, env);
   const tlsMaterial = tlsConfig.enabled ? await loadInferenceTlsMaterial(tlsConfig) : undefined;
   await listenApp(app, port, host, tlsMaterial);
   return { app, port, host, tls: tlsConfig.enabled };

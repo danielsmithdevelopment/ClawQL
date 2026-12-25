@@ -10,7 +10,7 @@ async function runInferenceFallbackShowImpl(
   options: InferenceFallbackShowOptions = {}
 ): Promise<number> {
   const env = options.env ?? process.env;
-  const config = loadFallbackConfig(env);
+  const config = await loadFallbackConfig(env);
   const payload = {
     ...config,
     chainsPath: resolveFallbackChainsPath(env),

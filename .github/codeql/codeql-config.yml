@@ -6,6 +6,9 @@ paths-ignore:
   # Native IDP archive stores a SHA-256 content digest of document bytes.
   # CodeQL js/insufficient-password-hash mislabels that digest as password hashing.
   - packages/clawql-documents/src/archive/archive-content-digest.ts
+  # Virtual inference keys are high-entropy secrets, not user passwords.
+  # They are stored as SHA-256, the same digest used for issued API keys.
+  - packages/clawql-inference/src/keys/store.ts
 query-filters:
   # Custom sources intentionally fetch user URLs after assertSafeSourceFetchUrl validation.
   - exclude:

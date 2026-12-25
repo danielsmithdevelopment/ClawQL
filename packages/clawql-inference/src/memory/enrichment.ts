@@ -42,17 +42,17 @@ function headerWantsEnrichment(req: Request): boolean {
  * Key policy outranks header/env: when a virtual key is present (or keys are
  * enforced), enrichment requires `memoryEnrichment: true` on that key.
  */
-export function memoryEnrichmentAllowed(opts: {
+export async function memoryEnrichmentAllowed(opts: {
   req: Request;
   env?: NodeJS.ProcessEnv;
   virtualKey?: VirtualKeyContext;
-}): boolean {
+}): Promise<boolean> {
   const env = opts.env ?? process.env;
   const clientWants =
     headerWantsEnrichment(opts.req) || env.CLAWQL_INFERENCE_MEMORY_ENRICH?.trim() === "1";
   if (!clientWants) return false;
 
-  const keysOn = keysEnforcementActive(env);
+  const keysOn = await keysEnforcementActive(env);
   if (keysOn || opts.virtualKey) {
     // Policy must explicitly grant; undefined/false → forbid (header cannot override).
     return opts.virtualKey?.memoryEnrichment === true;
@@ -66,7 +66,7 @@ export function memoryEnrichmentRequested(
   req: Request,
   env: NodeJS.ProcessEnv = process.env,
   virtualKey?: VirtualKeyContext
-): boolean {
+): Promise<boolean> {
   return memoryEnrichmentAllowed({ req, env, virtualKey });
 }
 
@@ -104,7 +104,7 @@ async function maybeEnrichMessagesImpl(opts: {
   audit?: (payload: MemoryEnrichmentAuditPayload & { correlationId?: string }) => Promise<void>;
 }): Promise<MemoryEnrichDecision> {
   const env = opts.env ?? process.env;
-  if (!memoryEnrichmentAllowed({ req: opts.req, env, virtualKey: opts.virtualKey })) {
+  if (!(await memoryEnrichmentAllowed({ req: opts.req, env, virtualKey: opts.virtualKey }))) {
     return { kind: "skip", reason: "not_allowed" };
   }
 

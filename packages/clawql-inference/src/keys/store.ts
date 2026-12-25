@@ -1,8 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { Context, Effect, Layer } from "effect";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { loadKeysConfig, resolveVirtualKeysPath } from "./config.js";
 import { parseRateLimit } from "./rate-limit.js";
 import type { RateLimitSpec, VirtualKey, VirtualKeyStoreFile } from "./types.js";
@@ -27,15 +25,21 @@ function asError(e: unknown): Error {
   return e instanceof Error ? e : new Error(String(e));
 }
 
-export function loadVirtualKeyStoreSync(env: NodeJS.ProcessEnv = process.env): VirtualKeyStoreFile {
-  try {
-    const path = resolveVirtualKeysPath(env);
-    if (!existsSync(path)) return emptyStore();
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as VirtualKeyStoreFile;
-    return { keys: parsed.keys ?? [] };
-  } catch {
-    return emptyStore();
-  }
+export async function loadVirtualKeyStore(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<VirtualKeyStoreFile> {
+  const path = resolveVirtualKeysPath(env);
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return emptyStore();
+  const keys = Array.isArray(parsed.keys) ? (parsed.keys as VirtualKey[]) : [];
+  return { keys };
+}
+
+/** @deprecated Use {@link loadVirtualKeyStore}. Kept for older tests that still import the name. */
+export async function loadVirtualKeyStoreSync(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<VirtualKeyStoreFile> {
+  return loadVirtualKeyStore(env);
 }
 
 export function saveVirtualKeyStoreEffect(
@@ -45,8 +49,7 @@ export function saveVirtualKeyStoreEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveVirtualKeysPath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+      await writeJsonObjectFileAtomic(path, store);
       return path;
     },
     catch: asError,
@@ -93,7 +96,7 @@ export function createVirtualKeyEffect(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<CreateVirtualKeyResult, Error> {
   return Effect.gen(function* () {
-    const store = loadVirtualKeyStoreSync(env);
+    const store = yield* Effect.promise(() => loadVirtualKeyStore(env));
     const secret = generateVirtualKeySecret();
     const rateLimit = parseRateLimit(input.rateLimit);
     const key: VirtualKey = {
@@ -127,7 +130,7 @@ export function revokeVirtualKeyEffect(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<{ key: VirtualKey; path: string } | null, Error> {
   return Effect.gen(function* () {
-    const store = loadVirtualKeyStoreSync(env);
+    const store = yield* Effect.promise(() => loadVirtualKeyStore(env));
     const key = findKeyById(store, id);
     if (!key) return null;
     key.revokedAt = new Date().toISOString();
@@ -151,7 +154,7 @@ export function recordKeySpendEffect(
 ): Effect.Effect<void, Error> {
   return Effect.gen(function* () {
     if (amountUsd <= 0) return;
-    const store = loadVirtualKeyStoreSync(env);
+    const store = yield* Effect.promise(() => loadVirtualKeyStore(env));
     const key = findKeyById(store, keyId);
     if (!key) return;
     key.spentUsd += amountUsd;
@@ -168,14 +171,16 @@ export async function recordKeySpend(
   return Effect.runPromise(recordKeySpendEffect(keyId, amountUsd, env));
 }
 
-export function listVirtualKeys(env: NodeJS.ProcessEnv = process.env): VirtualKey[] {
-  return loadVirtualKeyStoreSync(env).keys;
+export async function listVirtualKeys(env: NodeJS.ProcessEnv = process.env): Promise<VirtualKey[]> {
+  return (await loadVirtualKeyStore(env)).keys;
 }
 
-export function keysEnforcementActive(env: NodeJS.ProcessEnv = process.env): boolean {
+export async function keysEnforcementActive(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
   const config = loadKeysConfig(env);
   if (config.enabled) return true;
-  const store = loadVirtualKeyStoreSync(env);
+  const store = await loadVirtualKeyStore(env);
   return store.keys.some((k) => !k.revokedAt);
 }
 

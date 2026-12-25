@@ -6,37 +6,37 @@ describe("inference bind auth (audit 6.03)", () => {
     expect(resolveInferenceHost({})).toBe("127.0.0.1");
   });
 
-  it("allows unauthenticated loopback", () => {
-    expect(() => assertInferenceBindAuthPolicy("127.0.0.1", {})).not.toThrow();
+  it("allows unauthenticated loopback", async () => {
+    await expect(assertInferenceBindAuthPolicy("127.0.0.1", {})).resolves.toBeUndefined();
   });
 
-  it("refuses unauthenticated non-loopback without allow flag", () => {
-    expect(() => assertInferenceBindAuthPolicy("0.0.0.0", {})).toThrow(/unauthenticated/);
+  it("refuses unauthenticated non-loopback without allow flag", async () => {
+    await expect(assertInferenceBindAuthPolicy("0.0.0.0", {})).rejects.toThrow(/unauthenticated/);
   });
 
-  it("allows non-loopback with explicit allow flag", () => {
-    expect(() =>
+  it("allows non-loopback with explicit allow flag", async () => {
+    await expect(
       assertInferenceBindAuthPolicy("0.0.0.0", {
         CLAWQL_INFERENCE_ALLOW_UNAUTHENTICATED: "1",
       })
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
   });
 
-  it("regulated refuses unauthenticated even with allow flag", () => {
-    expect(() =>
+  it("regulated refuses unauthenticated even with allow flag", async () => {
+    await expect(
       assertInferenceBindAuthPolicy("0.0.0.0", {
         CLAWQL_TIER: "regulated",
         CLAWQL_INFERENCE_ALLOW_UNAUTHENTICATED: "1",
       })
-    ).toThrow(/regulated/);
+    ).rejects.toThrow(/regulated/);
   });
 
-  it("regulated with keys enabled allows non-loopback", () => {
-    expect(() =>
+  it("regulated with keys enabled allows non-loopback", async () => {
+    await expect(
       assertInferenceBindAuthPolicy("0.0.0.0", {
         CLAWQL_TIER: "regulated",
         CLAWQL_INFERENCE_KEYS_ENABLED: "1",
       })
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
   });
 });

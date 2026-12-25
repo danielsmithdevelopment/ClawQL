@@ -17,30 +17,40 @@ export function createVirtualKeyAuthMiddleware(
 ) {
   const env = options.env ?? process.env;
   return (req: VirtualKeyRequest, res: Response, next: NextFunction): void => {
-    if (!keysEnforcementActive(env)) {
-      next();
-      return;
-    }
+    void keysEnforcementActive(env)
+      .then((keysOn) => {
+        if (!keysOn) {
+          next();
+          return;
+        }
 
-    const path = req.path;
-    if (
-      path === "/healthz" ||
-      path === "/v1" ||
-      path === "/events/inbound" ||
-      path.startsWith("/events/inbound/")
-    ) {
-      next();
-      return;
-    }
+        const path = req.path;
+        if (
+          path === "/healthz" ||
+          path === "/v1" ||
+          path === "/events/inbound" ||
+          path.startsWith("/events/inbound/")
+        ) {
+          next();
+          return;
+        }
 
-    const secret = extractPresentedApiKey(req.headers);
-    const result = validateVirtualKey(secret, env);
-    if (!result.ok) {
-      sendOpenAiError(res, result.status, result.message, result.type);
-      return;
-    }
-
-    req.virtualKey = result.context;
-    next();
+        const secret = extractPresentedApiKey(req.headers);
+        void validateVirtualKey(secret, env)
+          .then((result) => {
+            if (!result.ok) {
+              sendOpenAiError(res, result.status, result.message, result.type);
+              return;
+            }
+            req.virtualKey = result.context;
+            next();
+          })
+          .catch(() => {
+            sendOpenAiError(res, 503, "API key store unavailable", "server_error");
+          });
+      })
+      .catch(() => {
+        sendOpenAiError(res, 503, "API key store unavailable", "server_error");
+      });
   };
 }

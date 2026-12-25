@@ -1,6 +1,6 @@
 import { isBudgetExceeded } from "./budget-check.js";
 import { checkRateLimit } from "./rate-limit.js";
-import { findKeyBySecret, loadVirtualKeyStoreSync } from "./store.js";
+import { findKeyBySecret, loadVirtualKeyStore } from "./store.js";
 import type { KeyValidationResult } from "./types.js";
 
 export type AuthHeaderSource = Record<string, string | string[] | undefined>;
@@ -20,10 +20,10 @@ export function extractPresentedApiKey(headers: AuthHeaderSource): string | unde
   );
 }
 
-export function validateVirtualKey(
+export async function validateVirtualKey(
   secret: string | undefined,
   env: NodeJS.ProcessEnv = process.env
-): KeyValidationResult {
+): Promise<KeyValidationResult> {
   if (!secret) {
     return {
       ok: false,
@@ -33,7 +33,7 @@ export function validateVirtualKey(
     };
   }
 
-  const store = loadVirtualKeyStoreSync(env);
+  const store = await loadVirtualKeyStore(env);
   const key = findKeyBySecret(store, secret);
   if (!key) {
     return {

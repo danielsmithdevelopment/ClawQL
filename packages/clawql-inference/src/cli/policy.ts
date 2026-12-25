@@ -10,7 +10,7 @@ async function runInferencePolicyShowImpl(
   options: InferencePolicyShowOptions = {}
 ): Promise<number> {
   const env = options.env ?? process.env;
-  const policy = resolveInferencePolicy(env);
+  const policy = await resolveInferencePolicy(env);
 
   if (options.json) {
     console.log(JSON.stringify(policy, null, 2));
