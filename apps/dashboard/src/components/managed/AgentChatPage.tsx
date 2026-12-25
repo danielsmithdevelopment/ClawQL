@@ -31,6 +31,11 @@ import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tie
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
+import {
+  mergeAgentChatSessionsAfterListRefresh,
+  shouldReloadSelectedAgentChatThread,
+  startAgentChatThreadListRefresh,
+} from "@/lib/managed/agent-chat-live-refresh";
 import { completeBrowserLocalHandoff } from "@/lib/managed/agent-chat-local-complete";
 import { useAgentChatStream } from "@/components/managed/agent-chat/use-agent-chat-stream";
 import {
@@ -225,6 +230,7 @@ export function AgentChatPage() {
   const [phoneThreadOpen, setPhoneThreadOpen] = useState(false);
   const [phoneSurface, setPhoneSurface] = useState<"chat" | "workspace">("chat");
   const localCompleteInFlight = useRef<string | null>(null);
+  const selectedStatusRef = useRef<string | null>(null);
 
   const selected = composingNew
     ? null
@@ -404,6 +410,10 @@ export function AgentChatPage() {
     };
   }, [selectedId]);
 
+  useEffect(() => {
+    selectedStatusRef.current = selected?.status ?? null;
+  }, [selected?.status]);
+
   const selectedRunning = selected?.status === "working" || selected?.status === "waiting_approval";
   const selectedHostBadge = selected ? formatAgentChatHostBadge(selected) : null;
   const anyRunning = sessions.some(
@@ -442,8 +452,38 @@ export function AgentChatPage() {
         })
       );
       if (update.partial !== undefined) setPartialReply(update.partial);
+      if (
+        shouldReloadSelectedAgentChatThread({
+          previousStatus: selectedStatusRef.current,
+          nextStatus: update.status,
+        })
+      ) {
+        selectedStatusRef.current = update.status ?? selectedStatusRef.current;
+        void reload(selectedId).catch(() => undefined);
+      }
     },
   });
+
+  useEffect(() => {
+    return startAgentChatThreadListRefresh({
+      streamLive,
+      refresh: () => {
+        void fetchManagedAgentChat(undefined, { includeArchived })
+          .then((res) => {
+            const listed = sortAgentChatSessionsByAttention(res.sessions ?? []);
+            setSessions((prev) =>
+              mergeAgentChatSessionsAfterListRefresh({
+                previous: prev,
+                listed,
+                selectedId,
+                streamLive,
+              })
+            );
+          })
+          .catch(() => undefined);
+      },
+    });
+  }, [includeArchived, selectedId, streamLive]);
 
   useEffect(() => {
     if (!selectedId || streamLive || (!selectedRunning && !anyRunning && !busy)) return;
