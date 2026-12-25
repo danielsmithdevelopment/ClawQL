@@ -96,8 +96,7 @@ async function* parseOpenAiSseStream(
         if (
           options?.onUsage &&
           parsed.usage &&
-          (parsed.usage.prompt_tokens !== undefined ||
-            parsed.usage.completion_tokens !== undefined)
+          (parsed.usage.prompt_tokens !== undefined || parsed.usage.completion_tokens !== undefined)
         ) {
           options.onUsage({
             inputTokens: parsed.usage.prompt_tokens ?? 0,
