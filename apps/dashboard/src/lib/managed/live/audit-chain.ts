@@ -59,6 +59,28 @@ const CHAIN_SEGMENTS = ["Dashboard", "audit-chain.jsonl"] as const;
 /** In-process per-org append mutex (one replica). Keyed by orgId. */
 const appendGatesByOrg = new Map<string, Semaphore.Semaphore>();
 
+/**
+ * A timed-out append can leave appendFile running after the org lock is
+ * released. The next append must not seal a new seq until that write settles.
+ */
+const pendingWritesByOrg = new Map<string, Promise<void>>();
+
+let auditAppendHoldForTests: Promise<void> | null = null;
+
+/** Test helper: delay the file append until the returned release runs. */
+export function holdManagedAuditChainAppendForTests(): () => void {
+  let release = (): void => undefined;
+  auditAppendHoldForTests = new Promise((resolveHold) => {
+    release = resolveHold;
+  });
+  return () => {
+    release();
+    auditAppendHoldForTests = null;
+  };
+}
+
+export const AUDIT_CHAIN_WRITE_PENDING = "audit chain write still pending";
+
 const orgAppendGate = (orgId: string): Semaphore.Semaphore => {
   let gate = appendGatesByOrg.get(orgId);
   if (!gate) {
@@ -71,6 +93,8 @@ const orgAppendGate = (orgId: string): Semaphore.Semaphore => {
 /** Test helper — drop cached gates between suites if needed. */
 export const resetManagedAuditChainAppendGatesForTests = (): void => {
   appendGatesByOrg.clear();
+  pendingWritesByOrg.clear();
+  auditAppendHoldForTests = null;
 };
 
 export const resolveManagedAuditChainPathEffect = (input: {
@@ -265,23 +289,33 @@ const findManagedAuditChainRecordByIdEffect = (input: {
 export const appendManagedAuditChainEntryEffect = (input: {
   readonly entry: ManagedAuditChainEntryPayload;
   readonly env?: NodeJS.ProcessEnv;
+  /** Scan the file for this id only when retrying a write that may have landed. */
+  readonly retry?: boolean;
 }): Effect.Effect<ManagedAuditChainRecord, Error> => {
   const orgId = input.entry.orgId.trim();
   if (!orgId) {
     return Effect.fail(new Error("orgId required to append audit chain"));
   }
-  return Effect.suspend(() =>
-    orgAppendGate(orgId).withPermits(1)(
+  return Effect.suspend(() => {
+    if (pendingWritesByOrg.has(orgId)) {
+      return Effect.fail(new Error(AUDIT_CHAIN_WRITE_PENDING));
+    }
+    return orgAppendGate(orgId).withPermits(1)(
       Effect.gen(function* () {
+        if (pendingWritesByOrg.has(orgId)) {
+          return yield* Effect.fail(new Error(AUDIT_CHAIN_WRITE_PENDING));
+        }
         const path = yield* resolveManagedAuditChainPathEffect({
           orgId,
           env: input.env,
         });
-        const existing = yield* findManagedAuditChainRecordByIdEffect({
-          path,
-          id: input.entry.id,
-        });
-        if (existing) return existing;
+        if (input.retry) {
+          const existing = yield* findManagedAuditChainRecordByIdEffect({
+            path,
+            id: input.entry.id,
+          });
+          if (existing) return existing;
+        }
         // Re-read tip inside the lock — never seal from a tip observed before waiting.
         const prev = yield* readManagedAuditChainTipEffect({ path });
         const writtenAt = new Date().toISOString();
@@ -304,10 +338,29 @@ export const appendManagedAuditChainEntryEffect = (input: {
             throwIfAborted(signal);
             await mkdir(dirname(path), { recursive: true });
             throwIfAborted(signal);
-            await appendFile(path, `${JSON.stringify(sealed)}\n`, {
-              encoding: "utf8",
-              flag: "a",
+            const write = (async () => {
+              if (auditAppendHoldForTests) await auditAppendHoldForTests;
+              await appendFile(path, `${JSON.stringify(sealed)}\n`, {
+                encoding: "utf8",
+                flag: "a",
+              });
+            })().then(
+              () => undefined,
+              (cause: unknown) => {
+                throw cause instanceof Error
+                  ? cause
+                  : new Error(`audit-chain append failed: ${String(cause)}`);
+              }
+            );
+            const settled = write.then(
+              () => undefined,
+              () => undefined
+            );
+            pendingWritesByOrg.set(orgId, settled);
+            void settled.finally(() => {
+              if (pendingWritesByOrg.get(orgId) === settled) pendingWritesByOrg.delete(orgId);
             });
+            await write;
           },
           catch: (cause) =>
             cause instanceof Error
@@ -316,8 +369,8 @@ export const appendManagedAuditChainEntryEffect = (input: {
         });
         return sealed as ManagedAuditChainRecord;
       })
-    )
-  );
+    );
+  });
 };
 
 /**

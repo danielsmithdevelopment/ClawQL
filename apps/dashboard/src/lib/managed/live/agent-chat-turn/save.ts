@@ -175,9 +175,6 @@ const allocateAuditAttempt = (input: {
   if (input.id?.trim()) {
     return { id: input.id.trim(), time: input.time ?? clockTime() };
   }
-  const key = auditAttemptKey(input);
-  const prior = failedAuditAttempts.get(key);
-  if (prior) return prior;
   return {
     id: `aud_${randomBytes(8).toString("hex")}`,
     time: input.time ?? clockTime(),
@@ -227,6 +224,8 @@ const appendAuditChainEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly id: string;
   readonly time: string;
+  readonly retry?: boolean;
+  readonly timeoutMs?: number;
 }): Effect.Effect<string, Error> =>
   appendManagedAuditChainEntryEffect({
     entry: {
@@ -239,8 +238,11 @@ const appendAuditChainEffect = (input: {
       tone: input.tone,
     },
     env: input.env,
+    retry: input.retry,
   }).pipe(
-    Effect.timeout(AUDIT_CHAIN_APPEND_TIMEOUT),
+    Effect.timeout(
+      input.timeoutMs && input.timeoutMs > 0 ? input.timeoutMs : AUDIT_CHAIN_APPEND_TIMEOUT
+    ),
     Effect.catchTag("TimeoutError", () => Effect.fail(new Error("audit chain append timed out"))),
     Effect.flatMap((row) =>
       row.id.trim()
@@ -284,13 +286,17 @@ async function waitIfFlushHoldRequested(env: NodeJS.ProcessEnv | undefined): Pro
 async function flushMissedAgentChatAuditUnlocked(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly deadlineMs?: number;
 }): Promise<void> {
   const path = await missedAuditPath(input.orgId, input.env);
   const pending = asMissedRecords(await readJsonObjectFile(path));
   if (pending.length === 0) return;
   await waitIfFlushHoldRequested(input.env);
   const savedIds = new Set<string>();
+  const deadline = input.deadlineMs ?? Date.now() + 10_000;
   for (const record of pending) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     try {
       await Effect.runPromise(
         appendAuditChainEffect({
@@ -302,11 +308,14 @@ async function flushMissedAgentChatAuditUnlocked(input: {
           env: input.env,
           id: record.id,
           time: record.time,
+          retry: true,
+          timeoutMs: remaining,
         })
       );
       savedIds.add(record.id);
     } catch {
-      // Leave unsaved ids in the queue.
+      // Stop at the first failed or timed-out record. Later records stay queued.
+      break;
     }
   }
   if (savedIds.size === 0) return;
@@ -318,6 +327,7 @@ async function flushMissedAgentChatAuditUnlocked(input: {
 export async function flushMissedAgentChatAudit(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly deadlineMs?: number;
 }): Promise<void> {
   const orgId = input.orgId.trim();
   if (!orgId) return;
@@ -328,7 +338,12 @@ export async function flushMissedAgentChatAudit(input: {
     .then(() =>
       withWxFileLock(
         `${path}.flush`,
-        () => flushMissedAgentChatAuditUnlocked({ orgId, env: input.env }),
+        () =>
+          flushMissedAgentChatAuditUnlocked({
+            orgId,
+            env: input.env,
+            deadlineMs: input.deadlineMs,
+          }),
         {
           timeoutMs: 30_000,
           label: `missed Agent Chat audit flush ${orgId}`,
@@ -398,8 +413,11 @@ export async function audit(
 ): Promise<string | null> {
   const attempt = allocateAuditAttempt({ orgId, actor, action, outcome });
   const key = auditAttemptKey({ orgId, actor, action, outcome });
+  const deadline = Date.now() + 10_000;
   try {
-    await flushMissedAgentChatAudit({ orgId, env });
+    await flushMissedAgentChatAudit({ orgId, env, deadlineMs: deadline });
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("audit chain append timed out");
     const id = await Effect.runPromise(
       appendAuditChainEffect({
         orgId,
@@ -410,6 +428,7 @@ export async function audit(
         env,
         id: attempt.id,
         time: attempt.time,
+        timeoutMs: remaining,
       })
     );
     failedAuditAttempts.delete(key);
@@ -474,6 +493,14 @@ export async function auditOrKeep(input: {
       id: attempt?.id,
       time: attempt?.time,
     });
+    failedAuditAttempts.delete(
+      auditAttemptKey({
+        orgId: input.orgId,
+        actor: input.actor,
+        action: input.action,
+        outcome: input.outcome,
+      })
+    );
   }
   return id;
 }
