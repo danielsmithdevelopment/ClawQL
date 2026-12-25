@@ -696,6 +696,132 @@ describe("T45 no approval without an audit record", () => {
     expect(remaining).not.toContain("perm_flush_first");
   });
 
+  it("queues reject for retry when the audit store never answers", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const sessionId = "acs_reject_hang_queue";
+    const permissionId = "perm_reject_hang_queue";
+    const laterPermissionId = "perm_reject_hang_later";
+    const orgId = "org_reject_hang_queue";
+    await parkPermission({ env, sessionId, permissionId, orgId });
+    await hangAuditStore(home, orgId);
+
+    const decided = await Promise.race([
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId,
+          decision: "reject-once",
+          orgId,
+          actor: "dana@example.test",
+          env,
+        })
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("reject waited for the audit log")), 800);
+      }),
+    ]);
+    expect(decided.lastPermissionDecision?.decision).toBe("reject-once");
+
+    await waitForMissedOutcome(home, orgId, permissionId, 15_000);
+    const queuedIds = await readMissedIds(home, orgId);
+    expect(queuedIds).toHaveLength(1);
+    const missedId = queuedIds[0]!;
+
+    await parkPermission({
+      env,
+      sessionId: "acs_reject_hang_later",
+      permissionId: laterPermissionId,
+      orgId,
+    });
+    const later = await Promise.race([
+      Effect.runPromise(
+        decideAgentChatPermissionEffect({
+          permissionId: laterPermissionId,
+          decision: "reject-once",
+          orgId,
+          actor: "dana@example.test",
+          env,
+        })
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("later reject waited on the hung audit lock")), 800);
+      }),
+    ]);
+    expect(later.lastPermissionDecision?.decision).toBe("reject-once");
+    await waitForMissedOutcome(home, orgId, laterPermissionId, 25_000);
+
+    const closeHung = await unblockHungAuditStore(home, orgId);
+    await closeHung();
+    await restoreAuditStore(home, orgId);
+    await flushMissedAgentChatAudit({ orgId, env });
+
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(records.filter((row) => row.id === missedId)).toHaveLength(1);
+    expect(
+      records.filter(
+        (row) =>
+          row.action === "agent_chat.permission_decided" &&
+          auditPermissionId(row.outcome) === permissionId
+      )
+    ).toHaveLength(1);
+  }, 60_000);
+
+  it("refuses allow without hanging when the audit store never answers", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const sessionId = "acs_allow_hang";
+    const permissionId = "perm_allow_hang";
+    const orgId = "org_allow_hang";
+    await parkPermission({ env, sessionId, permissionId, orgId });
+    await hangAuditStore(home, orgId);
+
+    await expect(
+      Promise.race([
+        Effect.runPromise(
+          decideAgentChatPermissionEffect({
+            permissionId,
+            decision: "allow-once",
+            orgId,
+            actor: "dana@example.test",
+            env,
+          })
+        ),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error("allow waited past the audit timeout")), 15_000);
+        }),
+      ])
+    ).rejects.toThrow(APPROVAL_AUDIT_FAILED);
+
+    const session = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: sessionId, orgId, env })
+    );
+    expect(session?.pendingPermission?.id).toBe(permissionId);
+    expect(session?.pendingPermission?.decision ?? null).toBeNull();
+
+    const closeHung = await unblockHungAuditStore(home, orgId);
+    await closeHung();
+    await restoreAuditStore(home, orgId);
+    const allowed = await Effect.runPromise(
+      decideAgentChatPermissionEffect({
+        permissionId,
+        decision: "allow-once",
+        orgId,
+        actor: "dana@example.test",
+        env,
+      })
+    );
+    expect(allowed.lastPermissionDecision?.decision).toBe("allow-once");
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(
+      records.filter(
+        (row) =>
+          row.action === "agent_chat.permission_decided" &&
+          auditPermissionId(row.outcome) === permissionId &&
+          row.outcome.includes(":allow-once:")
+      )
+    ).toHaveLength(1);
+  }, 30_000);
+
   it("rejects without waiting when the audit store never answers", async () => {
     const home = await tempHome();
     const env = liveEnv(home);
@@ -720,6 +846,8 @@ describe("T45 no approval without an audit record", () => {
       }),
     ]);
     expect(decided.lastPermissionDecision?.decision).toBe("reject-once");
+    const closeHung = await unblockHungAuditStore(home, orgId);
+    await closeHung();
   });
 
   it("stops without waiting when the audit store never answers", async () => {
@@ -744,6 +872,8 @@ describe("T45 no approval without an audit record", () => {
       }),
     ]);
     expect(stopped.messages.some((message) => message.text === "Stop requested.")).toBe(true);
+    const closeHung = await unblockHungAuditStore(home, orgId);
+    await closeHung();
   });
 
   it("records who pressed Stop", async () => {

@@ -229,4 +229,30 @@ describe("managed audit hash chain", () => {
     expect(tip.seq).toBe(second.seq);
     expect(tip.hash).toBe(second.hash);
   });
+
+  it("returns the existing record when the same id is appended again", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-id-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_same_id";
+    const entry = {
+      id: "aud_same",
+      orgId,
+      time: "11:00:00",
+      actor: "dana@example.com",
+      action: "audit.append",
+      outcome: "once",
+      tone: "ok" as const,
+    };
+
+    const first = await Effect.runPromise(appendManagedAuditChainEntryEffect({ env, entry }));
+    const second = await Effect.runPromise(appendManagedAuditChainEntryEffect({ env, entry }));
+    expect(second.id).toBe(first.id);
+    expect(second.hash).toBe(first.hash);
+
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(records).toHaveLength(1);
+  });
 });

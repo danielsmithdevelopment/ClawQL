@@ -15,10 +15,17 @@ import {
   verifyHashChain,
 } from "clawql-core";
 import { Effect, Semaphore } from "effect";
-import { appendFile, mkdir, open, readFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+const throwIfAborted = (signal?: AbortSignal): void => {
+  if (!signal?.aborted) return;
+  const error = new Error("audit-chain append aborted");
+  error.name = "AbortError";
+  throw error;
+};
 
 export type ManagedAuditChainEntryPayload = {
   readonly id: string;
@@ -95,7 +102,11 @@ const isSealedRecord = (value: unknown): value is ManagedAuditChainRecord => {
  * Read only the last non-empty JSONL line (scan backward from EOF).
  * Returns null when the file is missing or empty.
  */
-export const readLastJsonlLine = async (path: string): Promise<string | null> => {
+export const readLastJsonlLine = async (
+  path: string,
+  signal?: AbortSignal
+): Promise<string | null> => {
+  throwIfAborted(signal);
   let fh: Awaited<ReturnType<typeof open>>;
   try {
     fh = await open(path, "r");
@@ -104,6 +115,7 @@ export const readLastJsonlLine = async (path: string): Promise<string | null> =>
     throw e;
   }
   try {
+    throwIfAborted(signal);
     const { size } = await fh.stat();
     if (size === 0) return null;
     const maxChunk = 64 * 1024;
@@ -140,10 +152,14 @@ type ChainTip = { readonly seq: number; readonly hash: string };
  */
 export const readManagedAuditChainTipEffect = (input: {
   readonly path: string;
+  readonly signal?: AbortSignal;
 }): Effect.Effect<ChainTip, Error> =>
   Effect.tryPromise({
-    try: async (): Promise<ChainTip> => {
-      const line = await readLastJsonlLine(input.path);
+    try: async (signal): Promise<ChainTip> => {
+      const abort = input.signal ?? signal;
+      throwIfAborted(abort);
+      const line = await readLastJsonlLine(input.path, abort);
+      throwIfAborted(abort);
       if (!line) return { seq: 0, hash: HASH_CHAIN_GENESIS };
       let parsed: unknown;
       try {
@@ -170,9 +186,12 @@ export const loadManagedAuditChainRecordsEffect = (input: {
   Effect.gen(function* () {
     const path = yield* resolveManagedAuditChainPathEffect(input);
     const raw = yield* Effect.tryPromise({
-      try: async () => {
+      try: async (signal) => {
+        throwIfAborted(signal);
         try {
-          return await readFile(path, "utf8");
+          const text = await readFile(path, "utf8");
+          throwIfAborted(signal);
+          return text;
         } catch (e: unknown) {
           if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return "";
           throw e;
@@ -196,9 +215,50 @@ export const loadManagedAuditChainRecordsEffect = (input: {
     return out;
   });
 
+const findManagedAuditChainRecordByIdEffect = (input: {
+  readonly path: string;
+  readonly id: string;
+}): Effect.Effect<ManagedAuditChainRecord | null, Error> =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      throwIfAborted(signal);
+      try {
+        const info = await stat(input.path);
+        // FIFO hang fixtures never reach EOF while a writer stays open.
+        if (!info.isFile()) return null;
+      } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+        throw e;
+      }
+      throwIfAborted(signal);
+      let raw = "";
+      try {
+        raw = await readFile(input.path, "utf8");
+      } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+        throw e;
+      }
+      throwIfAborted(signal);
+      if (!raw.trim()) return null;
+      for (const line of raw.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const parsed = JSON.parse(trimmed) as ManagedAuditChainRecord;
+        if (!isSealedRecord(parsed)) {
+          throw new Error(`corrupt audit-chain line (missing seal fields): ${input.path}`);
+        }
+        if (parsed.id === input.id) return parsed;
+      }
+      return null;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 /**
  * Append one sealed record. Serialized per org (in-process mutex) and re-reads
  * the last tip inside the lock before sealing so concurrent appends stay linear.
+ * A retry with the same record id returns the existing row so a write that
+ * finishes after a timeout cannot insert a second copy.
  * Fails closed on disk errors so callers that care about durability can surface
  * them; runtime feed appends may catch.
  */
@@ -217,6 +277,11 @@ export const appendManagedAuditChainEntryEffect = (input: {
           orgId,
           env: input.env,
         });
+        const existing = yield* findManagedAuditChainRecordByIdEffect({
+          path,
+          id: input.entry.id,
+        });
+        if (existing) return existing;
         // Re-read tip inside the lock — never seal from a tip observed before waiting.
         const prev = yield* readManagedAuditChainTipEffect({ path });
         const writtenAt = new Date().toISOString();
@@ -235,8 +300,10 @@ export const appendManagedAuditChainEntryEffect = (input: {
           prev.hash
         );
         yield* Effect.tryPromise({
-          try: async () => {
+          try: async (signal) => {
+            throwIfAborted(signal);
             await mkdir(dirname(path), { recursive: true });
+            throwIfAborted(signal);
             await appendFile(path, `${JSON.stringify(sealed)}\n`, {
               encoding: "utf8",
               flag: "a",
