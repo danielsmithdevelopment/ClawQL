@@ -15,6 +15,7 @@ import {
 } from "./agent-chat-turn";
 import { beginLiveTurn, endLiveTurn } from "./agent-chat-runtime";
 import {
+  appendAgentChatActivity,
   createAgentChatSession,
   listAgentChatSessionsEffect,
   replaceAgentChatSession,
@@ -412,14 +413,19 @@ describe("cloud agent chat journal", () => {
         env,
         mutate: (sessions) => {
           const session = {
-            ...createAgentChatSession({
-              title: "Browser local",
-              codingAgent: "Local model",
-              providerId: "local",
-              providerLabel: "Local model",
-              modelId: "qwen4-35b-a3b",
-              createdByUserId: "user_dana",
-            }),
+            ...appendAgentChatActivity(
+              createAgentChatSession({
+                title: "Browser local",
+                codingAgent: "Local model",
+                providerId: "local",
+                providerLabel: "Local model",
+                modelId: "qwen4-35b-a3b",
+                createdByUserId: "user_dana",
+              }),
+              "status",
+              "Waiting for this browser to complete the local turn",
+              "The hosted console does not fetch a private tailnet name."
+            ),
             status: "working" as const,
             runnerKind: "local_fallback" as const,
             hostLabel: "local",
@@ -436,6 +442,7 @@ describe("cloud agent chat journal", () => {
         sessionId: created.id,
         reason,
         actor: "dana@example.test",
+        actorUserId: "user_dana",
         env,
       })
     );

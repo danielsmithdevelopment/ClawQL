@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import { takeBrowserLocalComplete } from "@/lib/managed/live/agent-chat-browser-local";
 import { endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
+import { assertCanMutateAgentChatSession } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -17,11 +18,36 @@ import { audit, notifyTurnCompleteIfEnabled, saveSession } from "./save";
 
 export { takeBrowserLocalComplete };
 
+export const AGENT_CHAT_WAITING_FOR_LOCAL_REPLY =
+  "Waiting for this browser to complete the local turn";
+
+export function sessionWaitingForLocalReply(session: AgentChatSession): boolean {
+  if (session.providerId !== "local" || session.status !== "working") return false;
+  return session.activity.some((row) => row.title === AGENT_CHAT_WAITING_FOR_LOCAL_REPLY);
+}
+
+function assertOwnerAndWaiting(input: {
+  readonly session: AgentChatSession;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
+}): void {
+  assertCanMutateAgentChatSession({
+    session: input.session,
+    actorUserId: input.actorUserId,
+    isAdmin: input.isAdmin,
+  });
+  if (!sessionWaitingForLocalReply(input.session)) {
+    throw new Error("This thread is not waiting for a local reply.");
+  }
+}
+
 export const recordBrowserLocalReplyEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly reply: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
@@ -37,6 +63,15 @@ export const recordBrowserLocalReplyEffect = (input: {
     });
     if (!session) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+    try {
+      assertOwnerAndWaiting({
+        session,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
     if (session.providerId !== "local") {
       return yield* Effect.fail(
@@ -91,6 +126,8 @@ export const recordBrowserLocalFailureEffect = (input: {
   readonly sessionId: string;
   readonly reason: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
@@ -106,6 +143,15 @@ export const recordBrowserLocalFailureEffect = (input: {
     });
     if (!session) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+    try {
+      assertOwnerAndWaiting({
+        session,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+      });
+    } catch (error) {
+      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
     if (session.providerId !== "local") {
       return yield* Effect.fail(

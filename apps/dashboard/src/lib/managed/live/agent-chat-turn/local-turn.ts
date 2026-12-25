@@ -11,6 +11,7 @@ import {
   meshLocalHandoffIfVerifiedEffect,
   rememberBrowserLocalComplete,
 } from "@/lib/managed/live/agent-chat-browser-local";
+import { AGENT_CHAT_WAITING_FOR_LOCAL_REPLY } from "@/lib/managed/live/agent-chat-turn/browser-local";
 import { endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import {
@@ -80,7 +81,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
           ...appendAgentChatActivity(
             session,
             "status",
-            "Waiting for this browser to complete the local turn",
+            AGENT_CHAT_WAITING_FOR_LOCAL_REPLY,
             "The hosted console does not fetch a private tailnet name."
           ),
           status: "working" as const,
