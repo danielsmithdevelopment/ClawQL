@@ -16,10 +16,7 @@ import {
 import { Effect } from "effect";
 
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
-import {
-  canReadNoteMarkdown,
-  requesterUserIdFromMcpContext,
-} from "../visibility/can-read-note.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
 import { vaultPathReadable } from "../visibility/readable-paths.js";
 import { getObsidianVaultPath } from "../vault/config.js";
 import { noteTitleFromMarkdown, safeWikilinkDisplay } from "../vault/provider-index.js";

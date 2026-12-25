@@ -34,7 +34,10 @@ export const markAgentChatThreadUsedPrivateNoteEffect = (input: {
       const path = storePathForVault(input.vault);
       await updateJsonObject(path, (current) => {
         const sessions =
-          current && typeof current === "object" && current.sessions && typeof current.sessions === "object"
+          current &&
+          typeof current === "object" &&
+          current.sessions &&
+          typeof current.sessions === "object"
             ? { ...(current.sessions as PrivateThreadStore["sessions"]) }
             : {};
         sessions[sessionId] = { usedPrivateNote: true, markedAt: new Date().toISOString() };
@@ -79,7 +82,5 @@ export const agentChatThreadUsedPrivateNoteEffect = (input: {
 /** Org home is the parent of Memory/ when the vault root is the org folder. */
 export function orgHomeFromVault(vault: string): string {
   const trimmed = vault.replace(/[/\\]+$/, "");
-  return trimmed.endsWith("/Memory") || trimmed.endsWith("\\Memory")
-    ? dirname(trimmed)
-    : trimmed;
+  return trimmed.endsWith("/Memory") || trimmed.endsWith("\\Memory") ? dirname(trimmed) : trimmed;
 }

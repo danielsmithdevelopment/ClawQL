@@ -5,11 +5,7 @@ import { Effect } from "effect";
 
 import { parseVaultFrontmatter, splitFrontmatter } from "../okf/frontmatter.js";
 import { readVaultTextFile, writeVaultTextFileAtomic } from "../vault/utils.js";
-import {
-  canReadNoteMarkdown,
-  parseNoteAccess,
-  type NoteVisibility,
-} from "./can-read-note.js";
+import { canReadNoteMarkdown, parseNoteAccess, type NoteVisibility } from "./can-read-note.js";
 
 function upsertFrontmatterField(markdown: string, key: string, value: string): string {
   const { frontmatter, body } = splitFrontmatter(markdown);

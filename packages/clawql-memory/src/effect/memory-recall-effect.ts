@@ -45,10 +45,7 @@ import {
 } from "../recall/index-survey.js";
 import { countVaultDocumentsInMemoryDb } from "../db/memory-db.js";
 import { rerankNormalizedHitsRrf } from "../recall/hybrid-rerank.js";
-import {
-  canReadNoteMarkdown,
-  requesterUserIdFromMcpContext,
-} from "../visibility/can-read-note.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
 import { filterReadableVaultPaths } from "../visibility/readable-paths.js";
 import { markCurrentTurnIfPrivateNote } from "../visibility/private-thread.js";
 import {

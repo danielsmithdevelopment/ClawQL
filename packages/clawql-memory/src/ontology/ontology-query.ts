@@ -25,10 +25,7 @@ import {
 import { ensureOntologyLegalEntitiesIndexed } from "./ontology-sync.js";
 import { countDynamicRecords, getDynamicEntity, listDynamicRecords } from "./ontology-dynamic.js";
 import { matchDynamicFilters } from "./dynamic-filter.js";
-import {
-  canReadNoteMarkdown,
-  requesterUserIdFromMcpContext,
-} from "../visibility/can-read-note.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
 
 export type OntologySchema = string;
 

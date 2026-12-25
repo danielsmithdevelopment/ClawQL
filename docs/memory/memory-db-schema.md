@@ -24,17 +24,17 @@ Table **`schema_migrations`** records applied DDL versions. The in-code constant
 
 One row per indexed Markdown path (vault-relative, `/` separators).
 
-| Column              | Type    | Description                                                                |
-| ------------------- | ------- | -------------------------------------------------------------------------- |
-| `path`              | TEXT PK | Vault-relative path, e.g. `Memory/foo.md`.                                 |
-| `title`             | TEXT    | Display title from frontmatter / first `#` heading / filename slug.        |
-| `body_sha256`       | TEXT    | SHA-256 of the **full file** UTF-8 bytes.                                  |
-| `byte_length`       | INTEGER | `Buffer.byteLength` of the file.                                           |
-| `mtime_ms`          | INTEGER | Writer-supplied timestamp (ingest/recall use `Date.now()` today).          |
-| `index_body_sha256` | TEXT    | SHA-256 of the **indexable body** (Markdown after YAML frontmatter strip). |
-| `chunk_strategy`    | TEXT    | Chunker id, e.g. `paragraph_v1`.                                           |
-| `indexed_at`        | TEXT    | ISO-8601 UTC when the row was written.                                     |
-| `owner_user_id`     | TEXT    | T43 owner. Missing on older rows.                                          |
+| Column              | Type    | Description                                                                  |
+| ------------------- | ------- | ---------------------------------------------------------------------------- |
+| `path`              | TEXT PK | Vault-relative path, e.g. `Memory/foo.md`.                                   |
+| `title`             | TEXT    | Display title from frontmatter / first `#` heading / filename slug.          |
+| `body_sha256`       | TEXT    | SHA-256 of the **full file** UTF-8 bytes.                                    |
+| `byte_length`       | INTEGER | `Buffer.byteLength` of the file.                                             |
+| `mtime_ms`          | INTEGER | Writer-supplied timestamp (ingest/recall use `Date.now()` today).            |
+| `index_body_sha256` | TEXT    | SHA-256 of the **indexable body** (Markdown after YAML frontmatter strip).   |
+| `chunk_strategy`    | TEXT    | Chunker id, e.g. `paragraph_v1`.                                             |
+| `indexed_at`        | TEXT    | ISO-8601 UTC when the row was written.                                       |
+| `owner_user_id`     | TEXT    | T43 owner. Missing on older rows.                                            |
 | `visibility`        | TEXT    | T43 `org` or `private`. Missing means `org`. Unreadable values hide the row. |
 
 ### `vault_chunk`

@@ -20,9 +20,7 @@ export async function redactCatalogMarkdownForRequester(input: {
   readonly requesterUserId?: string | null;
 }): Promise<string> {
   const requester =
-    input.requesterUserId === undefined
-      ? requesterUserIdFromMcpContext()
-      : input.requesterUserId;
+    input.requesterUserId === undefined ? requesterUserIdFromMcpContext() : input.requesterUserId;
   const lines = input.markdown.split("\n");
   const out: string[] = [];
   for (const line of lines) {

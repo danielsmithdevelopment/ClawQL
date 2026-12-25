@@ -26,8 +26,7 @@ function parseToolJson(out: ToolOut): Record<string, unknown> {
 }
 
 function recallHits(recall: Record<string, unknown>): { path?: string; snippet?: string }[] {
-  const results =
-    (recall.results as { path?: string; snippet?: string }[] | undefined) ?? [];
+  const results = (recall.results as { path?: string; snippet?: string }[] | undefined) ?? [];
   const hits = (recall.hits as { path?: string; snippet?: string }[] | undefined) ?? [];
   return [...results, ...hits];
 }
@@ -68,23 +67,19 @@ describe("note visibility isolation (T43)", () => {
   });
 
   async function vaultFor(orgId: string): Promise<string> {
-    const home = await Effect.runPromise(
-      resolveContainedOrgHomeEffect({ home: dir, orgId })
-    );
+    const home = await Effect.runPromise(resolveContainedOrgHomeEffect({ home: dir, orgId }));
     await mkdir(join(home, "Memory"), { recursive: true });
     return home;
   }
 
   it("hides member A's private note from member B on every read path", async () => {
     await vaultFor("org-a");
-    await runWithMcpRequestContext(
-      { orgId: "org-a", ownerUserId: "user-a" },
-      () =>
-        handleMemoryIngestToolInput({
-          title: "Secret plan",
-          insights: TOKEN,
-          visibility: "private",
-        })
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Secret plan",
+        insights: TOKEN,
+        visibility: "private",
+      })
     );
     await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
       handleMemoryIngestToolInput({
@@ -149,14 +144,12 @@ describe("note visibility isolation (T43)", () => {
 
   it("lets an older key see company notes only, and A's key see A's private note", async () => {
     await vaultFor("org-a");
-    await runWithMcpRequestContext(
-      { orgId: "org-a", ownerUserId: "user-a" },
-      () =>
-        handleMemoryIngestToolInput({
-          title: "Secret plan",
-          insights: TOKEN,
-          visibility: "private",
-        })
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Secret plan",
+        insights: TOKEN,
+        visibility: "private",
+      })
     );
     await runWithMcpRequestContext({ orgId: "org-a" }, () =>
       handleMemoryIngestToolInput({
@@ -206,14 +199,12 @@ describe("note visibility isolation (T43)", () => {
 
   it("applies a visibility change on the next request and refuses an unreadable setting", async () => {
     const vault = await vaultFor("org-a");
-    await runWithMcpRequestContext(
-      { orgId: "org-a", ownerUserId: "user-a" },
-      () =>
-        handleMemoryIngestToolInput({
-          title: "Secret plan",
-          insights: TOKEN,
-          visibility: "private",
-        })
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Secret plan",
+        insights: TOKEN,
+        visibility: "private",
+      })
     );
 
     await Effect.runPromise(
@@ -265,14 +256,12 @@ describe("note visibility isolation (T43)", () => {
       `---\ntitle: "Legacy"\n---\n# Legacy\n\n${ORG_NOTE}\n`,
       "utf8"
     );
-    await runWithMcpRequestContext(
-      { orgId: "org-a", ownerUserId: "same-user" },
-      () =>
-        handleMemoryIngestToolInput({
-          title: "Secret plan",
-          insights: TOKEN,
-          visibility: "private",
-        })
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "same-user" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Secret plan",
+        insights: TOKEN,
+        visibility: "private",
+      })
     );
 
     await vaultFor("org-b");

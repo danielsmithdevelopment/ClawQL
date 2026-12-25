@@ -54,11 +54,7 @@ export function noteAccessFromMarkdown(markdown: string): ParsedNoteAccess {
     const visRaw = fm.visibility;
     return parseNoteAccess({
       ownerUserId:
-        typeof ownerRaw === "string"
-          ? ownerRaw
-          : ownerRaw == null
-            ? undefined
-            : String(ownerRaw),
+        typeof ownerRaw === "string" ? ownerRaw : ownerRaw == null ? undefined : String(ownerRaw),
       visibility:
         visRaw === undefined || visRaw === null
           ? undefined
@@ -88,10 +84,7 @@ export function canReadNote(input: {
   return Boolean(owner && requester && owner === requester);
 }
 
-export function canReadNoteMarkdown(
-  markdown: string,
-  requesterUserId?: string | null
-): boolean {
+export function canReadNoteMarkdown(markdown: string, requesterUserId?: string | null): boolean {
   return canReadNote({
     note: noteAccessFromMarkdown(markdown),
     requesterUserId,
