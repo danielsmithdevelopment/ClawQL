@@ -966,8 +966,24 @@ jobs:
             await admin.end();
           '
 
-      - name: Build clawql-core
-        run: npm run build -w clawql-merkle -w clawql-core
+      - name: Build packages imported by the runner Postgres tests
+        run: |
+          npm run build -w clawql-merkle &&
+          npm run build -w clawql-providers &&
+          npm run build -w clawql-gdp &&
+          npm run build -w clawql-core &&
+          npm run build -w clawql-audit &&
+          npm run build -w clawql-auth &&
+          npm run build -w clawql-analytics &&
+          npm run build -w clawql-tee &&
+          npm run build -w clawql-network &&
+          npm run build -w clawql-agents &&
+          npm run build -w clawql-api &&
+          npm run build -w clawql-observability &&
+          NODE_OPTIONS='--max-old-space-size=8192' npm run build -w clawql-memory &&
+          npm run build -w clawql-mcp-events &&
+          npm run build -w clawql-supabase &&
+          npm run build -w clawql-payments
 
       - name: Bootstrap clawql_state as the admin role
         run: |
