@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { createReadStream } from "node:fs";
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,6 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   appendManagedAuditChainEntryEffect,
+  holdManagedAuditChainAppendForTests,
   loadManagedAuditChainRecordsEffect,
   readLastJsonlLine,
   readManagedAuditChainTipEffect,
@@ -229,4 +233,103 @@ describe("managed audit hash chain", () => {
     expect(tip.seq).toBe(second.seq);
     expect(tip.hash).toBe(second.hash);
   });
+
+  it("returns the existing record when the same id is appended again", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-id-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_same_id";
+    const entry = {
+      id: "aud_same",
+      orgId,
+      time: "11:00:00",
+      actor: "dana@example.com",
+      action: "audit.append",
+      outcome: "once",
+      tone: "ok" as const,
+    };
+
+    const first = await Effect.runPromise(appendManagedAuditChainEntryEffect({ env, entry }));
+    const second = await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({ env, entry, retry: true })
+    );
+    expect(second.id).toBe(first.id);
+    expect(second.hash).toBe(first.hash);
+
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(records).toHaveLength(1);
+  });
+
+  it("does not reuse a seq while a timed-out write is still pending", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-pending-"));
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const orgId = "org_pending_write";
+    const release = holdManagedAuditChainAppendForTests();
+    const first = Effect.runPromiseExit(
+      appendManagedAuditChainEntryEffect({
+        env,
+        entry: {
+          id: "aud_slow",
+          orgId,
+          time: "12:00:00",
+          actor: "dana@example.com",
+          action: "audit.append",
+          outcome: "slow",
+          tone: "ok",
+        },
+      }).pipe(Effect.timeout("10 seconds"))
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10_500));
+    expect((await first)._tag).toBe("Failure");
+
+    const started = Date.now();
+    await expect(
+      Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_next",
+            orgId,
+            time: "12:00:01",
+            actor: "dana@example.com",
+            action: "audit.append",
+            outcome: "next",
+            tone: "ok",
+          },
+        })
+      )
+    ).rejects.toThrow(/still pending/);
+    expect(Date.now() - started).toBeLessThan(1000);
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        env,
+        retry: true,
+        entry: {
+          id: "aud_next",
+          orgId,
+          time: "12:00:01",
+          actor: "dana@example.com",
+          action: "audit.append",
+          outcome: "next",
+          tone: "ok",
+        },
+      })
+    );
+
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
+    expect(records.filter((row) => row.id === "aud_slow")).toHaveLength(1);
+    expect(records.filter((row) => row.id === "aud_next")).toHaveLength(1);
+    expect(new Set(records.map((row) => row.seq)).size).toBe(records.length);
+    const verified = await Effect.runPromise(verifyManagedAuditChainEffect({ orgId, env }));
+    expect(verified.status).toBe("verified");
+  }, 30_000);
 });
