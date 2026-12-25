@@ -527,6 +527,12 @@ export type AgentChatRepoListResult = {
   readonly reason: string | null;
 };
 
+/** Per-request timeout for hosted GitHub repository listing (Daniel follow-up). */
+export const AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_TIMEOUT_MS = 10_000;
+
+/** GitHub allows up to 100; smaller pages so limits above this still paginate. */
+export const AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_PAGE_SIZE = 30;
+
 const defaultGithubFetch: GithubFetch = (url, init) => fetch(url, init);
 
 /** Customer-actionable copy when GitHub rejects repository listing. */
@@ -599,6 +605,44 @@ function reposFromGhCliPayload(body: unknown, env: NodeJS.ProcessEnv): AgentChat
   );
 }
 
+function hostedGithubRepoListReachabilityReason(status: number): string {
+  if (status === -1) {
+    return "Ontologiql could not reach GitHub in time. Try again.";
+  }
+  if (status === 0) {
+    return "Ontologiql could not reach GitHub. Check your network and try again.";
+  }
+  return githubRepositoryListFailureReason(status);
+}
+
+const fetchHostedGithubRepoListPageEffect = (input: {
+  readonly fetchImpl: GithubFetch;
+  readonly api: string;
+  readonly token: string;
+  readonly page: number;
+  readonly perPage: number;
+}): Effect.Effect<
+  { ok: true; body: unknown } | { ok: false; status: number },
+  never
+> =>
+  Effect.tryPromise({
+    try: () => {
+      const url = `${input.api}/user/repos?per_page=${input.perPage}&page=${input.page}&sort=updated`;
+      return githubGetJson(input.fetchImpl, url, input.token, {
+        signal: AbortSignal.timeout(AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_TIMEOUT_MS),
+      });
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  }).pipe(
+    Effect.match({
+      onFailure: (error) => ({
+        ok: false as const,
+        status: error.name === "AbortError" || error.name === "TimeoutError" ? -1 : 0,
+      }),
+      onSuccess: (value) => value,
+    })
+  );
+
 const listAgentChatRepositoriesViaGithubApiEffect = (input: {
   readonly token: string;
   readonly env: NodeJS.ProcessEnv;
@@ -609,22 +653,34 @@ const listAgentChatRepositoriesViaGithubApiEffect = (input: {
     const fetchImpl = input.fetchImpl ?? defaultGithubFetch;
     const host = allowedAgentChatGitHosts(input.env)[0] ?? DEFAULT_GIT_HOST;
     const api = githubApiBase(host, input.env);
-    const url = `${api}/user/repos?per_page=${input.limit}&sort=updated`;
-    const result = yield* Effect.tryPromise({
-      try: () => githubGetJson(fetchImpl, url, input.token),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, status: 0 })));
-    if (!result.ok) {
-      return {
-        repositories: [],
-        reason:
-          result.status === 0
-            ? "Ontologiql could not reach GitHub. Check your network and try again."
-            : githubRepositoryListFailureReason(result.status),
-      };
+    const repositories: AgentChatRepoListItem[] = [];
+    let page = 1;
+    while (repositories.length < input.limit) {
+      const perPage = Math.min(
+        AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_PAGE_SIZE,
+        input.limit - repositories.length
+      );
+      const result = yield* fetchHostedGithubRepoListPageEffect({
+        fetchImpl,
+        api,
+        token: input.token,
+        page,
+        perPage,
+      });
+      if (!result.ok) {
+        return {
+          repositories: [],
+          reason: hostedGithubRepoListReachabilityReason(result.status),
+        };
+      }
+      const batch = reposFromGithubApiPayload(result.body, input.env);
+      if (batch.length === 0) break;
+      repositories.push(...batch);
+      if (batch.length < perPage) break;
+      page += 1;
     }
     return {
-      repositories: reposFromGithubApiPayload(result.body, input.env),
+      repositories: repositories.slice(0, input.limit),
       reason: null,
     };
   });
