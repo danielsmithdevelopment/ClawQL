@@ -19,15 +19,14 @@ import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { opaqueNoteId } from "clawql-memory/visibility/note-id";
 import {
   isSharedCatalogPath,
-  listHiddenNotesForRequester,
   redactCatalogMarkdownForRequester,
-  redactHiddenNeedles,
-  textContainsHiddenNote,
 } from "clawql-memory/visibility/catalog-redact";
+import { PRIVATE_THREAD_FILE } from "clawql-memory/visibility/private-thread";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
+import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -81,6 +80,11 @@ const OMIT_FIELD_RE = /^(secretHash|secret_hash|salt)$/i;
 const SKIP_PATH_RE =
   /(^|[/\\])(\.env([./].*)?|.*\.(pem|p12|pfx|key)|id_rsa|id_ed25519|credentials\.secret|connection-secrets\.json|oauth-pending\.json)([/\\]|$)/i;
 
+/** memory.db holds note text and is rebuilt from Markdown — never export it. */
+const MEMORY_DB_PATH_RE = /(^|[/\\])memory\.db(-wal|-shm|-journal)?$/i;
+
+const AGENT_SESSION_THREAD_REL_RE = /^Dashboard\/agent-sessions\/[^/]+\.json$/i;
+
 const REDACTED = "[REDACTED]";
 
 export const resolveClawqlHomeForExport = (env: NodeJS.ProcessEnv = process.env): string =>
@@ -115,8 +119,86 @@ export const isPathContainedInOrgHome = (orgRootAbs: string, candidateAbs: strin
   return candidate.startsWith(prefix);
 };
 
-export const shouldSkipExportPath = (relativePath: string): boolean =>
-  SKIP_PATH_RE.test(relativePath.replace(/\\/g, "/"));
+export const shouldSkipExportPath = (relativePath: string): boolean => {
+  const norm = relativePath.replace(/\\/g, "/");
+  if (MEMORY_DB_PATH_RE.test(norm)) return true;
+  return SKIP_PATH_RE.test(norm);
+};
+
+type AgentSessionExportRow = {
+  readonly id?: unknown;
+  readonly createdByUserId?: unknown;
+  readonly usedPrivateNote?: unknown;
+  readonly messages?: unknown;
+};
+
+const agentSessionCreatedBy = (row: AgentSessionExportRow): string =>
+  typeof row.createdByUserId === "string" ? row.createdByUserId.trim() : "";
+
+export async function shouldExportAgentChatSession(
+  session: AgentSessionExportRow,
+  input: {
+    readonly requesterUserId: string;
+    readonly privateThreadSessionIds: ReadonlySet<string>;
+    readonly noteReadable: (notePath: string) => Promise<boolean>;
+  }
+): Promise<boolean> {
+  const createdBy = agentSessionCreatedBy(session);
+  const requester = input.requesterUserId.trim();
+  if (session.usedPrivateNote === true && createdBy && createdBy !== requester) return false;
+  const id = typeof session.id === "string" ? session.id.trim() : "";
+  if (id && input.privateThreadSessionIds.has(id) && createdBy !== requester) return false;
+  if (!Array.isArray(session.messages)) return true;
+  for (const message of session.messages) {
+    if (!message || typeof message !== "object") continue;
+    const turnSources = (message as { turnSources?: unknown }).turnSources;
+    if (!Array.isArray(turnSources)) continue;
+    for (const source of turnSources) {
+      if (!source || typeof source !== "object") continue;
+      const notePath = String((source as { notePath?: unknown }).notePath ?? "").trim();
+      if (notePath && !(await input.noteReadable(notePath))) return false;
+    }
+  }
+  return true;
+}
+
+async function loadPrivateThreadSessionIds(orgRoot: string): Promise<Set<string>> {
+  const parsed = await readJsonObjectFile(
+    join(orgRoot, "Dashboard", PRIVATE_THREAD_FILE)
+  );
+  if (!parsed || typeof parsed !== "object") return new Set();
+  const sessions = (parsed as { sessions?: unknown }).sessions;
+  if (!sessions || typeof sessions !== "object") return new Set();
+  const ids = new Set<string>();
+  for (const [sessionId, row] of Object.entries(sessions as Record<string, unknown>)) {
+    if (!sessionId.trim()) continue;
+    if (row && typeof row === "object" && (row as { usedPrivateNote?: unknown }).usedPrivateNote === true) {
+      ids.add(sessionId);
+    }
+  }
+  return ids;
+}
+
+async function filterAgentSessionsForExport(
+  sessions: unknown,
+  input: {
+    readonly requesterUserId: string;
+    readonly privateThreadSessionIds: ReadonlySet<string>;
+    readonly noteReadable: (notePath: string) => Promise<boolean>;
+  }
+): Promise<unknown[]> {
+  if (!Array.isArray(sessions)) return [];
+  const kept: unknown[] = [];
+  for (const row of sessions) {
+    if (!row || typeof row !== "object") continue;
+    if (
+      await shouldExportAgentChatSession(row as AgentSessionExportRow, input)
+    ) {
+      kept.push(row);
+    }
+  }
+  return kept;
+}
 
 export const redactSecretFields = (value: unknown, stats: { redacted: number }): unknown => {
   if (Array.isArray(value)) {
@@ -235,7 +317,9 @@ const putZipEntry = (
 
 const readOrgTreeEffect = (input: {
   readonly orgRoot: string;
+  readonly orgId: string;
   readonly requesterUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   {
     readonly files: Record<string, Uint8Array>;
@@ -248,15 +332,15 @@ const readOrgTreeEffect = (input: {
 > =>
   Effect.tryPromise({
     try: async () => {
+      const env = input.env ?? process.env;
       const files: Record<string, Uint8Array> = {};
       const stats = { redacted: 0 };
       const skipped: OrgExportSkippedFile[] = [];
       const budget: TreeBudget = { fileCount: 0, uncompressedBytes: 0 };
       const orgRoot = resolve(input.orgRoot);
-      const hiddenNotes = await listHiddenNotesForRequester({
-        vault: orgRoot,
-        requesterUserId: input.requesterUserId,
-      });
+      const journalPath = join(orgRoot, "Dashboard", "agent-sessions.json");
+      const postgresJournal = shouldUsePostgresJsonState(journalPath, env);
+      const privateThreadSessionIds = await loadPrivateThreadSessionIds(orgRoot);
 
       const noteSkip = (path: string, reason: string): void => {
         skipped.push({ path, reason });
@@ -269,6 +353,12 @@ const readOrgTreeEffect = (input: {
         } catch {
           return false;
         }
+      };
+
+      const sessionExportFilter = {
+        requesterUserId: input.requesterUserId,
+        privateThreadSessionIds,
+        noteReadable,
       };
 
       const walk = async (dir: string): Promise<void> => {
@@ -297,11 +387,19 @@ const readOrgTreeEffect = (input: {
             continue;
           }
           if (shouldSkipExportPath(rel)) {
-            noteSkip(`org-home/${rel}`, "credential_path");
+            const reason = MEMORY_DB_PATH_RE.test(rel.replace(/\\/g, "/"))
+              ? "memory_db"
+              : "credential_path";
+            noteSkip(`org-home/${rel}`, reason);
             continue;
           }
           // Postgres mode: never copy a leftover Auth/api-keys.json from disk.
-          if (rel === "Auth/api-keys.json" && shouldUsePostgresJsonState(abs)) {
+          if (rel === "Auth/api-keys.json" && shouldUsePostgresJsonState(abs, env)) {
+            continue;
+          }
+          const zipPath = `org-home/${rel}`;
+          if (postgresJournal && (rel === "Dashboard/agent-sessions.json" || AGENT_SESSION_THREAD_REL_RE.test(rel))) {
+            noteSkip(zipPath, "postgres_journal");
             continue;
           }
           const buf = await readFile(abs);
@@ -324,7 +422,22 @@ const readOrgTreeEffect = (input: {
             }
           }
           const lower = rel.toLowerCase();
-          const zipPath = `org-home/${rel}`;
+          if (AGENT_SESSION_THREAD_REL_RE.test(rel)) {
+            try {
+              const parsed = JSON.parse(Buffer.from(fileBytes).toString("utf8")) as unknown;
+              if (
+                parsed &&
+                typeof parsed === "object" &&
+                !(await shouldExportAgentChatSession(parsed as AgentSessionExportRow, sessionExportFilter))
+              ) {
+                noteSkip(zipPath, "private_thread");
+                continue;
+              }
+            } catch {
+              noteSkip(zipPath, "unparseable_json");
+              continue;
+            }
+          }
           if (lower.endsWith(".json") || lower.endsWith(".jsonl")) {
             const text = Buffer.from(fileBytes).toString("utf8");
             if (lower.endsWith(".jsonl")) {
@@ -372,26 +485,11 @@ const readOrgTreeEffect = (input: {
                   typeof redacted === "object"
                 ) {
                   const journal = redacted as { sessions?: unknown };
-                  if (Array.isArray(journal.sessions)) {
-                    const kept: unknown[] = [];
-                    for (const row of journal.sessions) {
-                      if (!row || typeof row !== "object") continue;
-                      const session = row as {
-                        usedPrivateNote?: unknown;
-                        createdByUserId?: unknown;
-                      };
-                      const blob = JSON.stringify(row);
-                      if (textContainsHiddenNote(blob, hiddenNotes)) continue;
-                      if (
-                        session.usedPrivateNote === true &&
-                        session.createdByUserId !== input.requesterUserId
-                      ) {
-                        continue;
-                      }
-                      kept.push(row);
-                    }
-                    redacted = { ...journal, sessions: kept };
-                  }
+                  const kept = await filterAgentSessionsForExport(
+                    journal.sessions,
+                    sessionExportFilter
+                  );
+                  redacted = { ...journal, sessions: kept };
                 }
                 putZipEntry(
                   files,
@@ -419,14 +517,65 @@ const readOrgTreeEffect = (input: {
         await walk(orgRoot);
       }
 
-      for (const [zipPath, bytes] of Object.entries(files)) {
-        const text = Buffer.from(bytes).toString("utf8");
-        if (!textContainsHiddenNote(text, hiddenNotes)) continue;
-        files[zipPath] = strToU8(redactHiddenNeedles(text, hiddenNotes));
+      if (postgresJournal) {
+        const sessions = await Effect.runPromise(
+          listAgentChatSessionsEffect({ orgId: input.orgId, env })
+        );
+        const keptSessions: unknown[] = [];
+        for (const session of sessions) {
+          const threadRel = `Dashboard/agent-sessions/${session.id}.json`;
+          const threadZip = `org-home/${threadRel}`;
+          if (!(await shouldExportAgentChatSession(session, sessionExportFilter))) {
+            noteSkip(threadZip, "private_thread");
+            const leftover = files[threadZip];
+            if (leftover) {
+              budget.uncompressedBytes -= leftover.byteLength;
+              budget.fileCount -= 1;
+              delete files[threadZip];
+            }
+            continue;
+          }
+          keptSessions.push(session);
+          const row = await readJsonObjectFile(join(orgRoot, threadRel));
+          if (row) {
+            if (files[threadZip]) {
+              budget.uncompressedBytes -= files[threadZip]!.byteLength;
+              budget.fileCount -= 1;
+            }
+            const redacted = redactSecretFields(row, stats);
+            putZipEntry(
+              files,
+              budget,
+              threadZip,
+              strToU8(`${JSON.stringify(redacted, null, 2)}\n`)
+            );
+          }
+        }
+        const journalZip = "org-home/Dashboard/agent-sessions.json";
+        if (files[journalZip]) {
+          budget.uncompressedBytes -= files[journalZip]!.byteLength;
+          budget.fileCount -= 1;
+          delete files[journalZip];
+        }
+        putZipEntry(
+          files,
+          budget,
+          journalZip,
+          strToU8(
+            `${JSON.stringify(
+              {
+                version: 2,
+                sessions: keptSessions.map((row) => redactSecretFields(row, stats)),
+              },
+              null,
+              2
+            )}\n`
+          )
+        );
       }
 
       const apiKeysPath = join(orgRoot, "Auth", "api-keys.json");
-      if (shouldUsePostgresJsonState(apiKeysPath)) {
+      if (shouldUsePostgresJsonState(apiKeysPath, env)) {
         const body = await readJsonObjectFile(apiKeysPath);
         if (body) {
           const redacted = redactSecretFields(body, stats);
@@ -524,7 +673,9 @@ export const buildOrgDataExportZipEffect = (input: {
 
     const tree = yield* readOrgTreeEffect({
       orgRoot,
+      orgId,
       requesterUserId: input.session.userId,
+      env,
     });
     const audit = yield* listManagedAuditEffect({ orgId, env });
     const keyMetadata = extractKeyMetadata(tree.files);
@@ -548,6 +699,7 @@ export const buildOrgDataExportZipEffect = (input: {
         `Size limits: at most ${ORG_EXPORT_MAX_FILES} files and ${Math.floor(ORG_EXPORT_MAX_UNCOMPRESSED_BYTES / (1024 * 1024))} MiB uncompressed before zip.`,
         "audit-view.json is the managed console audit feed for this org (not the full WORM store).",
         "Private notes and documents are included only when the person who exports owns them. This is a product rule, not encryption.",
+        "memory.db is omitted; it can be rebuilt from Markdown notes.",
       ],
       limits: {
         maxFiles: ORG_EXPORT_MAX_FILES,
@@ -565,19 +717,6 @@ export const buildOrgDataExportZipEffect = (input: {
 
     const zipFiles: Record<string, Uint8Array> = { ...tree.files };
     const budget: TreeBudget = { ...tree.budget };
-    const hiddenNotes = yield* Effect.tryPromise({
-      try: () =>
-        listHiddenNotesForRequester({
-          vault: orgRoot,
-          requesterUserId: input.session.userId,
-        }),
-      catch: (cause) =>
-        new OrgExportError(
-          cause instanceof Error ? cause.message : "export_visibility_failed",
-          500,
-          "export_visibility_failed"
-        ),
-    });
 
     putZipEntry(
       zipFiles,
@@ -607,12 +746,6 @@ export const buildOrgDataExportZipEffect = (input: {
         )}\n`
       )
     );
-
-    for (const [zipPath, fileBytes] of Object.entries(zipFiles)) {
-      const text = Buffer.from(fileBytes).toString("utf8");
-      if (!textContainsHiddenNote(text, hiddenNotes)) continue;
-      zipFiles[zipPath] = strToU8(redactHiddenNeedles(text, hiddenNotes));
-    }
 
     // zipSync keeps the archive in memory; hard caps above bound peak size.
     const bytes = yield* Effect.try({

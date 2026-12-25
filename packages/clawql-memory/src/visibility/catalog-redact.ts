@@ -124,8 +124,7 @@ function lineNamesHiddenNote(line: string, hidden: readonly HiddenNoteNeedle[]):
     if (note.path && line.includes(note.path)) return true;
     if (note.slug && (line.includes(`\`${note.slug}`) || line.includes(`/${note.slug}.`)))
       return true;
-    if (note.title && (line.includes(`[[${note.title}]]`) || line.includes(note.title)))
-      return true;
+    if (note.title && line.includes(`[[${note.title}]]`)) return true;
   }
   return false;
 }

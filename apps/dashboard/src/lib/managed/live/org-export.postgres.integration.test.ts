@@ -20,6 +20,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 
+import {
+  createAgentChatSession,
+  mutateAgentChatJournalEffect,
+} from "./agent-session-journal";
 import { buildOrgDataExportZipEffect } from "./org-export";
 
 const dbUrl = stateDatabaseUrl();
@@ -111,6 +115,74 @@ describe.skipIf(!dbUrl)("buildOrgDataExportZipEffect Postgres api keys", () => {
     expect(zipText).not.toContain(issued.secret);
     expect(zipText).not.toContain(issued.record.secretHash);
     expect(zipText).not.toContain(issued.record.salt);
+
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("omits another member's private-note thread from the Postgres journal export", async () => {
+    for (const key of envKeys) saved.set(key, process.env[key]);
+    const home = await mkdtemp(join(tmpdir(), "clawql-export-pg-private-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+      "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
+    process.env.CLAWQL_CONNECTION_SECRETS_KEY = "e".repeat(64);
+    await resetStatePostgresPoolForTests();
+    await truncateStateTableForTests();
+
+    const orgId = "org_export_pg_private";
+    const orgRoot = join(home, "orgs", orgId);
+    await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(orgRoot, "Dashboard", "agent-chat-private-threads.json"),
+      JSON.stringify({
+        version: 1,
+        sessions: { acs_pg_private: { usedPrivateNote: true, markedAt: "2026-12-25T00:00:00.000Z" } },
+      }),
+      "utf8"
+    );
+
+    const chatSession = {
+      ...createAgentChatSession({
+        title: "Private recall thread",
+        codingAgent: "Cursor",
+        providerId: "cursor",
+        providerLabel: "Cursor",
+        modelId: "Agent default",
+        createdByUserId: "user-a",
+      }),
+      id: "acs_pg_private",
+      usedPrivateNote: true,
+    };
+
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env: process.env,
+        mutate: () => ({ sessions: [chatSession], result: chatSession }),
+      })
+    );
+
+    const exportSession = {
+      ...MOCK_MANAGED_SESSION,
+      userId: "user-b",
+      orgId,
+      orgName: "Export Postgres Private",
+      role: "Billing admin",
+    };
+    const result = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session: exportSession, env: process.env })
+    );
+    const unzipped = unzipSync(result.bytes);
+    expect(unzipped["org-home/Dashboard/agent-sessions/acs_pg_private.json"]).toBeUndefined();
+    const journal = JSON.parse(
+      strFromU8(unzipped["org-home/Dashboard/agent-sessions.json"]!)
+    ) as { sessions?: Array<{ id?: string }> };
+    expect(journal.sessions?.some((s) => s.id === "acs_pg_private")).toBe(false);
+    expect(result.skipped.some((s) => s.reason === "private_thread")).toBe(true);
 
     await rm(home, { recursive: true, force: true });
   });
