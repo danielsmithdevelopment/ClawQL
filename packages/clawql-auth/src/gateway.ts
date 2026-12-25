@@ -14,11 +14,32 @@ import {
 
 export type AuthMode = "noAuth" | "apiKey" | "oidc" | "mcpOAuth";
 
+/** Fixed client message when the auth store cannot be read. Never includes a database URL. */
+export const GATEWAY_AUTH_UNAVAILABLE_MESSAGE = "Authentication is temporarily unavailable";
+
 /** Typed failure for gateway auth resolution (Effect failure channel). */
 export class GatewayAuthError extends Data.TaggedError("GatewayAuthError")<{
   readonly reason: string;
   readonly cause?: unknown;
+  readonly status?: 401 | 503;
 }> {}
+
+export function isGatewayAuthUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const rec = error as {
+    status?: unknown;
+    reason?: unknown;
+    message?: unknown;
+    unavailable?: unknown;
+  };
+  if (rec.unavailable === true || rec.status === 503) return true;
+  const text = `${typeof rec.reason === "string" ? rec.reason : ""} ${
+    typeof rec.message === "string" ? rec.message : ""
+  }`;
+  return /store unavailable|state database unavailable|Issued API key store unavailable/i.test(
+    text
+  );
+}
 
 function apiKeysEqual(presented: string, expected: string): boolean {
   const a = Buffer.from(presented, "utf8");
@@ -85,7 +106,7 @@ export type AtrClaims = {
 };
 
 export type ApiKeyClaimsResolveResult =
-  { ok: true; claims: AtrClaims } | { ok: false; error: string } | null;
+  { ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean } | null;
 
 /**
  * Resolver for presented API keys that are not the static
@@ -211,7 +232,7 @@ function headerValue(headers: AuthHeaderSource, name: string): string | undefine
 export async function resolveAtrClaimsFromHeaders(
   headers: AuthHeaderSource = {},
   config: GatewayAuthConfig = Effect.runSync(loadGatewayAuthConfig())
-): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string }> {
+): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean }> {
   if (config.mode === "oidc" || config.mode === "mcpOAuth") {
     return {
       ok: false,
@@ -243,8 +264,19 @@ export async function resolveAtrClaimsFromHeaders(
   // Prefer VK over static CLAWQL_API_KEY so managed gateways that set both to the
   // same secret still get tenant claims (not spoofable client headers).
   if (config.apiKeyClaimsResolver) {
-    const resolved = await config.apiKeyClaimsResolver(presented, headers);
-    if (resolved) return resolved;
+    try {
+      const resolved = await config.apiKeyClaimsResolver(presented, headers);
+      if (resolved) {
+        if (resolved.ok === false && isGatewayAuthUnavailable(resolved)) {
+          console.error("[clawql-auth] issued API key store unavailable:", resolved.error);
+          return { ok: false, error: GATEWAY_AUTH_UNAVAILABLE_MESSAGE, unavailable: true };
+        }
+        return resolved;
+      }
+    } catch (cause) {
+      console.error("[clawql-auth] issued API key store unavailable:", cause);
+      return { ok: false, error: GATEWAY_AUTH_UNAVAILABLE_MESSAGE, unavailable: true };
+    }
   }
 
   // 2) Static CLAWQL_API_KEY (legacy / bootstrap)
@@ -299,14 +331,25 @@ export function resolveAtrClaimsFromHeadersEffect(
 
     const result = yield* Effect.tryPromise({
       try: () => resolveAtrClaimsFromHeaders(headers, config),
-      catch: (cause) =>
-        new GatewayAuthError({
-          reason: cause instanceof Error ? cause.message : String(cause),
+      catch: (cause) => {
+        console.error("[clawql-auth] gateway auth store unavailable:", cause);
+        return new GatewayAuthError({
+          reason: GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
           cause,
-        }),
+          status: 503,
+        });
+      },
     });
     if (result.ok) return result.claims;
-    return yield* Effect.fail(new GatewayAuthError({ reason: result.error }));
+    if (result.unavailable) {
+      return yield* Effect.fail(
+        new GatewayAuthError({
+          reason: GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
+          status: 503,
+        })
+      );
+    }
+    return yield* Effect.fail(new GatewayAuthError({ reason: result.error, status: 401 }));
   });
 }
 

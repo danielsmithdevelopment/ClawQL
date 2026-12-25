@@ -5,6 +5,8 @@
  */
 export {
   GatewayAuthError,
+  GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
+  isGatewayAuthUnavailable,
   resolveAuthMode,
   loadGatewayAuthConfig,
   defaultAdminAtrClaims,

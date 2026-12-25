@@ -84,7 +84,7 @@ export type ClawQLAuth = {
   /** Claim resolution for `noAuth` / `apiKey`; `oidc` / `mcpOAuth` require Effect. */
   resolveClaims(
     headers?: AuthHeaderSource
-  ): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string }>;
+  ): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean }>;
   /** Effect claim resolution (supports oidc JWT verify + apiKey modes). */
   resolveClaimsEffect(headers?: AuthHeaderSource): Effect.Effect<AtrClaims, GatewayAuthError>;
   /** Effect form of tool-access policy — fails on the typed AuthPolicyError channel. */

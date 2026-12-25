@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { createIssuedApiKeyStore } from "clawql-auth";
+import {
+  createIssuedApiKeyStore,
+  issuedApiKeyStoreReadCountForTests,
+  resetIssuedApiKeyStoreReadCountForTests,
+} from "clawql-auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getClawqlGatewayAuth, resetClawqlGatewayAuthForTests } from "./gateway-auth.js";
 
@@ -37,6 +41,8 @@ describe("gateway auth issued keys for new orgs", () => {
     "CLAWQL_API_KEYS_PATH",
     "CLAWQL_AUTH_ISSUED_API_KEYS",
     "CLAWQL_API_KEY",
+    "CLAWQL_STATE_DATABASE_URL",
+    "CLAWQL_STATE_SYSTEM_DATABASE_URL",
   ] as const;
   const savedEnv = new Map<string, string | undefined>();
 
@@ -72,6 +78,8 @@ describe("gateway auth issued keys for new orgs", () => {
     delete process.env.CLAWQL_API_KEYS_PATH;
     delete process.env.CLAWQL_AUTH_ISSUED_API_KEYS;
     delete process.env.CLAWQL_API_KEY;
+    delete process.env.CLAWQL_STATE_DATABASE_URL;
+    delete process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
     const home = mkdtempSync(join(tmpdir(), "clawql-new-org-keys-"));
     dirs.push(home);
     process.env.CLAWQL_HOME = home;
@@ -183,6 +191,28 @@ describe("gateway auth issued keys for new orgs", () => {
     }
 
     expect(orgFolderListing.count).toBeLessThanOrEqual(2);
+  });
+
+  it("one good or bad issued key reads one org store across 200 orgs", async () => {
+    const home = setupHome();
+    let targetSecret = "";
+    let targetId = "";
+    for (let i = 0; i < 200; i += 1) {
+      const issued = await issueOrgKey(home, `org-${i.toString().padStart(3, "0")}`);
+      if (i === 42) {
+        targetSecret = issued.secret;
+        targetId = issued.keyId;
+      }
+    }
+    resetIssuedApiKeyStoreReadCountForTests();
+    const accepted = await resolveBearer(targetSecret);
+    expect(accepted.ok).toBe(true);
+    expect(issuedApiKeyStoreReadCountForTests()).toBe(1);
+
+    resetIssuedApiKeyStoreReadCountForTests();
+    const refused = await resolveBearer(`cqk_${targetId.slice(4)}_not-the-real-secret`);
+    expect(refused.ok).toBe(false);
+    expect(issuedApiKeyStoreReadCountForTests()).toBe(1);
   });
 
   it("returns the same error as before for a wrong key", async () => {

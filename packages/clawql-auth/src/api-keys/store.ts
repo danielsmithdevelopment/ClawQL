@@ -32,6 +32,11 @@ import {
   hashesEqualEffect,
   parseApiKeySecretEffect,
 } from "./crypto.js";
+import {
+  forgetIssuedApiKeyOrgEffect,
+  forgetIssuedApiKeyOrgsByOrgIdEffect,
+  recordIssuedApiKeyOrgEffect,
+} from "./org-index.js";
 import type {
   IssueApiKeyInput,
   IssueApiKeyResult,
@@ -47,6 +52,23 @@ export class ApiKeyStoreError extends Data.TaggedError("ApiKeyStoreError")<{
 
 function emptyStore(): IssuedApiKeyStoreFile {
   return { version: 1, keys: [] };
+}
+
+const ISSUED_STORE_READS_KEY = "__clawqlIssuedApiKeyStoresRead";
+
+function issuedApiKeyStoresRead(): Set<string> {
+  const g = globalThis as typeof globalThis & { [ISSUED_STORE_READS_KEY]?: Set<string> };
+  if (!g[ISSUED_STORE_READS_KEY]) g[ISSUED_STORE_READS_KEY] = new Set();
+  return g[ISSUED_STORE_READS_KEY];
+}
+
+/** Test helper: how many distinct issued-key stores have been loaded since the last reset. */
+export function issuedApiKeyStoreReadCountForTests(): number {
+  return issuedApiKeyStoresRead().size;
+}
+
+export function resetIssuedApiKeyStoreReadCountForTests(): void {
+  issuedApiKeyStoresRead().clear();
 }
 
 function errMsg(cause: unknown): string {
@@ -71,6 +93,7 @@ function parseIssuedApiKeyStore(
 }
 
 async function loadIssuedApiKeyStore(path: string): Promise<IssuedApiKeyStoreFile> {
+  issuedApiKeyStoresRead().add(path);
   return parseIssuedApiKeyStore(await readJsonObjectFile(path), path);
 }
 
@@ -215,6 +238,16 @@ export class IssuedApiKeyStore {
           keys: [...store.keys, record],
         }));
 
+        yield* recordIssuedApiKeyOrgEffect(record.id, this.options.path).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ApiKeyStoreError({
+                reason: cause.reason,
+                cause,
+              })
+          )
+        );
+
         yield* emitEffect(this.eventSink, {
           type: "API_KEY_ISSUED",
           keyId: record.id,
@@ -353,6 +386,15 @@ export class IssuedApiKeyStore {
         });
         const revoked = next.keys.find((k) => k.id === keyId) ?? null;
         if (revoked?.revokedAt && !existing.revokedAt) {
+          yield* forgetIssuedApiKeyOrgEffect(revoked.id).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ApiKeyStoreError({
+                  reason: cause.reason,
+                  cause,
+                })
+            )
+          );
           yield* emitEffect(this.eventSink, {
             type: "API_KEY_REVOKED",
             keyId: revoked.id,
@@ -381,6 +423,15 @@ export class IssuedApiKeyStore {
           removed = store.keys.length - keys.length;
           return { version: 1, keys };
         });
+        yield* forgetIssuedApiKeyOrgsByOrgIdEffect(needle).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ApiKeyStoreError({
+                reason: cause.reason,
+                cause,
+              })
+          )
+        );
         return removed;
       })
     );
@@ -434,6 +485,9 @@ export class IssuedApiKeyStore {
       if (!parsed) return null;
       const result = await Effect.runPromise(this.validate(presented));
       if (!result.ok) {
+        if (result.reason === "store_unavailable") {
+          throw new Error("Issued API key store unavailable");
+        }
         return { ok: false, error: `Issued API key rejected: ${result.reason}` };
       }
       return { ok: true, claims: this.toAtrClaims(result.record) };

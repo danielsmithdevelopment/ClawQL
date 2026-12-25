@@ -18,6 +18,7 @@ import {
 import {
   acquireStatePostgresTestLock,
   dropStateTableForTests,
+  listPostgresJsonStatePaths,
   queryStateAsRoleForTests,
   releaseStatePostgresTestLock,
   resetStatePostgresPoolForTests,
@@ -235,16 +236,58 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
   });
 
   it("refuses a superuser or BYPASSRLS login role", async () => {
-    const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
-    if (!adminUrl) return;
+    const superuserUrl =
+      process.env.CLAWQL_STATE_DATABASE_BOOTSTRAP_URL?.trim() ||
+      process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+    if (!superuserUrl) return;
     await withHome(async (home) => {
       await resetStatePostgresPoolForTests();
-      process.env.CLAWQL_STATE_DATABASE_URL = adminUrl;
+      process.env.CLAWQL_STATE_DATABASE_URL = superuserUrl;
       await expect(
         writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Dashboard", "settings.json"), {
           org: "a",
         })
-      ).rejects.toThrow(/must not be a superuser or BYPASSRLS/);
+      ).rejects.toThrow(/must not be a superuser or BYPASSRLS|must not own clawql_state/);
+    });
+  });
+
+  it("a non-superuser admin can list key-store paths", async () => {
+    const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+    if (!adminUrl) return;
+    const { Client } = await import("pg");
+    const admin = new Client({ connectionString: adminUrl });
+    await admin.connect();
+    try {
+      const role = await admin.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+        `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`
+      );
+      expect(role.rows[0]?.rolsuper).toBe(false);
+      expect(role.rows[0]?.rolbypassrls).toBe(false);
+      const owner = await admin.query<{ owner: string }>(
+        `SELECT pg_get_userbyid(c.relowner) AS owner
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relname = 'clawql_state'`
+      );
+      expect(owner.rows[0]?.owner).toBe(
+        (await admin.query<{ current_user: string }>("SELECT current_user")).rows[0]?.current_user
+      );
+    } finally {
+      await admin.end();
+    }
+    await withHome(async (home) => {
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-a", "Auth", "api-keys.json"), {
+        version: 1,
+        keys: [],
+      });
+      await writeJsonObjectFileAtomic(join(home, "orgs", "org-b", "Auth", "api-keys.json"), {
+        version: 1,
+        keys: [],
+      });
+      const paths = await listPostgresJsonStatePaths();
+      expect(paths).toEqual(
+        expect.arrayContaining(["orgs/org-a/Auth/api-keys.json", "orgs/org-b/Auth/api-keys.json"])
+      );
     });
   });
 
@@ -1140,7 +1183,9 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
   });
 
   it("releases the connection when the role check fails and recovers", async () => {
-    const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+    const adminUrl =
+      process.env.CLAWQL_STATE_DATABASE_BOOTSTRAP_URL?.trim() ||
+      process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
     if (!adminUrl) return;
     await withHome(async (home) => {
       const path = join(home, "Auth", "identities.json");

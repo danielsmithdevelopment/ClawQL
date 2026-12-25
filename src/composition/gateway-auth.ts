@@ -12,12 +12,19 @@ import {
   type ClawQLAuth,
   type GatewayAuthConfig,
 } from "clawql-auth/gateway";
-import { createAgentChatTurnBearerValidator } from "clawql-auth";
+import {
+  createAgentChatTurnBearerValidator,
+  issuedApiKeyOrgIndexPath,
+  lookupIssuedApiKeyStorePathEffect,
+  parseApiKeySecretEffect,
+  recordIssuedApiKeyOrgEffect,
+} from "clawql-auth";
 import {
   listPostgresJsonStatePaths,
   readJsonObjectFile,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
+  writeJsonObjectFileAtomic,
 } from "clawql-core";
 import { Effect } from "effect";
 import { validateVirtualKey } from "clawql-inference/keys";
@@ -25,12 +32,9 @@ import { resolveHostAuthEventSink } from "./auth-process-worm-sink.js";
 
 let gatewayAuth: ClawQLAuth | undefined;
 
-const ISSUED_STORE_RESCAN_MIN_INTERVAL_MS = 1000;
-
 /** Live map of issued-key store path → auth wrapper. Rebuilt on test reset. */
 const issuedStores = new Map<string, ClawQLAuth>();
 let issuedStoreEnv: NodeJS.ProcessEnv = process.env;
-let lastIssuedStoreRescanAtMs = 0;
 
 /**
  * Map clawql-inference virtual keys to ATR claims (tenantId = key.team).
@@ -140,12 +144,6 @@ function createIssuedStoreAuth(path: string, env: NodeJS.ProcessEnv): ClawQLAuth
   });
 }
 
-async function dropIssuedStoresMissingFiles(): Promise<void> {
-  for (const path of [...issuedStores.keys()]) {
-    if (!(await issuedStorePresent(path))) issuedStores.delete(path);
-  }
-}
-
 function addIssuedStoresForNewPaths(paths: string[], env: NodeJS.ProcessEnv): ClawQLAuth[] {
   const added: ClawQLAuth[] = [];
   for (const path of paths) {
@@ -165,37 +163,37 @@ function attachFirstIssuedStoreApiKeys(auth: ClawQLAuth): void {
   }
 }
 
-async function tryIssuedStoreClaims(
-  stores: Iterable<ClawQLAuth>,
-  presented: string,
-  headers: Parameters<ApiKeyClaimsResolver>[1]
-): Promise<{
-  hit: Awaited<ReturnType<ApiKeyClaimsResolver>>;
-  sawIssuedMiss: boolean;
-}> {
-  let sawIssuedMiss = false;
-  for (const auth of stores) {
-    const hit = (await auth.apiKeys?.asClaimsResolver()(presented, headers)) ?? null;
-    if (hit?.ok) return { hit, sawIssuedMiss };
-    if (hit && hit.ok === false) sawIssuedMiss = true;
+async function rebuildIssuedKeyIndexIfMissing(env: NodeJS.ProcessEnv): Promise<void> {
+  const existing = await readJsonObjectFile(issuedApiKeyOrgIndexPath(env));
+  if (existing) return;
+  const paths = await resolveIssuedApiKeyStorePaths(env);
+  for (const path of paths) {
+    const body = await readJsonObjectFile(path);
+    const keys = Array.isArray(body?.keys) ? body.keys : [];
+    for (const raw of keys) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const rec = raw as { id?: unknown; revokedAt?: unknown };
+      if (typeof rec.id !== "string" || rec.revokedAt) continue;
+      await Effect.runPromise(recordIssuedApiKeyOrgEffect(rec.id, path, env));
+    }
   }
-  return { hit: null, sawIssuedMiss };
+  if (!(await readJsonObjectFile(issuedApiKeyOrgIndexPath(env)))) {
+    await writeJsonObjectFileAtomic(issuedApiKeyOrgIndexPath(env), { version: 1, keys: {} });
+  }
 }
 
-async function rescanIssuedStoresForMiss(): Promise<ClawQLAuth[]> {
-  const now = Date.now();
-  if (
-    lastIssuedStoreRescanAtMs !== 0 &&
-    now - lastIssuedStoreRescanAtMs < ISSUED_STORE_RESCAN_MIN_INTERVAL_MS
-  ) {
-    return [];
+async function claimsFromIssuedStore(
+  path: string,
+  presented: string,
+  headers: Parameters<ApiKeyClaimsResolver>[1],
+  env: NodeJS.ProcessEnv
+): Promise<Awaited<ReturnType<ApiKeyClaimsResolver>>> {
+  let auth = issuedStores.get(path);
+  if (!auth) {
+    auth = createIssuedStoreAuth(path, env);
+    issuedStores.set(path, auth);
   }
-  lastIssuedStoreRescanAtMs = now;
-  await dropIssuedStoresMissingFiles();
-  return addIssuedStoresForNewPaths(
-    await resolveIssuedApiKeyStorePaths(issuedStoreEnv),
-    issuedStoreEnv
-  );
+  return (await auth.apiKeys?.asClaimsResolver()(presented, headers)) ?? null;
 }
 
 /** Process-wide gateway auth (issued keys + WORM sink when configured). */
@@ -204,7 +202,6 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
     const base = Effect.runSync(loadGatewayAuthConfig(env));
     issuedStoreEnv = env;
     issuedStores.clear();
-    lastIssuedStoreRescanAtMs = 0;
     const explicit = env.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ?? env.CLAWQL_API_KEYS_PATH?.trim();
     const home = env.CLAWQL_HOME?.trim();
     const orgPaths = home && !stateDatabaseUrl() ? listOrgIssuedApiKeyStorePathsFromDisk(home) : [];
@@ -241,25 +238,29 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
       // Custom resolver walks every org store. Do not bind a single store here —
       // a not_found on the first file would otherwise fail closed before later orgs.
       apiKeyClaimsResolver: async (presented, headers) => {
-        await dropIssuedStoresMissingFiles();
-        if (issuedStores.size === 0) {
-          addIssuedStoresForNewPaths(
-            await resolveIssuedApiKeyStorePaths(issuedStoreEnv),
-            issuedStoreEnv
-          );
+        const parsed = await Effect.runPromise(parseApiKeySecretEffect(presented));
+        if (!parsed) return inference(presented, headers);
+
+        const explicit =
+          issuedStoreEnv.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ??
+          issuedStoreEnv.CLAWQL_API_KEYS_PATH?.trim();
+        if (explicit) {
+          const hit = await claimsFromIssuedStore(explicit, presented, headers, issuedStoreEnv);
+          if (hit?.ok) return hit;
+          if (hit && hit.ok === false) return { ok: false, error: "Issued API key rejected" };
+          return inference(presented, headers);
         }
-        const known = await tryIssuedStoreClaims(issuedStores.values(), presented, headers);
-        if (known.hit?.ok) return known.hit;
-        let sawIssuedMiss = known.sawIssuedMiss;
-        const added = await rescanIssuedStoresForMiss();
-        if (gatewayAuth) attachFirstIssuedStoreApiKeys(gatewayAuth);
-        const fresh = await tryIssuedStoreClaims(added, presented, headers);
-        if (fresh.hit?.ok) return fresh.hit;
-        if (fresh.sawIssuedMiss) sawIssuedMiss = true;
-        if (sawIssuedMiss) {
+
+        await rebuildIssuedKeyIndexIfMissing(issuedStoreEnv);
+        const storePath = await Effect.runPromise(lookupIssuedApiKeyStorePathEffect(parsed.id));
+        if (!storePath) {
           return { ok: false, error: "Issued API key rejected" };
         }
-        return inference(presented, headers);
+        const hit = await claimsFromIssuedStore(storePath, presented, headers, issuedStoreEnv);
+        if (gatewayAuth) attachFirstIssuedStoreApiKeys(gatewayAuth);
+        if (hit?.ok) return hit;
+        if (hit && hit.ok === false) return { ok: false, error: "Issued API key rejected" };
+        return { ok: false, error: "Issued API key rejected" };
       },
     });
     // Keep the first store on the process auth object for tests / WORM wiring.
@@ -319,5 +320,4 @@ export function resetClawqlGatewayAuthForTests(): void {
   gatewayAuth = undefined;
   issuedStores.clear();
   issuedStoreEnv = process.env;
-  lastIssuedStoreRescanAtMs = 0;
 }
