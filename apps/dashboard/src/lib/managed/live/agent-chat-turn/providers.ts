@@ -149,7 +149,7 @@ export const listAgentChatProvidersEffect = (
         ...registered.map((agent) => ({
           id: agent.id,
           label: agent.name,
-          models: [] as readonly string[],
+          models: ["Agent default"] as readonly string[],
         })),
       ];
       const coding: AgentChatProvider[] = catalog.map((agent) => {
