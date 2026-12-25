@@ -179,6 +179,22 @@ describe("hosted org billing access", () => {
     expect(active.refused).toBe(false);
   });
 
+  it("prefers billingReadOnlySinceUnix over a far-future stripeCurrentPeriodEnd while unpaid", () => {
+    const unpaidSince = 1_760_000_000;
+    const yearlyPeriodEnd = unpaidSince + 365 * 86400;
+    const access = billingAccessFromOrg({
+      orgId: "acme",
+      planId: "clock-small",
+      stripeSubscriptionStatus: "unpaid",
+      stripeCurrentPeriodEnd: yearlyPeriodEnd,
+      readOnlySinceUnix: unpaidSince,
+      nowUnix: unpaidSince + 10,
+      hosted: true,
+    });
+    expect(access.deletionAtUnix).toBe(unpaidSince + 90 * 86400);
+    expect(access.deletionAtUnix).toBeLessThan(yearlyPeriodEnd + 90 * 86400);
+  });
+
   it("starts the same 90 days when card retries end", () => {
     const periodEnd = 1_700_000_000;
     const unpaid = billingAccessFromOrg({

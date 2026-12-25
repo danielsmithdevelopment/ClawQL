@@ -10,8 +10,12 @@ import {
   resetOrgCreditsForTests,
 } from "../credits/org.js";
 import { loadOrgBillingAccess } from "../plans/org-billing-access.js";
-import { periodEndFromSubscription } from "./apply-subscription-billing.js";
-import { applyStripeSubscriptionBilling } from "./apply-subscription-billing.js";
+import {
+  applyStripeSubscriptionBilling,
+  isVerifiedSubscriptionReplacement,
+  periodEndFromSubscription,
+} from "./apply-subscription-billing.js";
+import { runCancelledOrgRetention } from "./cancelled-org-retention.js";
 import { processStripeWebhookEvent } from "./webhook.js";
 import { resetPaymentsEffectRuntimeForTests } from "../runtime/payments-effect-runtime.js";
 import type Stripe from "stripe";
@@ -68,6 +72,45 @@ describe("applyStripeSubscriptionBilling", () => {
     });
     expect((await getOrg("paying", env))?.stripeSubscriptionStatus).toBe("active");
     expect((await getOrg("paying", env))?.stripeSubscriptionId).toBe("sub_paying");
+  });
+
+  it("ignores late past_due then cancel on an old subscription while a different subscription is current", async () => {
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_old",
+      customerId: "cus_paying",
+      status: "past_due",
+      priceId: "price_clock_small",
+      currentPeriodEnd: 500,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: 600,
+      orgIdHint: "paying",
+      metadata: { clawql_org_id: "paying" },
+      env,
+    });
+    let org = await getOrg("paying", env);
+    expect(org?.stripeSubscriptionId).toBe("sub_paying");
+    expect(org?.stripeSubscriptionStatus).toBe("active");
+
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_old",
+      customerId: "cus_paying",
+      status: "canceled",
+      priceId: "price_clock_small",
+      currentPeriodEnd: 700,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: 800,
+      orgIdHint: "paying",
+      metadata: { clawql_org_id: "paying" },
+      env,
+    });
+    org = await getOrg("paying", env);
+    expect(org?.stripeSubscriptionId).toBe("sub_paying");
+    expect(org?.stripeSubscriptionStatus).toBe("active");
+    const access = await loadOrgBillingAccess("paying", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: "900",
+    });
+    expect(access.readOnly).toBe(false);
   });
 
   it("ignores a late cancel for an old subscription id even when clawql_org_id matches", async () => {
@@ -134,9 +177,10 @@ describe("applyStripeSubscriptionBilling", () => {
     expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
   });
 
-  it("moves the 90-day window to ended_at when a later unpaid event includes it", async () => {
-    const firstUnpaid = 1_760_000_000;
-    const endedAt = 1_761_728_000;
+  it("restarts the 90-day read-only window when unpaid becomes canceled", async () => {
+    const day0 = 1_700_000_000;
+    const day21 = day0 + 21 * 86400;
+    const day50 = day0 + 50 * 86400;
     await applyStripeSubscriptionBilling({
       subscriptionId: "sub_current",
       customerId: "cus_acme",
@@ -144,26 +188,84 @@ describe("applyStripeSubscriptionBilling", () => {
       priceId: "price_clock_small",
       currentPeriodEnd: null,
       cancelAtPeriodEnd: false,
-      eventCreatedUnix: firstUnpaid,
+      eventCreatedUnix: day21,
       env,
     });
+    let access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(day21 + 10),
+    });
+    expect(access.deletionAtUnix).toBe(day21 + 90 * 86400);
+
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "canceled",
+      priceId: "price_clock_small",
+      currentPeriodEnd: day50,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: day50,
+      env,
+    });
+    access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(day50 + 10),
+    });
+    expect(access.deletionAtUnix).toBe(day50 + 90 * 86400);
+    expect(access.deletionAtUnix).not.toBe(day21 + 90 * 86400);
+  });
+
+  it("sends day 1, 60, and 83 reminders from the restarted read-only anchor after unpaid then cancel", async () => {
+    const day0 = 1_700_000_000;
+    const day21 = day0 + 21 * 86400;
+    const day50 = day0 + 50 * 86400;
+    await patchOrgBilling({ orgId: "acme", billingAdminEmail: "admin@acme.test" }, env);
     await applyStripeSubscriptionBilling({
       subscriptionId: "sub_current",
       customerId: "cus_acme",
       status: "unpaid",
       priceId: "price_clock_small",
-      currentPeriodEnd: endedAt,
+      currentPeriodEnd: null,
       cancelAtPeriodEnd: false,
-      eventCreatedUnix: endedAt + 100,
+      eventCreatedUnix: day21,
       env,
     });
-    const access = await loadOrgBillingAccess("acme", {
-      ...env,
-      CLAWQL_BILLING_NOW_UNIX: String(endedAt + 10),
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "canceled",
+      priceId: "price_clock_small",
+      currentPeriodEnd: day50,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: day50,
+      env,
     });
-    expect((await getOrg("acme", env))?.stripeCurrentPeriodEnd).toBe(endedAt);
-    expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
-    expect(access.deletionAtUnix).not.toBe(firstUnpaid + 90 * 86400);
+    const sent: number[] = [];
+    await runCancelledOrgRetention({
+      env,
+      nowUnix: day50 + 1 * 86400,
+      sendEmail: async () => {
+        sent.push(1);
+        return { ok: true };
+      },
+    });
+    await runCancelledOrgRetention({
+      env,
+      nowUnix: day50 + 60 * 86400,
+      sendEmail: async () => {
+        sent.push(60);
+        return { ok: true };
+      },
+    });
+    await runCancelledOrgRetention({
+      env,
+      nowUnix: day50 + 83 * 86400,
+      sendEmail: async () => {
+        sent.push(83);
+        return { ok: true };
+      },
+    });
+    expect(sent).toEqual([1, 60, 83]);
   });
 
   it("starts the 90-day window at ended_at on the first unpaid event even when the event is later", async () => {
@@ -259,6 +361,12 @@ describe("repayment checkout event order", () => {
         stripeCustomerId: "cus_acme",
         stripeSubscriptionId: "sub_old",
         planId: "clock-small",
+      },
+      env
+    );
+    await patchOrgBilling(
+      {
+        orgId: "acme",
         stripeSubscriptionStatus: "canceled",
         stripeCurrentPeriodEnd: periodEnd,
       },

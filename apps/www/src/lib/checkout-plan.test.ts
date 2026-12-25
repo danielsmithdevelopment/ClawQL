@@ -8,6 +8,7 @@ import {
   selfServeCheckoutPlanOrDefault,
 } from './checkout-plan'
 import {
+  billingPortalReturnUrl,
   checkoutSuccessUrl,
   managedConsoleLoginUrl,
   managedConsoleOrigin,
@@ -64,6 +65,8 @@ describe('managedConsole', () => {
     expect(checkoutSuccessUrl({})).toBe(
       'https://cloud.clawql.com/login?next=%2F%3Fcheckout%3Dcomplete',
     )
+    expect(billingPortalReturnUrl({})).toBe('https://cloud.clawql.com/login?next=%2Fsettings')
+    expect(billingPortalReturnUrl({})).not.toContain('checkout=complete')
   })
 
   it('honors NEXT_PUBLIC_CLAWQL_CONSOLE_URL', () => {

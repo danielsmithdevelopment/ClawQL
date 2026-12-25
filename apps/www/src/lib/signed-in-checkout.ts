@@ -64,6 +64,7 @@ export type StartSignedInCheckoutInput = {
   ownerEmail: string
   successUrl: string
   cancelUrl: string
+  billingReturnUrl: string
   choice?: SignedInCheckoutChoice
 }
 
@@ -77,6 +78,7 @@ export async function startSignedInCheckoutSession(
     ownerEmail: input.ownerEmail.trim(),
     successUrl: input.successUrl,
     cancelUrl: input.cancelUrl,
+    billingReturnUrl: input.billingReturnUrl,
     billingMode: 'stripe_checkout',
   }
   if (input.choice?.type === 'new_company') {

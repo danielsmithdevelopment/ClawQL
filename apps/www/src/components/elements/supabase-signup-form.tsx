@@ -42,7 +42,7 @@ export function SupabaseSignupForm({
       setError('Checkout API is not configured.')
       return
     }
-    const { successUrl, cancelUrl } = selfServeCheckoutRedirectUrls()
+    const { successUrl, cancelUrl, billingReturnUrl } = selfServeCheckoutRedirectUrls()
     const choice =
       orgChoiceValue === '__new_company__'
         ? ({ type: 'new_company' } as const)
@@ -55,6 +55,7 @@ export function SupabaseSignupForm({
       ownerEmail: (session.email ?? email).trim(),
       successUrl,
       cancelUrl,
+      billingReturnUrl,
       choice: orgChoices ? choice : undefined,
     })
     window.location.assign(handoff.url)

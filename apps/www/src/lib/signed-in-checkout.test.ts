@@ -44,6 +44,7 @@ describe('signed-in-checkout', () => {
       ownerEmail: 'a@new.co',
       successUrl: 'https://ok',
       cancelUrl: 'https://cancel',
+      billingReturnUrl: 'https://cloud.clawql.com/login?next=%2Fsettings',
     })
     expect(result.kind).toBe('checkout')
     expect(result.url).toContain('checkout.stripe.com')
@@ -74,6 +75,7 @@ describe('signed-in-checkout', () => {
         ownerEmail: 'a@alpha.co',
         successUrl: 'https://ok',
         cancelUrl: 'https://cancel',
+        billingReturnUrl: 'https://cloud.clawql.com/login?next=%2Fsettings',
       }),
     ).rejects.toMatchObject({ name: 'CheckoutOrgChoiceRequiredError' })
   })
@@ -105,6 +107,7 @@ describe('signed-in-checkout', () => {
       ownerEmail: 'a@active.co',
       successUrl: 'https://ok',
       cancelUrl: 'https://cancel',
+      billingReturnUrl: 'https://cloud.clawql.com/login?next=%2Fsettings',
       choice: { type: 'existing', orgId: 'active-co' },
     })
     expect(result.kind).toBe('billing_portal')

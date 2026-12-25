@@ -3,7 +3,12 @@
 import { CheckoutOrgChoice } from '@/components/elements/checkout-org-choice'
 import { type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
 import { hostedPricingCopy } from '@/lib/pricing'
-import { selfServeCheckoutApiUrl, selfServeCheckoutRedirectUrls } from '@/lib/self-serve-checkout'
+import { hostedSelfServeCheckoutOpen } from '@/lib/pricing'
+import {
+  isSelfServeCheckoutConfigured,
+  selfServeCheckoutApiUrl,
+  selfServeCheckoutRedirectUrls,
+} from '@/lib/self-serve-checkout'
 import {
   CheckoutOrgChoiceRequiredError,
   type CheckoutOrgOption,
@@ -30,6 +35,7 @@ export function SelfServeCheckoutForm({
   const [pending, setPending] = useState(false)
   const [orgChoices, setOrgChoices] = useState<CheckoutOrgOption[] | null>(null)
   const [orgChoiceValue, setOrgChoiceValue] = useState('__new_company__')
+  const checkoutLive = hostedSelfServeCheckoutOpen && isSelfServeCheckoutConfigured()
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -39,7 +45,7 @@ export function SelfServeCheckoutForm({
       setError('Checkout API is not configured.')
       return
     }
-    const { successUrl, cancelUrl } = selfServeCheckoutRedirectUrls()
+    const { successUrl, cancelUrl, billingReturnUrl } = selfServeCheckoutRedirectUrls()
     setPending(true)
     try {
       const accessToken = signedInAccessToken?.trim()
@@ -59,6 +65,7 @@ export function SelfServeCheckoutForm({
             ownerEmail: email.trim(),
             successUrl,
             cancelUrl,
+            billingReturnUrl,
             choice,
           })
           window.location.assign(handoff.url)
@@ -155,12 +162,14 @@ export function SelfServeCheckoutForm({
           {error}
         </p>
       ) : null}
-      <Button type="submit" color="dark/light" className="self-start" disabled={pending}>
+      <Button type="submit" color="dark/light" className="self-start" disabled={pending || !checkoutLive}>
         {pending
           ? 'Redirecting…'
           : choosingOrg
             ? 'Continue to billing'
-            : 'Checkout is off until hosted pricing is announced'}
+            : checkoutLive
+              ? 'Continue to checkout'
+              : 'Checkout is off until hosted pricing is announced'}
       </Button>
     </form>
   )

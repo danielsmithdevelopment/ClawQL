@@ -128,6 +128,7 @@ function parseCheckoutSessionBody(
       ownerEmail: string;
       successUrl: string;
       cancelUrl: string;
+      billingReturnUrl: string;
       billingMode?: CheckoutBillingMode;
       existingOrgId?: string;
       newCompany?: boolean;
@@ -143,6 +144,10 @@ function parseCheckoutSessionBody(
   const ownerEmail = typeof b.ownerEmail === "string" ? b.ownerEmail.trim() : "";
   const successUrl = typeof b.successUrl === "string" ? b.successUrl.trim() : "";
   const cancelUrl = typeof b.cancelUrl === "string" ? b.cancelUrl.trim() : "";
+  const billingReturnUrl =
+    typeof b.billingReturnUrl === "string" && b.billingReturnUrl.trim()
+      ? b.billingReturnUrl.trim()
+      : cancelUrl;
   if (!orgName) return { error: "orgName is required" };
   if (!ownerEmail) return { error: "ownerEmail is required" };
   if (!successUrl) return { error: "successUrl is required" };
@@ -171,6 +176,7 @@ function parseCheckoutSessionBody(
     ownerEmail,
     successUrl,
     cancelUrl,
+    billingReturnUrl,
     billingMode,
     existingOrgId,
     newCompany: newCompany || undefined,
@@ -359,7 +365,7 @@ export function attachProvisioningRoutes(
                 const billing = yield* StripeBillingService;
                 const portal = yield* billing.createPortalSession({
                   customerId,
-                  returnUrl: checkout.successUrl,
+                  returnUrl: checkout.billingReturnUrl,
                   env,
                 });
                 return {
