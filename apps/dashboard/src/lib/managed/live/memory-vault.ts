@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import { readdir, readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 
+import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 export const MEMORY_VIEWER_MAX_NOTES = 500;
@@ -207,6 +208,7 @@ function noteFromFile(pathUnderMemory: string, raw: string): VaultMemoryNote {
 export const listOrgVaultNotesEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  readonly requesterUserId?: string | null;
 }): Effect.Effect<VaultMemoryList, Error> =>
   Effect.gen(function* () {
     const root = yield* resolveOrgMemoryRootEffect(input);
@@ -219,6 +221,18 @@ export const listOrgVaultNotesEffect = (input: {
       const note = yield* Effect.tryPromise({
         try: async () => {
           const raw = await readFile(join(root, rel), "utf8");
+          const { isSharedCatalogPath, redactCatalogMarkdownForRequester } = await import(
+            "clawql-memory/visibility/catalog-redact"
+          );
+          if (isSharedCatalogPath(rel)) {
+            const redacted = await redactCatalogMarkdownForRequester({
+              vault: join(root, ".."),
+              markdown: raw,
+              requesterUserId: input.requesterUserId ?? null,
+            });
+            return noteFromFile(rel, redacted);
+          }
+          if (!canReadNoteMarkdown(raw, input.requesterUserId ?? null)) return null;
           return noteFromFile(rel, raw);
         },
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -252,6 +266,7 @@ export const getOrgVaultNoteEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
+    readonly requesterUserId?: string | null;
   },
 ): Effect.Effect<VaultMemoryNote | null, Error> =>
   Effect.gen(function* () {

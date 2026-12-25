@@ -276,6 +276,9 @@ export function AgentChatMessageList() {
                   data-testid="agent-chat-guest-warning"
                 >
                   Anyone with this link can read the whole conversation until it expires.
+                  {selected.usedPrivateNote
+                    ? " This thread used a private note or document, so it cannot be shared by guest link."
+                    : ""}
                 </p>
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   Expiry

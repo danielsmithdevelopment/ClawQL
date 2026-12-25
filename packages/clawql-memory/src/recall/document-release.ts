@@ -16,6 +16,8 @@ import {
 import { Effect } from "effect";
 
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
+import { vaultPathReadable } from "../visibility/readable-paths.js";
 import { getObsidianVaultPath } from "../vault/config.js";
 import { noteTitleFromMarkdown, safeWikilinkDisplay } from "../vault/provider-index.js";
 import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
@@ -80,6 +82,17 @@ function withheldCopy(input: {
   return { withheldReason: `Documents were withheld (${input.reason}).` };
 }
 
+async function pathVisibleToRequester(path: string | undefined): Promise<boolean> {
+  if (!path) return true;
+  const vault = getObsidianVaultPath();
+  if (!vault) return true;
+  return vaultPathReadable({
+    vault,
+    path,
+    requesterUserId: requesterUserIdFromMcpContext(),
+  });
+}
+
 export async function filterMemoryRecallResult(
   result: MemoryRecallResult
 ): Promise<MemoryRecallResult & DocumentReleaseFilterMeta> {
@@ -99,12 +112,18 @@ export async function filterMemoryRecallResult(
     return false;
   };
 
-  const results = (result.results ?? []).filter((hit: RecallHit) =>
-    allowed(hit.path, hit.ifcLabels ?? [])
-  );
-  const hits = (result.hits ?? []).filter((hit: NormalizedRecallHit) =>
-    allowed(hit.path, labelsFromHit(hit))
-  );
+  const visibleResults: RecallHit[] = [];
+  for (const hit of result.results ?? []) {
+    if (!(await pathVisibleToRequester(hit.path))) continue;
+    if (allowed(hit.path, hit.ifcLabels ?? [])) visibleResults.push(hit);
+  }
+  const visibleHits: NormalizedRecallHit[] = [];
+  for (const hit of result.hits ?? []) {
+    if (!(await pathVisibleToRequester(hit.path))) continue;
+    if (allowed(hit.path, labelsFromHit(hit))) visibleHits.push(hit);
+  }
+  const results = visibleResults;
+  const hits = visibleHits;
   const withheld = refused.size;
   const lastReason = [...refused.values()][0] ?? "local_only";
   const sessionIfcLabels = [
@@ -174,6 +193,7 @@ async function surveyRowAllowed(
   allowed: (path: string | undefined, labels: readonly string[]) => boolean
 ): Promise<boolean> {
   if (row.path) {
+    if (!(await pathVisibleToRequester(row.path))) return false;
     const labels = await labelsForSurveyPath(row.path);
     return allowed(row.path, labels);
   }
@@ -208,6 +228,12 @@ export async function filterReadAroundResult(
   const ctx = getMcpRequestContext();
   const destination = destinationFromAiProvider(ctx?.aiProvider);
   const policy = await loadPolicy();
+  if (markdown && !canReadNoteMarkdown(markdown, requesterUserIdFromMcpContext())) {
+    return { ok: false, error: "not_found", path: result.path, withheld: 0 };
+  }
+  if (!markdown && result.path && !(await pathVisibleToRequester(result.path))) {
+    return { ok: false, error: "not_found", path: result.path, withheld: 0 };
+  }
   const labels = result.ifcLabels ?? (markdown ? readIfcLabelsFromMarkdown(markdown) : []);
   const decision = decideNote({
     path: result.path,

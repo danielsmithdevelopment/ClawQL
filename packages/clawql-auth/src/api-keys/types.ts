@@ -46,6 +46,8 @@ export type IssueApiKeyInput = {
   expiresAt?: Date | string;
   /** T24: AI provider the key's app sends text to. Unset means not recorded. */
   aiProvider?: string;
+  /** T43: console user who created the key. Older callers omit this. */
+  ownerUserId?: string;
 };
 
 export type IssueApiKeyResult = {

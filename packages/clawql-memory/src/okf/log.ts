@@ -38,6 +38,16 @@ export type OkfLogEntry = {
 /** Unlocked body — caller must hold the vault write lock (or accept races). */
 async function appendOkfMemoryLogUnlocked(vaultRoot: string, entry: OkfLogEntry): Promise<void> {
   if (process.env.CLAWQL_MEMORY_OKF_LOG?.trim() === "0") return;
+  try {
+    const { readVaultTextFile } = await import("../vault/utils.js");
+    const { noteAccessFromMarkdown } = await import("../visibility/can-read-note.js");
+    const note = await readVaultTextFile(vaultRoot, entry.path);
+    const access = noteAccessFromMarkdown(note);
+    if (access.visibility !== "org") return;
+  } catch {
+    // If the note cannot be read, do not name it in the shared log.
+    return;
+  }
 
   const rel = okfLogFileRel(memoryRecallScanRoot());
   let existing: string;
