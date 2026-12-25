@@ -25,6 +25,36 @@ describe("self-hosted document policy command", () => {
     expect(saved.allowedProviders).toEqual(["anthropic"]);
   });
 
+  it("allows cloud providers when CLAWQL_HOME is unset", async () => {
+    const userHome = await mkdtemp(join(tmpdir(), "clawql-doc-policy-default-"));
+    const prevHome = process.env.HOME;
+    const prevClawqlHome = process.env.CLAWQL_HOME;
+    process.env.HOME = userHome;
+    delete process.env.CLAWQL_HOME;
+    try {
+      expect(
+        await runDocumentsPolicyCli({
+          action: "allow-cloud",
+          providers: "anthropic",
+          env: { HOME: userHome },
+        })
+      ).toBe(0);
+      const saved = JSON.parse(
+        await readFile(join(userHome, ".ClawQL", "Dashboard", "data-policy.json"), "utf8")
+      ) as {
+        documents: string;
+        allowedProviders: string[];
+      };
+      expect(saved.documents).toBe("cloud_allowed");
+      expect(saved.allowedProviders).toEqual(["anthropic"]);
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      if (prevClawqlHome === undefined) delete process.env.CLAWQL_HOME;
+      else process.env.CLAWQL_HOME = prevClawqlHome;
+    }
+  });
+
   it("refuses the command on a hosted multi-tenant install", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-doc-policy-hosted-"));
     expect(

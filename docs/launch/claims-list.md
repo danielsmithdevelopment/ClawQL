@@ -84,7 +84,6 @@ Every website `page.tsx`, the root README, and getting-started docs are listed. 
 | `apps/docs-astro/src/content/docs/getting-started/inference.mdx`          | Published getting started          |
 | `apps/docs-astro/src/content/docs/getting-started/local-inference.mdx`    | Published getting started          |
 | `apps/docs-astro/src/content/docs/getting-started/migrate-to-8.0.mdx`     | Published getting started          |
-| `apps/docs-astro/src/content/docs/getting-started/ontologiql-runner.mdx`  | Published getting started          |
 
 ## Uptime
 
