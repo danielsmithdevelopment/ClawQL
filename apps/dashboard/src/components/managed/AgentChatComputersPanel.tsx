@@ -141,7 +141,7 @@ export function AgentChatComputersPanel() {
             </span>
             .
           </p>
-          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-xs">
+          <pre className="mt-2 max-w-full overflow-x-hidden whitespace-pre-wrap break-words rounded-md bg-muted p-2 text-xs [overflow-wrap:anywhere]">
             {visiblePairing.command}
           </pre>
           <Button
