@@ -1,6 +1,6 @@
 # Cloud Agent Chat journal schema
 
-Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). Guest-link hashes live beside it in `Dashboard/agent-chat-guest-links.json` (cleartext tokens are never stored).
+Durable path: `Dashboard/agent-sessions.json` (multi-tenant: `orgs/<orgId>/Dashboard/agent-sessions.json`). When `CLAWQL_STATE_DATABASE_URL` is set, each thread is a row at `Dashboard/agent-sessions/<sessionId>.json` with secret fields encrypted, and the thread list is read from those rows. Guest-link hashes live beside it in `Dashboard/agent-chat-guest-links.json` (cleartext tokens are never stored).
 
 ## Versioning
 

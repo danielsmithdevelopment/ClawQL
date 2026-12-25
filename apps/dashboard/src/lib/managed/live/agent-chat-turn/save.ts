@@ -37,10 +37,14 @@ import { recordAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import {
   appendAgentChatActivity,
   mutateAgentChatJournalEffect,
+  readAgentChatSessionRowEffect,
   replaceAgentChatSession,
+  resolveAgentSessionJournalPathEffect,
+  writeAgentChatSessionRowEffect,
   type AgentChatChange,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { shouldUsePostgresJsonState } from "clawql-core";
 
 export async function recordAgentChatUsageOrNote(input: {
   readonly orgId: string;
@@ -84,64 +88,95 @@ export async function saveSession(
     ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
     : await Effect.runPromise(loadDocumentDataPolicyEffect({ env }));
   const { aiProviderForConsoleAgent } = await import("clawql-agents");
+  const merge = (current: AgentChatSession | undefined): AgentChatSession | null => {
+    if (runnerEventSeq != null && current && (current.runnerEventSeq ?? 0) >= runnerEventSeq) {
+      return null;
+    }
+    const seen = new Set((current?.messages ?? []).map((message) => message.id));
+    const messages = [
+      ...(current?.messages ?? []),
+      ...session.messages.filter((message) => !seen.has(message.id)),
+    ];
+    const queued =
+      !replaceQueue && (session.queued?.length ?? 0) === 0 && (current?.queued?.length ?? 0) > 0
+        ? (current?.queued ?? [])
+        : (session.queued ?? []);
+    const activity =
+      (session.activity?.length ?? 0) >= (current?.activity?.length ?? 0)
+        ? (session.activity ?? current?.activity ?? [])
+        : (current?.activity ?? []);
+    const changes =
+      (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
+        ? (session.changes ?? current?.changes ?? [])
+        : (current?.changes ?? []);
+    const merged = current ? { ...session, messages, queued, activity, changes } : session;
+    const texts = [
+      ...merged.messages.map((message) => message.text),
+      ...(merged.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+    ];
+    const maybeDocument = texts.some(
+      (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
+    );
+    const cloudProvider =
+      merged.providerId === "anthropic" ||
+      merged.providerId === "openai" ||
+      merged.providerId === "google" ||
+      merged.providerId === "xai"
+        ? merged.providerId
+        : null;
+    const provider =
+      cloudProvider ??
+      aiProviderForConsoleAgent({
+        agentId: merged.providerId,
+        localModel: merged.providerId === "local",
+      });
+    const destination = destinationFromAiProvider(provider === "unknown" ? null : provider);
+    const usedLocalOnly =
+      maybeDocument &&
+      (threadUsedLocalOnlyDocumentText({ texts, policy, destination }) ||
+        (destination.kind === "org-computer" && policy.documents !== "cloud_allowed"));
+    return {
+      ...merged,
+      localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,
+      runnerEventSeq:
+        runnerEventSeq ?? Math.max(current?.runnerEventSeq ?? 0, merged.runnerEventSeq ?? 0),
+    };
+  };
+
+  const journalPath = await Effect.runPromise(resolveAgentSessionJournalPathEffect({ orgId, env }));
+  if (shouldUsePostgresJsonState(journalPath, env)) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const current = await Effect.runPromise(
+        readAgentChatSessionRowEffect({ id: session.id, orgId, env })
+      );
+      const next = merge(current ?? undefined);
+      if (!next) return current!;
+      try {
+        await Effect.runPromise(
+          writeAgentChatSessionRowEffect({
+            orgId,
+            env,
+            before: current,
+            next,
+          })
+        );
+        return next;
+      } catch (cause) {
+        if (cause instanceof Error && cause.message === "agent-session conflict") continue;
+        throw cause;
+      }
+    }
+    throw new Error("agent session update conflicted too many times");
+  }
+
   return Effect.runPromise(
     mutateAgentChatJournalEffect({
       orgId,
       env,
       mutate: (sessions) => {
         const current = sessions.find((row) => row.id === session.id);
-        if (runnerEventSeq != null && current && (current.runnerEventSeq ?? 0) >= runnerEventSeq) {
-          return { sessions, result: current };
-        }
-        const seen = new Set((current?.messages ?? []).map((message) => message.id));
-        const messages = [
-          ...(current?.messages ?? []),
-          ...session.messages.filter((message) => !seen.has(message.id)),
-        ];
-        const queued =
-          !replaceQueue && (session.queued?.length ?? 0) === 0 && (current?.queued?.length ?? 0) > 0
-            ? (current?.queued ?? [])
-            : (session.queued ?? []);
-        const activity =
-          (session.activity?.length ?? 0) >= (current?.activity?.length ?? 0)
-            ? (session.activity ?? current?.activity ?? [])
-            : (current?.activity ?? []);
-        const changes =
-          (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
-            ? (session.changes ?? current?.changes ?? [])
-            : (current?.changes ?? []);
-        const merged = current ? { ...session, messages, queued, activity, changes } : session;
-        const texts = [
-          ...merged.messages.map((message) => message.text),
-          ...(merged.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
-        ];
-        const maybeDocument = texts.some(
-          (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
-        );
-        const cloudProvider =
-          merged.providerId === "anthropic" ||
-          merged.providerId === "openai" ||
-          merged.providerId === "google" ||
-          merged.providerId === "xai"
-            ? merged.providerId
-            : null;
-        const provider =
-          cloudProvider ??
-          aiProviderForConsoleAgent({
-            agentId: merged.providerId,
-            localModel: merged.providerId === "local",
-          });
-        const destination = destinationFromAiProvider(provider === "unknown" ? null : provider);
-        const usedLocalOnly =
-          maybeDocument &&
-          (threadUsedLocalOnlyDocumentText({ texts, policy, destination }) ||
-            (destination.kind === "org-computer" && policy.documents !== "cloud_allowed"));
-        const next = {
-          ...merged,
-          localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,
-          runnerEventSeq:
-            runnerEventSeq ?? Math.max(current?.runnerEventSeq ?? 0, merged.runnerEventSeq ?? 0),
-        };
+        const next = merge(current);
+        if (!next) return { sessions, result: current! };
         return {
           sessions: replaceAgentChatSession(sessions, next),
           result: next,
