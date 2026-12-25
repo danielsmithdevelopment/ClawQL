@@ -176,4 +176,41 @@ describe("mesh local browser handoff", () => {
     );
     expect(expired).toBeNull();
   });
+
+  it("gives a stored handoff to only one of two simultaneous takes", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-browser-local-take-"));
+    const env = envFor(home);
+    await Effect.runPromise(
+      rememberBrowserLocalCompleteEffect({
+        orgId: "org_local",
+        sessionId: "acs_handoff",
+        ownerUserId: "user_owner",
+        handoff: {
+          url: "https://gpu-box.tailnet.ts.net",
+          model: "qwen4-35b-a3b",
+          messages: [{ role: "user", content: "hi" }],
+        },
+        env,
+      })
+    );
+    const takes = await Promise.all([
+      Effect.runPromise(
+        takeBrowserLocalCompleteEffect({
+          orgId: "org_local",
+          sessionId: "acs_handoff",
+          actorUserId: "user_owner",
+          env,
+        })
+      ),
+      Effect.runPromise(
+        takeBrowserLocalCompleteEffect({
+          orgId: "org_local",
+          sessionId: "acs_handoff",
+          actorUserId: "user_owner",
+          env,
+        })
+      ),
+    ]);
+    expect(takes.filter((row) => row !== null)).toHaveLength(1);
+  });
 });

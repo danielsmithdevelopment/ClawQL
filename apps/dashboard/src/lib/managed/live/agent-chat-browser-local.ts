@@ -6,7 +6,7 @@
  * Pending handoffs live in the org-scoped managed store so a second console
  * server or a restart can still return them to the session owner.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { isLoopbackHostname } from "@/lib/managed/local-inference-url";
@@ -60,9 +60,10 @@ function parseHandoffFile(parsed: Record<string, unknown> | null): HandoffFile {
         ? row.messages.flatMap((item) => {
             if (!item || typeof item !== "object") return [];
             const message = item as Record<string, unknown>;
-            if (message.role !== "user" && message.role !== "assistant") return [];
+            const role = message.role;
+            if (role !== "user" && role !== "assistant") return [];
             if (typeof message.content !== "string") return [];
-            return [{ role: message.role, content: message.content }];
+            return [{ role, content: message.content }];
           })
         : [];
       handoffs[sessionId] = {
@@ -77,26 +78,22 @@ function parseHandoffFile(parsed: Record<string, unknown> | null): HandoffFile {
   return { version: 1, handoffs };
 }
 
-const loadHandoffFileEffect = (input: {
+const updateHandoffFileEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ path: string; file: HandoffFile }, Error> =>
+  readonly change: (file: HandoffFile) => HandoffFile;
+}): Effect.Effect<HandoffFile, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveHandoffPathEffect(input);
-    const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+    const next = yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(path, (current) => {
+          const file = input.change(parseHandoffFile(current));
+          return { version: 1, handoffs: file.handoffs };
+        }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return { path, file: parseHandoffFile(parsed) };
-  });
-
-const saveHandoffFileEffect = (input: {
-  readonly path: string;
-  readonly file: HandoffFile;
-}): Effect.Effect<void, Error> =>
-  Effect.tryPromise({
-    try: () => writeJsonObjectFileAtomic(input.path, input.file, { mode: 0o600 }),
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    return parseHandoffFile(next);
   });
 
 function publicHandoff(row: StoredHandoff): BrowserLocalCompleteHandoff {
@@ -118,15 +115,22 @@ export const rememberBrowserLocalCompleteEffect = (input: {
   readonly now?: Date;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const loaded = yield* loadHandoffFileEffect(input);
     const now = input.now ?? new Date();
-    const next: Record<string, StoredHandoff> = { ...loaded.file.handoffs };
-    next[input.sessionId] = {
-      ...input.handoff,
-      ownerUserId: input.ownerUserId?.trim() || "",
-      expiresAt: new Date(now.getTime() + BROWSER_LOCAL_HANDOFF_TTL_MS).toISOString(),
-    };
-    yield* saveHandoffFileEffect({ path: loaded.path, file: { version: 1, handoffs: next } });
+    yield* updateHandoffFileEffect({
+      orgId: input.orgId,
+      env: input.env,
+      change: (file) => ({
+        version: 1,
+        handoffs: {
+          ...file.handoffs,
+          [input.sessionId]: {
+            ...input.handoff,
+            ownerUserId: input.ownerUserId?.trim() || "",
+            expiresAt: new Date(now.getTime() + BROWSER_LOCAL_HANDOFF_TTL_MS).toISOString(),
+          },
+        },
+      }),
+    });
   });
 
 export const peekBrowserLocalCompleteEffect = (input: {
@@ -137,18 +141,26 @@ export const peekBrowserLocalCompleteEffect = (input: {
   readonly now?: Date;
 }): Effect.Effect<BrowserLocalCompleteHandoff | null, Error> =>
   Effect.gen(function* () {
-    const loaded = yield* loadHandoffFileEffect(input);
-    const row = loaded.file.handoffs[input.sessionId];
-    if (!row) return null;
     const now = input.now ?? new Date();
-    if (Date.parse(row.expiresAt) <= now.getTime()) {
-      const next = { ...loaded.file.handoffs };
-      delete next[input.sessionId];
-      yield* saveHandoffFileEffect({ path: loaded.path, file: { version: 1, handoffs: next } });
-      return null;
-    }
-    if (!ownerMatches(row, input.actorUserId)) return null;
-    return publicHandoff(row);
+    let visible: BrowserLocalCompleteHandoff | null = null;
+    yield* updateHandoffFileEffect({
+      orgId: input.orgId,
+      env: input.env,
+      change: (file) => {
+        visible = null;
+        const row = file.handoffs[input.sessionId];
+        if (!row) return file;
+        if (Date.parse(row.expiresAt) <= now.getTime()) {
+          const handoffs = { ...file.handoffs };
+          delete handoffs[input.sessionId];
+          return { version: 1, handoffs };
+        }
+        if (!ownerMatches(row, input.actorUserId)) return file;
+        visible = publicHandoff(row);
+        return file;
+      },
+    });
+    return visible;
   });
 
 export const takeBrowserLocalCompleteEffect = (input: {
@@ -159,13 +171,27 @@ export const takeBrowserLocalCompleteEffect = (input: {
   readonly now?: Date;
 }): Effect.Effect<BrowserLocalCompleteHandoff | null, Error> =>
   Effect.gen(function* () {
-    const peeked = yield* peekBrowserLocalCompleteEffect(input);
-    if (!peeked) return null;
-    const loaded = yield* loadHandoffFileEffect(input);
-    const next = { ...loaded.file.handoffs };
-    delete next[input.sessionId];
-    yield* saveHandoffFileEffect({ path: loaded.path, file: { version: 1, handoffs: next } });
-    return peeked;
+    const now = input.now ?? new Date();
+    let taken: BrowserLocalCompleteHandoff | null = null;
+    yield* updateHandoffFileEffect({
+      orgId: input.orgId,
+      env: input.env,
+      change: (file) => {
+        taken = null;
+        const row = file.handoffs[input.sessionId];
+        if (!row) return file;
+        const handoffs = { ...file.handoffs };
+        if (Date.parse(row.expiresAt) <= now.getTime()) {
+          delete handoffs[input.sessionId];
+          return { version: 1, handoffs };
+        }
+        if (!ownerMatches(row, input.actorUserId)) return file;
+        delete handoffs[input.sessionId];
+        taken = publicHandoff(row);
+        return { version: 1, handoffs };
+      },
+    });
+    return taken;
   });
 
 export const clearBrowserLocalCompleteEffect = (input: {
@@ -174,11 +200,16 @@ export const clearBrowserLocalCompleteEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const loaded = yield* loadHandoffFileEffect(input);
-    if (!loaded.file.handoffs[input.sessionId]) return;
-    const next = { ...loaded.file.handoffs };
-    delete next[input.sessionId];
-    yield* saveHandoffFileEffect({ path: loaded.path, file: { version: 1, handoffs: next } });
+    yield* updateHandoffFileEffect({
+      orgId: input.orgId,
+      env: input.env,
+      change: (file) => {
+        if (!file.handoffs[input.sessionId]) return file;
+        const handoffs = { ...file.handoffs };
+        delete handoffs[input.sessionId];
+        return { version: 1, handoffs };
+      },
+    });
   });
 
 export const resetBrowserLocalCompleteForTestsEffect = (input: {
@@ -186,8 +217,11 @@ export const resetBrowserLocalCompleteForTestsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const path = yield* resolveHandoffPathEffect(input);
-    yield* saveHandoffFileEffect({ path, file: { version: 1, handoffs: {} } });
+    yield* updateHandoffFileEffect({
+      orgId: input.orgId,
+      env: input.env,
+      change: () => ({ version: 1, handoffs: {} }),
+    });
   });
 
 export function isMeshLocalEndpoint(url: string): boolean {
