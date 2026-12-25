@@ -56,7 +56,9 @@ import {
   warnIfMcpOAuthAuditDisabled,
   warnIfMcpOAuthHs256Only,
   warnIfMcpOAuthAdminKeyMissing,
+  GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
   type AtrClaims,
+  type GatewayAuthError,
 } from "clawql-auth/gateway";
 import { Effect } from "effect";
 import {
@@ -64,6 +66,7 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
+import { writeGatewayAuthHttpFailure } from "./gateway-auth-failure.js";
 import {
   grpcBillingClaimsFromAuthContext,
   hostedGrpcMetadataBillingAllows,
@@ -491,10 +494,20 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       const result = await Effect.runPromise(
         resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
           Effect.map((claims) => ({ ok: true, claims }) as const),
-          Effect.catch((err) => Effect.succeed({ ok: false, error: err.reason } as const))
+          Effect.catch((err: GatewayAuthError) =>
+            Effect.succeed({
+              ok: false,
+              error: err.status === 503 ? GATEWAY_AUTH_UNAVAILABLE_MESSAGE : err.reason,
+              unavailable: err.status === 503,
+            } as const)
+          )
         )
       );
       if (!result.ok) {
+        if (result.unavailable) {
+          writeGatewayAuthHttpFailure(res, result);
+          return;
+        }
         // MCP OAuth discovery challenge (RFC 9728): clients follow resource_metadata
         // to the protected-resource doc on this MCP origin.
         if (mcpOAuthRuntime) {

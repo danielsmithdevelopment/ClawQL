@@ -164,13 +164,24 @@ export function createCreditsHateoasAuthMiddleware(
           resolveAtrClaimsFromHeadersEffect(req.headers, authConfig)
         );
         if (Exit.isFailure(exit)) {
-          sendAuthFailure(
-            req,
-            res,
-            401,
-            "Sign in required",
-            authErrorMessage(Cause.squash(exit.cause))
-          );
+          const squashed = Cause.squash(exit.cause);
+          const unavailable =
+            squashed &&
+            typeof squashed === "object" &&
+            "status" in squashed &&
+            (squashed as { status?: unknown }).status === 503;
+          if (unavailable) {
+            console.error("[clawql-credits] authentication store unavailable:", squashed);
+            sendAuthFailure(
+              req,
+              res,
+              503,
+              "Temporarily unavailable",
+              "Authentication is temporarily unavailable"
+            );
+            return;
+          }
+          sendAuthFailure(req, res, 401, "Sign in required", authErrorMessage(squashed));
           return;
         }
         const claims = exit.value;

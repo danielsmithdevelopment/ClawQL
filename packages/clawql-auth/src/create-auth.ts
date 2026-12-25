@@ -81,11 +81,11 @@ export type ClawQLAuth = {
   readonly apiKeys: IssuedApiKeyStore | undefined;
   /** Pluggable secret backend (OAuth tokens, keys, nonces). Lazy-default SQLite. */
   readonly secretStore: SecretStore;
-  /** Sync claim resolution for `noAuth` / `apiKey`; `oidc` / `mcpOAuth` require Effect. */
+  /** Claim resolution for `noAuth` / `apiKey`; `oidc` / `mcpOAuth` require Effect. */
   resolveClaims(
     headers?: AuthHeaderSource
-  ): { ok: true; claims: AtrClaims } | { ok: false; error: string };
-  /** Effect claim resolution (supports oidc JWT verify + sync modes). */
+  ): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean }>;
+  /** Effect claim resolution (supports oidc JWT verify + apiKey modes). */
   resolveClaimsEffect(headers?: AuthHeaderSource): Effect.Effect<AtrClaims, GatewayAuthError>;
   /** Effect form of tool-access policy — fails on the typed AuthPolicyError channel. */
   assertToolAccessEffect(
@@ -115,8 +115,8 @@ function composeApiKeyClaimsResolver(
   if (issued && !explicit) return issued.asClaimsResolver();
   if (!issued && explicit) return explicit;
   const issuedResolver = issued!.asClaimsResolver();
-  return (presented, headers) => {
-    const fromIssued = issuedResolver(presented, headers);
+  return async (presented, headers) => {
+    const fromIssued = await issuedResolver(presented, headers);
     if (fromIssued !== null) return fromIssued;
     return explicit!(presented, headers);
   };

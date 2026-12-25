@@ -39,12 +39,12 @@ const { secret, record } = await Effect.runPromise(
 );
 // `secret` shown once — format `cqk_<id>_<random>`; only salted hash is stored.
 
-const check = auth.resolveClaims({ "x-api-key": secret });
+const check = await auth.resolveClaims({ "x-api-key": secret });
 // → ATR claims with orgId / virtualKeyId / scope
 ```
 
 - **Issue / validate / revoke / listActive** live in `IssuedApiKeyStore` — Effect-primary; run with `Effect.runPromise` (or `IssuedApiKeyStoreService` + `createIssuedApiKeyStoreLayer` for `Effect.provide`)
-- Gateway wires `asClaimsResolver()` automatically when `apiKeyStorePath` is set (stays a synchronous façade for `gateway.ts`'s sync host boundary)
+- Gateway wires `asClaimsResolver()` automatically when `apiKeyStorePath` is set. The resolver is asynchronous so a Postgres-backed store is read on every check.
 - Optional `authEventSink` for WORM (`API_KEY_ISSUED` / `USED` / `REVOKED` / `INVALID`)
 
 ## SecretStore (pluggable backends)

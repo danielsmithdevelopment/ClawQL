@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { createIssuedApiKeyStore } from "clawql-auth";
+import {
+  createIssuedApiKeyStore,
+  issuedApiKeyStoreReadCountForTests,
+  resetIssuedApiKeyStoreReadCountForTests,
+} from "clawql-auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getClawqlGatewayAuth, resetClawqlGatewayAuthForTests } from "./gateway-auth.js";
 
@@ -37,6 +41,8 @@ describe("gateway auth issued keys for new orgs", () => {
     "CLAWQL_API_KEYS_PATH",
     "CLAWQL_AUTH_ISSUED_API_KEYS",
     "CLAWQL_API_KEY",
+    "CLAWQL_STATE_DATABASE_URL",
+    "CLAWQL_STATE_SYSTEM_DATABASE_URL",
   ] as const;
   const savedEnv = new Map<string, string | undefined>();
 
@@ -72,6 +78,8 @@ describe("gateway auth issued keys for new orgs", () => {
     delete process.env.CLAWQL_API_KEYS_PATH;
     delete process.env.CLAWQL_AUTH_ISSUED_API_KEYS;
     delete process.env.CLAWQL_API_KEY;
+    delete process.env.CLAWQL_STATE_DATABASE_URL;
+    delete process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
     const home = mkdtempSync(join(tmpdir(), "clawql-new-org-keys-"));
     dirs.push(home);
     process.env.CLAWQL_HOME = home;
@@ -106,7 +114,7 @@ describe("gateway auth issued keys for new orgs", () => {
     const home = setupHome();
     const orgA = await issueOrgKey(home, "org-a");
 
-    const first = resolveBearer(orgA.secret);
+    const first = await resolveBearer(orgA.secret);
     expect(first.ok).toBe(true);
     if (first.ok) {
       expect(first.claims.orgId).toBe("org-a");
@@ -114,7 +122,7 @@ describe("gateway auth issued keys for new orgs", () => {
     }
 
     const orgB = await issueOrgKey(home, "org-b");
-    const second = resolveBearer(orgB.secret);
+    const second = await resolveBearer(orgB.secret);
     expect(second.ok).toBe(true);
     if (second.ok) {
       expect(second.claims.orgId).toBe("org-b");
@@ -128,7 +136,7 @@ describe("gateway auth issued keys for new orgs", () => {
     getClawqlGatewayAuth();
 
     const orgA = await issueOrgKey(home, "org-a");
-    const claims = resolveBearer(orgA.secret);
+    const claims = await resolveBearer(orgA.secret);
     expect(claims.ok).toBe(true);
     if (claims.ok) {
       expect(claims.claims.orgId).toBe("org-a");
@@ -139,30 +147,30 @@ describe("gateway auth issued keys for new orgs", () => {
   it("refuses org B's key on the next request after revoke", async () => {
     const home = setupHome();
     const orgA = await issueOrgKey(home, "org-a");
-    expect(resolveBearer(orgA.secret).ok).toBe(true);
+    expect((await resolveBearer(orgA.secret)).ok).toBe(true);
 
     const orgB = await issueOrgKey(home, "org-b");
-    const accepted = resolveBearer(orgB.secret);
+    const accepted = await resolveBearer(orgB.secret);
     expect(accepted.ok).toBe(true);
 
     const store = createIssuedApiKeyStore({ path: orgB.path });
     await Effect.runPromise(store.revoke(orgB.keyId));
 
-    const refused = resolveBearer(orgB.secret);
+    const refused = await resolveBearer(orgB.secret);
     expect(refused.ok).toBe(false);
   });
 
   it("refuses org B's key after org B's folder is deleted", async () => {
     const home = setupHome();
     const orgA = await issueOrgKey(home, "org-a");
-    expect(resolveBearer(orgA.secret).ok).toBe(true);
+    expect((await resolveBearer(orgA.secret)).ok).toBe(true);
 
     const orgB = await issueOrgKey(home, "org-b");
-    expect(resolveBearer(orgB.secret).ok).toBe(true);
+    expect((await resolveBearer(orgB.secret)).ok).toBe(true);
 
     rmSync(join(home, "orgs", "org-b"), { recursive: true, force: true });
 
-    const refused = resolveBearer(orgB.secret);
+    const refused = await resolveBearer(orgB.secret);
     expect(refused.ok).toBe(false);
   });
 
@@ -178,22 +186,44 @@ describe("gateway auth issued keys for new orgs", () => {
 
     for (let i = 0; i < 1000; i += 1) {
       const presented = `cqk_${i.toString(16).padStart(16, "0")}_badsecretvalue`;
-      const result = resolveBearer(presented);
+      const result = await resolveBearer(presented);
       expect(result.ok).toBe(false);
     }
 
     expect(orgFolderListing.count).toBeLessThanOrEqual(2);
   });
 
+  it("one good or bad issued key reads one org store across 200 orgs", async () => {
+    const home = setupHome();
+    let targetSecret = "";
+    let targetId = "";
+    for (let i = 0; i < 200; i += 1) {
+      const issued = await issueOrgKey(home, `org-${i.toString().padStart(3, "0")}`);
+      if (i === 42) {
+        targetSecret = issued.secret;
+        targetId = issued.keyId;
+      }
+    }
+    resetIssuedApiKeyStoreReadCountForTests();
+    const accepted = await resolveBearer(targetSecret);
+    expect(accepted.ok).toBe(true);
+    expect(issuedApiKeyStoreReadCountForTests()).toBe(1);
+
+    resetIssuedApiKeyStoreReadCountForTests();
+    const refused = await resolveBearer(`cqk_${targetId.slice(4)}_not-the-real-secret`);
+    expect(refused.ok).toBe(false);
+    expect(issuedApiKeyStoreReadCountForTests()).toBe(1);
+  });
+
   it("returns the same error as before for a wrong key", async () => {
     const home = setupHome();
     const orgA = await issueOrgKey(home, "org-a");
-    expect(resolveBearer(orgA.secret).ok).toBe(true);
+    expect((await resolveBearer(orgA.secret)).ok).toBe(true);
 
-    const wrongIssued = resolveBearer("cqk_aaaaaaaaaaaaaaaa_notarealsecret");
+    const wrongIssued = await resolveBearer("cqk_aaaaaaaaaaaaaaaa_notarealsecret");
     expect(wrongIssued).toEqual({ ok: false, error: "Issued API key rejected" });
 
-    const wrongPlain = resolveBearer("not-a-key");
+    const wrongPlain = await resolveBearer("not-a-key");
     expect(wrongPlain).toEqual({ ok: false, error: "Invalid or missing API key" });
   });
 });

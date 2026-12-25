@@ -14,11 +14,32 @@ import {
 
 export type AuthMode = "noAuth" | "apiKey" | "oidc" | "mcpOAuth";
 
+/** Fixed client message when the auth store cannot be read. Never includes a database URL. */
+export const GATEWAY_AUTH_UNAVAILABLE_MESSAGE = "Authentication is temporarily unavailable";
+
 /** Typed failure for gateway auth resolution (Effect failure channel). */
 export class GatewayAuthError extends Data.TaggedError("GatewayAuthError")<{
   readonly reason: string;
   readonly cause?: unknown;
+  readonly status?: 401 | 503;
 }> {}
+
+export function isGatewayAuthUnavailable(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const rec = error as {
+    status?: unknown;
+    reason?: unknown;
+    message?: unknown;
+    unavailable?: unknown;
+  };
+  if (rec.unavailable === true || rec.status === 503) return true;
+  const text = `${typeof rec.reason === "string" ? rec.reason : ""} ${
+    typeof rec.message === "string" ? rec.message : ""
+  }`;
+  return /store unavailable|state database unavailable|Issued API key store unavailable/i.test(
+    text
+  );
+}
 
 function apiKeysEqual(presented: string, expected: string): boolean {
   const a = Buffer.from(presented, "utf8");
@@ -84,15 +105,19 @@ export type AtrClaims = {
   aiProvider?: string;
 };
 
+export type ApiKeyClaimsResolveResult =
+  { ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean } | null;
+
 /**
- * Optional sync resolver for presented API keys that are not the static
- * `CLAWQL_API_KEY` (e.g. clawql-inference virtual keys). Injected by the MCP
- * HTTP process so `clawql-auth` stays free of an inference dependency.
+ * Resolver for presented API keys that are not the static
+ * `CLAWQL_API_KEY` (e.g. issued `cqk_` keys or clawql-inference virtual keys).
+ * Injected by the MCP HTTP process so `clawql-auth` stays free of an inference
+ * dependency. May return a Promise so issued-key checks can read Postgres.
  */
 export type ApiKeyClaimsResolver = (
   presented: string,
   headers: AuthHeaderSource
-) => { ok: true; claims: AtrClaims } | { ok: false; error: string } | null;
+) => ApiKeyClaimsResolveResult | Promise<ApiKeyClaimsResolveResult>;
 
 export type GatewayAuthConfig = {
   mode: AuthMode;
@@ -200,13 +225,14 @@ function headerValue(headers: AuthHeaderSource, name: string): string | undefine
 }
 
 /**
- * Sync claim resolution for `noAuth` / `apiKey` (internal helper).
- * For `oidc`, returns an error directing callers to {@link resolveAtrClaimsFromHeadersEffect}.
+ * Claim resolution for `noAuth` / `apiKey`. Asynchronous so issued API keys can
+ * be read from Postgres. For `oidc`, returns an error directing callers to
+ * {@link resolveAtrClaimsFromHeadersEffect}.
  */
-export function resolveAtrClaimsFromHeaders(
+export async function resolveAtrClaimsFromHeaders(
   headers: AuthHeaderSource = {},
   config: GatewayAuthConfig = Effect.runSync(loadGatewayAuthConfig())
-): { ok: true; claims: AtrClaims } | { ok: false; error: string } {
+): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean }> {
   if (config.mode === "oidc" || config.mode === "mcpOAuth") {
     return {
       ok: false,
@@ -238,8 +264,19 @@ export function resolveAtrClaimsFromHeaders(
   // Prefer VK over static CLAWQL_API_KEY so managed gateways that set both to the
   // same secret still get tenant claims (not spoofable client headers).
   if (config.apiKeyClaimsResolver) {
-    const resolved = config.apiKeyClaimsResolver(presented, headers);
-    if (resolved) return resolved;
+    try {
+      const resolved = await config.apiKeyClaimsResolver(presented, headers);
+      if (resolved) {
+        if (resolved.ok === false && isGatewayAuthUnavailable(resolved)) {
+          console.error("[clawql-auth] issued API key store unavailable:", resolved.error);
+          return { ok: false, error: GATEWAY_AUTH_UNAVAILABLE_MESSAGE, unavailable: true };
+        }
+        return resolved;
+      }
+    } catch (cause) {
+      console.error("[clawql-auth] issued API key store unavailable:", cause);
+      return { ok: false, error: GATEWAY_AUTH_UNAVAILABLE_MESSAGE, unavailable: true };
+    }
   }
 
   // 2) Static CLAWQL_API_KEY (legacy / bootstrap)
@@ -265,7 +302,7 @@ export function resolveAtrClaimsFromHeaders(
 }
 
 /**
- * Effect claim resolution — supports `oidc` JWT verify plus sync modes.
+ * Effect claim resolution — supports `oidc` JWT verify plus `noAuth` / `apiKey`.
  * Failures surface on the typed {@link GatewayAuthError} channel.
  */
 export function resolveAtrClaimsFromHeadersEffect(
@@ -292,9 +329,27 @@ export function resolveAtrClaimsFromHeadersEffect(
       );
     }
 
-    const result = resolveAtrClaimsFromHeaders(headers, config);
+    const result = yield* Effect.tryPromise({
+      try: () => resolveAtrClaimsFromHeaders(headers, config),
+      catch: (cause) => {
+        console.error("[clawql-auth] gateway auth store unavailable:", cause);
+        return new GatewayAuthError({
+          reason: GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
+          cause,
+          status: 503,
+        });
+      },
+    });
     if (result.ok) return result.claims;
-    return yield* Effect.fail(new GatewayAuthError({ reason: result.error }));
+    if (result.unavailable) {
+      return yield* Effect.fail(
+        new GatewayAuthError({
+          reason: GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
+          status: 503,
+        })
+      );
+    }
+    return yield* Effect.fail(new GatewayAuthError({ reason: result.error, status: 401 }));
   });
 }
 

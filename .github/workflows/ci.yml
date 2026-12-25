@@ -909,7 +909,7 @@ jobs:
     needs: [changes, lint, workflow-scripts]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -925,7 +925,8 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      CLAWQL_STATE_DATABASE_ADMIN_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_state
+      CLAWQL_STATE_DATABASE_BOOTSTRAP_URL: postgres://clawql:clawql@127.0.0.1:5432/clawql_state
+      CLAWQL_STATE_DATABASE_ADMIN_URL: postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state
       CLAWQL_STATE_DATABASE_URL: postgres://clawql_state_app:clawql_state_app@127.0.0.1:5432/clawql_state
       CLAWQL_STATE_SYSTEM_DATABASE_URL: postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state
     steps:
@@ -943,11 +944,14 @@ jobs:
         run: |
           node --input-type=module -e '
             import pg from "pg";
-            const admin = new pg.Client({ connectionString: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL });
-            await admin.connect();
-            await admin.query(`
+            const bootstrap = new pg.Client({ connectionString: process.env.CLAWQL_STATE_DATABASE_BOOTSTRAP_URL });
+            await bootstrap.connect();
+            await bootstrap.query(`
               DO $$
               BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '\''clawql_state_admin'\'') THEN
+                  CREATE ROLE clawql_state_admin LOGIN PASSWORD '\''clawql_state_admin'\'' NOSUPERUSER NOBYPASSRLS CREATEROLE;
+                END IF;
                 IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '\''clawql_state_app'\'') THEN
                   CREATE ROLE clawql_state_app LOGIN PASSWORD '\''clawql_state_app'\'' NOSUPERUSER NOBYPASSRLS;
                 END IF;
@@ -957,16 +961,26 @@ jobs:
               END
               $$;
             `);
-            await admin.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_app");
-            await admin.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_system_login");
-            await admin.query("GRANT USAGE ON SCHEMA public TO clawql_state_app");
-            await admin.query("GRANT USAGE ON SCHEMA public TO clawql_state_system_login");
-            await admin.query("REVOKE CREATE ON SCHEMA public FROM clawql_state_app");
-            await admin.query("REVOKE CREATE ON SCHEMA public FROM clawql_state_system_login");
-            await admin.end();
+            await bootstrap.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_admin");
+            await bootstrap.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_app");
+            await bootstrap.query("GRANT CONNECT ON DATABASE clawql_state TO clawql_state_system_login");
+            await bootstrap.query(
+              "GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION"
+            );
+            await bootstrap.query("GRANT USAGE ON SCHEMA public TO clawql_state_app");
+            await bootstrap.query("GRANT USAGE ON SCHEMA public TO clawql_state_system_login");
+            await bootstrap.query("REVOKE CREATE ON SCHEMA public FROM clawql_state_app");
+            await bootstrap.query("REVOKE CREATE ON SCHEMA public FROM clawql_state_system_login");
+            const adminRole = await bootstrap.query(
+              "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = '\''clawql_state_admin'\''"
+            );
+            if (adminRole.rows[0]?.rolsuper || adminRole.rows[0]?.rolbypassrls) {
+              throw new Error("clawql_state_admin must be NOSUPERUSER NOBYPASSRLS");
+            }
+            await bootstrap.end();
           '
 
-      - name: Build packages imported by the runner Postgres tests
+      - name: Build packages imported by Postgres state tests
         run: |
           npm run build -w clawql-merkle &&
           npm run build -w clawql-providers &&
@@ -983,7 +997,8 @@ jobs:
           NODE_OPTIONS='--max-old-space-size=8192' npm run build -w clawql-memory &&
           npm run build -w clawql-mcp-events &&
           npm run build -w clawql-supabase &&
-          npm run build -w clawql-payments
+          npm run build -w clawql-payments &&
+          npm run build -w clawql-inference
 
       - name: Bootstrap clawql_state as the admin role
         run: |
@@ -1000,10 +1015,15 @@ jobs:
           npx vitest run \
             packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
             packages/clawql-core/src/utils/postgres-json-state.test.ts \
-            src/onboarding/state-cli.test.ts
+            src/onboarding/state-cli.test.ts \
+            packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
+            packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
+            src/composition/gateway-auth.postgres.integration.test.ts
           (
             cd apps/dashboard &&
-            npx vitest run src/lib/managed/live/runners-postgres-race.test.ts
+            npx vitest run \
+              src/lib/managed/live/runners-postgres-race.test.ts \
+              src/lib/managed/live/org-export.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

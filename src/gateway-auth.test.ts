@@ -52,7 +52,7 @@ describe("gateway-auth WORM sink", () => {
     const issued = await Effect.runPromise(svc!.query({ type: "API_KEY_ISSUED" }));
     expect(issued.length).toBeGreaterThanOrEqual(1);
 
-    const validated = Effect.runSync(auth.apiKeys!.validate(secret));
+    const validated = await Effect.runPromise(auth.apiKeys!.validate(secret));
     expect(validated.ok).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
 
@@ -84,7 +84,7 @@ describe("gateway-auth WORM sink", () => {
       })
     );
     const auth = getClawqlGatewayAuth();
-    const claims = auth.resolveClaims({ authorization: `Bearer ${secret}` });
+    const claims = await auth.resolveClaims({ authorization: `Bearer ${secret}` });
     expect(claims.ok).toBe(true);
     if (claims.ok) expect(claims.claims.tenantId).toBe("org-a");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;

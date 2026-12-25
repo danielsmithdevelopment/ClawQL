@@ -5,6 +5,8 @@
  */
 export {
   GatewayAuthError,
+  GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
+  isGatewayAuthUnavailable,
   resolveAuthMode,
   loadGatewayAuthConfig,
   defaultAdminAtrClaims,
@@ -14,6 +16,7 @@ export {
   type AuthMode,
   type AtrClaims,
   type ApiKeyClaimsResolver,
+  type ApiKeyClaimsResolveResult,
   type GatewayAuthConfig,
   type AuthHeaderSource,
 } from "../gateway.js";
