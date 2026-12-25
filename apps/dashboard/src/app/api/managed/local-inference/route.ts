@@ -6,6 +6,10 @@ import { isManagedConsole } from "@/lib/console-surface";
 import QRCode from "qrcode";
 
 import {
+  hostedExecutionBlockedBody,
+  isHostedExecutionBlockedError,
+} from "@/lib/managed/live/hosted-execution-guard";
+import {
   applyLocalInferenceVerifyReportEffect,
   consumeLocalInferenceMeshEffect,
   detectLocalInferenceHardwareEffect,
@@ -36,6 +40,9 @@ function managedOnly(): NextResponse | null {
 }
 
 function fail(cause: unknown, status = 400): NextResponse {
+  if (isHostedExecutionBlockedError(cause)) {
+    return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
+  }
   return NextResponse.json(
     {
       error: cause instanceof Error ? cause.message : String(cause),

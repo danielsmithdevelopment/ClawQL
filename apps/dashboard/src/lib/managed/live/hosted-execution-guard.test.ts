@@ -24,14 +24,6 @@ const CHILD_PROCESS_ALLOWLIST: ReadonlyArray<{ readonly file: string; readonly r
     file: "lib/k8s-sync.ts",
     reason: "Dashboard vault sync shells out to kubectl; it is not Agent Chat execution.",
   },
-  {
-    file: "lib/managed/live/local-inference-hardware.ts",
-    reason: "T06",
-  },
-  {
-    file: "lib/managed/live/local-inference-mesh.ts",
-    reason: "T06",
-  },
 ];
 
 async function walkTsFiles(dir: string): Promise<string[]> {

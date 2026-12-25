@@ -1921,6 +1921,9 @@ export type ManagedLocalInferenceState = {
   hostProbeAvailable?: boolean;
   telemetryEnabled?: boolean;
   hostedConsoleCannotPollTailnet?: true;
+  hostedExecutionBlocked?: boolean;
+  hardwareProbeCommand?: string | null;
+  meshJoinCommand?: string | null;
   meshDetail?: string;
 };
 
@@ -1962,7 +1965,7 @@ export async function installManagedLocalInference(
 }
 
 export async function meshManagedLocalInference(input: {
-  authKey: string;
+  authKey?: string;
   controlPlane: "headscale" | "tailscale";
   certTier: "own-domain" | "internal-acme" | "airgap";
   loginServer?: string;
