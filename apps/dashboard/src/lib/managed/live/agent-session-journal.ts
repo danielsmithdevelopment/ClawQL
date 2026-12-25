@@ -280,6 +280,8 @@ export type AgentChatSession = {
   readonly localOnly?: boolean;
   /** Last runner event applied to this thread. Old sessions load as 0. */
   readonly runnerEventSeq?: number;
+  /** T14: where the cloud-model key came from. Launch records `"org"` only. */
+  readonly keySource?: "org" | null;
 };
 
 type JournalFile = {
@@ -550,6 +552,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
       typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
         ? row.runnerEventSeq
         : 0,
+    keySource: row.keySource === "org" ? "org" : null,
   };
 }
 
@@ -719,6 +722,7 @@ export function createAgentChatSession(input: {
     runnerId: null,
     projectId: null,
     localOnly: false,
+    keySource: null,
   };
 }
 

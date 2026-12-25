@@ -1,6 +1,10 @@
 import type { ChatMessage } from "../../gateway.js";
 import { readHttpError } from "../../providers/http.js";
-import type { InferenceProviderAdapter, ProviderAdapterConfig } from "../../providers/types.js";
+import type {
+  InferenceCompleteOptions,
+  InferenceProviderAdapter,
+  ProviderAdapterConfig,
+} from "../../providers/types.js";
 
 type AnthropicMessageResponse = {
   model?: string;
@@ -42,6 +46,84 @@ function splitSystem(
   return { system: systemText, messages: rest };
 }
 
+function retryAfterSuffix(res: Response): string {
+  const retry = res.headers.get("retry-after")?.trim();
+  return retry ? ` retry-after ${retry}` : "";
+}
+
+function anthropicHeaders(apiKey: string): Record<string, string> {
+  return {
+    "Content-Type": "application/json",
+    "x-api-key": apiKey,
+    "anthropic-version": "2023-06-01",
+  };
+}
+
+function requestBody(
+  model: string,
+  messages: ChatMessage[],
+  options: InferenceCompleteOptions | undefined,
+  stream: boolean
+): Record<string, unknown> {
+  const { system, messages: anthropicMessages } = splitSystem(
+    messages,
+    options?.promptCacheEnabled
+  );
+  return {
+    model,
+    max_tokens: options?.maxTokens ?? 4096,
+    ...(system ? { system } : {}),
+    messages: anthropicMessages,
+    ...(stream ? { stream: true } : {}),
+  };
+}
+
+async function* parseAnthropicSseStream(
+  body: ReadableStream<Uint8Array>,
+  onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void
+): AsyncIterable<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let inputTokens = 0;
+  let outputTokens = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload) continue;
+        try {
+          const parsed = JSON.parse(payload) as {
+            type?: string;
+            delta?: { type?: string; text?: string };
+            usage?: { input_tokens?: number; output_tokens?: number };
+            message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+          };
+          const usage = parsed.usage ?? parsed.message?.usage;
+          if (usage) {
+            if (usage.input_tokens !== undefined) inputTokens = usage.input_tokens;
+            if (usage.output_tokens !== undefined) outputTokens = usage.output_tokens;
+            onUsage?.({ inputTokens, outputTokens });
+          }
+          const text = parsed.delta?.text;
+          if (parsed.delta?.type === "text_delta" && text) yield text;
+        } catch {
+          // ignore malformed SSE chunks
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function createAnthropicAdapter(config: ProviderAdapterConfig): InferenceProviderAdapter {
   const baseUrl = config.baseUrl.replace(/\/$/, "");
 
@@ -51,27 +133,16 @@ export function createAnthropicAdapter(config: ProviderAdapterConfig): Inference
       if (!config.apiKey) {
         throw new Error("ANTHROPIC_API_KEY is required for anthropic provider");
       }
-      const { system, messages: anthropicMessages } = splitSystem(
-        messages,
-        options?.promptCacheEnabled
-      );
       const res = await fetch(`${baseUrl}/messages`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-api-key": config.apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: options?.maxTokens ?? 4096,
-          ...(system ? { system } : {}),
-          messages: anthropicMessages,
-        }),
+        headers: anthropicHeaders(config.apiKey),
+        body: JSON.stringify(requestBody(model, messages, options, false)),
         signal: options?.signal,
       });
       if (!res.ok) {
-        throw new Error(`anthropic HTTP ${res.status}: ${await readHttpError(res)}`);
+        throw new Error(
+          `anthropic HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
+        );
       }
       const body = (await res.json()) as AnthropicMessageResponse;
       const content =
@@ -89,6 +160,26 @@ export function createAnthropicAdapter(config: ProviderAdapterConfig): Inference
               }
             : undefined,
       };
+    },
+    async *streamComplete(model, messages, options) {
+      if (!config.apiKey) {
+        throw new Error("ANTHROPIC_API_KEY is required for anthropic provider");
+      }
+      const res = await fetch(`${baseUrl}/messages`, {
+        method: "POST",
+        headers: anthropicHeaders(config.apiKey),
+        body: JSON.stringify(requestBody(model, messages, options, true)),
+        signal: options?.signal,
+      });
+      if (!res.ok) {
+        throw new Error(
+          `anthropic HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
+        );
+      }
+      if (!res.body) {
+        throw new Error("anthropic stream response missing body");
+      }
+      yield* parseAnthropicSseStream(res.body, options?.onUsage);
     },
   };
 }

@@ -45,6 +45,8 @@ export type InferenceCompleteOptions = {
   promptCacheEnabled?: boolean;
   /** Layer 11 — assistant prefill opener when supported. */
   prefillOpener?: string;
+  /** Token counts from a streamed completion, when the provider reports them. */
+  onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
 };
 
 export type ProviderRegistry = Map<string, InferenceProviderAdapter>;

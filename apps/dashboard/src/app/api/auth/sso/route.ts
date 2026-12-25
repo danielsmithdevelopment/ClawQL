@@ -35,7 +35,7 @@ export async function GET(req: Request) {
   }
 
   const origin = resetLinkOrigin(process.env, { requestOrigin: url.origin });
-  const next = safeNextPath(url.searchParams.get("next"), "/", origin);
+  const next = safeNextPath(url.searchParams.get("next"), "/agent-chat", origin);
   const callback = new URL("/auth/callback", origin);
   callback.searchParams.set("next", next);
 

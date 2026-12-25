@@ -46,11 +46,15 @@ export async function recordAgentChatUsageOrNote(input: {
   readonly orgId: string;
   readonly session: AgentChatSession;
   readonly env?: NodeJS.ProcessEnv;
+  readonly promptTokens?: number;
+  readonly completionTokens?: number;
 }): Promise<AgentChatSession> {
   try {
     await recordAgentChatUsage({
       orgId: input.orgId,
       sessionId: input.session.id,
+      promptTokens: input.promptTokens,
+      completionTokens: input.completionTokens,
       env: input.env,
     });
     return input.session;
@@ -114,10 +118,19 @@ export async function saveSession(
         const maybeDocument = texts.some(
           (text) => labelsFromNoteText(text).length > 0 || /Memory\/uploads\//i.test(text)
         );
-        const provider = aiProviderForConsoleAgent({
-          agentId: merged.providerId,
-          localModel: merged.providerId === "local",
-        });
+        const cloudProvider =
+          merged.providerId === "anthropic" ||
+          merged.providerId === "openai" ||
+          merged.providerId === "google" ||
+          merged.providerId === "xai"
+            ? merged.providerId
+            : null;
+        const provider =
+          cloudProvider ??
+          aiProviderForConsoleAgent({
+            agentId: merged.providerId,
+            localModel: merged.providerId === "local",
+          });
         const destination = destinationFromAiProvider(provider === "unknown" ? null : provider);
         const usedLocalOnly =
           maybeDocument &&

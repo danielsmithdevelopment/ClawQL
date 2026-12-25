@@ -24,7 +24,7 @@ export async function POST(req: Request) {
   }
 
   const origin = resetLinkOrigin(process.env, { requestOrigin: new URL(req.url).origin });
-  const next = safeNextPath(body.next, "/", origin);
+  const next = safeNextPath(body.next, "/agent-chat", origin);
   const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent(next)}`;
 
   const result = await Effect.runPromise(

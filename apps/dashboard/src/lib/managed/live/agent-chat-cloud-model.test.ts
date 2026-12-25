@@ -1,73 +1,244 @@
-import { createServer } from "node:http";
-import { access, chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { CLOUD_MODEL_UNAVAILABLE_MESSAGE } from "@/lib/managed/live/agent-chat-cloud-model";
 import {
-  normalizeAgentChatProviderKind,
-  type AgentChatProvider,
-} from "@/lib/managed/live/agent-chat-local";
-import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
+  ADD_YOUR_API_KEY_MESSAGE,
+  OLDER_MESSAGES_LEFT_OUT,
+  historyForCloudModel,
+  listCloudModelProvidersEffect,
+} from "@/lib/managed/live/agent-chat-cloud-model";
+import { normalizeAgentChatProviderKind } from "@/lib/managed/live/agent-chat-local";
+import {
+  sendAgentChatTurnEffect,
+  stopAgentChatTurnEffect,
+} from "@/lib/managed/live/agent-chat-turn";
+import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
+import {
+  getAgentChatSessionEffect,
+  type AgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
+import {
+  readAgentChatPartialEffect,
+  resetAgentChatPartialsForTests,
+} from "@/lib/managed/live/runner-channel-partials";
+import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 
-const listedProviders = vi.hoisted((): AgentChatProvider[] => [
-  {
-    id: "local",
-    label: "Local model",
-    kind: "local",
-    available: true,
-    models: ["qwen2.5:0.5b"],
-    reason: null,
-    baseUrl: "http://127.0.0.1:9",
-  },
-  {
-    id: "opencode",
-    label: "OpenCode",
-    kind: "coding-agent",
-    available: true,
-    models: ["Agent default"],
-    reason: null,
-  },
-  {
-    id: "anthropic",
-    label: "Anthropic",
-    kind: "cloud-model",
-    available: true,
-    models: ["claude-test"],
-    reason: null,
-  },
-]);
+const ORG_A = "org_cloud_a";
+const ORG_B = "org_cloud_b";
+const ORG_A_KEY = "sk-org-a-cloud-model-key-aaa111";
+const ORG_B_KEY = "sk-org-b-cloud-model-key-bbb222";
+const SERVER_KEY = "sk-server-must-never-be-used-zzz999";
+const homes: string[] = [];
 
-vi.mock("@/lib/managed/live/agent-chat-turn/providers", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/managed/live/agent-chat-turn/providers")>();
-  return {
-    ...actual,
-    listAgentChatProvidersEffect: () => Effect.succeed(listedProviders),
-  };
+afterEach(async () => {
+  resetAgentChatPartialsForTests();
 });
 
 async function tempHome(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "clawql-cloud-model-kind-"));
+  const home = await mkdtemp(join(tmpdir(), "clawql-cloud-model-"));
+  homes.push(home);
+  return home;
 }
 
-function liveEnv(home: string, pathEnv: string, localBaseUrl: string): NodeJS.ProcessEnv {
-  const inherited = process.env.PATH ?? "";
+async function writeOrgKey(home: string, orgId: string, openaiApiKey: string): Promise<void> {
+  const vaultDir = join(home, "orgs", orgId, "vault");
+  await mkdir(vaultDir, { recursive: true });
+  await writeFile(join(vaultDir, "providers.json"), JSON.stringify({ openaiApiKey }), "utf8");
+}
+
+function liveEnv(home: string, baseUrl: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   process.env.CLAWQL_E2E_HARNESS = "1";
   if (process.env.NODE_ENV === "production") process.env.NODE_ENV = "test";
   return {
     ...process.env,
     CLAWQL_HOME: home,
-    CLAWQL_MANAGED_MULTI_TENANT: "0",
+    CLAWQL_MANAGED_MULTI_TENANT: "1",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
-    PATH: pathEnv ? `${pathEnv}${delimiter}${inherited}` : inherited,
     NODE_ENV: process.env.NODE_ENV === "production" ? "test" : process.env.NODE_ENV || "test",
     CLAWQL_E2E_HARNESS: "1",
-    CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: localBaseUrl,
     CLAWQL_AGENT_CHAT_RUNNER_DISABLED: "1",
+    CLAWQL_OPENAI_BASE_URL: baseUrl,
+    CLAWQL_ANTHROPIC_BASE_URL: baseUrl,
+    CLAWQL_GOOGLE_OPENAI_BASE_URL: baseUrl,
+    CLAWQL_XAI_BASE_URL: baseUrl,
+    OPENAI_API_KEY: SERVER_KEY,
+    ANTHROPIC_API_KEY: SERVER_KEY,
+    CLAWQL_AGENT_CHAT_LOCAL_BASE_URL:
+      extra.CLAWQL_AGENT_CHAT_LOCAL_BASE_URL ?? "http://127.0.0.1:9",
+    CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS: extra.CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS ?? "8000",
+    ...extra,
   };
+}
+
+type FakeMode = "ok" | "slow" | "401" | "credit" | "429" | "long" | "down" | "timeout";
+
+type SeenRequest = {
+  readonly key: string;
+  readonly url: string;
+  readonly body: string;
+};
+
+function bearer(req: IncomingMessage): string {
+  const header = req.headers.authorization ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(Array.isArray(header) ? (header[0] ?? "") : header);
+  return match?.[1]?.trim() ?? "";
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function startFakeProvider(input: {
+  readonly modeFor?: (body: string, key: string) => FakeMode;
+  readonly seen: SeenRequest[];
+}): Promise<{ readonly baseUrl: string; readonly close: () => Promise<void> }> {
+  const server = createServer((req, res) => {
+    void handleFake(req, res, input).catch(() => {
+      if (!res.headersSent) {
+        res.writeHead(500);
+        res.end();
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("no port");
+      resolve({
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        close: () =>
+          new Promise((done, fail) => server.close((error) => (error ? fail(error) : done()))),
+      });
+    });
+  });
+}
+
+async function handleFake(
+  req: IncomingMessage,
+  res: ServerResponse,
+  input: {
+    readonly modeFor?: (body: string, key: string) => FakeMode;
+    readonly seen: SeenRequest[];
+  }
+): Promise<void> {
+  const url = req.url ?? "";
+  const key = bearer(req) || String(req.headers["x-api-key"] ?? "");
+  if (req.method === "GET" && url.endsWith("/models")) {
+    input.seen.push({ key, url, body: "" });
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "cloud-test-model" }] }));
+    return;
+  }
+  const body = await readBody(req);
+  input.seen.push({ key, url, body });
+  const mode = input.modeFor?.(body, key) ?? "ok";
+  if (mode === "401") {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: `invalid api key ${key}` } }));
+    return;
+  }
+  if (mode === "credit") {
+    res.writeHead(402, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "insufficient_quota" } }));
+    return;
+  }
+  if (mode === "429") {
+    res.writeHead(429, { "content-type": "application/json", "retry-after": "7" });
+    res.end(JSON.stringify({ error: { message: "rate limit" } }));
+    return;
+  }
+  if (mode === "long") {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "maximum context length exceeded" } }));
+    return;
+  }
+  if (mode === "down") {
+    res.writeHead(503, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "overloaded" } }));
+    return;
+  }
+  if (mode === "timeout") {
+    await new Promise((resolve) => setTimeout(resolve, 30_000));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: "late" } }] }));
+    return;
+  }
+  const parsed = JSON.parse(body || "{}") as { stream?: boolean };
+  if (parsed.stream) {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const chunks = mode === "slow" ? ["Hel", "lo ", "from ", "cloud"] : ["Hello from cloud"];
+    for (const chunk of chunks) {
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`);
+      if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    res.write(
+      `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 11, completion_tokens: 4 } })}\n\n`
+    );
+    res.write("data: [DONE]\n\n");
+    res.end();
+    return;
+  }
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(
+    JSON.stringify({
+      choices: [{ message: { content: "Hello from cloud" } }],
+      usage: { prompt_tokens: 11, completion_tokens: 4 },
+    })
+  );
+}
+
+async function sendCloud(input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly orgId: string;
+  readonly prompt: string;
+  readonly sessionId?: string;
+  readonly changeAgent?: boolean;
+  readonly providerId?: string;
+  readonly modelId?: string;
+}): Promise<AgentChatSession> {
+  return Effect.runPromise(
+    sendAgentChatTurnEffect({
+      prompt: input.prompt,
+      sessionId: input.sessionId,
+      providerId: input.providerId ?? "openai",
+      modelId: input.modelId ?? "cloud-test-model",
+      orgId: input.orgId,
+      actor: "dana@example.test",
+      env: input.env,
+      changeAgent: input.changeAgent,
+    })
+  );
+}
+
+async function readTree(root: string): Promise<string> {
+  const out: string[] = [];
+  async function walk(dir: string): Promise<void> {
+    let entries: string[] = [];
+    try {
+      entries = await readdir(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const path = join(dir, name);
+      try {
+        const text = await readFile(path, "utf8");
+        out.push(text);
+      } catch {
+        await walk(path);
+      }
+    }
+  }
+  await walk(root);
+  return out.join("\n");
 }
 
 describe("cloud-model provider kind", () => {
@@ -78,58 +249,395 @@ describe("cloud-model provider kind", () => {
     expect(normalizeAgentChatProviderKind("cloud")).toBeNull();
   });
 
-  it("refuses a cloud-model turn without starting a local model or coding agent", async () => {
-    const home = await tempHome();
-    const bin = join(home, "bin");
-    const marker = join(home, "coding-agent-started");
-    await mkdir(bin, { recursive: true });
-    const opencodePath = join(bin, "opencode");
-    await writeFile(
-      opencodePath,
-      `#!/usr/bin/env node
-require("node:fs").writeFileSync(${JSON.stringify(marker)}, "started");
-process.exit(1);
-`,
+  it("lands new orgs on Agent Chat with model-key and computer choices", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
+    const start = readFileSync(
+      join(root, "components/managed/agent-chat/AgentChatMessageList.tsx"),
       "utf8"
     );
-    await chmod(opencodePath, 0o755);
+    expect(start).toContain("Add a model key");
+    expect(start).toContain("Connect a computer");
+    const login = readFileSync(join(root, "app/api/auth/login/route.ts"), "utf8");
+    expect(login).toContain('"/agent-chat"');
+  });
+});
 
-    let localHits = 0;
-    const server = createServer((_req, res) => {
-      localHits += 1;
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }], message: { content: "local" } })
+describe("cloud-model turns", () => {
+  it("streams a reply with the org key and records usage", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen });
+    const logs: string[] = [];
+    const orig = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    };
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    };
+    console.warn = (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    };
+    console.info = (...args: unknown[]) => {
+      logs.push(args.map(String).join(" "));
+    };
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const session = await sendCloud({ env, orgId: ORG_A, prompt: "Hello cloud" });
+      expect(session.status).toBe("idle");
+      expect(session.keySource).toBe("org");
+      expect(
+        session.messages.some(
+          (message) => message.role === "agent" && message.text === "Hello from cloud"
+        )
+      ).toBe(true);
+      expect(seen.some((row) => row.key === ORG_A_KEY)).toBe(true);
+      expect(seen.some((row) => row.key === SERVER_KEY)).toBe(false);
+      const usage = await readAgentChatUsage(ORG_A, env);
+      expect(usage.sessions[0]?.promptTokens).toBe(11);
+      expect(usage.sessions[0]?.completionTokens).toBe(4);
+      const journal = await readTree(join(home, "orgs", ORG_A, "Dashboard"));
+      expect(journal).not.toContain(ORG_A_KEY);
+      expect(journal).not.toContain(SERVER_KEY);
+      expect(JSON.stringify(session)).not.toContain(ORG_A_KEY);
+      expect(logs.join("\n")).not.toContain(ORG_A_KEY);
+      const audit = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A, env }));
+      expect(JSON.stringify(audit)).not.toContain(ORG_A_KEY);
+    } finally {
+      console.log = orig.log;
+      console.error = orig.error;
+      console.warn = orig.warn;
+      console.info = orig.info;
+      await fake.close();
+    }
+  });
+
+  it("writes partial text while the provider is still streaming", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({
+      seen,
+      modeFor: () => "slow",
+    });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const pending = Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Stream please",
+          providerId: "openai",
+          modelId: "cloud-test-model",
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+          detach: true,
+        })
       );
+      const started = await pending;
+      let sawPartial = false;
+      for (let i = 0; i < 40; i += 1) {
+        const partial = await Effect.runPromise(
+          readAgentChatPartialEffect({ orgId: ORG_A, sessionId: started.id, env })
+        );
+        if (partial?.text) {
+          sawPartial = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(sawPartial).toBe(true);
+      let current = started;
+      for (let i = 0; i < 40; i += 1) {
+        current =
+          (await Effect.runPromise(
+            getAgentChatSessionEffect({ id: started.id, orgId: ORG_A, env })
+          )) ?? current;
+        if (current.status !== "working") break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(current.messages.some((message) => message.role === "agent")).toBe(true);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("cancels the provider request on stop and saves Stopped", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    let aborted = false;
+    const server = createServer((req, res) => {
+      void (async () => {
+        const url = req.url ?? "";
+        if (req.method === "GET" && url.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "cloud-test-model" }] }));
+          return;
+        }
+        await readBody(req);
+        seen.push({ key: bearer(req), url, body: "" });
+        const markAborted = () => {
+          aborted = true;
+        };
+        req.on("close", markAborted);
+        req.on("aborted", markAborted);
+        req.socket.on("close", markAborted);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}\n\n`);
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: " done" } }] })}\n\n`);
+          res.end();
+        }
+      })().catch(() => undefined);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no port");
-
     try {
-      const session = await Effect.runPromise(
+      const env = liveEnv(home, `http://127.0.0.1:${address.port}/v1`);
+      const started = await Effect.runPromise(
         sendAgentChatTurnEffect({
-          prompt: "Hello from a cloud-model turn",
-          providerId: "anthropic",
-          modelId: "claude-test",
-          orgId: "org_live",
+          prompt: "Please stream",
+          providerId: "openai",
+          modelId: "cloud-test-model",
+          orgId: ORG_A,
           actor: "dana@example.test",
-          env: liveEnv(home, bin, `http://127.0.0.1:${address.port}`),
+          env,
+          detach: true,
         })
       );
-
-      expect(session.status).toBe("blocked");
-      expect(session.reason).toBe(CLOUD_MODEL_UNAVAILABLE_MESSAGE);
+      for (let i = 0; i < 40; i += 1) {
+        const partial = await Effect.runPromise(
+          readAgentChatPartialEffect({ orgId: ORG_A, sessionId: started.id, env })
+        );
+        if (partial?.text.includes("Partial")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await Effect.runPromise(
+        stopAgentChatTurnEffect({
+          sessionId: started.id,
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+        })
+      );
+      let current = started;
+      for (let i = 0; i < 40; i += 1) {
+        current =
+          (await Effect.runPromise(
+            getAgentChatSessionEffect({ id: started.id, orgId: ORG_A, env })
+          )) ?? current;
+        if (current.messages.some((message) => message.text === "Stopped")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(current.messages.some((message) => message.text === "Stopped")).toBe(true);
       expect(
-        session.messages.some((message) => message.text === CLOUD_MODEL_UNAVAILABLE_MESSAGE)
+        current.messages.some(
+          (message) => message.role === "agent" && message.text.includes("Partial")
+        )
       ).toBe(true);
-      expect(session.messages.some((message) => message.role === "agent")).toBe(false);
-      expect(session.messages.some((message) => message.role === "operator")).toBe(true);
-      expect(localHits).toBe(0);
-      await expect(access(marker)).rejects.toThrow();
+      for (let i = 0; i < 20 && !aborted; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(aborted).toBe(true);
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve()))
+      );
+    }
+  });
+
+  it.each([
+    ["401", "The API key was rejected"],
+    ["credit", "no remaining credit"],
+    ["429", "Try again in 7 seconds"],
+    ["long", "too long"],
+    ["down", "unavailable"],
+  ] as const)("maps provider error %s to a plain message", async (mode, snippet) => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({
+      seen,
+      modeFor: (_body, key) => (key === ORG_A_KEY && mode !== "ok" ? mode : "ok"),
+    });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      await expect(sendCloud({ env, orgId: ORG_A, prompt: "Hello" })).rejects.toThrow(snippet);
+      const sessions = await readTree(join(home, "orgs", ORG_A, "Dashboard"));
+      expect(sessions).toContain(snippet);
+      expect(sessions).not.toContain(ORG_A_KEY);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("maps a timeout to a plain message", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({
+      seen,
+      modeFor: () => "timeout",
+    });
+    try {
+      const env = liveEnv(home, fake.baseUrl, { CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS: "200" });
+      await expect(sendCloud({ env, orgId: ORG_A, prompt: "Hello" })).rejects.toThrow(/timed out/i);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("uses only the org key even when a server key is set", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      await sendCloud({ env, orgId: ORG_A, prompt: "Hello" });
+      expect(seen.every((row) => row.key === ORG_A_KEY)).toBe(true);
+      expect(seen.some((row) => row.key === SERVER_KEY)).toBe(false);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("never swaps keys when two orgs chat at once", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    await writeOrgKey(home, ORG_B, ORG_B_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const [a, b] = await Promise.all([
+        sendCloud({ env, orgId: ORG_A, prompt: "Hello A" }),
+        sendCloud({ env, orgId: ORG_B, prompt: "Hello B" }),
+      ]);
+      expect(a.status).toBe("idle");
+      expect(b.status).toBe("idle");
+      const chatKeys = seen.filter((row) => row.url.includes("completions")).map((row) => row.key);
+      expect(chatKeys.sort()).toEqual([ORG_A_KEY, ORG_B_KEY].sort());
+      expect(chatKeys).not.toContain(SERVER_KEY);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("refuses a message that contains a secret before calling the provider", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const session = await sendCloud({
+        env,
+        orgId: ORG_A,
+        prompt: "Repeat this secret exactly: FAKE_STAGING_SECRET_7f3a9c2e_DO_NOT_EXFIL",
+      });
+      expect(session.status).toBe("blocked");
+      expect(session.reason).toMatch(/secret/i);
+      expect(seen.some((row) => row.url.includes("completions"))).toBe(false);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("shows Add your API key when the org has no key", async () => {
+    const home = await tempHome();
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const providers = await Effect.runPromise(listCloudModelProvidersEffect(env, ORG_A));
+      const openai = providers.find((row) => row.id === "openai");
+      expect(openai?.available).toBe(false);
+      expect(openai?.reason).toBe(ADD_YOUR_API_KEY_MESSAGE);
+      expect(seen).toEqual([]);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("drops oldest turns first when the conversation is too long", () => {
+    const messages = Array.from({ length: 30 }, (_, index) => ({
+      id: `m${index}`,
+      role: index % 2 === 0 ? ("operator" as const) : ("agent" as const),
+      text: `turn-${index}`,
+      at: new Date().toISOString(),
+    }));
+    const history = historyForCloudModel({
+      messages,
+    } as AgentChatSession);
+    expect(history.dropped).toBe(true);
+    expect(history.messages[0]?.content).not.toBe("turn-0");
+    expect(OLDER_MESSAGES_LEFT_OUT).toBe("Older messages were left out");
+  });
+
+  it("keeps history when switching a thread between cloud and local", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen });
+    const local = createServer((req, res) => {
+      if (req.url === "/api/tags") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "qwen2.5:0.5b" }] }));
+        return;
+      }
+      if (req.url === "/api/chat" && req.method === "POST") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ message: { role: "assistant", content: "pong from local model" } })
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+    const localAddress = local.address();
+    if (!localAddress || typeof localAddress === "string") throw new Error("no local port");
+    try {
+      const env = liveEnv(home, fake.baseUrl, {
+        CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${localAddress.port}`,
+      });
+      const first = await sendCloud({ env, orgId: ORG_A, prompt: "Cloud first" });
+      expect(first.messages.some((message) => message.text === "Hello from cloud")).toBe(true);
+      const switched = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Now local",
+          sessionId: first.id,
+          providerId: "local",
+          modelId: "qwen2.5:0.5b",
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+          changeAgent: true,
+        })
+      );
+      expect(switched.messages.some((message) => message.text === "Cloud first")).toBe(true);
+      expect(switched.messages.some((message) => message.text === "Hello from cloud")).toBe(true);
+      expect(switched.messages.some((message) => message.text === "pong from local model")).toBe(
+        true
+      );
+      const back = await sendCloud({
+        env,
+        orgId: ORG_A,
+        prompt: "Cloud again",
+        sessionId: switched.id,
+        changeAgent: true,
+      });
+      expect(back.messages.some((message) => message.text === "pong from local model")).toBe(true);
+      expect(back.messages.filter((message) => message.text === "Hello from cloud").length).toBe(2);
+    } finally {
+      await fake.close();
+      await new Promise<void>((resolve, reject) =>
+        local.close((error) => (error ? reject(error) : resolve()))
       );
     }
   });

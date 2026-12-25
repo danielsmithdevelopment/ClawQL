@@ -32,10 +32,19 @@ function buildRequestBody(
   if (options?.maxTokens !== undefined) body.max_tokens = options.maxTokens;
   if (options?.topP !== undefined) body.top_p = options.topP;
   if (options?.stop !== undefined) body.stop = options.stop;
+  if (options?.stream) body.stream_options = { include_usage: true };
   return body;
 }
 
-async function* parseOpenAiSseStream(body: ReadableStream<Uint8Array>): AsyncIterable<string> {
+function retryAfterSuffix(res: Response): string {
+  const retry = res.headers.get("retry-after")?.trim();
+  return retry ? ` retry-after ${retry}` : "";
+}
+
+async function* parseOpenAiSseStream(
+  body: ReadableStream<Uint8Array>,
+  onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void
+): AsyncIterable<string> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -54,7 +63,19 @@ async function* parseOpenAiSseStream(body: ReadableStream<Uint8Array>): AsyncIte
         try {
           const parsed = JSON.parse(payload) as {
             choices?: Array<{ delta?: { content?: string } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
           };
+          if (
+            onUsage &&
+            parsed.usage &&
+            (parsed.usage.prompt_tokens !== undefined ||
+              parsed.usage.completion_tokens !== undefined)
+          ) {
+            onUsage({
+              inputTokens: parsed.usage.prompt_tokens ?? 0,
+              outputTokens: parsed.usage.completion_tokens ?? 0,
+            });
+          }
           const text = parsed.choices?.[0]?.delta?.content;
           if (text) yield text;
         } catch {
@@ -113,7 +134,9 @@ export function createOpenAiCompatibleAdapter(
         signal: options?.signal,
       });
       if (!res.ok) {
-        throw new Error(`${provider} HTTP ${res.status}: ${await readHttpError(res)}`);
+        throw new Error(
+          `${provider} HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
+        );
       }
       const body = (await res.json()) as OpenAiChatResponse;
       const content = body.choices?.[0]?.message?.content ?? "";
@@ -138,12 +161,14 @@ export function createOpenAiCompatibleAdapter(
         signal: options?.signal,
       });
       if (!res.ok) {
-        throw new Error(`${provider} HTTP ${res.status}: ${await readHttpError(res)}`);
+        throw new Error(
+          `${provider} HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
+        );
       }
       if (!res.body) {
         throw new Error(`${provider} stream response missing body`);
       }
-      yield* parseOpenAiSseStream(res.body);
+      yield* parseOpenAiSseStream(res.body, options?.onUsage);
     },
     async proxyChatCompletion(upstreamModel, body, options) {
       if (!config.apiKey) throw missingKeyError(config);
@@ -154,7 +179,9 @@ export function createOpenAiCompatibleAdapter(
         signal: options?.signal,
       });
       if (!res.ok) {
-        throw new Error(`${provider} HTTP ${res.status}: ${await readHttpError(res)}`);
+        throw new Error(
+          `${provider} HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
+        );
       }
       return (await res.json()) as Record<string, unknown>;
     },
@@ -167,7 +194,9 @@ export function createOpenAiCompatibleAdapter(
         signal: options?.signal,
       });
       if (!res.ok) {
-        throw new Error(`${provider} HTTP ${res.status}: ${await readHttpError(res)}`);
+        throw new Error(
+          `${provider} HTTP ${res.status}${retryAfterSuffix(res)}: ${await readHttpError(res)}`
+        );
       }
       if (!res.body) {
         throw new Error(`${provider} stream response missing body`);

@@ -450,6 +450,7 @@ export type ManagedAgentChatSession = {
   readonly archivedAt?: string | null;
   /** Soft-delete timestamp; list/get hide these rows. */
   readonly deletedAt?: string | null;
+  readonly keySource?: "org" | null;
   readonly lastCommandResult?: {
     readonly kind: "setup" | "check" | "shell";
     readonly command: string;
