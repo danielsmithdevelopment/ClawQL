@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import initSqlJs, { type Database } from "sql.js";
 import { getObsidianVaultPath, isMemoryMultiTenantMode } from "../vault/config.js";
 import { listCatalogMarkdownRelsForErase } from "../vault/recall-scan-root.js";
+import { uniqueAtomicTmpPath } from "../fs/unique-atomic-tmp.js";
 import { resolveVaultPath, readVaultTextFile } from "../vault/utils.js";
 import { slugifyTitle } from "../ingest/slug.js";
 import {
@@ -228,7 +229,7 @@ async function openOrCreateDb(absDbPath: string): Promise<Database> {
 async function persistDb(db: Database, absDbPath: string): Promise<void> {
   const data = db.export();
   await mkdir(dirname(absDbPath), { recursive: true });
-  const tmp = `${absDbPath}.${process.pid}.tmp`;
+  const tmp = uniqueAtomicTmpPath(absDbPath);
   await writeFile(tmp, Buffer.from(data));
   await rename(tmp, absDbPath);
   invalidateMemoryDbArtifactCaches(absDbPath);
@@ -1014,7 +1015,7 @@ export function rebuildMemoryDbForVaultScanRootEffect(
     });
 
     const absDb = resolveMemoryDatabasePath(vaultRoot);
-    const tmp = `${absDb}.rebuild-${process.pid}-${Date.now()}.tmp`;
+    const tmp = uniqueAtomicTmpPath(`${absDb}.rebuild`);
     yield* Effect.tryPromise({
       try: async () => {
         try {

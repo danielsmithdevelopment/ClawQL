@@ -107,6 +107,31 @@ describe("memory-db", () => {
     db.close();
   });
 
+  it("concurrent syncMemoryDbFromDocuments persist to the same memory.db both succeed", async () => {
+    for (let i = 0; i < 24; i++) {
+      const a = `# A${i}\n\nAlpha ${i}.\n`;
+      const b = `# B${i}\n\nBeta ${i}.\n`;
+      await writeFile(join(dir, "a.md"), a, "utf8");
+      await writeFile(join(dir, "b.md"), b, "utf8");
+      await Promise.all([
+        syncMemoryDbFromDocuments(dir, [{ path: "a.md", text: a, mtimeMs: i + 1 }]),
+        syncMemoryDbFromDocuments(dir, [{ path: "b.md", text: b, mtimeMs: i + 2 }]),
+      ]);
+    }
+
+    const dbPath = resolveMemoryDatabasePath(dir);
+    const raw = await readFile(dbPath);
+    expect(raw.byteLength).toBeGreaterThan(0);
+    const require = createRequire(import.meta.url);
+    const sqlEntry = require.resolve("sql.js");
+    const wasmPath = join(dirname(sqlEntry), "sql-wasm.wasm");
+    const SQL = await initSqlJs({ locateFile: () => wasmPath });
+    const db = new SQL.Database(raw);
+    const docs = db.exec("SELECT COUNT(*) AS c FROM vault_document");
+    expect(Number(docs[0]!.values[0]![0])).toBeGreaterThan(0);
+    db.close();
+  });
+
   it("loadWikilinkEdgesFromDatabase returns resolved targets", async () => {
     await writeFile(join(dir, "a.md"), "# A\n\n[[b]]\n", "utf8");
     await writeFile(join(dir, "b.md"), "# B\n\n", "utf8");
