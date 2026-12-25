@@ -13,7 +13,12 @@ describe("IssuedApiKeyStore", () => {
   const dirs: string[] = [];
 
   afterEach(async () => {
-    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+    // A write that finishes during cleanup can make recursive removal see ENOTEMPTY.
+    await Promise.all(
+      dirs
+        .splice(0)
+        .map((d) => rm(d, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 }))
+    );
   });
 
   async function tempStore(events?: AuthEvent[]) {

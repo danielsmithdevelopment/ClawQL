@@ -4,10 +4,9 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
-import { writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 
 export const ACCOUNT_DELETION_STEPS = ["keys", "org", "stripe", "vault", "supabase"] as const;
 export type AccountDeletionStepId = (typeof ACCOUNT_DELETION_STEPS)[number];
@@ -151,25 +150,9 @@ function migrateJobSteps(job: AccountDeletionJob): AccountDeletionJob {
   return { ...job, steps };
 }
 
-/** ENOENT → empty; corrupt / wrong shape throws (fail closed). */
-function loadJobsSync(path: string): AccountDeletionJobFile {
-  if (!existsSync(path)) return emptyStore();
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return emptyStore();
-    throw e;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`corrupt account-deletion jobs store: ${path}`, { cause });
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`corrupt account-deletion jobs store (expected object): ${path}`);
-  }
+/** Missing → empty; corrupt / wrong shape throws (fail closed). */
+function parseJobs(parsed: Record<string, unknown> | null, path: string): AccountDeletionJobFile {
+  if (!parsed) return emptyStore();
   const file = parsed as AccountDeletionJobFile;
   if (!Array.isArray(file.jobs)) {
     throw new Error(`corrupt account-deletion jobs store (expected jobs array): ${path}`);
@@ -178,6 +161,10 @@ function loadJobsSync(path: string): AccountDeletionJobFile {
     version: 1,
     jobs: file.jobs.map((job) => migrateJobSteps(job)),
   };
+}
+
+async function loadJobs(path: string): Promise<AccountDeletionJobFile> {
+  return parseJobs(await readJsonObjectFile(path), path);
 }
 
 const isOpenStatus = (status: AccountDeletionJobStatus): boolean =>
@@ -212,23 +199,11 @@ export function createAccountDeletionJobStoreLayer(
   const mutex = Semaphore.makeUnsafe(1);
 
   const load = (): Effect.Effect<AccountDeletionJobFile, AccountDeletionJobStoreError> =>
-    Effect.try({
-      try: () => loadJobsSync(options.path),
+    Effect.tryPromise({
+      try: () => loadJobs(options.path),
       catch: (cause) =>
         new AccountDeletionJobStoreError({
           reason: `Failed to load deletion jobs: ${errMsg(cause)}`,
-          cause,
-        }),
-    });
-
-  const persist = (
-    store: AccountDeletionJobFile
-  ): Effect.Effect<void, AccountDeletionJobStoreError> =>
-    Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(options.path, store, { mode: 0o600 }),
-      catch: (cause) =>
-        new AccountDeletionJobStoreError({
-          reason: `Failed to save deletion jobs: ${errMsg(cause)}`,
           cause,
         }),
     });
@@ -240,10 +215,22 @@ export function createAccountDeletionJobStoreLayer(
   ): Effect.Effect<A, AccountDeletionJobStoreError> =>
     mutex.withPermits(1)(
       Effect.gen(function* () {
-        const current = yield* load();
-        const { store, value } = yield* fn(current);
-        yield* persist(store);
-        return value;
+        let value: A | undefined;
+        yield* Effect.tryPromise({
+          try: () =>
+            updateJsonObject(options.path, async (current) => {
+              const parsed = parseJobs(current, options.path);
+              const changed = await Effect.runPromise(fn(parsed));
+              value = changed.value;
+              return changed.store;
+            }),
+          catch: (cause) =>
+            new AccountDeletionJobStoreError({
+              reason: `Failed to save deletion jobs: ${errMsg(cause)}`,
+              cause,
+            }),
+        });
+        return value as A;
       })
     );
 
