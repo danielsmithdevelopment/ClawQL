@@ -6,6 +6,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import { getOrg } from "clawql-payments";
 import { Data, Effect } from "effect";
 
 import { resolveConsoleOrigin } from "@/lib/managed/console-origin";
@@ -183,6 +184,47 @@ function pairingFailed(): RunnerStoreError {
   });
 }
 
+function findPairingCode(file: RunnersFile, presentedHash: string): PairingCode | null {
+  let matched: PairingCode | null = null;
+  for (const row of file.pairingCodes) {
+    const equal = hashesEqual(row.codeHash, presentedHash);
+    if (equal && matched === null) matched = row;
+  }
+  return matched;
+}
+
+function findRunnerByToken(
+  file: RunnersFile,
+  runnerId: string,
+  presentedHash: string
+): RunnerRecord | null {
+  let match: RunnerRecord | null = null;
+  for (const row of file.runners) {
+    const sameId = row.id === runnerId;
+    const hashOk = hashesEqual(row.tokenHash, presentedHash);
+    if (sameId && hashOk && match === null) match = row;
+  }
+  return match;
+}
+
+const ownerIsActiveMemberEffect = (input: {
+  readonly orgId: string;
+  readonly ownerUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, RunnerStoreError> =>
+  Effect.tryPromise({
+    try: () => getOrg(input.orgId, input.env ?? process.env),
+    catch: () => pairingFailed(),
+  }).pipe(
+    Effect.map((org) =>
+      Boolean(
+        org?.members.some(
+          (member) => member.memberTenantId === input.ownerUserId && member.status === "active"
+        )
+      )
+    )
+  );
+
 export function pairingCommand(input: {
   readonly code: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -221,7 +263,12 @@ export const issuePairingCodeEffect = (input: {
       env: input.env,
       change: (current) => ({
         runners: current.runners,
-        pairingCodes: [...current.pairingCodes.filter((row) => !row.usedAt), record],
+        pairingCodes: [
+          ...current.pairingCodes.filter(
+            (row) => !row.usedAt && Date.parse(row.expiresAt) > now.getTime()
+          ),
+          record,
+        ],
       }),
     });
     return {
@@ -289,6 +336,22 @@ export const consumePairingCodeEffect = (input: {
     const label = normalizeLabel(input.label) || "Computer";
     const now = input.now ?? new Date();
     const presentedHash = sha256Hex(parsed.presented);
+    const preview = yield* readStoreEffect({ orgId, env: input.env });
+    const previewMatch = findPairingCode(preview, presentedHash);
+    if (
+      !previewMatch ||
+      previewMatch.usedAt ||
+      Date.parse(previewMatch.expiresAt) <= now.getTime()
+    ) {
+      return yield* Effect.fail(pairingFailed());
+    }
+    const ownerActive = yield* ownerIsActiveMemberEffect({
+      orgId,
+      ownerUserId: previewMatch.ownerUserId,
+      env: input.env,
+    });
+    if (!ownerActive) return yield* Effect.fail(pairingFailed());
+
     const runnerId = `rnr_${randomBytes(8).toString("hex")}`;
     const token = `clrnr_${orgPart(orgId)}.${runnerId}.${randomBytes(32).toString("base64url")}`;
     const tokenHash = sha256Hex(token);
@@ -301,11 +364,7 @@ export const consumePairingCodeEffect = (input: {
         // Postgres retries this function. A losing attempt must not keep an
         // earlier success flag, or the caller returns a token that was never stored.
         consumed = false;
-        let matched: PairingCode | null = null;
-        for (const row of current.pairingCodes) {
-          const equal = hashesEqual(row.codeHash, presentedHash);
-          if (equal && matched === null) matched = row;
-        }
+        const matched = findPairingCode(current, presentedHash);
         if (!matched || matched.usedAt || Date.parse(matched.expiresAt) <= now.getTime()) {
           return current;
         }
@@ -343,6 +402,12 @@ export const consumePairingCodeEffect = (input: {
       (row) => row.id === runnerId && hashesEqual(row.tokenHash, tokenHash) && !row.revokedAt
     );
     if (!saved) return yield* Effect.fail(pairingFailed());
+    const stillMember = yield* ownerIsActiveMemberEffect({
+      orgId,
+      ownerUserId: saved.ownerUserId,
+      env: input.env,
+    });
+    if (!stillMember) return yield* Effect.fail(pairingFailed());
     return { runnerId, token, orgId };
   });
 
@@ -360,39 +425,50 @@ export const authenticateRunnerTokenEffect = (input: {
     );
     const presentedHash = sha256Hex(parsed.presented);
     const now = input.now ?? new Date();
-    let found: RunnerRecord | null = null;
-    const touch = input.touch !== false;
-    yield* updateStoreEffect({
+    const preview = yield* readStoreEffect({ orgId, env: input.env });
+    const previewMatch = findRunnerByToken(preview, parsed.runnerId, presentedHash);
+    if (!previewMatch || previewMatch.revokedAt) return yield* Effect.fail(pairingFailed());
+    const ownerActive = yield* ownerIsActiveMemberEffect({
       orgId,
+      ownerUserId: previewMatch.ownerUserId,
       env: input.env,
-      change: (current) => {
-        found = null;
-        let match: RunnerRecord | null = null;
-        for (const row of current.runners) {
-          const sameId = row.id === parsed.runnerId;
-          const hashOk = hashesEqual(row.tokenHash, presentedHash);
-          if (sameId && hashOk && match === null) match = row;
-        }
-        if (!match || match.revokedAt) return current;
-        found = match;
-        if (!touch) return current;
-        const seen = nowIso(now);
-        found = { ...match, lastSeenAt: seen };
-        return {
-          pairingCodes: current.pairingCodes,
-          runners: current.runners.map((row) =>
-            row.id === match!.id ? { ...row, lastSeenAt: seen } : row
-          ),
-        };
-      },
     });
-    if (!found) return yield* Effect.fail(pairingFailed());
+    if (!ownerActive) return yield* Effect.fail(pairingFailed());
+
+    const touch = input.touch !== false;
+    if (touch) {
+      let found: RunnerRecord | null = null;
+      yield* updateStoreEffect({
+        orgId,
+        env: input.env,
+        change: (current) => {
+          found = null;
+          const match = findRunnerByToken(current, parsed.runnerId, presentedHash);
+          if (!match || match.revokedAt) return current;
+          const seen = nowIso(now);
+          found = { ...match, lastSeenAt: seen };
+          return {
+            pairingCodes: current.pairingCodes,
+            runners: current.runners.map((row) =>
+              row.id === match.id ? { ...row, lastSeenAt: seen } : row
+            ),
+          };
+        },
+      });
+      if (!found) return yield* Effect.fail(pairingFailed());
+    }
     const stored = yield* readStoreEffect({ orgId, env: input.env });
     const saved = stored.runners.find(
       (row) =>
         row.id === parsed.runnerId && hashesEqual(row.tokenHash, presentedHash) && !row.revokedAt
     );
     if (!saved) return yield* Effect.fail(pairingFailed());
+    const stillMember = yield* ownerIsActiveMemberEffect({
+      orgId,
+      ownerUserId: saved.ownerUserId,
+      env: input.env,
+    });
+    if (!stillMember) return yield* Effect.fail(pairingFailed());
     return { orgId, runner: saved };
   });
 
@@ -581,7 +657,10 @@ export const revokeRunnersForUserEffect = (input: {
           count += 1;
           return { ...row, revokedAt };
         });
-        return { runners, pairingCodes: current.pairingCodes };
+        return {
+          runners,
+          pairingCodes: current.pairingCodes.filter((row) => row.ownerUserId !== ownerUserId),
+        };
       },
     });
     return count;
@@ -608,7 +687,7 @@ export const revokeAllRunnersForOrgEffect = (input: {
           count += 1;
           return { ...row, revokedAt };
         });
-        return { runners, pairingCodes: current.pairingCodes };
+        return { runners, pairingCodes: [] };
       },
     });
     return count;

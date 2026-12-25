@@ -1,7 +1,19 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHmac } from "node:crypto";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
-import { addOrgMember, createOrg, resetOrgCreditsForTests } from "clawql-payments";
+import { IdentityStoreService } from "clawql-auth";
+import {
+  AccountDeletionIncompleteError,
+  AccountDeletionService,
+  addOrgMember,
+  createOrg,
+  deleteOrg,
+  getOrg,
+  resetOrgCreditsForTests,
+  runPaymentsOrgRemove,
+} from "clawql-payments";
+import { resetPaymentsEffectRuntimeForTests, runPaymentsEffect } from "clawql-payments/plugin";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -9,6 +21,7 @@ import { GET as listRunners, POST as mutateRunners } from "@/app/api/managed/run
 import { POST as pairRunner } from "@/app/api/runner/v1/pair/route";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import { listSupportAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { runOrgAccountDeletionEffect } from "@/lib/managed/live/org-delete";
 import { removeManagedTeamMemberEffect } from "@/lib/managed/live/team";
 import {
   authenticateRunnerTokenEffect,
@@ -61,6 +74,12 @@ describe("T07 pair a customer's computer", () => {
     "CLAWQL_MANAGED_MULTI_TENANT",
     "CLAWQL_CONSOLE_ORIGIN",
     "CLAWQL_CREDITS_ENABLED",
+    "CLAWQL_MANAGED_HOSTING",
+    "CLAWQL_ENABLE_SUPABASE",
+    "CLAWQL_SUPABASE_URL",
+    "CLAWQL_SUPABASE_JWT_SECRET",
+    "CLAWQL_SUPABASE_JWKS_URL",
+    "CLAWQL_SUPABASE_JWT_ISSUER",
   ] as const;
 
   beforeEach(async () => {
@@ -74,14 +93,22 @@ describe("T07 pair a customer's computer", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_CREDITS_ENABLED: "1",
+        CLAWQL_MANAGED_HOSTING: "1",
       },
     });
+    resetPaymentsEffectRuntimeForTests();
     await resetOrgCreditsForTests(process.env);
     await provisionInternalWireOrg(ORG_A, ORG_B);
+    await ensureInternalWireMember({
+      orgId: ORG_A,
+      userId: "user-a",
+      email: "a@example.test",
+    });
     resetManagedRateLimitBucketsForTests();
   });
 
   afterEach(async () => {
+    resetPaymentsEffectRuntimeForTests();
     await stub.close();
     for (const k of envKeys) {
       if (prevEnv[k] === undefined) delete process.env[k];
@@ -560,6 +587,425 @@ describe("T07 pair a customer's computer", () => {
       })
     );
     expect(renamed.label).toBe("Studio Mac");
+  });
+
+  async function pathExists(path: string): Promise<boolean> {
+    try {
+      await access(path);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function runnersPath(orgId: string): Promise<string> {
+    return Effect.runPromise(
+      resolveManagedStorePathEffect({
+        orgId,
+        segments: ["Dashboard", "runners.json"],
+      })
+    );
+  }
+
+  it("removed member's unused code cannot pair", async () => {
+    await createOrg({
+      orgId: "unusedcode",
+      billingAdminTenantId: "admin-1",
+      billingAdminEmail: "admin@unusedcode.com",
+      planId: "internal",
+    });
+    await addOrgMember({
+      orgId: "unusedcode",
+      actorTenantId: "admin-1",
+      memberTenantId: "member-1",
+      email: "member@unusedcode.com",
+      allocationRoleId: "employee",
+      orgRole: "member",
+      bypassSeatCheck: true,
+    });
+    process.env.CLAWQL_MANAGED_ORG_ID = "unusedcode";
+    const issued = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "unusedcode", ownerUserId: "member-1" })
+    );
+    const adminSession: ManagedSession = {
+      mode: "mock",
+      userId: "admin-1",
+      email: "admin@unusedcode.com",
+      displayName: "Admin",
+      role: "Billing admin",
+      initials: "A",
+      orgId: "unusedcode",
+      orgName: "Unused Code",
+      planLabel: "Team plan",
+    };
+    await Effect.runPromise(
+      removeManagedTeamMemberEffect({
+        orgId: "unusedcode",
+        memberTenantId: "member-1",
+        session: adminSession,
+        env: process.env,
+      })
+    );
+    const refused = await Effect.runPromiseExit(
+      consumePairingCodeEffect({
+        code: issued.code,
+        label: "late box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    expect(refused._tag).toBe("Failure");
+    const listed = await Effect.runPromise(listRunnersEffect({ orgId: "unusedcode" }));
+    expect(listed).toHaveLength(0);
+  });
+
+  it("account deletion refuses the old token and unused code", async () => {
+    await createOrg({
+      orgId: "acctleave",
+      billingAdminTenantId: "admin-1",
+      billingAdminEmail: "admin@acctleave.com",
+      planId: "internal",
+    });
+    const user = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        const created = yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "sb-acct-member",
+          email: "member@acctleave.com",
+        });
+        yield* ids.recordOrgId({ userId: created.userId, orgId: "acctleave" });
+        return created;
+      })
+    );
+    await addOrgMember({
+      orgId: "acctleave",
+      actorTenantId: "admin-1",
+      memberTenantId: user.userId,
+      email: "member@acctleave.com",
+      allocationRoleId: "staff",
+      orgRole: "billing_admin",
+      bypassSeatCheck: true,
+    });
+    const pairedIssue = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "acctleave", ownerUserId: user.userId })
+    );
+    const paired = await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: pairedIssue.code,
+        label: "acct box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    const unused = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "acctleave", ownerUserId: user.userId })
+    );
+    try {
+      await runPaymentsEffect(
+        Effect.gen(function* () {
+          const del = yield* AccountDeletionService;
+          return yield* del.deleteAccount({ clawqlUserId: user.userId });
+        })
+      );
+    } catch (cause) {
+      const incomplete =
+        cause instanceof AccountDeletionIncompleteError ||
+        (cause instanceof Error &&
+          cause.name === "AccountDeletionIncompleteError" &&
+          "job" in cause);
+      if (!incomplete) throw cause;
+      const job = (cause as AccountDeletionIncompleteError).job;
+      expect(job.steps.org.status).toBe("completed");
+    }
+    const orgAfter = await getOrg("acctleave", process.env);
+    expect(orgAfter?.members.find((row) => row.memberTenantId === user.userId)?.status).toBe(
+      "left"
+    );
+    const tokenRefused = await Effect.runPromiseExit(
+      authenticateRunnerTokenEffect({ token: paired.token, touch: false })
+    );
+    const codeRefused = await Effect.runPromiseExit(
+      consumePairingCodeEffect({
+        code: unused.code,
+        label: "after delete",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    expect(tokenRefused._tag).toBe("Failure");
+    expect(codeRefused._tag).toBe("Failure");
+  });
+
+  it("CLI member removal refuses the old token and unused code", async () => {
+    await createOrg({
+      orgId: "clileave",
+      billingAdminTenantId: "admin-1",
+      billingAdminEmail: "admin@clileave.com",
+      planId: "internal",
+    });
+    await addOrgMember({
+      orgId: "clileave",
+      actorTenantId: "admin-1",
+      memberTenantId: "member-1",
+      email: "member@clileave.com",
+      allocationRoleId: "employee",
+      orgRole: "member",
+      bypassSeatCheck: true,
+    });
+    const pairedIssue = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "clileave", ownerUserId: "member-1" })
+    );
+    const paired = await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: pairedIssue.code,
+        label: "cli box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    const unused = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "clileave", ownerUserId: "member-1" })
+    );
+    const exitCode = await runPaymentsOrgRemove({
+      orgId: "clileave",
+      actorTenantId: "admin-1",
+      memberTenantId: "member-1",
+    });
+    expect(exitCode).toBe(0);
+    const tokenRefused = await Effect.runPromiseExit(
+      authenticateRunnerTokenEffect({ token: paired.token, touch: false })
+    );
+    const codeRefused = await Effect.runPromiseExit(
+      consumePairingCodeEffect({
+        code: unused.code,
+        label: "after cli",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    expect(tokenRefused._tag).toBe("Failure");
+    expect(codeRefused._tag).toBe("Failure");
+  });
+
+  it("made-up org and deleted org create no runners.json file", async () => {
+    const madeUp = "org_does_not_exist";
+    const madeUpPart = Buffer.from(madeUp, "utf8").toString("base64url");
+    const madeUpPair = await pairRunner(
+      jsonRequest(null, "/api/runner/v1/pair", {
+        method: "POST",
+        body: JSON.stringify({
+          code: `clpair_${madeUpPart}.${"a".repeat(43)}`,
+          label: "box",
+          platform: "linux",
+          runnerVersion: "0.1.0",
+        }),
+      })
+    );
+    expect(madeUpPair.status).toBe(401);
+    const madeUpPath = await runnersPath(madeUp);
+    expect(await pathExists(madeUpPath)).toBe(false);
+    expect(await pathExists(dirname(dirname(madeUpPath)))).toBe(false);
+
+    const madeUpToken = `clrnr_${madeUpPart}.rnr_${"a".repeat(16)}.${"b".repeat(43)}`;
+    const tokenRefused = await Effect.runPromiseExit(
+      authenticateRunnerTokenEffect({ token: madeUpToken, touch: true })
+    );
+    expect(tokenRefused._tag).toBe("Failure");
+    expect(await pathExists(madeUpPath)).toBe(false);
+
+    await createOrg({
+      orgId: "gonerunners",
+      billingAdminTenantId: "admin-1",
+      billingAdminEmail: "admin@gonerunners.com",
+      planId: "internal",
+    });
+    await addOrgMember({
+      orgId: "gonerunners",
+      actorTenantId: "admin-1",
+      memberTenantId: "member-1",
+      email: "member@gonerunners.com",
+      allocationRoleId: "employee",
+      orgRole: "member",
+      bypassSeatCheck: true,
+    });
+    const issued = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "gonerunners", ownerUserId: "member-1" })
+    );
+    const paired = await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: issued.code,
+        label: "gone box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    const unused = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "gonerunners", ownerUserId: "member-1" })
+    );
+    const gonePath = await runnersPath("gonerunners");
+    expect(await pathExists(gonePath)).toBe(true);
+    await deleteOrg("gonerunners", process.env);
+    await rm(dirname(dirname(gonePath)), { recursive: true, force: true });
+    const deletedPair = await Effect.runPromiseExit(
+      consumePairingCodeEffect({
+        code: unused.code,
+        label: "recreate",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    const deletedAuth = await Effect.runPromiseExit(
+      authenticateRunnerTokenEffect({ token: paired.token, touch: true })
+    );
+    expect(deletedPair._tag).toBe("Failure");
+    expect(deletedAuth._tag).toBe("Failure");
+    expect(await pathExists(gonePath)).toBe(false);
+    expect(await pathExists(dirname(dirname(gonePath)))).toBe(false);
+  });
+
+  it("a failed revoke is returned and audited", async () => {
+    await createOrg({
+      orgId: "revokefail",
+      billingAdminTenantId: "admin-1",
+      billingAdminEmail: "admin@revokefail.com",
+      planId: "internal",
+    });
+    await addOrgMember({
+      orgId: "revokefail",
+      actorTenantId: "admin-1",
+      memberTenantId: "member-1",
+      email: "member@revokefail.com",
+      allocationRoleId: "employee",
+      orgRole: "member",
+      bypassSeatCheck: true,
+    });
+    process.env.CLAWQL_MANAGED_ORG_ID = "revokefail";
+    const issued = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "revokefail", ownerUserId: "member-1" })
+    );
+    await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: issued.code,
+        label: "fail box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    const storePath = await runnersPath("revokefail");
+    await mkdir(dirname(storePath), { recursive: true });
+    await writeFile(storePath, "{not-json", "utf8");
+
+    const adminSession: ManagedSession = {
+      mode: "mock",
+      userId: "admin-1",
+      email: "admin@revokefail.com",
+      displayName: "Admin",
+      role: "Billing admin",
+      initials: "A",
+      orgId: "revokefail",
+      orgName: "Revoke Fail",
+      planLabel: "Team plan",
+    };
+    const removed = await Effect.runPromise(
+      removeManagedTeamMemberEffect({
+        orgId: "revokefail",
+        memberTenantId: "member-1",
+        session: adminSession,
+        env: process.env,
+      })
+    );
+    expect(removed.runnerRevoke.status).toBe("failed");
+    if (removed.runnerRevoke.status === "failed") {
+      expect(removed.runnerRevoke.detail.length).toBeGreaterThan(0);
+    }
+    const teamAudit = await Effect.runPromise(listSupportAuditRuntimeEffect("revokefail"));
+    expect(JSON.stringify(teamAudit)).toMatch(/runner revoke failed/);
+
+    await createOrg({
+      orgId: "orgdelfail",
+      billingAdminTenantId: "admin-del",
+      billingAdminEmail: "admin@orgdelfail.com",
+      planId: "internal",
+    });
+    process.env.CLAWQL_MANAGED_ORG_ID = "orgdelfail";
+    const delIssued = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: "orgdelfail", ownerUserId: "admin-del" })
+    );
+    await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: delIssued.code,
+        label: "admin box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    const delPath = await runnersPath("orgdelfail");
+    await writeFile(delPath, "{not-json", "utf8");
+
+    const secret = "test-supabase-jwt-secret-32chars!!";
+    const issuer = `${stub.baseUrl}/auth/v1`;
+    process.env.CLAWQL_ENABLE_SUPABASE = "1";
+    process.env.CLAWQL_SUPABASE_URL = stub.baseUrl;
+    process.env.CLAWQL_SUPABASE_JWT_SECRET = secret;
+    process.env.CLAWQL_SUPABASE_JWKS_URL = "";
+    process.env.CLAWQL_SUPABASE_JWT_ISSUER = issuer;
+    const now = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const payload = Buffer.from(
+      JSON.stringify({
+        sub: "admin-del",
+        email: "admin@orgdelfail.com",
+        role: "authenticated",
+        aud: "authenticated",
+        iss: issuer,
+        iat: now,
+        exp: now + 3600,
+        auth_time: now,
+      })
+    ).toString("base64url");
+    const sig = createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+    const accessToken = `${header}.${payload}.${sig}`;
+    const deleted = await Effect.runPromise(
+      runOrgAccountDeletionEffect({
+        session: {
+          mode: "supabase",
+          userId: "admin-del",
+          email: "admin@orgdelfail.com",
+          displayName: "Admin",
+          role: "Billing admin",
+          initials: "A",
+          orgId: "orgdelfail",
+          orgName: "Org Del Fail",
+          planLabel: "Team plan",
+          accessToken,
+        },
+        accessToken,
+        env: process.env,
+      })
+    );
+    expect(deleted.runnerRevoke.status).toBe("failed");
+    const delAudit = await Effect.runPromise(listSupportAuditRuntimeEffect("orgdelfail"));
+    expect(JSON.stringify(delAudit)).toMatch(/runner revoke failed/);
+  });
+
+  it("issuing a code drops expired codes", async () => {
+    const issuedAt = new Date("2026-12-24T12:00:00.000Z");
+    await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: ORG_A, ownerUserId: "user-a", now: issuedAt })
+    );
+    await Effect.runPromise(
+      issuePairingCodeEffect({
+        orgId: ORG_A,
+        ownerUserId: "user-a",
+        now: new Date(issuedAt.getTime() + 10 * 60 * 1000 + 1),
+      })
+    );
+    const saved = JSON.parse(await readFile(await runnersPath(ORG_A), "utf8")) as {
+      pairingCodes: { expiresAt: string }[];
+    };
+    expect(saved.pairingCodes).toHaveLength(1);
+    expect(Date.parse(saved.pairingCodes[0]!.expiresAt)).toBeGreaterThan(issuedAt.getTime());
   });
 });
 
