@@ -61,11 +61,20 @@ export function applyRunnerEnvelopeToSession(
         reason: event.reason,
         updatedAt: envelope.at,
       };
-    case "message.append":
+    case "message.append": {
+      if (session.messages.some((message) => message.id === event.id)) {
+        return { ...session, updatedAt: envelope.at };
+      }
+      const appended = appendAgentChatMessage(session, event.role, event.text);
+      const last = appended.messages[appended.messages.length - 1];
       return {
-        ...appendAgentChatMessage(session, event.role, event.text),
+        ...appended,
+        messages: last
+          ? [...appended.messages.slice(0, -1), { ...last, id: event.id }]
+          : appended.messages,
         updatedAt: envelope.at,
       };
+    }
     case "activity.append":
       return {
         ...appendAgentChatActivity(session, event.kind, event.title, event.detail, {
@@ -101,7 +110,7 @@ export function applyRunnerEnvelopeToSession(
           createdAt: envelope.at,
           argumentDigest: event.argumentDigest,
           wormEntryId: event.wormEntryId,
-          argumentsJson: null,
+          argumentsJson: event.argumentsJson ?? null,
           decision: null,
           decidedBy: null,
           decidedAt: null,

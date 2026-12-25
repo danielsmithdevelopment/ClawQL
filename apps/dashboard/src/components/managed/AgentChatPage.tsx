@@ -32,6 +32,7 @@ import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { completeBrowserLocalHandoff } from "@/lib/managed/agent-chat-local-complete";
+import { useAgentChatStream } from "@/components/managed/agent-chat/use-agent-chat-stream";
 import {
   threadDisplayTitle,
   threadListTitle,
@@ -377,6 +378,14 @@ export function AgentChatPage() {
   const anyRunning = sessions.some(
     (session) => session.status === "working" || session.status === "waiting_approval"
   );
+
+  useAgentChatStream({
+    sessionId: selectedId,
+    onUpdate: () => {
+      if (!selectedId) return;
+      void reload(selectedId).catch(() => undefined);
+    },
+  });
 
   useEffect(() => {
     if (!selectedId || (!selectedRunning && !anyRunning && !busy)) return;
