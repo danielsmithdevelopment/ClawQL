@@ -2,7 +2,7 @@
  * Org export API-key metadata against Postgres JSON state.
  * Skips unless CLAWQL_STATE_DATABASE_URL is set.
  */
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,7 @@ import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 
 import {
   createAgentChatSession,
+  listAgentChatSessionsEffect,
   mutateAgentChatJournalEffect,
 } from "./agent-session-journal";
 import { buildOrgDataExportZipEffect } from "./org-export";
@@ -80,7 +81,7 @@ describe.skipIf(!dbUrl)("buildOrgDataExportZipEffect Postgres api keys", () => {
         role: "member",
         scope: ["execute"],
         label: "export-pg",
-      }),
+      })
     );
     await rm(path, { force: true });
     await rm(join(orgRoot, "Auth"), { recursive: true, force: true });
@@ -92,7 +93,7 @@ describe.skipIf(!dbUrl)("buildOrgDataExportZipEffect Postgres api keys", () => {
       role: "Billing admin",
     };
     const result = await Effect.runPromise(
-      buildOrgDataExportZipEffect({ session, env: process.env }),
+      buildOrgDataExportZipEffect({ session, env: process.env })
     );
     const unzipped = unzipSync(result.bytes);
     const names = Object.keys(unzipped);
@@ -140,7 +141,9 @@ describe.skipIf(!dbUrl)("buildOrgDataExportZipEffect Postgres api keys", () => {
       join(orgRoot, "Dashboard", "agent-chat-private-threads.json"),
       JSON.stringify({
         version: 1,
-        sessions: { acs_pg_private: { usedPrivateNote: true, markedAt: "2026-12-25T00:00:00.000Z" } },
+        sessions: {
+          acs_pg_private: { usedPrivateNote: true, markedAt: "2026-12-25T00:00:00.000Z" },
+        },
       }),
       "utf8"
     );
@@ -165,6 +168,10 @@ describe.skipIf(!dbUrl)("buildOrgDataExportZipEffect Postgres api keys", () => {
         mutate: () => ({ sessions: [chatSession], result: chatSession }),
       })
     );
+    const listed = await Effect.runPromise(
+      listAgentChatSessionsEffect({ orgId, env: process.env })
+    );
+    expect(listed.map((row) => row.id)).toContain("acs_pg_private");
 
     const exportSession = {
       ...MOCK_MANAGED_SESSION,
@@ -178,9 +185,9 @@ describe.skipIf(!dbUrl)("buildOrgDataExportZipEffect Postgres api keys", () => {
     );
     const unzipped = unzipSync(result.bytes);
     expect(unzipped["org-home/Dashboard/agent-sessions/acs_pg_private.json"]).toBeUndefined();
-    const journal = JSON.parse(
-      strFromU8(unzipped["org-home/Dashboard/agent-sessions.json"]!)
-    ) as { sessions?: Array<{ id?: string }> };
+    const journal = JSON.parse(strFromU8(unzipped["org-home/Dashboard/agent-sessions.json"]!)) as {
+      sessions?: Array<{ id?: string }>;
+    };
     expect(journal.sessions?.some((s) => s.id === "acs_pg_private")).toBe(false);
     expect(result.skipped.some((s) => s.reason === "private_thread")).toBe(true);
 

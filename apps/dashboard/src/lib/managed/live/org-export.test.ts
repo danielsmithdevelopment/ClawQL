@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 import { unzipSync, strFromU8 } from "fflate";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 
@@ -96,13 +96,22 @@ describe("org-export helpers", () => {
 describe("buildOrgDataExportZipEffect", () => {
   const prevHome = process.env.CLAWQL_HOME;
   const prevSource = process.env.CLAWQL_MANAGED_DATA_SOURCE;
+  const prevStateUrl = process.env.CLAWQL_STATE_DATABASE_URL;
   let home: string;
+
+  beforeEach(() => {
+    // These cases write the journal and key files. A state database URL would
+    // make export read Postgres and skip the files under test.
+    delete process.env.CLAWQL_STATE_DATABASE_URL;
+  });
 
   afterEach(() => {
     if (prevHome === undefined) delete process.env.CLAWQL_HOME;
     else process.env.CLAWQL_HOME = prevHome;
     if (prevSource === undefined) delete process.env.CLAWQL_MANAGED_DATA_SOURCE;
     else process.env.CLAWQL_MANAGED_DATA_SOURCE = prevSource;
+    if (prevStateUrl === undefined) delete process.env.CLAWQL_STATE_DATABASE_URL;
+    else process.env.CLAWQL_STATE_DATABASE_URL = prevStateUrl;
   });
 
   it("rejects path-escape org ids via sanitize/containment", async () => {
@@ -415,9 +424,9 @@ describe("buildOrgDataExportZipEffect", () => {
     expect(strFromU8(unzipped["org-home/public-doc.md"]!)).toBe(
       "The Plan for our plant and planning\n"
     );
-    const journal = JSON.parse(
-      strFromU8(unzipped["org-home/Dashboard/agent-sessions.json"]!)
-    ) as { sessions?: unknown[] };
+    const journal = JSON.parse(strFromU8(unzipped["org-home/Dashboard/agent-sessions.json"]!)) as {
+      sessions?: unknown[];
+    };
     expect(journal.sessions).toEqual([]);
     const allText = Object.values(unzipped)
       .map((u8) => strFromU8(u8))

@@ -163,16 +163,18 @@ export async function shouldExportAgentChatSession(
 }
 
 async function loadPrivateThreadSessionIds(orgRoot: string): Promise<Set<string>> {
-  const parsed = await readJsonObjectFile(
-    join(orgRoot, "Dashboard", PRIVATE_THREAD_FILE)
-  );
+  const parsed = await readJsonObjectFile(join(orgRoot, "Dashboard", PRIVATE_THREAD_FILE));
   if (!parsed || typeof parsed !== "object") return new Set();
   const sessions = (parsed as { sessions?: unknown }).sessions;
   if (!sessions || typeof sessions !== "object") return new Set();
   const ids = new Set<string>();
   for (const [sessionId, row] of Object.entries(sessions as Record<string, unknown>)) {
     if (!sessionId.trim()) continue;
-    if (row && typeof row === "object" && (row as { usedPrivateNote?: unknown }).usedPrivateNote === true) {
+    if (
+      row &&
+      typeof row === "object" &&
+      (row as { usedPrivateNote?: unknown }).usedPrivateNote === true
+    ) {
       ids.add(sessionId);
     }
   }
@@ -191,9 +193,7 @@ async function filterAgentSessionsForExport(
   const kept: unknown[] = [];
   for (const row of sessions) {
     if (!row || typeof row !== "object") continue;
-    if (
-      await shouldExportAgentChatSession(row as AgentSessionExportRow, input)
-    ) {
+    if (await shouldExportAgentChatSession(row as AgentSessionExportRow, input)) {
       kept.push(row);
     }
   }
@@ -398,7 +398,10 @@ const readOrgTreeEffect = (input: {
             continue;
           }
           const zipPath = `org-home/${rel}`;
-          if (postgresJournal && (rel === "Dashboard/agent-sessions.json" || AGENT_SESSION_THREAD_REL_RE.test(rel))) {
+          if (
+            postgresJournal &&
+            (rel === "Dashboard/agent-sessions.json" || AGENT_SESSION_THREAD_REL_RE.test(rel))
+          ) {
             noteSkip(zipPath, "postgres_journal");
             continue;
           }
@@ -428,7 +431,10 @@ const readOrgTreeEffect = (input: {
               if (
                 parsed &&
                 typeof parsed === "object" &&
-                !(await shouldExportAgentChatSession(parsed as AgentSessionExportRow, sessionExportFilter))
+                !(await shouldExportAgentChatSession(
+                  parsed as AgentSessionExportRow,
+                  sessionExportFilter
+                ))
               ) {
                 noteSkip(zipPath, "private_thread");
                 continue;
