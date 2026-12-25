@@ -4,14 +4,18 @@
  */
 import {
   DATA_LOCAL_ONLY_LABEL,
+  decryptAgentSessionThread,
   destinationFromAiProvider,
   getMcpRequestContext,
   loadDocumentDataPolicyEffect,
+  orgIdFromStatePath,
+  readJsonObjectFile,
   resolveDocumentDataPolicyPathEffect,
+  resolveStateHome,
+  shouldUsePostgresJsonState,
   threadUsedLocalOnlyDocumentText,
 } from "clawql-core";
 import { Effect } from "effect";
-import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { stampIfcLabelsOnMarkdown } from "../edit/ifc-note-labels.js";
@@ -39,13 +43,26 @@ async function sessionIsLocalOnly(sessionId: string | undefined): Promise<boolea
   if (!policyPath) return false;
   const journalPath = join(dirname(policyPath), "agent-sessions.json");
   try {
-    const parsed = JSON.parse(await readFile(journalPath, "utf8")) as {
-      sessions?: Array<{ id?: string; localOnly?: boolean }>;
-    };
-    return (
-      parsed.sessions?.some((session) => session.id === id && session.localOnly === true) === true
-    );
-  } catch {
+    if (shouldUsePostgresJsonState(journalPath)) {
+      const row = await readJsonObjectFile(
+        join(dirname(journalPath), "agent-sessions", `${id}.json`)
+      );
+      if (!row || (row.deleted === true && typeof row.encryptedSecrets !== "string")) return false;
+      const orgId = orgIdFromStatePath(journalPath, resolveStateHome());
+      const session = decryptAgentSessionThread(row, orgId);
+      return session.localOnly === true;
+    }
+    const parsed = await readJsonObjectFile(journalPath);
+    const sessions = Array.isArray(parsed?.sessions) ? parsed.sessions : [];
+    return sessions.some((session) => {
+      if (!session || typeof session !== "object") return false;
+      const row = session as { id?: string; localOnly?: boolean };
+      return row.id === id && row.localOnly === true;
+    });
+  } catch (cause) {
+    if (cause instanceof Error && /state database unavailable/i.test(cause.message)) {
+      throw cause;
+    }
     return false;
   }
 }

@@ -4,8 +4,22 @@
  * Schema version 2: nullable governance / audit / checkpoint fields for parallel tracks.
  */
 import { randomBytes } from "node:crypto";
+import { dirname, join } from "node:path";
 
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  AGENT_SESSION_THREAD_KIND,
+  decryptAgentSessionThread,
+  encryptAgentSessionThread,
+  isSafeAgentSessionId,
+  listPostgresJsonStatePaths,
+  listPostgresJsonStatePathsForOrg,
+  orgIdFromStatePath,
+  readJsonObjectFile,
+  relativeStatePath,
+  resolveStateHome,
+  shouldUsePostgresJsonState,
+  updateJsonObject,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import {
@@ -575,16 +589,6 @@ function normalizeTurnSources(raw: unknown): TurnSource[] | undefined {
   return sources;
 }
 
-function parseJournal(path: string, parsed: Record<string, unknown>): JournalFile {
-  if ((parsed.version !== 1 && parsed.version !== 2) || !Array.isArray(parsed.sessions)) {
-    throw new Error(`corrupt agent session journal: ${path}`);
-  }
-  return {
-    version: AGENT_CHAT_JOURNAL_VERSION,
-    sessions: parsed.sessions.map((session) => normalizeAgentChatSession(session)),
-  };
-}
-
 export const resolveAgentSessionJournalPathEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
@@ -595,17 +599,135 @@ export const resolveAgentSessionJournalPathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-async function readJournal(path: string): Promise<JournalFile> {
-  const parsed = await readJsonObjectFile(path);
-  if (!parsed) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
-  return parseJournal(path, parsed);
+function journalEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return env ?? process.env;
 }
 
-async function writeJournal(path: string, journal: JournalFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, {
+function threadPathFor(journalPath: string, sessionId: string): string {
+  return join(dirname(journalPath), "agent-sessions", `${sessionId}.json`);
+}
+
+function journalOrgId(path: string, env: NodeJS.ProcessEnv): string | null {
+  return orgIdFromStatePath(path, env.CLAWQL_HOME?.trim() || resolveStateHome(env));
+}
+
+function threadPrefixFor(journalPath: string, env: NodeJS.ProcessEnv): string {
+  const home = resolveStateHome(env);
+  const dir = relativeStatePath(journalPath, home).replace(/\/agent-sessions\.json$/, "");
+  return `${dir}/agent-sessions/`;
+}
+
+function threadIdFromRel(rel: string, prefix: string): string | null {
+  if (!rel.startsWith(prefix) || !rel.endsWith(".json")) return null;
+  const id = rel.slice(prefix.length, -".json".length);
+  return isSafeAgentSessionId(id) ? id : null;
+}
+
+function isThreadTombstone(row: Record<string, unknown>): boolean {
+  return row.deleted === true && typeof row.encryptedSecrets !== "string";
+}
+
+async function listThreadIds(journalPath: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const prefix = threadPrefixFor(journalPath, env);
+  const orgId = journalOrgId(journalPath, env);
+  const rels = orgId
+    ? await listPostgresJsonStatePathsForOrg(orgId, env)
+    : await listPostgresJsonStatePaths(env);
+  const ids: string[] = [];
+  for (const rel of rels) {
+    const id = threadIdFromRel(rel, prefix);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+async function readThreadSession(
+  journalPath: string,
+  sessionId: string,
+  env: NodeJS.ProcessEnv
+): Promise<AgentChatSession | null> {
+  if (!isSafeAgentSessionId(sessionId)) return null;
+  const row = await readJsonObjectFile(threadPathFor(journalPath, sessionId));
+  if (!row || isThreadTombstone(row)) return null;
+  const orgId = journalOrgId(journalPath, env);
+  return normalizeAgentChatSession(decryptAgentSessionThread(row, orgId, env));
+}
+
+async function readJournal(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<JournalFile> {
+  if (shouldUsePostgresJsonState(path, env)) {
+    const ids = await listThreadIds(path, env);
+    const sessions: AgentChatSession[] = [];
+    for (const id of ids) {
+      const session = await readThreadSession(path, id, env);
+      if (session) sessions.push(session);
+    }
+    return { version: AGENT_CHAT_JOURNAL_VERSION, sessions };
+  }
+  const parsed = await readJsonObjectFile(path);
+  if (!parsed) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+  if ((parsed.version !== 1 && parsed.version !== 2) || !Array.isArray(parsed.sessions)) {
+    throw new Error(`corrupt agent session journal: ${path}`);
+  }
+  return {
     version: AGENT_CHAT_JOURNAL_VERSION,
-    sessions: journal.sessions,
-  });
+    sessions: parsed.sessions.map((session) => {
+      const row =
+        session && typeof session === "object" ? (session as Record<string, unknown>) : {};
+      if (typeof row.encryptedSecrets === "string") {
+        return normalizeAgentChatSession(
+          decryptAgentSessionThread(row, journalOrgId(path, env), env)
+        );
+      }
+      return normalizeAgentChatSession(session);
+    }),
+  };
+}
+
+async function persistJournal(
+  path: string,
+  sessions: AgentChatSession[],
+  env: NodeJS.ProcessEnv,
+  previous: readonly AgentChatSession[] = []
+): Promise<void> {
+  const orgId = journalOrgId(path, env);
+  const normalized = sessions.map((session) => normalizeAgentChatSession(session));
+  if (shouldUsePostgresJsonState(path, env)) {
+    const prevById = new Map(previous.map((session) => [session.id, session]));
+    const nextIds = normalized.map((session) => session.id);
+    for (const session of normalized) {
+      const before = prevById.get(session.id);
+      if (before && JSON.stringify(before) === JSON.stringify(session)) continue;
+      await updateJsonObject(threadPathFor(path, session.id), (current) => {
+        if (current && before && current.deleted !== true) {
+          const latest = normalizeAgentChatSession(decryptAgentSessionThread(current, orgId, env));
+          if (JSON.stringify(latest) !== JSON.stringify(before)) {
+            throw new Error("agent-session conflict");
+          }
+        } else if (current && !before && current.deleted !== true) {
+          throw new Error("agent-session conflict");
+        }
+        return encryptAgentSessionThread(session as unknown as Record<string, unknown>, orgId, env);
+      });
+    }
+    const nextIdSet = new Set(nextIds);
+    for (const before of previous) {
+      if (nextIdSet.has(before.id)) continue;
+      await updateJsonObject(threadPathFor(path, before.id), () => ({
+        version: AGENT_CHAT_JOURNAL_VERSION,
+        kind: AGENT_SESSION_THREAD_KIND,
+        id: before.id,
+        deleted: true,
+      }));
+    }
+    return;
+  }
+  await updateJsonObject(path, () => ({
+    version: AGENT_CHAT_JOURNAL_VERSION,
+    sessions: normalized,
+  }));
 }
 
 export function isAgentChatSessionListed(
@@ -628,7 +750,7 @@ export const listAgentChatSessionsEffect = (input: {
   Effect.gen(function* () {
     const path = yield* resolveAgentSessionJournalPathEffect(input);
     const journal = yield* Effect.tryPromise({
-      try: () => readJournal(path),
+      try: () => readJournal(path, journalEnv(input.env)),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const visible = journal.sessions.filter((session) =>
@@ -646,13 +768,81 @@ export const getAgentChatSessionEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly includeDeleted?: boolean;
 }): Effect.Effect<AgentChatSession | null, Error> =>
-  // Archived threads stay openable by id; soft-deleted threads are gone from get
-  // unless the runner channel still needs the row for cleanup.
-  listAgentChatSessionsEffect({
-    ...input,
-    includeArchived: true,
-    includeDeleted: input.includeDeleted === true,
-  }).pipe(Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null));
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
+    const session = yield* Effect.tryPromise({
+      try: async () => {
+        if (shouldUsePostgresJsonState(path, env)) {
+          return readThreadSession(path, input.id, env);
+        }
+        const journal = await readJournal(path, env);
+        return journal.sessions.find((row) => row.id === input.id) ?? null;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    // Archived threads stay openable by id; soft-deleted threads are gone from get
+    // unless the runner channel still needs the row for cleanup.
+    if (!session) return null;
+    if (session.deletedAt && input.includeDeleted !== true) return null;
+    return session;
+  });
+
+/** One Postgres thread row, including a soft-deleted thread. File mode returns null. */
+export const readAgentChatSessionRowEffect = (input: {
+  readonly id: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession | null, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
+    if (!shouldUsePostgresJsonState(path, env)) return null;
+    return yield* Effect.tryPromise({
+      try: () => readThreadSession(path, input.id, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/**
+ * Write one Postgres thread row. Fails with `agent-session conflict` when the
+ * stored row no longer matches `before`.
+ */
+export const writeAgentChatSessionRowEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly before: AgentChatSession | null;
+  readonly next: AgentChatSession;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
+    if (!shouldUsePostgresJsonState(path, env)) {
+      return yield* Effect.fail(new Error("thread row writes require Postgres state"));
+    }
+    const orgId = journalOrgId(path, env);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(threadPathFor(path, input.next.id), (current) => {
+          if (current && current.deleted !== true) {
+            const latest = normalizeAgentChatSession(
+              decryptAgentSessionThread(current, orgId, env)
+            );
+            if (!input.before || JSON.stringify(latest) !== JSON.stringify(input.before)) {
+              throw new Error("agent-session conflict");
+            }
+          } else if (input.before) {
+            throw new Error("agent-session conflict");
+          }
+          return encryptAgentSessionThread(
+            input.next as unknown as Record<string, unknown>,
+            orgId,
+            env
+          );
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
 
 export const mutateAgentChatJournalEffect = <A>(input: {
   readonly orgId?: string | null;
@@ -664,17 +854,30 @@ export const mutateAgentChatJournalEffect = <A>(input: {
 }): Effect.Effect<A, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
     return yield* Effect.tryPromise({
-      try: () =>
-        withLock(path, async () => {
-          const journal = await readJournal(path);
+      try: async () => {
+        if (shouldUsePostgresJsonState(path, env)) {
+          for (let attempt = 0; attempt < 50; attempt++) {
+            const journal = await readJournal(path, env);
+            const next = input.mutate([...journal.sessions]);
+            try {
+              await persistJournal(path, next.sessions, env, journal.sessions);
+              return next.result;
+            } catch (cause) {
+              if (cause instanceof Error && cause.message === "agent-session conflict") continue;
+              throw cause;
+            }
+          }
+          throw new Error("agent session update conflicted too many times");
+        }
+        return withLock(path, async () => {
+          const journal = await readJournal(path, env);
           const next = input.mutate([...journal.sessions]);
-          await writeJournal(path, {
-            version: AGENT_CHAT_JOURNAL_VERSION,
-            sessions: next.sessions.map((session) => normalizeAgentChatSession(session)),
-          });
+          await persistJournal(path, next.sessions, env, journal.sessions);
           return next.result;
-        }),
+        });
+      },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });

@@ -7,13 +7,22 @@
 
 import { createHash } from "node:crypto";
 import { chmod, readdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
+import {
+  agentSessionIndexBody,
+  decryptAgentSessionThread,
+  encryptAgentSessionThread,
+  isSafeAgentSessionId,
+  parseAgentSessionIndex,
+} from "./agent-session-secrets.js";
+import { decryptOrgCreditsBody, encryptOrgCreditsBody } from "./org-credits-secrets.js";
 import {
   canonicalStatePath,
   isDiskOnlySecretStatePath,
   isPostgresAllowlistedStatePath,
   orgIdFromStatePath,
+  readPostgresJsonObject,
   readPostgresJsonStateRow,
   resolveStateHome,
   stateDatabaseUrl,
@@ -93,6 +102,203 @@ function parseStoreObject(path: string, raw: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+function orgCreditsIndexPath(home: string): string {
+  return join(home, "Payments", "org-credits.json");
+}
+
+function orgCreditsOrgPath(home: string, orgId: string): string {
+  return join(home, "orgs", orgId, "Payments", "org-credits.json");
+}
+
+function sessionThreadPath(journalPath: string, sessionId: string): string {
+  return join(dirname(journalPath), "agent-sessions", `${sessionId}.json`);
+}
+
+async function writeEncryptedRowIfNeeded(
+  path: string,
+  storedBody: Record<string, unknown>,
+  plaintext: Record<string, unknown>,
+  decryptStored: (body: Record<string, unknown>) => Record<string, unknown>,
+  env: NodeJS.ProcessEnv,
+  dryRun: boolean
+): Promise<void> {
+  if (dryRun) return;
+  const existing = await readPostgresJsonStateRow(path, env);
+  const wantHash = hashJsonObject(plaintext);
+  if (existing) {
+    const haveHash = hashJsonObject(decryptStored(existing.body));
+    if (haveHash !== wantHash) {
+      throw new Error(
+        `state migrate hash mismatch for ${canonicalStatePath(path, resolveStateHome(env))}: file ${wantHash} database ${haveHash}`
+      );
+    }
+    return;
+  }
+  await writePostgresJsonObject(path, storedBody, env);
+  const stored = await readPostgresJsonStateRow(path, env);
+  if (!stored) {
+    throw new Error(
+      `state migrate failed to read back ${canonicalStatePath(path, resolveStateHome(env))}`
+    );
+  }
+  const storedHash = hashJsonObject(decryptStored(stored.body));
+  if (storedHash !== wantHash) {
+    throw new Error(
+      `state migrate hash mismatch for ${canonicalStatePath(path, resolveStateHome(env))}: file ${wantHash} database ${storedHash}`
+    );
+  }
+}
+
+async function migrateOrgCreditsFile(
+  file: string,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  dryRun: boolean
+): Promise<StateMigrateStoreResult> {
+  const raw = await readFile(file, "utf8");
+  const body = parseStoreObject(file, raw);
+  const decrypted = decryptOrgCreditsBody(body, env);
+  const hash = hashJsonObject(decrypted);
+  const count = countTopLevel(decrypted);
+  const pathOrgId = orgIdFromStatePath(file, home);
+  const orgs =
+    decrypted.orgs && typeof decrypted.orgs === "object" && !Array.isArray(decrypted.orgs)
+      ? (decrypted.orgs as Record<string, Record<string, unknown>>)
+      : null;
+  if (!orgs) {
+    throw new Error(`corrupt JSON object file (expected orgs object): ${file}`);
+  }
+
+  if (pathOrgId) {
+    const org = orgs[pathOrgId] ?? Object.values(orgs)[0];
+    if (!org) {
+      throw new Error(`corrupt org credits store (expected orgs object): ${file}`);
+    }
+    const orgId = typeof org.orgId === "string" && org.orgId.trim() ? org.orgId.trim() : pathOrgId;
+    const plaintext = { version: 1, orgs: { [orgId]: org } };
+    const stored = encryptOrgCreditsBody(plaintext, env);
+    await writeEncryptedRowIfNeeded(
+      orgCreditsOrgPath(home, orgId),
+      stored,
+      plaintext,
+      (row) => decryptOrgCreditsBody(row, env),
+      env,
+      dryRun
+    );
+    if (!dryRun) {
+      const indexPath = orgCreditsIndexPath(home);
+      const current = (await readPostgresJsonObject(indexPath, env)) ?? {
+        version: 1,
+        orgIds: [],
+      };
+      const ids = Array.isArray(current.orgIds)
+        ? current.orgIds.filter((id): id is string => typeof id === "string")
+        : [];
+      if (!ids.includes(orgId)) ids.push(orgId);
+      ids.sort();
+      await writePostgresJsonObject(indexPath, { version: 1, orgIds: ids }, env);
+      await chmod(file, 0o444);
+    }
+    return { path: resolve(file), orgId: pathOrgId, count, hash };
+  }
+
+  const orgIds = Object.keys(orgs).sort();
+  for (const orgId of orgIds) {
+    const org = orgs[orgId];
+    if (!org || typeof org !== "object") {
+      throw new Error(`corrupt org credits store (expected org object): ${file}`);
+    }
+    const plaintext = { version: 1, orgs: { [orgId]: org } };
+    const stored = encryptOrgCreditsBody(plaintext, env);
+    await writeEncryptedRowIfNeeded(
+      orgCreditsOrgPath(home, orgId),
+      stored,
+      plaintext,
+      (row) => decryptOrgCreditsBody(row, env),
+      env,
+      dryRun
+    );
+  }
+  if (!dryRun) {
+    const indexPath = orgCreditsIndexPath(home);
+    const existingIndex = await readPostgresJsonObject(indexPath, env);
+    if (existingIndex) {
+      const have = Array.isArray(existingIndex.orgIds)
+        ? existingIndex.orgIds.filter((id): id is string => typeof id === "string").sort()
+        : [];
+      if (hashJsonObject({ version: 1, orgIds: have }) !== hashJsonObject({ version: 1, orgIds })) {
+        throw new Error(
+          `state migrate hash mismatch for Payments/org-credits.json: file ${hashJsonObject({
+            version: 1,
+            orgIds,
+          })} database ${hashJsonObject({ version: 1, orgIds: have })}`
+        );
+      }
+    } else {
+      await writePostgresJsonObject(indexPath, { version: 1, orgIds }, env);
+    }
+    await chmod(file, 0o444);
+  }
+  return { path: resolve(file), orgId: null, count, hash };
+}
+
+async function migrateAgentSessionsFile(
+  file: string,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  dryRun: boolean
+): Promise<StateMigrateStoreResult> {
+  const raw = await readFile(file, "utf8");
+  const body = parseStoreObject(file, raw);
+  if ((body.version !== 1 && body.version !== 2) || !Array.isArray(body.sessions)) {
+    throw new Error(`corrupt agent session journal: ${file}`);
+  }
+  const orgId = orgIdFromStatePath(file, home);
+  const sessions = body.sessions.filter(
+    (session): session is Record<string, unknown> =>
+      Boolean(session) && typeof session === "object" && !Array.isArray(session)
+  );
+  const sessionIds: string[] = [];
+  for (const session of sessions) {
+    const id = typeof session.id === "string" ? session.id.trim() : "";
+    if (!id || !isSafeAgentSessionId(id)) {
+      throw new Error(`corrupt agent session journal (invalid session id): ${file}`);
+    }
+    sessionIds.push(id);
+    const plaintext = { ...session, id };
+    const stored = encryptAgentSessionThread(plaintext, orgId, env);
+    await writeEncryptedRowIfNeeded(
+      sessionThreadPath(file, id),
+      stored,
+      plaintext,
+      (row) => decryptAgentSessionThread(row, orgId, env),
+      env,
+      dryRun
+    );
+  }
+  const indexPlain = agentSessionIndexBody(sessionIds);
+  if (!dryRun) {
+    const existing = await readPostgresJsonStateRow(file, env);
+    if (existing) {
+      const have = parseAgentSessionIndex(existing.body);
+      if (hashJsonObject(agentSessionIndexBody(have)) !== hashJsonObject(indexPlain)) {
+        throw new Error(
+          `state migrate hash mismatch for ${canonicalStatePath(file, home)}: session index changed`
+        );
+      }
+    } else {
+      await writePostgresJsonObject(file, indexPlain, env);
+    }
+    await chmod(file, 0o444);
+  }
+  return {
+    path: resolve(file),
+    orgId,
+    count: sessions.length,
+    hash: hashJsonObject({ version: 2, sessions }),
+  };
+}
+
 export async function migrateJsonStateFromFiles(options?: {
   readonly home?: string;
   readonly dryRun?: boolean;
@@ -112,6 +318,15 @@ export async function migrateJsonStateFromFiles(options?: {
   const stores: StateMigrateStoreResult[] = [];
   for (const file of files) {
     const reportPath = resolve(file);
+    const name = basename(file);
+    if (name === "org-credits.json") {
+      stores.push(await migrateOrgCreditsFile(file, home, env, dryRun));
+      continue;
+    }
+    if (name === "agent-sessions.json") {
+      stores.push(await migrateAgentSessionsFile(file, home, env, dryRun));
+      continue;
+    }
     if (!isPostgresAllowlistedStatePath(file, home)) {
       stores.push({
         path: reportPath,

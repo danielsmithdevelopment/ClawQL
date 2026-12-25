@@ -134,11 +134,14 @@ describe("postgres json state path helpers", () => {
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/density-bags/bag_00000001_abcd.json", env)
     ).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/agent-sessions.json", env)).toBe(
-      false
+      true
     );
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/agent-sessions.json", env)
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/agent-sessions/acs_1.json", env)
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/Payments/money-requests.json", env)).toBe(
       false
     );
@@ -153,10 +156,10 @@ describe("postgres json state path helpers", () => {
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/acp-agents.json", env)
     ).toBe(false);
-    expect(shouldUsePostgresJsonState("/home/clawql/Payments/org-credits.json", env)).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Payments/org-credits.json", env)).toBe(true);
     expect(
       shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Payments/org-credits.json", env)
-    ).toBe(false);
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/.clawql/path-map.json", env)).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/Memory/.clawql/path-map.json", env)).toBe(
       false
