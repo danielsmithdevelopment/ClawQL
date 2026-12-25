@@ -42,6 +42,9 @@ describe("runner agent seatbelt profile", () => {
     }
     expect(profile).toContain('(deny mach-lookup (global-name "com.apple.securityd.xpc"))');
     expect(profile).toContain('(deny mach-lookup (global-name "com.apple.secd"))');
+    expect(profile).toContain('(deny mach-lookup (global-name "com.apple.security.authhost"))');
+    expect(profile).toContain('(deny mach-lookup (global-name "com.apple.securityd.ckks"))');
+    expect(profile).toContain('(deny mach-lookup (global-name "com.apple.security.kcsharing"))');
   });
 
   it("allows ~/.claude.json only for Claude and keeps the Keychain blocked", () => {

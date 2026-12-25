@@ -119,8 +119,10 @@ export type RunnerAgentSeatbeltInput = {
 
 /**
  * Keychain access uses these Mach services. The runner profile denies them.
- * Current macOS also reaches the Keychain through securityd.xpc and secd.
- * The other names cover the older SecurityServer path and related Keychain daemons.
+ * Current macOS reaches the Keychain through securityd.xpc, secd, and
+ * securityd.general. secd also registers the iCloud Keychain, sharing,
+ * and recovery services listed here. security.authhost is the Keychain
+ * authorization helper. The other names cover the older SecurityServer path.
  */
 export const RUNNER_KEYCHAIN_MACH_SERVICES = [
   "com.apple.securityd",
@@ -128,9 +130,16 @@ export const RUNNER_KEYCHAIN_MACH_SERVICES = [
   "com.apple.securityd.xpc",
   "com.apple.secd",
   "com.apple.security.agent",
+  "com.apple.security.authhost",
   "com.apple.security.keychaind",
   "com.apple.securityd.general",
   "com.apple.securityd.systemkeychain",
+  "com.apple.securityd.aps",
+  "com.apple.securityd.ckks",
+  "com.apple.securityd.sos",
+  "com.apple.securityd.octagon",
+  "com.apple.security.escrow-update",
+  "com.apple.security.kcsharing",
   "com.apple.security.keychain-circle-notification",
   "com.apple.security.cloudkeychainproxy3",
   "com.apple.security.sosaccount",

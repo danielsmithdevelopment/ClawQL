@@ -18,10 +18,23 @@ describe("ontologiql runner mac check script", () => {
     const script = join(process.cwd(), "docs/getting-started/ontologiql-runner-mac-check.sh");
     const output = execFileSync("sh", [script], { encoding: "utf8" });
     const block = pasteBlock(output);
-    expect(block).toContain("SKIP sandboxed command works");
-    expect(block).toContain("SKIP read ~/.ssh");
-    expect(block).toContain("SKIP make a normal edit and commit");
-    expect(block).toContain("SKIP agent turns");
+    for (const line of [
+      "SKIP sandboxed command works",
+      "SKIP read ~/.ssh",
+      "SKIP write to ~/Desktop",
+      "SKIP edit .git/hooks/pre-commit",
+      "SKIP replace the worktree .git file",
+      "SKIP edit commondir",
+      "SKIP move the project main branch",
+      "SKIP create .git/rebase-merge",
+      "SKIP read ~/.ClawQL/runner/credentials.json",
+      "SKIP make a normal edit and commit",
+      "SKIP agent turns",
+    ]) {
+      expect(block).toContain(line);
+    }
+    expect(block).toContain("Platform: Linux");
+    expect(block).toContain("Keychain: blocked");
     expect(block).toContain("Mac sandbox: not claimed passed by this script");
     expect(output).toContain("Linux CI skips real sandbox-exec checks.");
     expect(output).toContain("This script does not claim the Mac sandbox passed.");
@@ -36,6 +49,8 @@ describe("ontologiql runner mac check script", () => {
     expect(script).toMatch(/if \[ ! -e "\$HOME\/.ssh" \]; then\n {2}skip "read ~\/.ssh"/);
     expect(script).toContain("commit.gpgsign");
     expect(script).toContain("trap cleanup EXIT");
+    expect(script).toContain('printf "%s" "$RESULTS"');
+    expect(script).toContain('RESULTS="${RESULTS}${AGENT_OUT}');
     expect(script.match(/----- paste this block -----/g)?.length).toBe(1);
   });
 
