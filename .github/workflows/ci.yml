@@ -1023,12 +1023,14 @@ jobs:
             packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
             src/composition/gateway-auth.postgres.integration.test.ts \
-            packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts
+            packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
+            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts
           (
             cd apps/dashboard &&
             npx vitest run \
               src/lib/managed/live/runners-postgres-race.test.ts \
-              src/lib/managed/live/org-export.postgres.integration.test.ts
+              src/lib/managed/live/org-export.postgres.integration.test.ts \
+              src/lib/managed/live/agent-session-journal.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

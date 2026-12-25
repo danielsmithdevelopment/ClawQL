@@ -22,7 +22,20 @@ import {
 } from "./postgres-json-state.js";
 import { withWxFileLock } from "./wx-file-lock.js";
 
+let jsonObjectFileReads = 0;
+
+/** Test-only: count of `readJsonObjectFile` calls since the last reset. */
+export function jsonObjectFileReadCountForTests(): number {
+  return jsonObjectFileReads;
+}
+
+/** Test-only: reset the `readJsonObjectFile` counter. */
+export function resetJsonObjectFileReadCountForTests(): void {
+  jsonObjectFileReads = 0;
+}
+
 export async function readJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
+  jsonObjectFileReads += 1;
   if (shouldUsePostgresJsonState(path)) {
     return readPostgresJsonObject(path);
   }
