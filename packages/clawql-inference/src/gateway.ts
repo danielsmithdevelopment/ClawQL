@@ -19,7 +19,6 @@ import { withSemanticCache, type WithSemanticCacheOptions } from "./cache/cached
 import { createSemanticCacheStoreEffect } from "./cache/postgres-pgvector-store.js";
 import { loadSemanticCacheConfig } from "./cache/types.js";
 import { InMemorySemanticCacheStore } from "./cache/in-memory.js";
-import { loadFallbackConfig } from "./fallback/config.js";
 import { withFallbackChain, type WithFallbackChainOptions } from "./fallback/fallback-gateway.js";
 import { withEntitlementEnforcement } from "./entitlements/enforced-gateway.js";
 import { withTokenEfficiency } from "./efficiency/efficiency-gateway.js";
