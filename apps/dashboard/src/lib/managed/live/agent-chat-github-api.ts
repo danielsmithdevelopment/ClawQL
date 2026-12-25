@@ -8,10 +8,12 @@ export type GithubHttpResponse = {
   json(): Promise<unknown>;
 };
 
-export type GithubFetch = (
-  url: string,
-  init: { readonly headers: Record<string, string> }
-) => Promise<GithubHttpResponse>;
+export type GithubFetchInit = {
+  readonly headers: Record<string, string>;
+  readonly signal?: AbortSignal;
+};
+
+export type GithubFetch = (url: string, init: GithubFetchInit) => Promise<GithubHttpResponse>;
 
 export function githubApiBase(host: string, env: NodeJS.ProcessEnv = process.env): string {
   const override = env.CLAWQL_GITHUB_API_URL?.trim();
@@ -23,7 +25,8 @@ export function githubApiBase(host: string, env: NodeJS.ProcessEnv = process.env
 export async function githubGetJson(
   fetchImpl: GithubFetch,
   url: string,
-  token: string
+  token: string,
+  options?: { readonly signal?: AbortSignal }
 ): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
   const response = await fetchImpl(url, {
     headers: {
@@ -32,6 +35,7 @@ export async function githubGetJson(
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "ClawQL-Agent-Chat",
     },
+    signal: options?.signal,
   });
   if (!response.ok) return { ok: false, status: response.status };
   return { ok: true, body: await response.json() };

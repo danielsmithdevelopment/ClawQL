@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { listAgentChatRepositoriesEffect } from "@/lib/managed/live/agent-chat-provision";
+import {
+  AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_TIMEOUT_MS,
+  listAgentChatRepositoriesEffect,
+} from "@/lib/managed/live/agent-chat-provision";
 import {
   requireOrgVaultFromEnv,
   resolveAgentChatModelSecretsEffect,
@@ -444,6 +447,170 @@ describe("T05 customer GitHub and model keys", () => {
     expect(seenA.some((header) => header.includes(ORG_B_GITHUB_TOKEN))).toBe(false);
     expect(seenB.some((header) => header.includes(ORG_A_GITHUB_TOKEN))).toBe(false);
     expect([...seenA, ...seenB].some((header) => header.includes(SERVER_GITHUB_TOKEN))).toBe(false);
+  });
+
+  it("hosted repository listing with default limit requests page 2 when the first page is full", async () => {
+    const home = await tempHome();
+    const env = hostedEnv(home);
+    await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+    const seenUrls: string[] = [];
+    const listed = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        fetchImpl: async (url) => {
+          seenUrls.push(url);
+          if (url.includes("page=1")) {
+            return jsonResponse(
+              Array.from({ length: 30 }, (_, i) => ({
+                full_name: `acme/default-page-one-${i + 1}`,
+                default_branch: "main",
+              }))
+            );
+          }
+          if (url.includes("page=2")) {
+            return jsonResponse(
+              Array.from({ length: 10 }, (_, i) => ({
+                full_name: `acme/default-page-two-${i + 1}`,
+                default_branch: "main",
+              }))
+            );
+          }
+          return jsonResponse([], 404);
+        },
+      })
+    );
+    const repoUrls = seenUrls.filter((url) => url.includes("/user/repos"));
+    expect(repoUrls).toHaveLength(2);
+    expect(repoUrls.every((url) => url.includes("per_page=30"))).toBe(true);
+    expect(repoUrls[0]).toContain("page=1");
+    expect(repoUrls[1]).toContain("page=2");
+    expect(listed.repositories).toHaveLength(40);
+    expect(listed.repositories[0]?.fullName).toBe("acme/default-page-one-1");
+    expect(listed.repositories[39]?.fullName).toBe("acme/default-page-two-10");
+    expect(listed.reason).toBeNull();
+  });
+
+  it("hosted repository listing paginates GitHub user/repos until the limit is reached", async () => {
+    const home = await tempHome();
+    const env = hostedEnv(home);
+    await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+    const seenUrls: string[] = [];
+    const listed = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        limit: 35,
+        fetchImpl: async (url) => {
+          seenUrls.push(url);
+          if (url.includes("page=1")) {
+            return jsonResponse(
+              Array.from({ length: 30 }, (_, i) => ({
+                full_name: `acme/page-one-${i + 1}`,
+                default_branch: "main",
+              }))
+            );
+          }
+          if (url.includes("page=2")) {
+            return jsonResponse(
+              Array.from({ length: 10 }, (_, i) => ({
+                full_name: `acme/page-two-${i + 1}`,
+                default_branch: "main",
+              }))
+            );
+          }
+          return jsonResponse([], 404);
+        },
+      })
+    );
+    const repoUrls = seenUrls.filter((url) => url.includes("/user/repos"));
+    expect(repoUrls).toHaveLength(2);
+    expect(repoUrls[0]).toContain("page=1");
+    expect(repoUrls[0]).toContain("per_page=30");
+    expect(repoUrls[1]).toContain("page=2");
+    expect(repoUrls[1]).toContain("per_page=30");
+    expect(repoUrls.every((url) => url.includes("per_page=30"))).toBe(true);
+    expect(listed.repositories).toHaveLength(35);
+    expect(listed.repositories[0]?.fullName).toBe("acme/page-one-1");
+    expect(listed.repositories[34]?.fullName).toBe("acme/page-two-5");
+    expect(listed.reason).toBeNull();
+  });
+
+  it("hosted repository listing keeps paginating when a full raw page yields fewer valid repositories", async () => {
+    const home = await tempHome();
+    const env = hostedEnv(home);
+    await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+    const seenUrls: string[] = [];
+    const listed = await Effect.runPromise(
+      listAgentChatRepositoriesEffect({
+        orgId: "org_a",
+        env,
+        limit: 50,
+        fetchImpl: async (url) => {
+          seenUrls.push(url);
+          if (url.includes("page=1")) {
+            return jsonResponse([
+              ...Array.from({ length: 25 }, (_, i) => ({
+                full_name: `acme/valid-${i + 1}`,
+                default_branch: "main",
+              })),
+              ...Array.from({ length: 5 }, () => ({
+                full_name: "../invalid",
+                default_branch: "main",
+              })),
+            ]);
+          }
+          if (url.includes("page=2")) {
+            return jsonResponse(
+              Array.from({ length: 25 }, (_, i) => ({
+                full_name: `acme/page-two-${i + 1}`,
+                default_branch: "main",
+              }))
+            );
+          }
+          return jsonResponse([], 404);
+        },
+      })
+    );
+    expect(seenUrls.filter((url) => url.includes("/user/repos"))).toHaveLength(2);
+    expect(listed.repositories).toHaveLength(50);
+    expect(listed.repositories[24]?.fullName).toBe("acme/valid-25");
+    expect(listed.repositories[25]?.fullName).toBe("acme/page-two-1");
+  });
+
+  it("hosted repository listing aborts GitHub requests after 10 seconds", async () => {
+    const controller = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    try {
+      const home = await tempHome();
+      const env = hostedEnv(home);
+      await writeOrgGithubToken(home, "org_a", ORG_A_GITHUB_TOKEN);
+      const listedPromise = Effect.runPromise(
+        listAgentChatRepositoriesEffect({
+          orgId: "org_a",
+          env,
+          fetchImpl: (_url, init) =>
+            new Promise((_resolve, reject) => {
+              const abort = () => {
+                reject(new DOMException("The operation was aborted", "AbortError"));
+              };
+              if (init.signal?.aborted) {
+                abort();
+                return;
+              }
+              init.signal?.addEventListener("abort", abort);
+            }),
+        })
+      );
+      await Promise.resolve();
+      controller.abort();
+      const listed = await listedPromise;
+      expect(timeoutSpy).toHaveBeenCalledWith(AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_TIMEOUT_MS);
+      expect(listed.repositories).toEqual([]);
+      expect(listed.reason).toBe("Ontologiql could not reach GitHub in time. Try again.");
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   it("hosted repository listing returns an actionable reason when GitHub rejects the token", async () => {
