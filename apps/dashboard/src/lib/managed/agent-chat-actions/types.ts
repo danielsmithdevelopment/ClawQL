@@ -45,6 +45,7 @@ export type AgentChatPostBody = {
   frameHeight?: number;
   runnerLabel?: string;
   runnerUrl?: string;
+  runnerId?: string;
   handoff?: boolean;
   data?: string;
   cols?: number;

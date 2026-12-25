@@ -950,6 +950,76 @@ export async function postManagedAgentChatBrowser(input: {
   });
 }
 
+export type ManagedPairedComputer = {
+  readonly id: string;
+  readonly ownerUserId: string;
+  readonly label: string;
+  readonly platform: "darwin" | "linux";
+  readonly createdAt: string;
+  readonly lastSeenAt: string | null;
+  readonly online: boolean;
+  readonly revokedAt: string | null;
+  readonly mine: boolean;
+  readonly capabilities: {
+    agents: { id: string; label: string; available: boolean; reason: string | null }[];
+    projects: { id: string; name: string }[];
+    sandbox: "seatbelt" | "none";
+    localModel: { httpsUrl: string; modelId: string; ready: boolean } | null;
+    runnerVersion: string;
+    protocolVersion: number;
+  } | null;
+};
+
+export async function fetchManagedPairedComputers(): Promise<readonly ManagedPairedComputer[]> {
+  const body = await getJson<{ runners?: ManagedPairedComputer[] }>("/api/managed/runners");
+  return body.runners ?? [];
+}
+
+export async function issueManagedComputerPairingCode(): Promise<{
+  code: string;
+  expiresAt: string;
+  command: string;
+}> {
+  const res = await fetch("/api/managed/runners", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "issue_code" }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    code?: string;
+    expiresAt?: string;
+    command?: string;
+    error?: string;
+  };
+  if (!res.ok || !body.code || !body.expiresAt || !body.command) {
+    throw new Error(body.error || `Could not create a pairing code (${res.status})`);
+  }
+  return { code: body.code, expiresAt: body.expiresAt, command: body.command };
+}
+
+export async function renameManagedComputer(input: {
+  runnerId: string;
+  label: string;
+}): Promise<void> {
+  const res = await fetch("/api/managed/runners", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "rename", runnerId: input.runnerId, label: input.label }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(body.error || `Could not rename (${res.status})`);
+}
+
+export async function revokeManagedComputer(input: { runnerId: string }): Promise<void> {
+  const res = await fetch("/api/managed/runners", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "revoke", runnerId: input.runnerId }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(body.error || `Could not disconnect (${res.status})`);
+}
+
 export type ManagedAgentChatCheckpoint = {
   readonly id: string;
   readonly sessionId: string;

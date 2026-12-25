@@ -27,6 +27,7 @@ import {
 } from "@/lib/managed/data-source";
 import { TEAM_APPROVERS, TEAM_GROUPS, TEAM_PEOPLE, TEAM_ROLES } from "@/lib/managed/fixtures-ops";
 import { endAllConsoleSessionsForUserEffect } from "@/lib/managed/live/console-sessions";
+import { revokeRunnersForUserEffect } from "@/lib/managed/live/runners";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -692,6 +693,10 @@ export const changeManagedTeamMemberRoleEffect = (input: {
     return { memberTenantId, role, source: "live" as const };
   });
 
+export type RunnerRevokeResult =
+  | { readonly status: "ok"; readonly revoked: number }
+  | { readonly status: "failed"; readonly detail: string };
+
 export const removeManagedTeamMemberEffect = (input: {
   readonly orgId: string;
   readonly memberTenantId: string;
@@ -703,6 +708,7 @@ export const removeManagedTeamMemberEffect = (input: {
     readonly revokedKeyIds: readonly string[];
     readonly endedSessions: number;
     readonly idpSessionRevoke: IdpSessionRevokeResult;
+    readonly runnerRevoke: RunnerRevokeResult;
     readonly source: "live";
   },
   Error
@@ -753,6 +759,24 @@ export const removeManagedTeamMemberEffect = (input: {
       audit: false,
     }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
 
+    const runnerRevoke: RunnerRevokeResult = yield* revokeRunnersForUserEffect({
+      orgId: input.orgId,
+      ownerUserId: memberTenantId,
+      env,
+    }).pipe(
+      Effect.map((revoked) => ({ status: "ok" as const, revoked })),
+      Effect.catch((cause): Effect.Effect<RunnerRevokeResult> => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        console.error(
+          `[managed-team] runner revoke failed for user ${memberTenantId}: ${detail.slice(0, 160)}`
+        );
+        return Effect.succeed({
+          status: "failed",
+          detail: detail.slice(0, 160),
+        });
+      })
+    );
+
     // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
     const idpSessionRevoke: IdpSessionRevokeResult = yield* clearSupabaseOrgMembershipEffect({
       userId: memberTenantId,
@@ -779,13 +803,18 @@ export const removeManagedTeamMemberEffect = (input: {
       idpAudit = `; IdP session revoke ${idpSessionRevoke.status}: ${idpSessionRevoke.detail}`;
     }
 
+    const runnerAudit =
+      runnerRevoke.status === "ok"
+        ? `; runner revoke ok (${runnerRevoke.revoked})`
+        : `; runner revoke failed: ${runnerRevoke.detail}`;
+
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.orgId,
       actor: input.session.displayName || input.session.email,
       action: "team.member.remove",
       outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
         offboard.revokedKeyIds.length === 1 ? "" : "s"
-      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit})`,
+      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
       tone: "warn",
     });
 
@@ -794,6 +823,7 @@ export const removeManagedTeamMemberEffect = (input: {
       revokedKeyIds: offboard.revokedKeyIds,
       endedSessions: sessions.ended,
       idpSessionRevoke,
+      runnerRevoke,
       source: "live" as const,
     };
   });

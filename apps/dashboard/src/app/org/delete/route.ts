@@ -7,7 +7,11 @@ import {
   requireManagedAdminSession,
   type ApprovalProofInput,
 } from "@/lib/api-auth";
-import { originFromRequest, refuseHostedPasskeyHost, rpIdFromRequest } from "@/lib/managed/approve-webauthn";
+import {
+  originFromRequest,
+  refuseHostedPasskeyHost,
+  rpIdFromRequest,
+} from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
 import {
@@ -144,6 +148,7 @@ export async function POST(req: Request) {
       steps: value.steps,
       resumable: value.resumable,
       message: value.message,
+      runnerRevoke: value.runnerRevoke,
     });
   } catch (cause) {
     captureManagedServerError(cause, {

@@ -25,6 +25,7 @@ import {
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { revokeAllRunnersForOrgEffect } from "@/lib/managed/live/runners";
 import type { ManagedSession } from "@/lib/managed/session";
 
 /** Match KEY-09 / payments account-delete default (5 minutes). */
@@ -40,6 +41,10 @@ export type OrgDeleteChallengeResult = {
   readonly challenge: string;
 };
 
+export type OrgRunnerRevokeResult =
+  | { readonly status: "ok"; readonly revoked: number }
+  | { readonly status: "failed"; readonly detail: string };
+
 export type OrgDeleteCompleteResult = {
   readonly ok: true;
   readonly jobId: string;
@@ -50,6 +55,7 @@ export type OrgDeleteCompleteResult = {
   readonly steps: DeleteAccountResult["steps"];
   readonly resumable?: boolean;
   readonly message: string;
+  readonly runnerRevoke: OrgRunnerRevokeResult;
 };
 
 export class OrgDeleteError extends Error {
@@ -187,11 +193,33 @@ export const runOrgAccountDeletionEffect = (input: {
     const env = input.env ?? process.env;
     yield* freshSignInOrFail(input.session, env);
 
+    const runnerRevoke: OrgRunnerRevokeResult = yield* revokeAllRunnersForOrgEffect({
+      orgId: input.session.orgId,
+      env,
+    }).pipe(
+      Effect.map((revoked) => ({ status: "ok" as const, revoked })),
+      Effect.catch((cause): Effect.Effect<OrgRunnerRevokeResult> => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        console.error(
+          `[managed-org-delete] runner revoke failed for org ${input.session.orgId}: ${detail.slice(0, 160)}`
+        );
+        return Effect.succeed({
+          status: "failed",
+          detail: detail.slice(0, 160),
+        });
+      })
+    );
+
+    const runnerAudit =
+      runnerRevoke.status === "ok"
+        ? `; runner revoke ok (${runnerRevoke.revoked})`
+        : `; runner revoke failed: ${runnerRevoke.detail}`;
+
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "org.delete",
-      outcome: "Deletion requested",
+      outcome: `Deletion requested${runnerAudit}`,
       tone: "warn",
     });
 
@@ -267,6 +295,7 @@ export const runOrgAccountDeletionEffect = (input: {
         resumable: true,
         message:
           "Deletion requested — erasure is incomplete and resumable; no completion certificate until every step finishes",
+        runnerRevoke,
       };
     }
 
@@ -306,5 +335,6 @@ export const runOrgAccountDeletionEffect = (input: {
       message: finished
         ? "Deletion complete"
         : "Deletion requested — waiting for erasure job to finish before issuing a certificate",
+      runnerRevoke,
     };
   });

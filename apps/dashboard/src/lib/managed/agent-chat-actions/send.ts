@@ -39,16 +39,18 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       changeAgent: body.changeAgent === true,
       repository,
       repositoryId: body.repositoryId?.trim() || null,
+      runnerId: body.runnerId?.trim() || null,
     })
   );
   if (exit._tag === "Failure") {
     if (isHostedExecutionBlockedError(firstEffectFailureError(exit.cause))) {
       return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
     }
-    return NextResponse.json(
-      { error: effectExitFailureMessage(exit, "Could not send message") },
-      { status: 400 }
-    );
+    const message = effectExitFailureMessage(exit, "Could not send message");
+    if (/Only the owner can run coding agents/.test(message)) {
+      return NextResponse.json({ error: message }, { status: 403 });
+    }
+    return NextResponse.json({ error: message }, { status: 400 });
   }
   const browserComplete = await Effect.runPromise(
     peekBrowserLocalCompleteOrNullEffect({
