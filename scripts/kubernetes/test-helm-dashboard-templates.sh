@@ -439,19 +439,15 @@ try:
         print(f"FAIL: console write mode was {oct(mode)}, expected 0600", file=sys.stderr)
         sys.exit(1)
     run_as(gateway_user, gateway_group, reader, path)
-    if open(path, encoding="utf-8").read() != "gateway-updated":
-        print("FAIL: gateway update of the console file did not stick", file=sys.stderr)
-        sys.exit(1)
+    verify = (
+        "import sys\n"
+        "data=open(sys.argv[1], encoding='utf-8').read()\n"
+        "if data != 'gateway-updated':\n"
+        "    raise SystemExit('gateway update of the console file did not stick')\n"
+    )
+    run_as(gateway_user, gateway_group, verify, path)
 finally:
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    try:
-        os.remove(path)
-    except OSError:
-        pass
-    os.rmdir(workdir)
+    subprocess.run(["sudo", "-n", "rm", "-rf", workdir], check=False)
 
 print("OK: console-written 0600 file is read and updated as the gateway user")
 PY
