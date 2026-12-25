@@ -52,7 +52,7 @@ export function assertProjectFolderAllowed(
   try {
     home = realpathSync(homeResolved);
   } catch {
-    home = homeResolved;
+    // Home may be missing in a stripped environment; the resolved path still applies.
   }
   if (real === home || real === resolve("/") || isInside(real, home)) {
     throw new CustomerWorkspaceError("project_refused", refused);
