@@ -354,6 +354,19 @@ export function commitApprovedSourceEffect<A, P>(
       };
     }
 
+    yield* appendProcessWormEffect({
+      type: "HUMAN_APPROVAL",
+      timestamp: ctx.decidedAt,
+      sessionId: sessionId(),
+      metadata: {
+        kind: "sources_propose",
+        proposalId: existing.proposalId,
+        sourceId: existing.entry.id,
+        sourceKind: existing.entry.kind,
+        proposedBy: existing.proposedBy,
+        approvedBy: ctx.approvedByFormatted,
+      },
+    });
     yield* Effect.tryPromise({
       try: () => upsertCustomSource(existing.entry, ctx.home),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -372,19 +385,6 @@ export function commitApprovedSourceEffect<A, P>(
       },
       ctx.home
     );
-    yield* appendProcessWormEffect({
-      type: "HUMAN_APPROVAL",
-      timestamp: ctx.decidedAt,
-      sessionId: sessionId(),
-      metadata: {
-        kind: "sources_propose",
-        proposalId: existing.proposalId,
-        sourceId: existing.entry.id,
-        sourceKind: existing.entry.kind,
-        proposedBy: existing.proposedBy,
-        approvedBy: ctx.approvedByFormatted,
-      },
-    });
 
     return {
       ok: true as const,

@@ -24,6 +24,10 @@ async function tempHome(): Promise<string> {
   return mkdtemp(join(tmpdir(), "clawql-agent-delegate-"));
 }
 
+async function loadAudit(env: NodeJS.ProcessEnv) {
+  return Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId: "org_live", env }));
+}
+
 function liveEnv(home: string): NodeJS.ProcessEnv {
   return {
     ...process.env,
@@ -365,10 +369,14 @@ describe("agent chat child delegation", () => {
       )
     ).toBe(true);
 
-    const audit = await Effect.runPromise(
-      loadManagedAuditChainRecordsEffect({ orgId: "org_live", env })
-    );
-    const decisionRow = audit.find((row) => row.action === "agent_chat.permission_decided");
+    const deadline = Date.now() + 1000;
+    let decisionRow: Awaited<ReturnType<typeof loadAudit>>[number] | undefined;
+    while (Date.now() < deadline) {
+      const audit = await loadAudit(env);
+      decisionRow = audit.find((row) => row.action === "agent_chat.permission_decided");
+      if (decisionRow) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     expect(decisionRow?.outcome).toContain(`parent=${parent.id}`);
     expect(decisionRow?.outcome).toContain(`child=${child.id}`);
     expect(decisionRow?.hash).toBeTruthy();

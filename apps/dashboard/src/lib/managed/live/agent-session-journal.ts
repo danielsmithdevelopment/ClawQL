@@ -201,6 +201,8 @@ export type AgentChatPendingPermission = {
   readonly decision: "allow-once" | "reject-once" | null;
   readonly decidedBy: string | null;
   readonly decidedAt: string | null;
+  /** Set while a decide is in flight so two clicks apply at most once. */
+  readonly decidingAt?: string | null;
 };
 
 export type AgentChatBrowserCapture = {
@@ -444,6 +446,7 @@ function normalizePendingPermission(raw: unknown): AgentChatPendingPermission | 
     decision,
     decidedBy: normalizeOptionalString(row.decidedBy),
     decidedAt: normalizeOptionalString(row.decidedAt),
+    decidingAt: normalizeOptionalString(row.decidingAt),
   };
 }
 
