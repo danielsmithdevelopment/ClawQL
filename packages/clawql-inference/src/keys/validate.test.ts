@@ -18,10 +18,10 @@ describe("validateVirtualKey", () => {
     const env = { CLAWQL_HOME: dir, CLAWQL_INFERENCE_KEYS_ENABLED: "1" };
     const created = await createVirtualKey({ team: "eng" }, env);
 
-    expect(validateVirtualKey(undefined, env).ok).toBe(false);
-    expect(validateVirtualKey("wrong", env).ok).toBe(false);
+    expect((await validateVirtualKey(undefined, env)).ok).toBe(false);
+    expect((await validateVirtualKey("wrong", env)).ok).toBe(false);
 
-    const ok = validateVirtualKey(created.secret, env);
+    const ok = await validateVirtualKey(created.secret, env);
     expect(ok.ok).toBe(true);
     if (ok.ok) {
       expect(ok.context.team).toBe("eng");
@@ -39,8 +39,8 @@ describe("validateVirtualKey", () => {
     const env = { CLAWQL_HOME: dir, CLAWQL_INFERENCE_KEYS_ENABLED: "1" };
     const created = await createVirtualKey({ team: "eng", rateLimit: "1rpm" }, env);
 
-    expect(validateVirtualKey(created.secret, env).ok).toBe(true);
-    const blocked = validateVirtualKey(created.secret, env);
+    expect((await validateVirtualKey(created.secret, env)).ok).toBe(true);
+    const blocked = await validateVirtualKey(created.secret, env);
     expect(blocked.ok).toBe(false);
     if (!blocked.ok) expect(blocked.status).toBe(429);
   });
@@ -60,6 +60,6 @@ describe("validateVirtualKey", () => {
     };
     expect(resolveVirtualKeysPath(env)).toBe(customPath);
     const created = await createVirtualKey({ team: "path-team" }, env);
-    expect(validateVirtualKey(created.secret, env).ok).toBe(true);
+    expect((await validateVirtualKey(created.secret, env)).ok).toBe(true);
   });
 });

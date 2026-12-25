@@ -61,22 +61,22 @@ async function httpJson(
 }
 
 describe("memoryEnrichmentAllowed", () => {
-  it("defaults off; key policy outranks header", () => {
+  it("defaults off; key policy outranks header", async () => {
     const reqOff = {
       header: () => undefined,
     } as Parameters<typeof memoryEnrichmentAllowed>[0]["req"];
-    expect(memoryEnrichmentAllowed({ req: reqOff, env: {} })).toBe(false);
+    expect(await memoryEnrichmentAllowed({ req: reqOff, env: {} })).toBe(false);
 
     const reqOn = {
       header: (name: string) => (name === "x-clawql-memory-enrich" ? "1" : undefined),
     } as Parameters<typeof memoryEnrichmentAllowed>[0]["req"];
 
     // Keys off, no virtual key → header works
-    expect(memoryEnrichmentAllowed({ req: reqOn, env: {} })).toBe(true);
+    expect(await memoryEnrichmentAllowed({ req: reqOn, env: {} })).toBe(true);
 
     // Key present without grant → header cannot enable
     expect(
-      memoryEnrichmentAllowed({
+      await memoryEnrichmentAllowed({
         req: reqOn,
         env: {},
         virtualKey: { id: "vk_1", team: "eng", memoryEnrichment: false, memoryScope: "eng" },
@@ -85,7 +85,7 @@ describe("memoryEnrichmentAllowed", () => {
 
     // Key grants enrichment → header works
     expect(
-      memoryEnrichmentAllowed({
+      await memoryEnrichmentAllowed({
         req: reqOn,
         env: {},
         virtualKey: { id: "vk_1", team: "eng", memoryEnrichment: true, memoryScope: "eng" },
@@ -94,7 +94,7 @@ describe("memoryEnrichmentAllowed", () => {
 
     // Env alone cannot bypass key forbid
     expect(
-      memoryEnrichmentAllowed({
+      await memoryEnrichmentAllowed({
         req: reqOff,
         env: { CLAWQL_INFERENCE_MEMORY_ENRICH: "1" },
         virtualKey: { id: "vk_1", team: "eng", memoryEnrichment: false },

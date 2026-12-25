@@ -20,15 +20,19 @@ describe("FallbackChainGateway", () => {
       "openai/gpt-4o": new Error("rate limited"),
       "anthropic/claude-sonnet-4": { content: "backup", model: "anthropic/claude-sonnet-4" },
     });
-    const gateway = new FallbackChainGateway(inner, {
-      enabled: true,
-      chains: {
-        byModel: {
-          "openai/gpt-4o": ["openai/gpt-4o", "anthropic/claude-sonnet-4"],
+    const gateway = new FallbackChainGateway(
+      inner,
+      {
+        enabled: true,
+        chains: {
+          byModel: {
+            "openai/gpt-4o": ["openai/gpt-4o", "anthropic/claude-sonnet-4"],
+          },
+          byTier: {},
         },
-        byTier: {},
       },
-    });
+      process.env
+    );
 
     const result = await gateway.complete({
       model: "openai/gpt-4o",
@@ -42,10 +46,14 @@ describe("FallbackChainGateway", () => {
 
   it("passes through when disabled", async () => {
     const complete = vi.fn(async () => ({ content: "ok", model: "m" }));
-    const gateway = new FallbackChainGateway({ complete } as InferenceGateway, {
-      enabled: false,
-      chains: { byTier: {}, byModel: {} },
-    });
+    const gateway = new FallbackChainGateway(
+      { complete } as InferenceGateway,
+      {
+        enabled: false,
+        chains: { byTier: {}, byModel: {} },
+      },
+      process.env
+    );
     await gateway.complete({ model: "m", messages: [{ role: "user", content: "x" }] });
     expect(complete).toHaveBeenCalledOnce();
   });

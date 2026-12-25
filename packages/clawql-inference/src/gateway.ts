@@ -173,12 +173,10 @@ function composeInferenceGateway(
   options: CreateInferenceGatewayOptions
 ): InferenceGateway {
   const env = options.env;
-  const fallbackConfig =
-    options.fallback === false ? null : (options.fallback?.config ?? loadFallbackConfig(env));
   const withFallback =
-    options.fallback === false || !fallbackConfig
+    options.fallback === false
       ? inner
-      : withFallbackChain(inner, { config: fallbackConfig });
+      : withFallbackChain(inner, { env, config: options.fallback?.config });
 
   let semanticOptions = options.semanticCache;
   if (semanticOptions !== false && !semanticOptions?.cache) {

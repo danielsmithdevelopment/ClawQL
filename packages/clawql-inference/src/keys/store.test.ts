@@ -47,15 +47,15 @@ describe("virtual key store", () => {
     expect(created.key.id).toMatch(/^vk_/);
     expect(created.secret).toMatch(/^clawql-vk-/);
 
-    const store = loadVirtualKeyStoreSync(env);
+    const store = await loadVirtualKeyStoreSync(env);
     const found = findKeyBySecret(store, created.secret);
     expect(found?.team).toBe("eng");
 
-    expect(listVirtualKeys(env)).toHaveLength(1);
+    expect(await listVirtualKeys(env)).toHaveLength(1);
 
     const revoked = await revokeVirtualKey(created.key.id, env);
     expect(revoked?.key.revokedAt).toBeTruthy();
-    const reloaded = loadVirtualKeyStoreSync(env);
+    const reloaded = await loadVirtualKeyStoreSync(env);
     expect(findKeyBySecret(reloaded, created.secret)).toBeUndefined();
   });
 });

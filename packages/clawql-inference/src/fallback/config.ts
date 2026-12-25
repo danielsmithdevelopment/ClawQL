@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import type { ModelTier } from "../routing/types.js";
 import type { FallbackChainMap, FallbackConfig } from "./types.js";
 import { Effect } from "effect";
@@ -48,13 +47,13 @@ export async function loadFallbackChainsFile(
   return Effect.runPromise(loadFallbackChainsFileEffect(env));
 }
 
-function loadFallbackChainsFileSync(
+async function loadFallbackChainsFileSync(
   env: NodeJS.ProcessEnv = process.env
-): Partial<FallbackChainMap> {
+): Promise<Partial<FallbackChainMap>> {
   try {
     const path = resolveFallbackChainsPath(env);
-    if (!existsSync(path)) return { byTier: {}, byModel: {} };
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<FallbackChainMap>;
+    const parsed = (await readJsonObjectFile(path)) as Partial<FallbackChainMap> | null;
+    if (!parsed) return { byTier: {}, byModel: {} };
     return {
       byTier: parsed.byTier ?? {},
       byModel: parsed.byModel ?? {},
@@ -69,8 +68,7 @@ async function saveFallbackChainsFileImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
   const path = resolveFallbackChainsPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(chains, null, 2)}\n`, "utf8");
+  await writeJsonObjectFileAtomic(path, chains);
   return path;
 }
 
@@ -110,13 +108,15 @@ function mergeChains(base: FallbackChainMap, overlay: Partial<FallbackChainMap>)
   };
 }
 
-export function loadFallbackConfig(env: NodeJS.ProcessEnv = process.env): FallbackConfig {
+export async function loadFallbackConfig(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<FallbackConfig> {
   const enabled = parseTruthy(env.CLAWQL_INFERENCE_FALLBACK_ENABLED);
   const envChains: FallbackChainMap = {
     byTier: readTierChainsFromEnv(env),
     byModel: {},
   };
-  const file = loadFallbackChainsFileSync(env);
+  const file = await loadFallbackChainsFileSync(env);
   return {
     enabled,
     chains: mergeChains(envChains, file),
@@ -146,6 +146,8 @@ export async function loadFallbackConfigAsync(
   return Effect.runPromise(loadFallbackConfigAsyncEffect(env));
 }
 
-export function loadFallbackConfigSync(env: NodeJS.ProcessEnv = process.env): FallbackConfig {
+export function loadFallbackConfigSync(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<FallbackConfig> {
   return loadFallbackConfig(env);
 }

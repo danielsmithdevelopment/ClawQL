@@ -168,6 +168,9 @@ jobs:
       - name: Customer-facing wording (banned engineering tokens)
         run: npm run check:customer-facing-wording
 
+      - name: Allowlisted state stores are not read straight from disk
+        run: npm run check:state-direct-reads
+
       - name: Plan prices on the website and published docs match the price file (BILL-11)
         run: npm run check:pricing-catalog
 

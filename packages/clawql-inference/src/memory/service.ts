@@ -235,9 +235,9 @@ export const MemoryGatewayLive = Layer.succeed(MemoryGatewayService, {
         });
       }
       const principal = (principalId ?? "anonymous").trim() || "anonymous";
-      const keysOn = keysEnforcementActive();
       return name(PrincipalId(principal), VaultPath(rel), (namedPrincipal, namedPath) =>
         Effect.gen(function* () {
+          const keysOn = yield* Effect.promise(() => keysEnforcementActive());
           const proof = yield* eraseAuthorizedEffect(namedPrincipal, namedPath, {
             principalId: principal,
             vaultPath: rel,

@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 import { resolveInferencePolicy } from "./resolve.js";
 
 describe("resolveInferencePolicy", () => {
-  it("aggregates env-backed policy view", () => {
-    const policy = resolveInferencePolicy({
+  it("aggregates env-backed policy view", async () => {
+    const policy = await resolveInferencePolicy({
       CLAWQL_INFERENCE_ROUTING_ENABLED: "1",
       CLAWQL_INFERENCE_SEMANTIC_CACHE: "1",
       CLAWQL_INFERENCE_STORE: "postgres",
@@ -23,7 +23,7 @@ describe("resolveInferencePolicy", () => {
     expect(policy.agentCoordination.enabled).toBe(true);
   });
 
-  it("merges manifest YAML with env overrides winning", () => {
+  it("merges manifest YAML with env overrides winning", async () => {
     const dir = join(tmpdir(), `clawql-resolve-policy-${Date.now()}`);
     mkdirSync(join(dir, "Inference"), { recursive: true });
     writeFileSync(
@@ -41,7 +41,7 @@ inference:
       "utf8"
     );
 
-    const policy = resolveInferencePolicy({
+    const policy = await resolveInferencePolicy({
       CLAWQL_HOME: dir,
       CLAWQL_INFERENCE_ROUTING_ENABLED: "0",
     });

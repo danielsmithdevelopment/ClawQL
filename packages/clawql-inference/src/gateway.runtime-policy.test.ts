@@ -8,7 +8,7 @@ import { loadModelEscalationConfig } from "./routing/config.js";
 import { resolveInferenceEffectiveEnv } from "./policy/manifest.js";
 
 describe("runtime policy.yaml", () => {
-  it("resolveInferenceEffectiveEnv applies manifest defaults", () => {
+  it("resolveInferenceEffectiveEnv applies manifest defaults", async () => {
     const dir = join(tmpdir(), `clawql-runtime-policy-${Date.now()}`);
     mkdirSync(join(dir, "Inference"), { recursive: true });
     writeFileSync(
@@ -24,7 +24,7 @@ describe("runtime policy.yaml", () => {
 
     const effective = resolveInferenceEffectiveEnv({ CLAWQL_HOME: dir });
     expect(loadModelEscalationConfig(effective).enabled).toBe(true);
-    expect(loadFallbackConfig(effective).enabled).toBe(true);
+    expect((await loadFallbackConfig(effective)).enabled).toBe(true);
   });
 
   it("env overrides manifest for gateway-related loaders", () => {

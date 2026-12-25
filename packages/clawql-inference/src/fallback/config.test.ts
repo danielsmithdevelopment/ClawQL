@@ -20,7 +20,7 @@ describe("fallback config", () => {
         },
         env
       );
-      const config = loadFallbackConfig(env);
+      const config = await loadFallbackConfig(env);
       expect(config.enabled).toBe(true);
       expect(config.chains.byTier.frugal).toEqual(["ollama/phi4", "openai/gpt-4o-mini"]);
       expect(config.chains.byModel["openai/gpt-4o"]).toHaveLength(2);

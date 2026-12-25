@@ -47,8 +47,8 @@ let issuedStoreEnv: NodeJS.ProcessEnv = process.env;
 export function createInferenceVirtualKeyClaimsResolver(
   env: NodeJS.ProcessEnv = process.env
 ): ApiKeyClaimsResolver {
-  return (presented) => {
-    const result = validateVirtualKey(presented, env);
+  return async (presented) => {
+    const result = await validateVirtualKey(presented, env);
     if (!result.ok) {
       if (result.status === 402 || result.status === 429) {
         return { ok: false, error: result.message };

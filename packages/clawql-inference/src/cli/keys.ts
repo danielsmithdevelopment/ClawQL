@@ -90,7 +90,7 @@ export type InferenceKeysListOptions = {
 async function runInferenceKeysListImpl(options: InferenceKeysListOptions = {}): Promise<number> {
   const env = options.env ?? process.env;
   const config = loadKeysConfig(env);
-  const keys = listVirtualKeys(env).map(redactVirtualKey);
+  const keys = (await listVirtualKeys(env)).map(redactVirtualKey);
   const payload = {
     enabled: config.enabled,
     keysPath: resolveVirtualKeysPath(env),
