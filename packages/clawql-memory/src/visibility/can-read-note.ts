@@ -84,6 +84,19 @@ export function noteAccessFromMarkdown(markdown: string): ParsedNoteAccess {
     if (header.kind === "unreadable") return { visibility: "unreadable" };
     if (header.kind === "none") return parseNoteAccess({});
     const fm = parseFrontmatterBlock(header.frontmatter);
+    // A header line that names visibility or the owner, but was not parsed,
+    // must not fall through to "Everyone in the company".
+    for (const line of header.frontmatter.split("\n")) {
+      const named = line.match(/^\s*(visibility|ownerUserId)\b/i);
+      if (!named) continue;
+      const key =
+        named[1] === "ownerUserId" || named[1]?.toLowerCase() === "owneruserid"
+          ? "ownerUserId"
+          : "visibility";
+      if (!Object.prototype.hasOwnProperty.call(fm, key)) {
+        return { visibility: "unreadable" };
+      }
+    }
     const ownerRaw = fm.ownerUserId;
     const visRaw = fm.visibility;
     return parseNoteAccess({

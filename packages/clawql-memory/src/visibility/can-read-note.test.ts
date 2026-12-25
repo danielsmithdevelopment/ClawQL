@@ -54,6 +54,14 @@ describe("canReadNote", () => {
     );
   });
 
+  it("hides a header whose visibility line does not parse", () => {
+    const markdown = `---\ntitle: "Plan"\nvisibility private\nownerUserId: "user-a"\n---\nSECRET SENTENCE HERE that is long enough\n`;
+    expect(noteAccessFromMarkdown(markdown).visibility).toBe("unreadable");
+    expect(canReadNote({ note: noteAccessFromMarkdown(markdown), requesterUserId: "user-b" })).toBe(
+      false
+    );
+  });
+
   it("hides a note whose header starts but does not close", () => {
     const markdown = `---\ntitle: "Plan"\nownerUserId: "user-a"\nvisibility: "private"\n\nbody\n`;
     expect(noteAccessFromMarkdown(markdown).visibility).toBe("unreadable");
