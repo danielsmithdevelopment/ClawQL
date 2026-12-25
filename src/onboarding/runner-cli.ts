@@ -24,7 +24,7 @@ import {
 import { PRODUCT_CLOUD_ORIGIN } from "clawql-core";
 
 export const RUNNER_HELP = `ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
-ontologiql runner up [--background]
+ontologiql runner up [--background] [--no-sandbox]
 ontologiql runner status
 ontologiql runner projects add <folder> | list | remove <id>
 ontologiql runner unpair`;
@@ -140,6 +140,47 @@ export function removeLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
   }
   const path = launchAgentPath(env);
   if (existsSync(path)) rmSync(path);
+}
+
+async function runDarwinSandboxProbe(env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (platform() !== "darwin") return true;
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { buildRunnerAgentSeatbeltProfile, sandboxExecArgv } = await import("clawql-sandbox");
+  const home = env.CLAWQL_HOME?.trim() || join(homedir(), ".ClawQL");
+  const work = mkdtempSync(join(tmpdir(), "ontologiql-sandbox-"));
+  mkdirSync(join(home, "runner"), { recursive: true });
+  const denied = join(home, "runner", "probe-denied.txt");
+  writeFileSync(denied, "secret\n");
+  const profile = buildRunnerAgentSeatbeltProfile({
+    workDir: work,
+    gitCommonDir: work,
+    sessionGitDir: work,
+    agentStateDirs: [],
+    home: homedir(),
+    clawqlHome: home,
+  });
+  const profilePath = join(home, "runner", "probe.sb");
+  writeFileSync(profilePath, profile);
+  const readDenied = spawnSync(
+    "sandbox-exec",
+    sandboxExecArgv(profilePath, {}, "/bin/cat", [denied]),
+    { encoding: "utf8" }
+  );
+  const writeOutside = spawnSync(
+    "sandbox-exec",
+    sandboxExecArgv(profilePath, {}, "/usr/bin/touch", [
+      join(homedir(), "Desktop", "ontologiql-probe"),
+    ]),
+    { encoding: "utf8" }
+  );
+  const writeInside = spawnSync(
+    "sandbox-exec",
+    sandboxExecArgv(profilePath, {}, "/usr/bin/touch", [join(work, "ok")]),
+    { encoding: "utf8" }
+  );
+  return readDenied.status !== 0 && writeOutside.status !== 0 && writeInside.status === 0;
 }
 
 export async function runRunnerCli(input: {
@@ -271,6 +312,18 @@ export async function runRunnerCli(input: {
       console.error("This computer is not paired. Run `ontologiql runner pair` first.");
       return 1;
     }
+    if (platform() === "linux" && input.flags.noSandbox !== true) {
+      console.error("On Linux there is no sandbox yet. Start with --no-sandbox.");
+      return 1;
+    }
+    if (platform() === "darwin" && input.flags.noSandbox !== true) {
+      const probe = await runDarwinSandboxProbe(env);
+      if (!probe) {
+        console.error("The sandbox check failed. Agents will not start.");
+        return 1;
+      }
+    }
+    if (input.flags.noSandbox === true) env.CLAWQL_RUNNER_NO_SANDBOX = "1";
     if (input.flags.background === true) {
       if (platform() === "darwin" || env.CLAWQL_RUNNER_LAUNCH_AGENTS_DIR) {
         writeLaunchAgent(env);

@@ -131,6 +131,30 @@ export const KNOWN_API_KEY_AI_PROVIDERS = [
   "local",
 ] as const;
 
+/** Agent state folders the sandbox may write. Paths are relative to the home folder. */
+export const CONSOLE_RUNNER_AGENT_STATE_DIRS: Readonly<
+  Record<ConsoleRunnerAgentId, readonly string[]>
+> = {
+  claude: [".claude"],
+  codex: [".codex"],
+  cursor: [".cursor"],
+  opencode: [".config/opencode"],
+  pi: [".pi"],
+  grok: [".grok"],
+  antigravity: [],
+  gemini: [".gemini"],
+  kiro: [],
+  copilot: [],
+  goose: [],
+  cline: [],
+  qwen: [],
+  muse: [],
+  fx: [],
+  droid: [],
+  hermes: [],
+  openclaw: [],
+};
+
 export function isKnownApiKeyAiProvider(value: string): boolean {
   return (KNOWN_API_KEY_AI_PROVIDERS as readonly string[]).includes(value.trim().toLowerCase());
 }

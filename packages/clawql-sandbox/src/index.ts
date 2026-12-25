@@ -44,6 +44,13 @@ export {
 } from "./agent-substrate/index.js";
 
 export {
+  buildRunnerAgentSeatbeltProfile,
+  sandboxExecArgv,
+  type RunnerAgentSeatbeltInput,
+} from "./seatbelt-profile.js";
+export { seatbeltSubpathLiteral } from "./seatbelt-paths.js";
+
+export {
   classifyIsolationWorkload,
   IsolationDecisionService,
   IsolationDecisionLive,

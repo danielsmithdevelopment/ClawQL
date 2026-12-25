@@ -102,6 +102,80 @@ ${extraDeny}
 `;
 }
 
+export type RunnerAgentSeatbeltInput = {
+  readonly workDir: string;
+  readonly gitCommonDir: string;
+  readonly sessionGitDir: string;
+  readonly agentStateDirs: readonly string[];
+  readonly otherSessionWorkDirs?: readonly string[];
+  readonly home: string;
+  readonly clawqlHome: string;
+};
+
+function q(path: string): string {
+  return seatbeltSubpathLiteral(path);
+}
+
+/**
+ * Runner profile for a coding agent on a customer's Mac.
+ * Last matching Seatbelt rule wins. Network stays allowed.
+ */
+export function buildRunnerAgentSeatbeltProfile(input: RunnerAgentSeatbeltInput): string {
+  const home = input.home;
+  const stateAllows = input.agentStateDirs.map((dir) => `  (subpath "${q(dir)}")`).join("\n");
+  const otherDenies = (input.otherSessionWorkDirs ?? [])
+    .flatMap((dir) => [
+      `(deny file-read* (subpath "${q(dir)}"))`,
+      `(deny file-write* (subpath "${q(dir)}"))`,
+    ])
+    .join("\n");
+  const sensitive = [
+    `${home}/.ssh`,
+    `${home}/.aws`,
+    `${home}/.gnupg`,
+    `${home}/.kube`,
+    `${home}/.config/gh`,
+    `${home}/Library/Application Support/Google/Chrome`,
+    `${home}/Library/Application Support/Firefox`,
+    `${home}/.claude`,
+    `${home}/.codex`,
+    `${home}/.cursor`,
+  ].filter((dir) => !input.agentStateDirs.includes(dir));
+  const sensitiveRules = sensitive
+    .flatMap((dir) => [
+      `(deny file-read* (subpath "${q(dir)}"))`,
+      `(deny file-write* (subpath "${q(dir)}"))`,
+    ])
+    .join("\n");
+
+  return `; Ontologiql runner agent profile
+; Network is allowed so the agent can reach its model.
+(version 1)
+(allow default)
+(deny file-write*)
+(deny file-read* (subpath "${q(input.clawqlHome)}"))
+(deny file-write* (subpath "${q(input.clawqlHome)}"))
+(allow file-read* (subpath "${q(input.workDir)}"))
+(allow file-write* (subpath "${q(input.workDir)}"))
+(allow file-read* (subpath "${q(input.gitCommonDir)}"))
+(allow file-write*
+  (subpath "/tmp")
+  (subpath "/private/tmp")
+  (subpath "${q(input.gitCommonDir)}/objects")
+  (subpath "${q(input.gitCommonDir)}/refs/heads/ontologiql")
+  (subpath "${q(input.gitCommonDir)}/logs/refs/heads/ontologiql")
+  (subpath "${q(input.sessionGitDir)}"))
+${stateAllows ? `(allow file-read*\n${stateAllows})\n(allow file-write*\n${stateAllows})` : ""}
+(deny file-write* (literal "${q(input.workDir)}/.git"))
+(deny file-read* (literal "${q(input.workDir)}/.git"))
+(deny file-write* (literal "${q(input.sessionGitDir)}/commondir"))
+(deny file-write* (literal "${q(input.sessionGitDir)}/gitdir"))
+(deny file-write* (literal "${q(input.sessionGitDir)}/config.worktree"))
+${otherDenies}
+${sensitiveRules}
+`;
+}
+
 /** Build sandbox-exec argv: -f profile -D KEY=val ... -- command args */
 export function sandboxExecArgv(
   profilePath: string,

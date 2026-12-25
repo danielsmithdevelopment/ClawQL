@@ -2,8 +2,10 @@
  * Console runner session logic, separate from the HTTP host.
  * `emit` is called as soon as each envelope is ready.
  */
-import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join, resolve } from "node:path";
+import { buildRunnerAgentSeatbeltProfile, sandboxExecArgv } from "clawql-sandbox";
 
 import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
@@ -13,7 +15,14 @@ import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
 
-import { ensureProjectWorktree, CustomerWorkspaceError } from "./customer-workspace.js";
+import {
+  ensureProjectWorktree,
+  CustomerWorkspaceError,
+  otherSessionWorkDirs,
+  readWorktreeRecord,
+  runnerHome,
+} from "./customer-workspace.js";
+import { CONSOLE_RUNNER_AGENT_STATE_DIRS, isConsoleRunnerAgentId } from "./launch-table.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
 import {
@@ -147,6 +156,52 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     return envelope;
   };
 
+  const wrapLaunchForSandbox = (
+    launch: ConsoleRunnerLaunch,
+    session: LiveSession,
+    launchEnv: NodeJS.ProcessEnv,
+    workspaceMode: "hosted" | "customer"
+  ): ConsoleRunnerLaunch => {
+    if (workspaceMode !== "customer" || process.platform !== "darwin") return launch;
+    if (launchEnv.CLAWQL_RUNNER_NO_SANDBOX === "1") return launch;
+    const home = runnerHome(launchEnv);
+    let record;
+    try {
+      record = readWorktreeRecord(session.workspaceRoot);
+    } catch {
+      return launch;
+    }
+    const agent = session.codingAgent;
+    const stateDirs =
+      agent && isConsoleRunnerAgentId(agent)
+        ? CONSOLE_RUNNER_AGENT_STATE_DIRS[agent].map((dir) => join(homedir(), dir))
+        : [];
+    const profile = buildRunnerAgentSeatbeltProfile({
+      workDir: session.workspaceRoot,
+      gitCommonDir: record.commonDir,
+      sessionGitDir: record.gitDir,
+      agentStateDirs: stateDirs,
+      otherSessionWorkDirs: otherSessionWorkDirs(home, session.sessionId),
+      home: homedir(),
+      clawqlHome: home,
+    });
+    const dir = join(home, "runner", "profiles");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const profilePath = join(dir, `${session.sessionId}.sb`);
+    writeFileSync(profilePath, profile);
+    const argv = sandboxExecArgv(profilePath, {}, launch.command, [...(launch.args ?? [])]);
+    return {
+      command: "sandbox-exec",
+      args: argv,
+      env: {
+        ...launch.env,
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "commit.gpgsign",
+        GIT_CONFIG_VALUE_0: "false",
+      },
+    };
+  };
+
   const resolveWorkspace = (
     event: Extract<ConsoleToRunnerEvent, { type: "session.start" }>,
     sessionId: string,
@@ -178,7 +233,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
     emitTo(session, { type: "session.status", status: "working", reason: null });
-    const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
+    const resolved = await options.resolveLaunch(session.codingAgent, session.orgId);
+    const launch = resolved ? wrapLaunchForSandbox(resolved, session, env, mode) : null;
     if (!launch) {
       emitTo(session, {
         type: "session.error",

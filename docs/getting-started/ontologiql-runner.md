@@ -22,7 +22,7 @@ That prints:
 
 ```text
 ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
-ontologiql runner up [--background]
+ontologiql runner up [--background] [--no-sandbox]
 ontologiql runner status
 ontologiql runner projects add <folder> | list | remove <id>
 ontologiql runner unpair
@@ -39,6 +39,10 @@ ontologiql runner up
 ```
 
 `runner up --background` starts the runner at login and restarts it after a crash.
+
+On a Mac, agents start inside a sandbox. The sandbox allows network access so the agent can reach its model. Agent commits are not signed. On Linux there is no sandbox yet, so `runner up` refuses unless you pass `--no-sandbox`. The console then shows **Not sandboxed** for that computer.
+
+The agent can add, commit, amend, reset, and rebase on its own branch. It cannot use `git stash` or create other branches.
 
 The pairing token is stored in `~/.ClawQL/runner/credentials.json` with mode 0600. The command never prints the token.
 

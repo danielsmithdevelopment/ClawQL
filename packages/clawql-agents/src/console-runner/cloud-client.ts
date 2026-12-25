@@ -339,7 +339,10 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
               id: project.id,
               name: projectDisplayName(project.folder),
             })),
-            sandbox: "none",
+            sandbox:
+              process.platform === "darwin" && env.CLAWQL_RUNNER_NO_SANDBOX !== "1"
+                ? "seatbelt"
+                : "none",
             localModel: null,
             runnerVersion: options.runnerVersion,
             protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
