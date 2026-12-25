@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,8 +12,11 @@ import {
 } from "@/test-utils/agent-chat-computers-380-fixture";
 
 const dashboardRoot = process.cwd();
+const chromiumInstalled = existsSync(chromium.executablePath());
 
-describe("T07 pairing screen at 380 px", () => {
+// The dashboard unit-test job does not install Playwright browsers.
+// console-anti-demo.yml installs Chromium and runs this file.
+describe.skipIf(!chromiumInstalled)("T07 pairing screen at 380 px", () => {
   let server: ViteDevServer;
   let baseUrl: string;
 
@@ -39,7 +43,9 @@ describe("T07 pairing screen at 380 px", () => {
     await server.listen();
     const address = server.httpServer?.address();
     const port =
-      address && typeof address === "object" && address !== null ? address.port : server.config.server.port;
+      address && typeof address === "object" && address !== null
+        ? address.port
+        : server.config.server.port;
     baseUrl = `http://127.0.0.1:${port}`;
   }, 180_000);
 
@@ -47,9 +53,7 @@ describe("T07 pairing screen at 380 px", () => {
     await server?.close();
   });
 
-  it(
-    "renders AgentChatComputersPanel without horizontal overflow at 380 px",
-    async () => {
+  it("renders AgentChatComputersPanel without horizontal overflow at 380 px", async () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const page = await browser.newPage({ viewport: { width: 380, height: 800 } });
@@ -79,9 +83,7 @@ describe("T07 pairing screen at 380 px", () => {
                 revokedAt: null,
                 mine: true,
                 capabilities: {
-                  agents: [
-                    { id: "claude", label: "Claude Code", available: true, reason: null },
-                  ],
+                  agents: [{ id: "claude", label: "Claude Code", available: true, reason: null }],
                   projects: [],
                   sandbox: "seatbelt",
                   localModel: null,
@@ -102,7 +104,9 @@ describe("T07 pairing screen at 380 px", () => {
         state: "visible",
         timeout: 15_000,
       });
-      await playwrightExpect(page.getByText(T07_LONG_COMPUTER_LABEL, { exact: true })).toBeVisible();
+      await playwrightExpect(
+        page.getByText(T07_LONG_COMPUTER_LABEL, { exact: true })
+      ).toBeVisible();
       await page.getByTestId("agent-chat-connect-computer").click();
       await page.getByTestId("agent-chat-pairing-command").waitFor({ state: "visible" });
       const commandPre = page.getByTestId("agent-chat-pairing-command").locator("pre");
@@ -129,14 +133,16 @@ describe("T07 pairing screen at 380 px", () => {
       expect(metrics.docWidth).toBeLessThanOrEqual(380);
       expect(metrics.preLines.some((line) => line.length === 1)).toBe(false);
 
-      await page.screenshot({
-        path: "/opt/cursor/artifacts/t07-agent-chat-computers-380px.png",
-        fullPage: true,
-      });
+      const artifactDir = "/opt/cursor/artifacts";
+      if (existsSync(artifactDir)) {
+        mkdirSync(artifactDir, { recursive: true });
+        await page.screenshot({
+          path: path.join(artifactDir, "t07-agent-chat-computers-380px.png"),
+          fullPage: true,
+        });
+      }
     } finally {
       await browser.close();
     }
-  },
-    120_000
-  );
+  }, 120_000);
 });
