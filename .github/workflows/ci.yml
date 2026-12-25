@@ -1018,7 +1018,8 @@ jobs:
             src/onboarding/state-cli.test.ts \
             packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
-            src/composition/gateway-auth.postgres.integration.test.ts
+            src/composition/gateway-auth.postgres.integration.test.ts \
+            packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts
           (
             cd apps/dashboard &&
             npx vitest run \
