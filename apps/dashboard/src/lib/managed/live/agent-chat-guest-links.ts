@@ -255,12 +255,13 @@ export function parseAgentChatGuestExpiry(input: {
 
 function recordedDecisions(
   session: AgentChatSession,
-  policy?: DocumentDataPolicy
+  policy?: DocumentDataPolicy,
+  threadLocalOnly = false
 ): AgentChatGuestDecision[] {
   const decisions: AgentChatGuestDecision[] = [];
   for (const row of session.activity ?? []) {
     if (!row.policyDecision) continue;
-    decisions.push(decisionFromActivity(row, policy));
+    decisions.push(decisionFromActivity(row, policy, threadLocalOnly));
   }
   if (session.lastPermissionDecision) {
     const last = session.lastPermissionDecision;
@@ -371,9 +372,10 @@ export const GUEST_SECRET_REDACTIONS: ReadonlyArray<{
 /** Drop absolute workspace paths, clone URLs, secrets, and withheld document text. */
 export function redactAgentChatGuestText(
   text: string,
-  policy?: DocumentDataPolicy
+  policy?: DocumentDataPolicy,
+  threadLocalOnly = false
 ): string {
-  let next = redactTextForExternalShare(text, policy);
+  let next = redactTextForExternalShare(text, policy, threadLocalOnly);
   next = next
     .replace(GUEST_CLONE_URL_RE, "[clone URL omitted]")
     .replace(GUEST_PATH_RE, "[path omitted]");
@@ -385,12 +387,13 @@ export function redactAgentChatGuestText(
 
 function decisionFromActivity(
   row: AgentChatActivity,
-  policy?: DocumentDataPolicy
+  policy?: DocumentDataPolicy,
+  threadLocalOnly = false
 ): AgentChatGuestDecision {
   return {
     id: row.id,
-    title: redactAgentChatGuestText(row.title, policy),
-    detail: redactAgentChatGuestText(row.detail, policy),
+    title: redactAgentChatGuestText(row.title, policy, threadLocalOnly),
+    detail: redactAgentChatGuestText(row.detail, policy, threadLocalOnly),
     at: row.at,
     outcome: row.policyDecision?.outcome ?? "parked",
     ruleId: row.policyDecision?.ruleId ?? null,
@@ -404,6 +407,7 @@ export function toAgentChatGuestView(
   expiresAt: string,
   policy?: DocumentDataPolicy
 ): AgentChatGuestView {
+  const threadLocalOnly = session.localOnly === true;
   return {
     scope: "read",
     readOnly: true,
@@ -418,13 +422,17 @@ export function toAgentChatGuestView(
     messages: session.messages.map((message) => ({
       id: message.id,
       role: message.role,
-      text: redactAgentChatGuestText(message.text, policy),
+      text: redactAgentChatGuestText(message.text, policy, threadLocalOnly),
       at: message.at,
     })),
-    decisions: recordedDecisions(session, policy),
+    decisions: recordedDecisions(session, policy, threadLocalOnly),
     pendingDecision: session.pendingPermission
       ? {
-          prompt: redactAgentChatGuestText(session.pendingPermission.prompt, policy),
+          prompt: redactAgentChatGuestText(
+            session.pendingPermission.prompt,
+            policy,
+            threadLocalOnly
+          ),
           createdAt: session.pendingPermission.createdAt,
         }
       : null,

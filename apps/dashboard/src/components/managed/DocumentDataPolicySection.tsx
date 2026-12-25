@@ -139,7 +139,7 @@ export function DocumentDataPolicySection(input: {
           <Button
             type="button"
             size="sm"
-            disabled={busy}
+            disabled={busy || documents === "not_chosen"}
             data-testid="document-data-policy-save"
             onClick={() => {
               setBusy(true);

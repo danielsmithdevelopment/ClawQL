@@ -11,8 +11,12 @@ export const LOCAL_ONLY_EXTERNAL_SHARE_OMISSION = "[local-only document text omi
 
 export function redactTextForExternalShare(
   text: string,
-  policy: DocumentDataPolicy = LOCAL_ONLY_DOCUMENT_POLICY
+  policy: DocumentDataPolicy = LOCAL_ONLY_DOCUMENT_POLICY,
+  threadLocalOnly = false
 ): string {
+  if (threadLocalOnly) {
+    return LOCAL_ONLY_EXTERNAL_SHARE_OMISSION;
+  }
   if (
     !decideReleaseForText({
       text,

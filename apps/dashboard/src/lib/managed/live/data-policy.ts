@@ -2,13 +2,12 @@
  * Org document data policy at Dashboard/data-policy.json.
  * Missing or broken files fail closed to local_only.
  */
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import {
   LOCAL_ONLY_DOCUMENT_POLICY,
   parseDocumentDataPolicy,
-  readJsonObjectFile,
-  writeJsonObjectFileAtomic,
   type DocumentDataPolicy,
-} from "clawql-core";
+} from "clawql-core/data-policy";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { Effect } from "effect";
@@ -38,7 +37,7 @@ export const loadManagedDocumentDataPolicyEffect = (input: {
     if (!path) return LOCAL_ONLY_DOCUMENT_POLICY;
     const parsed = yield* Effect.tryPromise({
       try: () => readJsonObjectFile(path),
-      catch: () => null,
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!parsed) return LOCAL_ONLY_DOCUMENT_POLICY;
     return parseDocumentDataPolicy(parsed) ?? LOCAL_ONLY_DOCUMENT_POLICY;
@@ -69,15 +68,18 @@ export const loadManagedDocumentDataPolicyBundleEffect = (input: {
       return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
     }
     const exists = yield* Effect.tryPromise({
-      try: () => access(path, constants.F_OK).then(() => true),
-      catch: () => false,
-    });
+      try: () => access(path, constants.F_OK).then(() => true as const),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(
+      Effect.map(() => true),
+      Effect.catch(() => Effect.succeed(false))
+    );
     if (!exists) {
       return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
     }
     const parsed = yield* Effect.tryPromise({
       try: () => readJsonObjectFile(path),
-      catch: () => null,
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     const policy = parseDocumentDataPolicy(parsed) ?? LOCAL_ONLY_DOCUMENT_POLICY;
     return { policy, needsAdminChoice: policy.documents === "not_chosen" };

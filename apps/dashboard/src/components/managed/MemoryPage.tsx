@@ -16,9 +16,16 @@ import {
   uploadManagedMemoryFile,
 } from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import type { ManagedMemoryUploadRecord } from "@/lib/managed/live/memory-upload";
 import { cn } from "@/lib/utils";
 
 type Tab = "explorer" | "uploads";
+
+function isLiveMemoryUploadRecord(
+  upload: ManagedMemoryUpload
+): upload is ManagedMemoryUploadRecord {
+  return "notePath" in upload && typeof upload.notePath === "string";
+}
 
 export function MemoryPage() {
   const session = useManagedSession();
@@ -434,36 +441,42 @@ export function MemoryPage() {
                     <td className="px-4 py-3 text-slate-600">{u.addedBy}</td>
                     <td className="px-4 py-3 text-slate-600">{u.status}</td>
                     <td className="px-4 py-3 text-slate-600">
-                      <label className="flex items-center gap-2 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={(u.labels ?? []).includes("data:local-only")}
-                          disabled={localOnlyBusyId === u.id}
-                          data-testid={`memory-upload-local-only-${u.id}`}
-                          onChange={(event) => {
-                            const localOnly = event.target.checked;
-                            setLocalOnlyBusyId(u.id);
-                            void setManagedMemoryUploadLocalOnly({
-                              notePath: u.notePath,
-                              localOnly,
-                            })
-                              .then((res) => {
-                                setUploads((rows) =>
-                                  rows.map((row) =>
-                                    row.id === u.id ? { ...row, labels: [...res.labels] } : row
-                                  )
-                                );
+                      {isLiveMemoryUploadRecord(u) ? (
+                        <label className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={u.labels.includes("data:local-only")}
+                            disabled={localOnlyBusyId === u.id || source !== "live"}
+                            data-testid={`memory-upload-local-only-${u.id}`}
+                            onChange={(event) => {
+                              const localOnly = event.target.checked;
+                              setLocalOnlyBusyId(u.id);
+                              void setManagedMemoryUploadLocalOnly({
+                                notePath: u.notePath,
+                                localOnly,
                               })
-                              .catch((err: unknown) => {
-                                setActionError(
-                                  err instanceof Error ? err.message : String(err)
-                                );
-                              })
-                              .finally(() => setLocalOnlyBusyId(null));
-                          }}
-                        />
-                        <span>Keep on our computers only</span>
-                      </label>
+                                .then((res) => {
+                                  setUploads((rows) =>
+                                    rows.map((row) =>
+                                      row.id === u.id && isLiveMemoryUploadRecord(row)
+                                        ? { ...row, labels: [...res.labels] }
+                                        : row
+                                    )
+                                  );
+                                })
+                                .catch((err: unknown) => {
+                                  setActionError(
+                                    err instanceof Error ? err.message : String(err)
+                                  );
+                                })
+                                .finally(() => setLocalOnlyBusyId(null));
+                            }}
+                          />
+                          <span>Keep on our computers only</span>
+                        </label>
+                      ) : (
+                        <span className="text-xs text-slate-400">Not available in demo data</span>
+                      )}
                     </td>
                   </tr>
                 ))}

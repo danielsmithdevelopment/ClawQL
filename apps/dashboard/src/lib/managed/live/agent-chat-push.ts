@@ -7,6 +7,7 @@ import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 import { resolvePublicAppOrigin } from "@/lib/managed/console-origin";
+import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
 import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { redactTextForExternalShare } from "@/lib/managed/live/document-external-share";
 import { listManagedPushDevicesEffect } from "@/lib/managed/live/devices-push";
@@ -62,12 +63,17 @@ export function buildAgentChatParkPushMessages(input: {
   readonly prompt: string;
   readonly apiBase: string;
   readonly policy?: DocumentDataPolicy;
+  readonly threadLocalOnly?: boolean;
 }): readonly AgentChatParkPushMessage[] {
   const url = agentChatParkDeepLink({
     apiBase: input.apiBase,
     sessionId: input.sessionId,
   });
-  const safePrompt = redactTextForExternalShare(input.prompt, input.policy);
+  const safePrompt = redactTextForExternalShare(
+    input.prompt,
+    input.policy,
+    input.threadLocalOnly === true
+  );
   const body =
     safePrompt.trim().slice(0, 140) || "A coding-agent turn is waiting on you.";
   return input.tokens
@@ -171,6 +177,11 @@ export const notifyAgentChatParkedEffect = (input: {
       orgId: input.orgId,
       env,
     });
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
     const messages = buildAgentChatParkPushMessages({
       tokens,
       sessionId: input.sessionId,
@@ -178,6 +189,7 @@ export const notifyAgentChatParkedEffect = (input: {
       prompt: input.prompt,
       apiBase: pushApiBase(env),
       policy,
+      threadLocalOnly: session?.localOnly === true,
     });
     if (messages.length === 0) {
       return { attempted: 0, skipped: "no_messages" as const };
