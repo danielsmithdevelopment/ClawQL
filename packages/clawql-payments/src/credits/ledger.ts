@@ -155,6 +155,13 @@ function transferPath(env: NodeJS.ProcessEnv, transferId: string): string {
   return join(resolveCreditsTransfersDir(env), `${encodeURIComponent(transferId)}.json`);
 }
 
+/** Short list of transfers still in state "started". Recovery reads only these. */
+const STARTED_TRANSFERS_FILE = "_started.json";
+
+function startedTransfersPath(env: NodeJS.ProcessEnv): string {
+  return join(resolveCreditsTransfersDir(env), STARTED_TRANSFERS_FILE);
+}
+
 /** Compact ids kept on the balance record so repeats can be spotted without reading history. */
 export type CreditRepeatMark = {
   readonly id: string;
@@ -171,7 +178,8 @@ type StoredBalance = {
   updatedAt: string;
   grants: CreditGrant[];
   holds: CreditHold[];
-  historyIds: string[];
+  /** Present only on records written before history ids left the balance. */
+  historyIds?: string[];
   pendingHistory: CreditLedgerEntry[];
   /** Absent on records written before this field existed. */
   repeatMarks?: CreditRepeatMark[];
@@ -192,6 +200,7 @@ type SavedTransferRecord = {
 
 let creditsCrashAfterWriteForTests: string | null = null;
 let creditsHistoryRowReadsForTests = 0;
+let creditsTransferRecordReadsForTests = 0;
 
 /** Test helper: count history-row file reads since the last reset. */
 export function creditsHistoryRowReadCountForTests(): number {
@@ -200,6 +209,15 @@ export function creditsHistoryRowReadCountForTests(): number {
 
 export function resetCreditsHistoryRowReadCountForTests(): void {
   creditsHistoryRowReadsForTests = 0;
+}
+
+/** Test helper: count transfer-record reads since the last reset. */
+export function creditsTransferRecordReadCountForTests(): number {
+  return creditsTransferRecordReadsForTests;
+}
+
+export function resetCreditsTransferRecordReadCountForTests(): void {
+  creditsTransferRecordReadsForTests = 0;
 }
 
 /** Test helper: throw after the named write lands. */
@@ -211,6 +229,15 @@ function crashAfterWrite(point: string): void {
   if (creditsCrashAfterWriteForTests !== point) return;
   creditsCrashAfterWriteForTests = null;
   throw new Error(`credits ledger crash after ${point}`);
+}
+
+function canRepeat(row: {
+  idempotencyKey?: string;
+  paymentIntentId?: string;
+  holdId?: string;
+  transferId?: string;
+}): boolean {
+  return Boolean(row.idempotencyKey || row.paymentIntentId || row.holdId || row.transferId);
 }
 
 function markFromEntry(entry: CreditLedgerEntry): CreditRepeatMark {
@@ -228,11 +255,30 @@ function mergeRepeatMarks(
   previous: readonly CreditRepeatMark[],
   entries: readonly CreditLedgerEntry[]
 ): CreditRepeatMark[] {
-  const byId = new Map(previous.map((mark) => [mark.id, mark]));
+  const byId = new Map<string, CreditRepeatMark>();
+  for (const mark of previous) {
+    if (canRepeat(mark)) byId.set(mark.id, mark);
+  }
   for (const entry of entries) {
+    if (!canRepeat(entry)) continue;
     if (!byId.has(entry.id)) byId.set(entry.id, markFromEntry(entry));
   }
   return [...byId.values()];
+}
+
+function entryFromRepeatMark(tenantId: string, mark: CreditRepeatMark): CreditLedgerEntry {
+  return {
+    id: mark.id,
+    ts: "",
+    tenantId,
+    kind: mark.kind,
+    deltaCents: 0,
+    balanceAfterCents: 0,
+    ...(mark.idempotencyKey ? { idempotencyKey: mark.idempotencyKey } : {}),
+    ...(mark.holdId ? { holdId: mark.holdId } : {}),
+    ...(mark.paymentIntentId ? { paymentIntentId: mark.paymentIntentId } : {}),
+    ...(mark.transferId ? { transferId: mark.transferId } : {}),
+  };
 }
 
 function asRepeatMarks(raw: unknown): CreditRepeatMark[] | undefined {
@@ -268,26 +314,39 @@ function asStoredBalance(
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
     grants: Array.isArray(raw.grants) ? (raw.grants as CreditGrant[]) : [],
     holds: Array.isArray(raw.holds) ? (raw.holds as CreditHold[]) : [],
-    historyIds: Array.isArray(raw.historyIds)
-      ? raw.historyIds.filter((id): id is string => typeof id === "string")
-      : [],
+    ...(Array.isArray(raw.historyIds)
+      ? {
+          historyIds: raw.historyIds.filter((id): id is string => typeof id === "string"),
+        }
+      : {}),
     pendingHistory: Array.isArray(raw.pendingHistory)
       ? (raw.pendingHistory as CreditLedgerEntry[])
       : [],
-    ...(repeatMarks ? { repeatMarks } : {}),
+    ...(repeatMarks ? { repeatMarks: mergeRepeatMarks(repeatMarks, []) } : {}),
+  };
+}
+
+function persistBalance(stored: StoredBalance): Record<string, unknown> {
+  return {
+    tenantId: stored.tenantId,
+    balanceCents: stored.balanceCents,
+    updatedAt: stored.updatedAt,
+    grants: stored.grants,
+    holds: stored.holds,
+    pendingHistory: stored.pendingHistory,
+    repeatMarks: mergeRepeatMarks(stored.repeatMarks ?? [], stored.pendingHistory),
   };
 }
 
 function balanceRecord(account: CreditAccount, previous: StoredBalance | null): StoredBalance {
-  const known = new Set(previous?.historyIds ?? []);
-  const pending = account.entries.filter((entry) => !known.has(entry.id));
+  // Mutations load only pendingHistory, so every entry on the account is still unflushed.
+  const pending = account.entries;
   return {
     tenantId: account.tenantId,
     balanceCents: account.balanceCents,
     updatedAt: account.updatedAt,
     grants: account.grants,
     holds: account.holds,
-    historyIds: previous?.historyIds ?? [],
     pendingHistory: pending,
     repeatMarks: mergeRepeatMarks(previous?.repeatMarks ?? [], pending),
   };
@@ -313,6 +372,45 @@ async function readHistoryRow(
   return null;
 }
 
+function historyEntryIdFromName(name: string): string | null {
+  if (!name.endsWith(".json") || name.startsWith(".")) return null;
+  try {
+    return decodeURIComponent(name.slice(0, -".json".length));
+  } catch {
+    return name.slice(0, -".json".length);
+  }
+}
+
+async function listHistoryEntryIds(
+  env: NodeJS.ProcessEnv,
+  tenantId: string,
+  stored: StoredBalance
+): Promise<string[]> {
+  const ids = new Set<string>(stored.historyIds ?? []);
+  const dir = join(resolveCreditsHistoryDir(env), tenantLedgerKey(tenantId));
+  const sample = join(dir, "probe.json");
+  if (shouldUsePostgresJsonState(sample, env)) {
+    const prefix = `Payments/credits-history/${tenantLedgerKey(tenantId)}/`;
+    const rels = await listPostgresJsonStatePaths(env);
+    for (const rel of rels) {
+      if (!rel.startsWith(prefix) || !rel.endsWith(".json")) continue;
+      const id = historyEntryIdFromName(rel.slice(prefix.length));
+      if (id) ids.add(id);
+    }
+    return [...ids];
+  }
+  try {
+    const names = await readdir(dir);
+    for (const name of names) {
+      const id = historyEntryIdFromName(name);
+      if (id) ids.add(id);
+    }
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code !== "ENOENT") throw cause;
+  }
+  return [...ids];
+}
+
 async function readHistoryEntries(
   env: NodeJS.ProcessEnv,
   tenantId: string,
@@ -320,7 +418,7 @@ async function readHistoryEntries(
 ): Promise<CreditLedgerEntry[]> {
   const entries: CreditLedgerEntry[] = [];
   const seen = new Set<string>();
-  for (const entryId of stored.historyIds) {
+  for (const entryId of await listHistoryEntryIds(env, tenantId, stored)) {
     const row = await readHistoryRow(env, tenantId, entryId);
     if (row) {
       entries.push(row);
@@ -330,6 +428,10 @@ async function readHistoryEntries(
   for (const entry of stored.pendingHistory) {
     if (!seen.has(entry.id)) entries.push(entry);
   }
+  entries.sort((a, b) => {
+    if (a.ts !== b.ts) return a.ts < b.ts ? -1 : 1;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
   return entries;
 }
 
@@ -395,7 +497,8 @@ async function findLedgerEntry(
   const mark = (stored.repeatMarks ?? []).find((row) => match(row));
   if (!mark) return undefined;
   const fromHistory = await readHistoryRow(env, tenantId, mark.id);
-  return fromHistory ?? undefined;
+  // A mark alone is a repeat even when the history row is gone.
+  return fromHistory ?? entryFromRepeatMark(tenantId, mark);
 }
 
 function hasRepeatMark(
@@ -415,7 +518,6 @@ function storedForLookup(tenantId: string, stored: StoredBalance | null): Stored
       updatedAt: new Date().toISOString(),
       grants: [],
       holds: [],
-      historyIds: [],
       pendingHistory: [],
       repeatMarks: [],
     }
@@ -482,22 +584,19 @@ async function ensureBalanceRecord(env: NodeJS.ProcessEnv, tenantId: string): Pr
   const migrated = normalizeAccount(tenantId, legacy);
   await updateJsonObject(path, (current) => {
     if (current) return current;
-    return balanceRecord(migrated, null) as unknown as Record<string, unknown>;
+    return persistBalance(balanceRecord(migrated, null));
   });
   crashAfterWrite("balance");
   await writeHistoryRows(env, tenantId, migrated.entries);
   await updateJsonObject(path, (current) => {
     const stored = asStoredBalance(current, tenantId);
-    if (!stored) return balanceRecord(migrated, null) as unknown as Record<string, unknown>;
-    const historyIds = [
-      ...new Set([...stored.historyIds, ...migrated.entries.map((entry) => entry.id)]),
-    ];
-    return {
+    if (!stored) return persistBalance(balanceRecord(migrated, null));
+    const written = new Set(migrated.entries.map((entry) => entry.id));
+    return persistBalance({
       ...stored,
-      historyIds,
-      pendingHistory: stored.pendingHistory.filter((entry) => !historyIds.includes(entry.id)),
+      pendingHistory: stored.pendingHistory.filter((entry) => !written.has(entry.id)),
       repeatMarks: mergeRepeatMarks(stored.repeatMarks ?? [], migrated.entries),
-    };
+    });
   });
   await dropLegacyTenant(env, tenantId);
 }
@@ -525,20 +624,19 @@ async function mutateTenantLedger<T>(
     const next = normalizeAccount(tenantId, file.accounts[tenantId]);
     const record = balanceRecord(next, stored);
     pending = record.pendingHistory;
-    return record as unknown as Record<string, unknown>;
+    return persistBalance(record);
   });
   crashAfterWrite("balance");
   if (pending.length > 0) {
     const written = await writeHistoryRows(env, tenantId, pending);
+    const writtenIds = new Set(written);
     await updateJsonObject(path, (current) => {
       const stored = asStoredBalance(current, tenantId);
       if (!stored) return current ?? {};
-      const historyIds = [...new Set([...stored.historyIds, ...written])];
-      return {
+      return persistBalance({
         ...stored,
-        historyIds,
-        pendingHistory: stored.pendingHistory.filter((entry) => !historyIds.includes(entry.id)),
-      };
+        pendingHistory: stored.pendingHistory.filter((entry) => !writtenIds.has(entry.id)),
+      });
     });
   }
   return result;
@@ -1320,12 +1418,16 @@ export async function deleteCreditAccount(
   );
   if (stored) {
     for (const entryId of [
-      ...stored.historyIds,
+      ...(await listHistoryEntryIds(env, tenantId, stored)),
       ...stored.pendingHistory.map((entry) => entry.id),
     ]) {
       await rm(tenantHistoryPath(env, tenantId, entryId), { force: true });
     }
   }
+  await rm(join(resolveCreditsHistoryDir(env), tenantLedgerKey(tenantId)), {
+    recursive: true,
+    force: true,
+  });
   await rm(tenantBalancePath(env, tenantId), { force: true });
   await dropLegacyTenant(env, tenantId);
 }
@@ -1413,6 +1515,56 @@ function refuseMismatchedTransfer(record: SavedTransferRecord): never {
   );
 }
 
+async function readSavedTransfer(
+  env: NodeJS.ProcessEnv,
+  transferId: string
+): Promise<SavedTransferRecord | null> {
+  creditsTransferRecordReadsForTests += 1;
+  return asSavedTransfer(await readJsonObjectFile(transferPath(env, transferId)));
+}
+
+async function readSavedTransferAtPath(
+  env: NodeJS.ProcessEnv,
+  path: string
+): Promise<SavedTransferRecord | null> {
+  creditsTransferRecordReadsForTests += 1;
+  return asSavedTransfer(await readJsonObjectFile(path));
+}
+
+function asStartedTransferIds(raw: Record<string, unknown> | null): string[] {
+  if (!raw || !Array.isArray(raw.transferIds)) return [];
+  return raw.transferIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+async function addStartedTransfer(env: NodeJS.ProcessEnv, transferId: string): Promise<void> {
+  await updateJsonObject(startedTransfersPath(env), (current) => {
+    const transferIds = asStartedTransferIds(current);
+    if (!transferIds.includes(transferId)) transferIds.push(transferId);
+    return { transferIds };
+  });
+}
+
+async function removeStartedTransfer(env: NodeJS.ProcessEnv, transferId: string): Promise<void> {
+  const path = startedTransfersPath(env);
+  if (!(await readJsonObjectFile(path))) return;
+  await updateJsonObject(path, (current) => ({
+    transferIds: asStartedTransferIds(current).filter((id) => id !== transferId),
+  }));
+}
+
+async function loadStartedTransferIds(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const path = startedTransfersPath(env);
+  const current = await readJsonObjectFile(path);
+  if (current) return asStartedTransferIds(current);
+  const started: string[] = [];
+  for (const transferFile of await listTransferRecordPaths(env)) {
+    const record = await readSavedTransferAtPath(env, transferFile);
+    if (record?.state === "started") started.push(record.transferId);
+  }
+  await writeJsonObjectFileAtomic(path, { transferIds: started });
+  return started;
+}
+
 async function applySavedTransfer(
   env: NodeJS.ProcessEnv,
   record: SavedTransferRecord
@@ -1472,6 +1624,7 @@ async function applySavedTransfer(
     ...(current ?? {}),
     state: "done",
   }));
+  await removeStartedTransfer(env, transferId);
 }
 
 async function finishSavedTransfer(
@@ -1482,13 +1635,13 @@ async function finishSavedTransfer(
   const second = record.fromTenantId < record.toTenantId ? record.toTenantId : record.fromTenantId;
   return withTenantLedgerLock(first, () =>
     withTenantLedgerLock(second, async () => {
-      const latest = asSavedTransfer(
-        await readJsonObjectFile(transferPath(env, record.transferId))
-      );
+      const latest = await readSavedTransfer(env, record.transferId);
       if (!latest) throw new Error("Transfer record was not saved");
       const alreadyExisted = latest.state === "done";
       if (!alreadyExisted) {
         await applySavedTransfer(env, latest);
+      } else {
+        await removeStartedTransfer(env, latest.transferId);
       }
       return {
         transferId: latest.transferId,
@@ -1541,13 +1694,13 @@ async function transferCreditsImpl(
       (async () => {
         let transferId = key ? keyedTransferId(fromTenantId, toTenantId, key) : newId("xfer");
         if (key) {
-          const current = asSavedTransfer(await readJsonObjectFile(transferPath(env, transferId)));
+          const current = await readSavedTransfer(env, transferId);
           if (current && !transferMatchesRequest(current, request)) {
             refuseMismatchedTransfer(current);
           }
           if (!current) {
             const legacyId = legacyKeyedTransferId(key);
-            const legacy = asSavedTransfer(await readJsonObjectFile(transferPath(env, legacyId)));
+            const legacy = await readSavedTransfer(env, legacyId);
             if (legacy && transferMatchesRequest(legacy, request)) {
               transferId = legacyId;
             }
@@ -1556,6 +1709,10 @@ async function transferCreditsImpl(
 
         const path = transferPath(env, transferId);
         let alreadyExisted = false;
+        const existingBeforeWrite = await readSavedTransfer(env, transferId);
+        if (!existingBeforeWrite || existingBeforeWrite.state !== "done") {
+          await addStartedTransfer(env, transferId);
+        }
         await updateJsonObject(path, async (current) => {
           const saved = asSavedTransfer(current);
           if (saved) {
@@ -1619,7 +1776,7 @@ async function transferCreditsImpl(
           };
         });
         crashAfterWrite("transfer");
-        const record = asSavedTransfer(await readJsonObjectFile(path));
+        const record = await readSavedTransfer(env, transferId);
         if (!record) {
           throw new Error("Transfer record was not saved");
         }
@@ -1628,6 +1785,8 @@ async function transferCreditsImpl(
         }
         if (record.state !== "done") {
           await applySavedTransfer(env, record);
+        } else {
+          await removeStartedTransfer(env, record.transferId);
         }
         return {
           transferId: record.transferId,
@@ -1650,12 +1809,19 @@ async function listTransferRecordPaths(env: NodeJS.ProcessEnv): Promise<string[]
     const home = resolveClawqlHome(env);
     const rels = await listPostgresJsonStatePaths(env);
     return rels
-      .filter((rel) => rel.includes("Payments/credits-transfers/") && rel.endsWith(".json"))
+      .filter(
+        (rel) =>
+          rel.includes("Payments/credits-transfers/") &&
+          rel.endsWith(".json") &&
+          !rel.endsWith(`/${STARTED_TRANSFERS_FILE}`)
+      )
       .map((rel) => join(home, rel));
   }
   try {
     const names = await readdir(dir);
-    return names.filter((name) => name.endsWith(".json")).map((name) => join(dir, name));
+    return names
+      .filter((name) => name.endsWith(".json") && name !== STARTED_TRANSFERS_FILE)
+      .map((name) => join(dir, name));
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return [];
     throw cause;
@@ -1671,14 +1837,15 @@ export type FinishStartedTransfersResult = {
 async function finishStartedCreditTransfersImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<FinishStartedTransfersResult> {
-  const paths = await listTransferRecordPaths(env);
+  const startedIds = await loadStartedTransferIds(env);
   let finished = 0;
   let alreadyDone = 0;
   const failed: Array<{ transferId: string; reason: string }> = [];
-  for (const path of paths) {
-    const record = asSavedTransfer(await readJsonObjectFile(path));
+  for (const transferId of startedIds) {
+    const record = await readSavedTransfer(env, transferId);
     if (!record) continue;
     if (record.state === "done") {
+      await removeStartedTransfer(env, transferId);
       alreadyDone += 1;
       continue;
     }

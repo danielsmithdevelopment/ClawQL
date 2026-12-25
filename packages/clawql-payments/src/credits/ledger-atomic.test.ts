@@ -54,6 +54,7 @@ describe("credits ledger atomic IO", () => {
     const raw = await readFile(balancePath(env, "t1"), "utf8");
     expect(raw).toContain("t1");
     expect(raw).not.toContain('"entries"');
+    expect(raw).not.toContain("historyIds");
     expect(raw.trimEnd().endsWith("}")).toBe(true);
     const entryId = historyAccount.entries[0]?.id ?? "";
     const history = await readFile(

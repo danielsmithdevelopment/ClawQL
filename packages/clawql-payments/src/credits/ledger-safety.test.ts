@@ -14,11 +14,14 @@ import {
   appendCreditEntry,
   crashCreditsLedgerAfterWriteForTests,
   creditsHistoryRowReadCountForTests,
+  creditsTransferRecordReadCountForTests,
   finishStartedCreditTransfers,
   getCreditAccount,
   getCreditHistory,
   holdCredits,
   resetCreditsHistoryRowReadCountForTests,
+  resetCreditsTransferRecordReadCountForTests,
+  settleTopupByPaymentIntent,
   transferCredits,
 } from "./ledger.js";
 
@@ -28,6 +31,7 @@ describe("credits ledger safety", () => {
   afterEach(async () => {
     crashCreditsLedgerAfterWriteForTests(null);
     resetCreditsHistoryRowReadCountForTests();
+    resetCreditsTransferRecordReadCountForTests();
     await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
   });
 
@@ -223,11 +227,169 @@ describe("credits ledger safety", () => {
     expect((await getCreditAccount("to", env)).balanceCents).toBe(300);
 
     const transferDir = resolveCreditsTransfersDir(env);
-    const names = await readdir(transferDir);
+    const names = (await readdir(transferDir)).filter((name) => name !== "_started.json");
     const raw = await readFile(join(transferDir, names[0]!), "utf8");
     expect(raw).toContain('"state": "done"');
     expect((await getCreditHistory("to", env)).entries.some((e) => e.kind === "transfer_in")).toBe(
       true
     );
+  });
+
+  it("treats a mark as a repeat when the history row is gone", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "payer", kind: "topup_settled", deltaCents: 1000 }, env);
+    await settleTopupByPaymentIntent(
+      { tenantId: "payer", paymentIntentId: "pi_missing_hist", amountCents: 5000 },
+      env
+    );
+    expect((await getCreditAccount("payer", env)).balanceCents).toBe(6000);
+
+    await appendCreditEntry(
+      {
+        tenantId: "payer",
+        kind: "debit",
+        deltaCents: -100,
+        idempotencyKey: "debit-once",
+      },
+      env
+    );
+    await holdCredits({ tenantId: "payer", amountCents: 50, idempotencyKey: "hold-once" }, env);
+    expect((await getCreditAccount("payer", env)).balanceCents).toBe(5850);
+
+    await rm(join(resolveCreditsHistoryDir(env), "payer"), { recursive: true, force: true });
+
+    const settleAgain = await settleTopupByPaymentIntent(
+      { tenantId: "payer", paymentIntentId: "pi_missing_hist", amountCents: 5000 },
+      env
+    );
+    expect(settleAgain.alreadySettled).toBe(true);
+    expect((await getCreditAccount("payer", env)).balanceCents).toBe(5850);
+
+    await appendCreditEntry(
+      {
+        tenantId: "payer",
+        kind: "debit",
+        deltaCents: -100,
+        idempotencyKey: "debit-once",
+      },
+      env
+    );
+    const holdAgain = await holdCredits(
+      { tenantId: "payer", amountCents: 50, idempotencyKey: "hold-once" },
+      env
+    );
+    expect(holdAgain.alreadyExisted).toBe(true);
+    expect((await getCreditAccount("payer", env)).balanceCents).toBe(5850);
+  });
+
+  it("keeps marks only for repeatable entries and leaves history ids off the balance", async () => {
+    const env = await tempEnv();
+    const tenantId = "compact";
+    await appendCreditEntry({ tenantId, kind: "topup_settled", deltaCents: 10_000 }, env);
+    for (let i = 0; i < 2_000; i++) {
+      await appendCreditEntry({ tenantId, kind: "debit", deltaCents: -1 }, env);
+    }
+    await holdCredits({ tenantId, amountCents: 10, idempotencyKey: "keep-mark" }, env);
+
+    const raw = await readFile(join(resolveCreditsBalancesDir(env), `${tenantId}.json`), "utf8");
+    const parsed = JSON.parse(raw) as {
+      historyIds?: unknown;
+      repeatMarks?: Array<{
+        idempotencyKey?: string;
+        paymentIntentId?: string;
+        holdId?: string;
+        transferId?: string;
+      }>;
+      pendingHistory?: unknown[];
+    };
+    expect(parsed.historyIds).toBeUndefined();
+    expect(raw).not.toContain("historyIds");
+    expect(parsed.pendingHistory ?? []).toEqual([]);
+    const marks = parsed.repeatMarks ?? [];
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks.length).toBeLessThan(10);
+    expect(
+      marks.every(
+        (mark) => mark.idempotencyKey || mark.paymentIntentId || mark.holdId || mark.transferId
+      )
+    ).toBe(true);
+    expect(raw.length).toBeLessThan(8_192);
+
+    console.log(
+      JSON.stringify({
+        entries: 2_002,
+        balanceBytes: raw.length,
+        repeatMarks: marks.length,
+      })
+    );
+
+    const history = await getCreditHistory(tenantId, env);
+    expect(history.entries.length).toBe(2_002);
+    expect((await getCreditAccount(tenantId, env)).balanceCents).toBe(7_990);
+  }, 60_000);
+
+  it("recovers started transfers from the short list without reading finished ones", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "from", kind: "topup_settled", deltaCents: 5_000 }, env);
+    for (let i = 0; i < 5; i++) {
+      await transferCredits(
+        {
+          fromTenantId: "from",
+          toTenantId: "to",
+          amountCents: 100,
+          idempotencyKey: `done-${i}`,
+        },
+        env
+      );
+    }
+
+    const transferDir = resolveCreditsTransfersDir(env);
+    const startedList = JSON.parse(await readFile(join(transferDir, "_started.json"), "utf8")) as {
+      transferIds: string[];
+    };
+    expect(startedList.transferIds).toEqual([]);
+
+    const names = await readdir(transferDir);
+    for (const name of names) {
+      if (name === "_started.json") continue;
+      await writeFile(join(transferDir, name), "{not-json", "utf8");
+    }
+
+    crashCreditsLedgerAfterWriteForTests("sender");
+    await expect(
+      transferCredits(
+        {
+          fromTenantId: "from",
+          toTenantId: "to",
+          amountCents: 300,
+          idempotencyKey: "recover-list",
+        },
+        env
+      )
+    ).rejects.toThrow(/crash after sender/);
+
+    const afterCrash = JSON.parse(await readFile(join(transferDir, "_started.json"), "utf8")) as {
+      transferIds: string[];
+    };
+    expect(afterCrash.transferIds).toHaveLength(1);
+
+    resetCreditsTransferRecordReadCountForTests();
+    const recovered = await finishStartedCreditTransfers(env);
+    const reads = creditsTransferRecordReadCountForTests();
+    expect(recovered.finished).toBe(1);
+    expect(recovered.failed).toEqual([]);
+    expect(reads).toBeLessThan(5);
+    expect((await getCreditAccount("from", env)).balanceCents).toBe(4_200);
+    expect((await getCreditAccount("to", env)).balanceCents).toBe(800);
+
+    const afterDone = JSON.parse(await readFile(join(transferDir, "_started.json"), "utf8")) as {
+      transferIds: string[];
+    };
+    expect(afterDone.transferIds).toEqual([]);
+
+    resetCreditsTransferRecordReadCountForTests();
+    const second = await finishStartedCreditTransfers(env);
+    expect(second.finished).toBe(0);
+    expect(creditsTransferRecordReadCountForTests()).toBe(0);
   });
 });
