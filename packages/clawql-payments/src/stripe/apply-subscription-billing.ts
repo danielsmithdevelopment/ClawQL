@@ -175,14 +175,16 @@ export async function applyStripeSubscriptionBilling(input: {
   const paidAgain = subscriptionPaidAgain(input.status);
   let billingReadOnlySinceUnix = org.billingReadOnlySinceUnix ?? null;
   if (unpaid) {
-    if (input.currentPeriodEnd == null && billingReadOnlySinceUnix == null) {
-      billingReadOnlySinceUnix = input.eventCreatedUnix;
+    if (billingReadOnlySinceUnix == null) {
+      billingReadOnlySinceUnix = input.currentPeriodEnd ?? input.eventCreatedUnix;
     }
   } else if (paidAgain) {
     billingReadOnlySinceUnix = null;
-  } else if (ended) {
+  } else if (ended && billingReadOnlySinceUnix == null) {
     billingReadOnlySinceUnix = input.currentPeriodEnd ?? input.eventCreatedUnix;
   }
+  const resetRetentionReminders =
+    paidAgain || (ended && !unpaid && (org.billingReadOnlySinceUnix ?? null) == null);
   let periodEnd =
     input.currentPeriodEnd ??
     (ended && !unpaid ? (org.stripeCurrentPeriodEnd ?? input.eventCreatedUnix) : null);
@@ -206,7 +208,7 @@ export async function applyStripeSubscriptionBilling(input: {
       ...(unpaid || paidAgain || ended
         ? { billingReadOnlySinceUnix: billingReadOnlySinceUnix }
         : {}),
-      ...(paidAgain || (ended && !unpaid)
+      ...(resetRetentionReminders
         ? { reminderDaysSent: null, reminder83Failed: null, reminder83SentAtUnix: null }
         : {}),
     },

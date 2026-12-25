@@ -177,7 +177,7 @@ describe("applyStripeSubscriptionBilling", () => {
     expect(access.deletionAtUnix).toBe(endedAt + 90 * 86400);
   });
 
-  it("restarts the 90-day read-only window when unpaid becomes canceled", async () => {
+  it("keeps the 90-day read-only window anchor when unpaid becomes canceled", async () => {
     const day0 = 1_700_000_000;
     const day21 = day0 + 21 * 86400;
     const day50 = day0 + 50 * 86400;
@@ -196,6 +196,7 @@ describe("applyStripeSubscriptionBilling", () => {
       CLAWQL_BILLING_NOW_UNIX: String(day21 + 10),
     });
     expect(access.deletionAtUnix).toBe(day21 + 90 * 86400);
+    expect((await getOrg("acme", env))?.billingReadOnlySinceUnix).toBe(day21);
 
     await applyStripeSubscriptionBilling({
       subscriptionId: "sub_current",
@@ -211,11 +212,12 @@ describe("applyStripeSubscriptionBilling", () => {
       ...env,
       CLAWQL_BILLING_NOW_UNIX: String(day50 + 10),
     });
-    expect(access.deletionAtUnix).toBe(day50 + 90 * 86400);
-    expect(access.deletionAtUnix).not.toBe(day21 + 90 * 86400);
+    expect(access.deletionAtUnix).toBe(day21 + 90 * 86400);
+    expect(access.deletionAtUnix).not.toBe(day50 + 90 * 86400);
+    expect((await getOrg("acme", env))?.billingReadOnlySinceUnix).toBe(day21);
   });
 
-  it("sends day 1, 60, and 83 reminders from the restarted read-only anchor after unpaid then cancel", async () => {
+  it("sends day 1, 60, and 83 reminders from the unpaid read-only anchor after later cancel", async () => {
     const day0 = 1_700_000_000;
     const day21 = day0 + 21 * 86400;
     const day50 = day0 + 50 * 86400;
@@ -243,7 +245,7 @@ describe("applyStripeSubscriptionBilling", () => {
     const sent: number[] = [];
     await runCancelledOrgRetention({
       env,
-      nowUnix: day50 + 1 * 86400,
+      nowUnix: day21 + 1 * 86400,
       sendEmail: async () => {
         sent.push(1);
         return { ok: true };
@@ -251,7 +253,7 @@ describe("applyStripeSubscriptionBilling", () => {
     });
     await runCancelledOrgRetention({
       env,
-      nowUnix: day50 + 60 * 86400,
+      nowUnix: day21 + 60 * 86400,
       sendEmail: async () => {
         sent.push(60);
         return { ok: true };
@@ -259,13 +261,44 @@ describe("applyStripeSubscriptionBilling", () => {
     });
     await runCancelledOrgRetention({
       env,
-      nowUnix: day50 + 83 * 86400,
+      nowUnix: day21 + 83 * 86400,
       sendEmail: async () => {
         sent.push(83);
         return { ok: true };
       },
     });
     expect(sent).toEqual([1, 60, 83]);
+  });
+
+  it("clears billingReadOnlySinceUnix when the customer pays again after unpaid", async () => {
+    const day21 = 1_700_000_000 + 21 * 86400;
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "unpaid",
+      priceId: "price_clock_small",
+      currentPeriodEnd: null,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: day21,
+      env,
+    });
+    await applyStripeSubscriptionBilling({
+      subscriptionId: "sub_current",
+      customerId: "cus_acme",
+      status: "active",
+      priceId: "price_clock_small",
+      currentPeriodEnd: day21 + 30 * 86400,
+      cancelAtPeriodEnd: false,
+      eventCreatedUnix: day21 + 5 * 86400,
+      env,
+    });
+    const org = await getOrg("acme", env);
+    expect(org?.billingReadOnlySinceUnix).toBeUndefined();
+    const access = await loadOrgBillingAccess("acme", {
+      ...env,
+      CLAWQL_BILLING_NOW_UNIX: String(day21 + 10),
+    });
+    expect(access.readOnly).toBe(false);
   });
 
   it("starts the 90-day window at ended_at on the first unpaid event even when the event is later", async () => {
