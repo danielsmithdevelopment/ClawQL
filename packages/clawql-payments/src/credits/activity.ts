@@ -206,7 +206,7 @@ export function creditsActivityLiveLayer(): Layer.Layer<
           const limit = Math.min(Math.max(options.limit ?? 25, 1), 100);
           const filter = options.filter ?? "money";
 
-          const account = yield* ledger.getAccount(tenantId).pipe(Effect.mapError(toActivityError));
+          const account = yield* ledger.getHistory(tenantId).pipe(Effect.mapError(toActivityError));
           const selfDir = yield* directory
             .getTenant(tenantId)
             .pipe(Effect.mapError(toActivityError));

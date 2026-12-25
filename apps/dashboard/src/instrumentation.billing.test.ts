@@ -8,12 +8,15 @@ describe("dashboard boot starts cancelled-org retention", () => {
 
   it("starts the retention job when the retention module loads", async () => {
     const start = vi.fn(() => () => undefined);
+    const startRecovery = vi.fn(() => () => undefined);
     vi.doMock("clawql-payments/retention", () => ({
       startCancelledOrgRetentionDailyJob: start,
+      startCreditsTransferRecoveryJob: startRecovery,
     }));
     const { register } = await import("./instrumentation.js");
     await register();
     expect(start).toHaveBeenCalledTimes(1);
+    expect(startRecovery).toHaveBeenCalledTimes(1);
   });
 
   it("logs when the retention module fails to import", async () => {

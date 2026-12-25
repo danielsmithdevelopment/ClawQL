@@ -9,7 +9,11 @@ import { loadDocumentDataPolicyEffect } from "clawql-core";
 import { sessionWorkspaceLabel } from "@/lib/managed/live/agent-chat-workspace-invariant";
 import { captureGitBeforeState } from "@/lib/managed/live/agent-chat-git-checkpoint";
 import { captureWorkspaceSnapshot } from "@/lib/managed/live/agent-chat-workspace";
-import { type AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
+import {
+  normalizeAgentChatProviderKind,
+  type AgentChatProvider,
+} from "@/lib/managed/live/agent-chat-local";
+import { refuseCloudModelAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-cloud-model";
 import { beginLiveTurn, endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import {
   continuityJournalAlreadyRecorded,
@@ -138,9 +142,13 @@ export const sendAgentChatTurnEffect = (input: {
     if (!provider) {
       return yield* Effect.fail(new Error("Unknown provider"));
     }
+    const providerKind = normalizeAgentChatProviderKind(provider.kind);
+    if (!providerKind) {
+      return yield* Effect.fail(new Error("Unknown provider"));
+    }
     const hosted = isHostedExecutionBlocked(env);
     const requestedRunnerId = input.runnerId?.trim() || "";
-    if (provider.kind === "coding-agent" && requestedRunnerId) {
+    if (providerKind === "coding-agent" && requestedRunnerId) {
       const actorUserId = input.actorUserId?.trim() || "";
       if (!actorUserId) {
         return yield* Effect.fail(
@@ -154,7 +162,7 @@ export const sendAgentChatTurnEffect = (input: {
         env,
       }).pipe(Effect.mapError((err) => new Error(err.message)));
     }
-    if (hosted && provider.kind === "coding-agent") {
+    if (hosted && providerKind === "coding-agent") {
       return yield* Effect.fail(
         new HostedExecutionBlockedError({ operation: "sendAgentChatTurn" })
       );
@@ -185,7 +193,42 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
-    if (provider.kind !== "local") {
+    // Cloud-model turns are not wired yet. Refuse before a local model,
+    // coding agent, runner, or workspace is started.
+    if (providerKind === "cloud-model") {
+      let session =
+        existing ??
+        createAgentChatSession({
+          title: titleFromPrompt(prompt),
+          codingAgent: null,
+          providerId: provider.id,
+          providerLabel: provider.label,
+          modelId,
+          repository: resolvedRepository,
+          createdByUserId: input.actorUserId?.trim() || null,
+        });
+      session = {
+        ...session,
+        providerId: provider.id,
+        providerLabel: provider.label,
+        modelId,
+        codingAgent: session.codingAgent,
+        workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
+        activity: session.activity ?? [],
+        changes: session.changes ?? [],
+        queued: session.queued ?? [],
+      };
+      if (!input.resume) {
+        session = appendAgentChatMessage(session, "operator", prompt);
+      }
+      return yield* refuseCloudModelAgentChatTurnEffect({
+        orgId: input.orgId,
+        actor: input.actor,
+        env,
+        session,
+      });
+    }
+    if (providerKind !== "local") {
       const policy = input.orgId?.trim()
         ? yield* loadManagedDocumentDataPolicyEffect({ orgId: input.orgId, env })
         : yield* loadDocumentDataPolicyEffect({ env });
@@ -218,18 +261,18 @@ export const sendAgentChatTurnEffect = (input: {
     // A coding-agent picker value is not the model the agent runs. Comparing it
     // with the model the agent reported would treat an ordinary follow-up as a switch.
     const localModelChanged =
-      provider.kind === "local" && priorModelId != null && priorModelId !== modelId;
+      providerKind === "local" && priorModelId != null && priorModelId !== modelId;
     const carryContext =
       hadConversation &&
       (input.changeAgent === true ||
         (priorProviderId != null && priorProviderId !== providerId) ||
         localModelChanged);
     const localModels =
-      provider.kind === "coding-agent"
+      providerKind === "coding-agent"
         ? (providers.find((row) => row.id === "local")?.models ?? [])
         : [];
     const foreignLocalModel =
-      provider.kind === "coding-agent" &&
+      providerKind === "coding-agent" &&
       localModels.includes(modelId) &&
       !provider.models.includes(modelId);
     const modelAllowed =
@@ -304,14 +347,14 @@ export const sendAgentChatTurnEffect = (input: {
       existing ??
       createAgentChatSession({
         title: titleFromPrompt(prompt),
-        codingAgent: provider.kind === "coding-agent" ? provider.label : null,
+        codingAgent: providerKind === "coding-agent" ? provider.label : null,
         providerId: provider.id,
         providerLabel: provider.label,
         modelId,
         repository: resolvedRepository,
         createdByUserId: input.actorUserId?.trim() || null,
       });
-    if (provider.kind === "coding-agent" && !session.repository && !resolvedRepository) {
+    if (providerKind === "coding-agent" && !session.repository && !resolvedRepository) {
       return yield* Effect.fail(
         new Error(
           "Choose a repository (owner/name) and branch before starting a coding agent. Agent Chat clones a real checkout into the session workspace."
@@ -328,13 +371,13 @@ export const sendAgentChatTurnEffect = (input: {
       // A coding-agent follow-up with Agent default keeps the model the agent
       // already reported. A specific picker model is applied on the next ACP start.
       modelId:
-        provider.kind === "coding-agent" &&
+        providerKind === "coding-agent" &&
         existing?.providerId === provider.id &&
         existing.modelId &&
         modelId === "Agent default"
           ? existing.modelId
           : modelId,
-      codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
+      codingAgent: providerKind === "coding-agent" ? provider.label : session.codingAgent,
     };
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", prompt);
@@ -352,7 +395,7 @@ export const sendAgentChatTurnEffect = (input: {
       env,
       // A local-model turn is completed by the console. Labeling it remote
       // makes a later reattach ask the runner for a session it never started.
-      prefer: provider.kind === "local" ? "local_fallback" : "runner",
+      prefer: providerKind === "coding-agent" ? "runner" : "local_fallback",
     });
     session = withRunnerHost(session, host);
 
@@ -461,7 +504,7 @@ export const sendAgentChatTurnEffect = (input: {
     // Track D2: when a runner is reachable, the console is a view over it
     // for coding-agent turns. A local-model turn has no ACP session for the
     // runner to own, so it stays on the console even when a runner is up.
-    if (host.runnerKind === "remote" && provider.kind !== "local") {
+    if (host.runnerKind === "remote" && providerKind === "coding-agent") {
       const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
         session,
         orgId: input.orgId,
@@ -484,10 +527,10 @@ export const sendAgentChatTurnEffect = (input: {
     // early return that skips journal fields, checkpoints, or ownership.
     const agents = yield* listLaunchableCodingAgentsEffect(env, input.orgId);
     const launch =
-      provider.kind === "coding-agent"
+      providerKind === "coding-agent"
         ? (agents.find((agent) => agent.id === provider.id)?.launch ?? null)
         : null;
-    if (provider.kind === "coding-agent" && !launch) {
+    if (providerKind === "coding-agent" && !launch) {
       const reason = `${provider.label} is not installed on this server.`;
       const wormEntryId = savedAuditId(
         yield* Effect.promise(() =>
@@ -523,7 +566,7 @@ export const sendAgentChatTurnEffect = (input: {
       ...session,
       status: "working",
       reason: null,
-      codingAgent: provider.kind === "coding-agent" ? provider.label : session.codingAgent,
+      codingAgent: providerKind === "coding-agent" ? provider.label : session.codingAgent,
       pendingPermission: null,
       updatedAt: new Date().toISOString(),
     };
@@ -532,7 +575,7 @@ export const sendAgentChatTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    const skipHostedLocalDisk = hosted && provider.kind === "local";
+    const skipHostedLocalDisk = hosted && providerKind === "local";
     const prepared = skipHostedLocalDisk
       ? { session, workspace: "" }
       : yield* prepareAgentChatTurnWorkspaceEffect({
@@ -556,7 +599,7 @@ export const sendAgentChatTurnEffect = (input: {
     const beforeUntrackedPaths = gitBefore?.beforeUntrackedPaths ?? null;
     beginLiveTurn(session.id);
 
-    if (provider.kind === "local") {
+    if (providerKind === "local") {
       const metered = yield* completeLocalAgentChatTurnEffect({
         orgId: input.orgId,
         actor: input.actor,
@@ -575,7 +618,7 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* drainQueuedPrompt(metered, input);
     }
 
-    if (!launch) {
+    if (providerKind !== "coding-agent" || !launch) {
       endLiveTurn(session.id);
       return yield* Effect.fail(new Error("Coding agent launch is missing after workspace setup."));
     }

@@ -111,8 +111,8 @@ Start a task as soon as everything under "Needs merged first" is on `main`. Run 
 | T06  | Smaller Agent Chat holes                        | T01                                                                                                        | Waiting                                                    |
 | T07  | Pair a computer                                 | T01, T41 (only T41a)                                                                                       | Next, when T01 and T41a merge                              |
 | T08  | Channel to the computer, live updates           | T07                                                                                                        | Waiting                                                    |
-| T09  | `ontologiql runner`                             | T04, T08                                                                                                   | **Done** (#1899)                                           |
-| T11  | Mac sandbox                                     | T09                                                                                                        | **Start now**                                              |
+| T09  | `ontologiql runner`                             | T04, T08                                                                                                   | **In progress** (#1899 merged; runner fixes open)          |
+| T11  | Mac sandbox                                     | T09                                                                                                        | Waiting                                                    |
 | T10  | Coding agents on the customer's computer        | T05, T06, T07, T08, T09                                                                                    | Waiting                                                    |
 | T42  | Rewind, pull requests, files, terminal, preview | T10, T11, T45                                                                                              | Waiting                                                    |
 | T14  | Cloud models                                    | T05, T21d                                                                                                  | Waiting                                                    |
@@ -749,7 +749,7 @@ On **every** event check that: the session belongs to this org, it is bound to *
 
 ### T09. The runner program: `ontologiql runner`
 
-**Status: done.** Merged in #1899.
+**Status: in progress.** #1899 merged, but the runner does not yet pass the Dec 25 review checks.
 
 **Commands** (register in `src/onboarding/cli.ts` next to `inference` and `sandbox`, with code in a new `src/onboarding/runner-cli.ts`):
 
