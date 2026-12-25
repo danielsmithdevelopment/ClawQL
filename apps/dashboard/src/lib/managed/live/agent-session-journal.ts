@@ -782,6 +782,62 @@ export const getAgentChatSessionEffect = (input: {
     return session;
   });
 
+/** One Postgres thread row, including a soft-deleted thread. File mode returns null. */
+export const readAgentChatSessionRowEffect = (input: {
+  readonly id: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession | null, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
+    if (!shouldUsePostgresJsonState(path, env)) return null;
+    return yield* Effect.tryPromise({
+      try: () => readThreadSession(path, input.id, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/**
+ * Write one Postgres thread row. Fails with `agent-session conflict` when the
+ * stored row no longer matches `before`.
+ */
+export const writeAgentChatSessionRowEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly before: AgentChatSession | null;
+  readonly next: AgentChatSession;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const env = journalEnv(input.env);
+    if (!shouldUsePostgresJsonState(path, env)) {
+      return yield* Effect.fail(new Error("thread row writes require Postgres state"));
+    }
+    const orgId = journalOrgId(path, env);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(threadPathFor(path, input.next.id), (current) => {
+          if (current && current.deleted !== true) {
+            const latest = normalizeAgentChatSession(
+              decryptAgentSessionThread(current, orgId, env)
+            );
+            if (!input.before || JSON.stringify(latest) !== JSON.stringify(input.before)) {
+              throw new Error("agent-session conflict");
+            }
+          } else if (input.before) {
+            throw new Error("agent-session conflict");
+          }
+          return encryptAgentSessionThread(
+            input.next as unknown as Record<string, unknown>,
+            orgId,
+            env
+          );
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
 export const mutateAgentChatJournalEffect = <A>(input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;

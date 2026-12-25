@@ -365,4 +365,47 @@ describe.skipIf(!dbUrl)("agent session journal Postgres", () => {
       expect(jsonObjectFileReadCountForTests()).toBeLessThan(5);
     });
   });
+
+  it("saves one thread without loading 200 threads", async () => {
+    await withPg(async (home, env) => {
+      const dir = join(home, "orgs", "org-a", "Dashboard", "agent-sessions");
+      await mkdir(dir, { recursive: true });
+      for (let i = 0; i < 200; i++) {
+        const id = `acs_${String(i).padStart(3, "0")}`;
+        await writeJsonObjectFileAtomic(join(dir, `${id}.json`), {
+          id,
+          title: `Thread ${i}`,
+          status: "idle",
+          permissionPolicy: "approval-required",
+          codingAgent: null,
+          providerId: null,
+          providerLabel: null,
+          modelId: null,
+          reason: null,
+          createdByUserId: null,
+          createdAt: "2026-12-17T08:00:00.000Z",
+          updatedAt: "2026-12-17T08:00:00.000Z",
+          messages: [],
+          pendingPermission: null,
+          workspaceLabel: null,
+          activity: [],
+          changes: [],
+          queued: [],
+          checkpointRef: null,
+        });
+      }
+      const loaded = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: "acs_042", orgId: "org-a", env })
+      );
+      if (!loaded) throw new Error("missing thread");
+      const { saveSession } = await import("./agent-chat-turn/save");
+      resetJsonObjectFileReadCountForTests();
+      await saveSession("org-a", env, { ...loaded, title: "Thread 42 saved" });
+      expect(jsonObjectFileReadCountForTests()).toBeLessThan(5);
+      const saved = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: "acs_042", orgId: "org-a", env })
+      );
+      expect(saved?.title).toBe("Thread 42 saved");
+    });
+  });
 });
