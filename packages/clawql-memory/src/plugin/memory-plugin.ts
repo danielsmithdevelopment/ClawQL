@@ -89,7 +89,8 @@ export async function handleMemoryRecallToolInput(
     filterKeys: parsed.filters ? Object.keys(parsed.filters) : undefined,
     confidenceMinimum: parsed.confidenceMinimum,
   });
-  const result = await filterMemoryRecallResult(await runMemoryRecall(parsed));
+  const recalled = await runMemoryRecall(parsed);
+  const result = await filterMemoryRecallResult(recalled);
   return {
     content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
   };

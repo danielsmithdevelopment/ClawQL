@@ -150,6 +150,8 @@ export type GrpcAuthorizeResult = {
   readonly orgId?: string;
   readonly sub?: string;
   readonly aiProvider?: string;
+  readonly ownerUserId?: string;
+  readonly tokenUse?: string;
 };
 
 export type GrpcAuthContext = {
@@ -161,6 +163,8 @@ export type GrpcAuthContext = {
   readonly sub?: string;
   readonly agentId?: string;
   readonly aiProvider?: string;
+  readonly ownerUserId?: string;
+  readonly tokenUse?: string;
 };
 
 /**
@@ -189,6 +193,8 @@ export function grpcAuthContextFromAuthorizeResult(result: GrpcAuthorizeResult):
     sub,
     agentId: sub,
     aiProvider: result.aiProvider?.trim() || undefined,
+    ownerUserId: result.ownerUserId?.trim() || undefined,
+    tokenUse: result.tokenUse?.trim() || undefined,
   };
 }
 

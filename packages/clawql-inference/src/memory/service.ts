@@ -24,6 +24,10 @@ import {
 } from "clawql-memory/erase/erase";
 import { keysEnforcementActive } from "../keys/store.js";
 import { pathInMemoryScope } from "./scope.js";
+import {
+  canReadNoteMarkdown,
+  requesterUserIdFromMcpContext,
+} from "clawql-memory/visibility/can-read-note";
 
 export type MemoryListEntry = {
   readonly path: string;
@@ -177,9 +181,20 @@ export const MemoryGatewayLive = Layer.succeed(MemoryGatewayService, {
         const vault = requireVault();
         const scanRoot = scope ? `Memory/${scope}` : "Memory";
         const paths = await listVaultMarkdownRelPaths(vault, scanRoot, 5000);
+        const requester = requesterUserIdFromMcpContext();
+        const entries: MemoryListEntry[] = [];
+        for (const path of paths) {
+          try {
+            const content = await readVaultTextFile(vault, path);
+            if (!canReadNoteMarkdown(content, requester)) continue;
+            entries.push({ path, slug: slugFromPath(path) });
+          } catch {
+            continue;
+          }
+        }
         return {
           ok: true as const,
-          entries: paths.map((path) => ({ path, slug: slugFromPath(path) })),
+          entries,
         };
       },
       catch: (e) => (e instanceof Error ? e : new Error(String(e))),
@@ -191,6 +206,13 @@ export const MemoryGatewayLive = Layer.succeed(MemoryGatewayService, {
         const vault = requireVault();
         const rel = resolveMemoryRelPath(slug, scope);
         const content = await readVaultTextFile(vault, rel);
+        if (!canReadNoteMarkdown(content, requesterUserIdFromMcpContext())) {
+          return {
+            ok: false as const,
+            error: "not_found",
+            status: 404,
+          };
+        }
         const { decideInferenceMemoryGet } = await import("./document-release.js");
         const decision = await decideInferenceMemoryGet({ path: rel, content });
         if (!decision.release) {
