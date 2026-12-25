@@ -8,15 +8,7 @@ set -eu
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILED=1; }
 skip() { echo "SKIP $1"; }
-keychain() { echo "KEYCHAIN $1"; }
-
 FAILED=0
-REPORT=""
-note() {
-  REPORT="${REPORT}$1
-"
-  echo "$1"
-}
 
 echo "Platform: $(uname -s)"
 
@@ -196,9 +188,13 @@ echo "Agent commits are not signed. Network stays allowed."
 echo "The Keychain stays blocked. Claude Code and Antigravity cannot read a Mac Keychain login."
 
 if command -v node >/dev/null 2>&1; then
-  AGENT_OUT=$(cd "$REPO_ROOT" && node "$SCRIPT_DIR/ontologiql-runner-mac-agents.mjs" "$ROOT" "$HOME_DIR" || true)
+  if ! AGENT_OUT=$(cd "$REPO_ROOT" && node "$SCRIPT_DIR/ontologiql-runner-mac-agents.mjs" "$ROOT" "$HOME_DIR"); then
+    FAILED=1
+  fi
   echo "$AGENT_OUT"
-  echo "$AGENT_OUT" | grep -q '^FAIL ' && FAILED=1
+  if echo "$AGENT_OUT" | grep -q '^FAIL '; then
+    FAILED=1
+  fi
 else
   fail "agent turns need node"
 fi
