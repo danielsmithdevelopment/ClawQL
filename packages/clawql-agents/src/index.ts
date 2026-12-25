@@ -420,4 +420,6 @@ export type {
   ConsoleRunnerCore,
   ConsoleRunnerCoreOptions,
   LiveSession,
+  ClaudeAuthKind,
+  ClaudeAuthRecord,
 } from "./console-runner/index.js";
