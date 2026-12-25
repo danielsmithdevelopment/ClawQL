@@ -9,8 +9,9 @@ import { diffTurnWorkspace } from "@/lib/managed/live/agent-chat-git-checkpoint"
 import { completeLocalChat, type AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
 import {
   meshLocalHandoffIfVerifiedEffect,
-  rememberBrowserLocalComplete,
+  rememberBrowserLocalCompleteEffect,
 } from "@/lib/managed/live/agent-chat-browser-local";
+import { AGENT_CHAT_WAITING_FOR_LOCAL_REPLY } from "@/lib/managed/live/agent-chat-turn/browser-local";
 import { endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import {
@@ -42,6 +43,7 @@ export function historyForLocal(
 export const completeLocalAgentChatTurnEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
   readonly env: NodeJS.ProcessEnv;
   readonly session: AgentChatSession;
   readonly provider: AgentChatProvider;
@@ -75,12 +77,18 @@ export const completeLocalAgentChatTurnEffect = (input: {
         env,
       });
       if (meshHandoff) {
-        rememberBrowserLocalComplete(session.id, meshHandoff);
+        yield* rememberBrowserLocalCompleteEffect({
+          orgId: input.orgId,
+          sessionId: session.id,
+          ownerUserId: input.actorUserId,
+          handoff: meshHandoff,
+          env,
+        });
         const waiting = {
           ...appendAgentChatActivity(
             session,
             "status",
-            "Waiting for this browser to complete the local turn",
+            AGENT_CHAT_WAITING_FOR_LOCAL_REPLY,
             "The hosted console does not fetch a private tailnet name."
           ),
           status: "working" as const,

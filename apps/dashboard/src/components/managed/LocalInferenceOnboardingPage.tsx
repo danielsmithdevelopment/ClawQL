@@ -224,6 +224,14 @@ export function LocalInferenceOnboardingPage() {
             CPU. A hosted console cannot see visitor hardware, so this page reports navigator and
             optional WebGPU instead. GPU model is shown only when reported.
           </p>
+          {state?.hostedExecutionBlocked && state.hardwareProbeCommand ? (
+            <pre
+              className="mt-3 overflow-x-auto rounded-md bg-slate-50 p-3 font-mono text-xs"
+              data-testid="local-inference-hardware-command"
+            >
+              {state.hardwareProbeCommand}
+            </pre>
+          ) : null}
           {detect ? (
             <ul className="mt-3 space-y-1 text-sm">
               <li>
@@ -317,7 +325,9 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">3. Mesh and certificate</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Paste a one-time auth key. It is posted only to this console and is not stored.
+            {state?.hostedExecutionBlocked
+              ? "Ontologiql's hosted servers never join the mesh and never accept a Tailscale auth key. Run the join command on the machine that will serve models."
+              : "Paste a one-time auth key. It is posted only to this console and is not stored."}
           </p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -361,30 +371,42 @@ export function LocalInferenceOnboardingPage() {
               />
             </label>
           ) : null}
-          <label className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
-            One-time auth key
-            <input
-              type="password"
-              autoComplete="off"
-              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
-              value={authKey}
-              onChange={(event) => setAuthKey(event.target.value)}
-              data-testid="local-inference-auth-key"
-            />
-          </label>
+          {state?.hostedExecutionBlocked ? (
+            <pre
+              className="mt-3 overflow-x-auto rounded-md bg-slate-50 p-3 font-mono text-xs"
+              data-testid="local-inference-mesh-command"
+            >
+              {state.meshJoinCommand ??
+                (controlPlane === "headscale"
+                  ? "tailscale up --auth-key=<one-time-key> --login-server=<headscale-url>"
+                  : "tailscale up --auth-key=<one-time-key>")}
+            </pre>
+          ) : (
+            <label className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
+              One-time auth key
+              <input
+                type="password"
+                autoComplete="off"
+                className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+                value={authKey}
+                onChange={(event) => setAuthKey(event.target.value)}
+                data-testid="local-inference-auth-key"
+              />
+            </label>
+          )}
           {meshDetail ? <p className="mt-2 text-xs text-muted-foreground">{meshDetail}</p> : null}
           <Button
             type="button"
             size="sm"
             variant="outline"
             className="mt-3"
-            disabled={busy !== null || !authKey.trim()}
+            disabled={busy !== null || (!state?.hostedExecutionBlocked && !authKey.trim())}
             data-testid="local-inference-mesh-run"
             onClick={() => {
               void run("mesh", async () => {
                 try {
                   const next = await meshManagedLocalInference({
-                    authKey,
+                    authKey: state?.hostedExecutionBlocked ? undefined : authKey,
                     controlPlane,
                     certTier,
                     loginServer: controlPlane === "headscale" ? loginServer : undefined,
@@ -397,7 +419,11 @@ export function LocalInferenceOnboardingPage() {
               });
             }}
           >
-            {busy === "mesh" ? "Joining…" : "Use auth key"}
+            {busy === "mesh"
+              ? "Saving…"
+              : state?.hostedExecutionBlocked
+                ? "Save mesh settings"
+                : "Use auth key"}
           </Button>
         </section>
 

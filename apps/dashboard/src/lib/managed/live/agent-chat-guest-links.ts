@@ -275,11 +275,102 @@ const GUEST_PATH_RE =
   /(?:file:\/\/)?(?:\/(?:Users|home|tmp|var|opt|private|workspace)\/[^\s"'`]+|agent-workspaces\/[^\s"'`]+)/g;
 const GUEST_CLONE_URL_RE = /https?:\/\/[^\s"'`]*@[^\s"'`]+|https?:\/\/[^\s"'`]*\.git\b/gi;
 
-/** Drop absolute workspace paths and clone URLs from guest-visible decision text. */
+/** Shared guest-visible secret patterns. Tests cover each entry. */
+export const GUEST_SECRET_REDACTIONS: ReadonlyArray<{
+  readonly id: string;
+  readonly source: string;
+  readonly flags: string;
+  readonly replacement: string;
+}> = [
+  {
+    id: "private-key",
+    source: "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    flags: "g",
+    replacement: "[private key omitted]",
+  },
+  {
+    id: "bearer",
+    source: "\\bBearer\\s+[A-Za-z0-9._~+/=-]+",
+    flags: "gi",
+    replacement: "[token omitted]",
+  },
+  {
+    id: "sk",
+    source: "\\bsk-[A-Za-z0-9_-]{8,}\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "sk_live",
+    source: "\\bsk_live_[A-Za-z0-9]+\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "ghp",
+    source: "\\bghp_[A-Za-z0-9]{20,}\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "gho",
+    source: "\\bgho_[A-Za-z0-9]{20,}\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "github_pat",
+    source: "\\bgithub_pat_[A-Za-z0-9_]+\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "akia",
+    source: "\\bAKIA[0-9A-Z]{16}\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "slack",
+    source: "\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "cqk",
+    source: "\\bcqk_[A-Za-z0-9_-]+\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "clpair",
+    source: "\\bclpair_[^\\s\"'`]+",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "clrnr",
+    source: "\\bclrnr_[^\\s\"'`]+",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+  {
+    id: "aiza",
+    source: "\\bAIza[0-9A-Za-z_-]{20,}\\b",
+    flags: "g",
+    replacement: "[API key omitted]",
+  },
+];
+
+/** Drop absolute workspace paths, clone URLs, and secrets from guest-visible text. */
 export function redactAgentChatGuestText(text: string): string {
-  return text
+  let next = text
     .replace(GUEST_CLONE_URL_RE, "[clone URL omitted]")
     .replace(GUEST_PATH_RE, "[path omitted]");
+  for (const row of GUEST_SECRET_REDACTIONS) {
+    next = next.replace(new RegExp(row.source, row.flags), row.replacement);
+  }
+  return next;
 }
 
 function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
@@ -313,7 +404,7 @@ export function toAgentChatGuestView(
     messages: session.messages.map((message) => ({
       id: message.id,
       role: message.role,
-      text: message.text,
+      text: redactAgentChatGuestText(message.text),
       at: message.at,
     })),
     decisions: recordedDecisions(session),

@@ -6,6 +6,7 @@ export type AgentChatPostBody = {
   prompt?: string;
   reply?: string;
   reason?: string;
+  claimId?: string;
   sessionId?: string;
   providerId?: string;
   modelId?: string;

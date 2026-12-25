@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { AGENT_CHAT_POST_ACTIONS, AGENT_CHAT_POST_HANDLERS } from "@/lib/managed/agent-chat-actions";
+import {
+  AGENT_CHAT_POST_ACTIONS,
+  AGENT_CHAT_POST_HANDLERS,
+} from "@/lib/managed/agent-chat-actions";
 
 /** Action names the Agent Chat POST route accepted before the T00 split. */
 const PREVIOUSLY_ACCEPTED_ACTIONS = [
@@ -22,7 +25,6 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "hosted_browser",
   "run_workspace_command",
   "write_workspace_file",
-  "add_runner_host",
   "remove_repository",
   "ensure_repository_base",
   "evict_repository_base",
@@ -39,6 +41,7 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "watch_pull_request",
   "record_local_reply",
   "record_local_failure",
+  "claim_local_complete",
 ] as const;
 
 describe("Agent Chat POST action lookup", () => {

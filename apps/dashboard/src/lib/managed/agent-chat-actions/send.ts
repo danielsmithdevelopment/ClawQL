@@ -9,10 +9,8 @@ import {
   isHostedExecutionBlockedError,
 } from "@/lib/managed/live/hosted-execution-guard";
 import { normalizeRepositoryInput } from "@/lib/managed/live/agent-chat-provision";
-import {
-  sendAgentChatTurnEffect,
-  takeBrowserLocalComplete,
-} from "@/lib/managed/live/agent-chat-turn";
+import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
+import { peekBrowserLocalCompleteOrNullEffect } from "@/lib/managed/live/agent-chat-browser-local";
 
 import type { AgentChatActionContext } from "./types";
 
@@ -52,9 +50,16 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       { status: 400 }
     );
   }
+  const browserComplete = await Effect.runPromise(
+    peekBrowserLocalCompleteOrNullEffect({
+      orgId: auth.session.orgId,
+      sessionId: exit.value.id,
+      actorUserId: auth.session.userId,
+    })
+  );
   return NextResponse.json({
     session: exit.value,
     source: "live",
-    browserComplete: takeBrowserLocalComplete(exit.value.id),
+    browserComplete,
   });
 }

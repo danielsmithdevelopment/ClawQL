@@ -36,7 +36,7 @@ describe("local inference store and verify", () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-local-inf-key-"));
     const env = envFor(home);
     const authKey = "tskey-auth-k-secret-do-not-store";
-    await Effect.runPromise(
+    const refused = await Effect.runPromiseExit(
       consumeLocalInferenceMeshEffect({
         orgId: "org_local",
         authKey,
@@ -44,12 +44,23 @@ describe("local inference store and verify", () => {
         certTier: "own-domain",
         hostHeader: "cloud.ontologiql.com",
         env,
-      }),
+      })
+    );
+    expect(refused._tag).toBe("Failure");
+    await Effect.runPromise(
+      consumeLocalInferenceMeshEffect({
+        orgId: "org_local",
+        authKey: "",
+        controlPlane: "tailscale",
+        certTier: "own-domain",
+        hostHeader: "cloud.ontologiql.com",
+        env,
+      })
     );
     const path = await Effect.runPromise(
-      resolveLocalInferencePathEffect({ orgId: "org_local", env }),
+      resolveLocalInferencePathEffect({ orgId: "org_local", env })
     );
-    const raw = readFileSync(path, "utf8");
+    const raw = existsSync(path) ? readFileSync(path, "utf8") : "";
     expect(raw).not.toContain(authKey);
     expect(raw).not.toMatch(/authKey|auth_key|tskey-auth/i);
     const stored = await Effect.runPromise(loadLocalInferenceEffect({ orgId: "org_local", env }));
@@ -73,7 +84,7 @@ describe("local inference store and verify", () => {
           registeredAt: new Date().toISOString(),
           stepsCompleted: ["register"],
         },
-      }),
+      })
     );
 
     const healthOnly = await Effect.runPromise(
@@ -94,7 +105,7 @@ describe("local inference store and verify", () => {
           reporter: "desktop",
           tlsOrDnsFailed: false,
         },
-      }),
+      })
     );
     expect(healthOnly.advanced).toBe(false);
     expect(healthOnly.stored.stepsCompleted).not.toContain("verify");
@@ -120,7 +131,7 @@ describe("local inference store and verify", () => {
           reporter: "desktop",
           tlsOrDnsFailed: false,
         },
-      }),
+      })
     );
     expect(ok.advanced).toBe(true);
     expect(ok.stored.stepsCompleted).toContain("verify");
@@ -146,7 +157,7 @@ describe("local inference store and verify", () => {
           reporter: "phone",
           tlsOrDnsFailed: false,
         },
-      }),
+      })
     );
     expect(phone.advanced).toBe(true);
     expect(phone.stored.stepsCompleted).toContain("phone-verify");
@@ -155,22 +166,21 @@ describe("local inference store and verify", () => {
   });
 
   it("gates funnel telemetry to the hosted console", async () => {
-    expect(
-      localInferenceTelemetryEnabled({ CLAWQL_CONSOLE_SURFACE: "managed" }),
-    ).toBe(true);
-    expect(
-      localInferenceTelemetryEnabled({ CLAWQL_CONSOLE_SURFACE: "self-hosted" }),
-    ).toBe(false);
+    expect(localInferenceTelemetryEnabled({ CLAWQL_CONSOLE_SURFACE: "managed" })).toBe(true);
+    expect(localInferenceTelemetryEnabled({ CLAWQL_CONSOLE_SURFACE: "self-hosted" })).toBe(false);
     expect(localInferenceTelemetryEnabled({})).toBe(false);
     expect(
       localInferenceTelemetryEnabled({
         CLAWQL_CONSOLE_SURFACE: "managed",
         CLAWQL_TELEMETRY_DISABLED: "1",
-      }),
+      })
     ).toBe(false);
 
     const home = mkdtempSync(join(tmpdir(), "clawql-local-inf-tel-"));
-    const selfHosted = envFor(home, { CLAWQL_CONSOLE_SURFACE: "self-hosted" });
+    const selfHosted = envFor(home, {
+      CLAWQL_CONSOLE_SURFACE: "self-hosted",
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+    });
     await Effect.runPromise(
       consumeLocalInferenceMeshEffect({
         orgId: "org_local",
@@ -178,9 +188,9 @@ describe("local inference store and verify", () => {
         controlPlane: "headscale",
         certTier: "airgap",
         loginServer: "https://headscale.example.test",
-        hostHeader: "cloud.ontologiql.com",
+        hostHeader: "console.example.test",
         env: selfHosted,
-      }),
+      })
     );
     const funnel = join(home, "orgs", "org_local", "Dashboard", "local-inference-funnel.jsonl");
     expect(existsSync(funnel)).toBe(false);
@@ -212,14 +222,14 @@ describe("agent chat local URL with registered endpoint", () => {
           envFor(home, {
             CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: `http://127.0.0.1:${address.port}`,
           }),
-          "org_local",
-        ),
+          "org_local"
+        )
       );
       expect(provider.available).toBe(true);
       expect(provider.models).toContain("qwen2.5:0.5b");
     } finally {
       await new Promise<void>((resolve, reject) =>
-        server.close((err) => (err ? reject(err) : resolve())),
+        server.close((err) => (err ? reject(err) : resolve()))
       );
     }
   });
@@ -240,10 +250,10 @@ describe("agent chat local URL with registered endpoint", () => {
           certTier: "internal-acme",
           registeredAt: new Date().toISOString(),
         },
-      }),
+      })
     );
     const resolved = await Effect.runPromise(
-      resolveLocalChatBaseUrlEffect({ env, orgId: "org_local" }),
+      resolveLocalChatBaseUrlEffect({ env, orgId: "org_local" })
     );
     expect(resolved.base).toBe("https://gpu-box.tailnet.ts.net");
     expect(resolved.registeredHttpsUrl).toBe("https://gpu-box.tailnet.ts.net");

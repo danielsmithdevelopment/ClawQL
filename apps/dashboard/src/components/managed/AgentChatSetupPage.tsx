@@ -8,10 +8,8 @@ import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { Button } from "@/components/ui/button";
 import {
-  addManagedAgentChatRunner,
   fetchManagedAgentChat,
   fetchManagedAgentChatRepositories,
-  fetchManagedAgentChatRunners,
   registerManagedAgentChatAcpAgent,
   setManagedAgentChatRepositoryCommands,
   setManagedAgentChatRepositoryIncludePaths,
@@ -54,9 +52,6 @@ export function AgentChatSetupPage() {
   const canRunShell = /admin|owner/i.test(managedSession.role);
   const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
   const [repositories, setRepositories] = useState<readonly ManagedAgentChatRepository[]>([]);
-  const [runners, setRunners] = useState<
-    readonly { id: string; label: string; url: string; reachable: boolean }[]
-  >([]);
   const [repositoryId, setRepositoryId] = useState("");
   const [setupCommand, setSetupCommand] = useState("");
   const [checkCommand, setCheckCommand] = useState("");
@@ -66,8 +61,6 @@ export function AgentChatSetupPage() {
   const [mcpUrlOrCommand, setMcpUrlOrCommand] = useState("");
   const [skillPathsText, setSkillPathsText] = useState("");
   const [skillAllowlistText, setSkillAllowlistText] = useState("");
-  const [runnerLabel, setRunnerLabel] = useState("");
-  const [runnerUrl, setRunnerUrl] = useState("");
   const [acpAgentName, setAcpAgentName] = useState("");
   const [acpLaunchCommand, setAcpLaunchCommand] = useState("");
   const [registeringAcp, setRegisteringAcp] = useState(false);
@@ -79,17 +72,12 @@ export function AgentChatSetupPage() {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([
-      fetchManagedAgentChat(),
-      fetchManagedAgentChatRepositories(),
-      fetchManagedAgentChatRunners(),
-    ])
-      .then(([chat, listed, hosts]) => {
+    void Promise.all([fetchManagedAgentChat(), fetchManagedAgentChatRepositories()])
+      .then(([chat, listed]) => {
         if (cancelled) return;
         setProviders(chat.providers ?? []);
         const nextRepos = listed.repositories ?? [];
         setRepositories(nextRepos);
-        setRunners(hosts);
         const first = registeredRepositories(nextRepos)[0];
         if (first?.id) {
           setRepositoryId(first.id);
@@ -130,7 +118,7 @@ export function AgentChatSetupPage() {
     <PageChrome
       crumbs={["Agent Chat", "Setup"]}
       title="Agent Chat setup"
-      description="Runners, schedules, repository commands, MCP servers, and extra ACP agents live here so the thread stays readable."
+      description="Schedules, repository commands, MCP servers, and extra ACP agents live here so the thread stays readable."
       actions={
         <Link href="/agent-chat" className="text-sm text-sky-700 hover:underline">
           Back to threads
@@ -155,8 +143,8 @@ export function AgentChatSetupPage() {
         >
           <h2 className="text-sm font-medium">Local inference</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Register one HTTPS clawql-inference endpoint for this organization. Hermes and
-            OpenClaw stay behind that URL; they are not coding-agent providers here.
+            Register one HTTPS clawql-inference endpoint for this organization. Hermes and OpenClaw
+            stay behind that URL; they are not coding-agent providers here.
           </p>
           <Link
             href="/local-inference"
@@ -165,71 +153,6 @@ export function AgentChatSetupPage() {
           >
             Open local inference onboarding
           </Link>
-        </section>
-
-        <section
-          className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
-          data-testid="agent-chat-runners"
-        >
-          <h2 className="text-sm font-medium">Runners</h2>
-          <p className="mt-1 text-xs text-muted-foreground">
-            A reachable runner owns the terminal, hosted browser, and remote checkout. An
-            unreachable host stays listed and does not pretend to be ready.
-          </p>
-          <ul className="mt-3 flex flex-col gap-1">
-            {runners.length === 0 ? (
-              <li className="text-sm text-muted-foreground">No runner hosts recorded yet.</li>
-            ) : (
-              runners.map((runner) => (
-                <li key={runner.id} className="text-sm">
-                  {runner.label}
-                  <span className="text-muted-foreground">
-                    {" "}
-                    · {runner.reachable ? "reachable" : "unreachable"} · {runner.url}
-                  </span>
-                </li>
-              ))
-            )}
-          </ul>
-          <form
-            className="mt-3 flex flex-col gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              setError(null);
-              setSaved(null);
-              void addManagedAgentChatRunner({ label: runnerLabel, url: runnerUrl })
-                .then(() => fetchManagedAgentChatRunners())
-                .then((hosts) => {
-                  setRunners(hosts);
-                  setRunnerLabel("");
-                  setRunnerUrl("");
-                  setSaved("Runner saved.");
-                })
-                .catch((err: unknown) => {
-                  setError(err instanceof Error ? err.message : "Could not add runner");
-                });
-            }}
-          >
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              Runner label
-              <input
-                className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
-                value={runnerLabel}
-                onChange={(event) => setRunnerLabel(event.target.value)}
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              Runner URL
-              <input
-                className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
-                value={runnerUrl}
-                onChange={(event) => setRunnerUrl(event.target.value)}
-              />
-            </label>
-            <Button type="submit" size="sm" variant="outline">
-              Add runner
-            </Button>
-          </form>
         </section>
 
         <section className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">

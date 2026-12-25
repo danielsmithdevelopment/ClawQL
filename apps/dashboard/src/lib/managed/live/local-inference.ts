@@ -11,13 +11,21 @@ import {
   type LocalInferenceCertTier,
 } from "@/lib/managed/local-inference-url";
 import {
+  HostedExecutionBlockedError,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
+import {
+  HOSTED_HARDWARE_PROBE_COMMAND,
   browserReportedHardware,
   consoleHostLooksLocal,
   probeConsoleHostHardwareEffect,
   type BrowserHardwareReport,
 } from "@/lib/managed/live/local-inference-hardware";
 import { planLocalInferenceInstall } from "@/lib/managed/live/local-inference-install";
-import { consumeMeshAuthKeyEffect } from "@/lib/managed/live/local-inference-mesh";
+import {
+  consumeMeshAuthKeyEffect,
+  hostedMeshJoinCommand,
+} from "@/lib/managed/live/local-inference-mesh";
 import {
   loadLocalInferenceEffect,
   saveLocalInferenceEffect,
@@ -38,6 +46,9 @@ export type LocalInferenceStateView = StoredLocalInference & {
   readonly hostProbeAvailable: boolean;
   readonly telemetryEnabled: boolean;
   readonly hostedConsoleCannotPollTailnet: true;
+  readonly hostedExecutionBlocked: boolean;
+  readonly hardwareProbeCommand: string | null;
+  readonly meshJoinCommand: string | null;
 };
 
 function meshControlPlane(value: unknown): LocalInferenceMeshControlPlane {
@@ -53,11 +64,20 @@ export const getLocalInferenceStateEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
+    const hosted = isHostedExecutionBlocked(env);
     return {
       ...stored,
-      hostProbeAvailable: consoleHostLooksLocal(input.hostHeader),
+      hostProbeAvailable: !hosted && consoleHostLooksLocal(input.hostHeader),
       telemetryEnabled: localInferenceTelemetryEnabled(env),
       hostedConsoleCannotPollTailnet: true as const,
+      hostedExecutionBlocked: hosted,
+      hardwareProbeCommand: hosted ? HOSTED_HARDWARE_PROBE_COMMAND : null,
+      meshJoinCommand: hosted
+        ? hostedMeshJoinCommand({
+            controlPlane: stored.meshControlPlane ?? "tailscale",
+            loginServer: stored.meshLoginServer,
+          })
+        : null,
     };
   });
 
@@ -70,9 +90,10 @@ export const detectLocalInferenceHardwareEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    const hostLocal = consoleHostLooksLocal(input.hostHeader);
+    const hosted = isHostedExecutionBlocked(env);
+    const hostLocal = !hosted && consoleHostLooksLocal(input.hostHeader);
     const detect = hostLocal
-      ? yield* probeConsoleHostHardwareEffect()
+      ? yield* probeConsoleHostHardwareEffect(env)
       : input.browserReport
         ? browserReportedHardware(input.browserReport)
         : yield* Effect.fail(
@@ -139,12 +160,25 @@ export const consumeLocalInferenceMeshEffect = (input: {
       );
     }
     const certTier: LocalInferenceCertTier = input.certTier;
-    const join = yield* consumeMeshAuthKeyEffect({
-      authKey: input.authKey,
-      controlPlane,
-      loginServer: input.loginServer,
-      consoleHostIsLocal: consoleHostLooksLocal(input.hostHeader),
-    });
+    const hosted = isHostedExecutionBlocked(env);
+    if (hosted && input.authKey.trim()) {
+      return yield* Effect.fail(
+        new HostedExecutionBlockedError({ operation: "local-inference-mesh" })
+      );
+    }
+    const join = hosted
+      ? {
+          consumed: false,
+          joinedOnConsoleHost: false,
+          detail: `Mesh and certificate: run this on your own computer. Ontologiql's servers never join the mesh. ${hostedMeshJoinCommand({ controlPlane, loginServer: input.loginServer })}`,
+        }
+      : yield* consumeMeshAuthKeyEffect({
+          authKey: input.authKey,
+          controlPlane,
+          loginServer: input.loginServer,
+          consoleHostIsLocal: consoleHostLooksLocal(input.hostHeader),
+          env,
+        });
     const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
     const next = withCompletedStep(
       {

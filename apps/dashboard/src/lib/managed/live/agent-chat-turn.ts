@@ -21,5 +21,7 @@ export { agentWorkspaceHint, attachTurnCheckpointEffect } from "./agent-chat-tur
 export {
   recordBrowserLocalFailureEffect,
   recordBrowserLocalReplyEffect,
-  takeBrowserLocalComplete,
+  peekBrowserLocalCompleteEffect,
+  takeBrowserLocalCompleteEffect,
+  claimBrowserLocalCompleteEffect,
 } from "./agent-chat-turn/browser-local";

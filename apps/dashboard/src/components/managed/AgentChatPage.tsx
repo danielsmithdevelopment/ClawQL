@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
   BrainIcon,
@@ -31,8 +31,7 @@ import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tie
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
-import { browserVerifyRegisteredEndpoint } from "@/lib/managed/live/local-inference-browser-check";
-import { diagnoseLocalInferenceVerify } from "@/lib/managed/live/local-inference-diagnostics";
+import { completeBrowserLocalHandoff } from "@/lib/managed/agent-chat-local-complete";
 import {
   threadDisplayTitle,
   threadListTitle,
@@ -120,8 +119,6 @@ import {
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
-  recordManagedAgentChatLocalFailure,
-  recordManagedAgentChatLocalReply,
   sendManagedAgentChat,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -195,6 +192,7 @@ export function AgentChatPage() {
   const [boardOpen, setBoardOpen] = useState(false);
   const [phoneThreadOpen, setPhoneThreadOpen] = useState(false);
   const [phoneSurface, setPhoneSurface] = useState<"chat" | "workspace">("chat");
+  const localCompleteInFlight = useRef<string | null>(null);
 
   const selected = composingNew
     ? null
@@ -211,6 +209,40 @@ export function AgentChatPage() {
           return sortAgentChatSessionsByAttention(res.session ? [res.session, ...rest] : rest);
         });
         setSelectedId(res.session.id);
+        if (res.browserComplete && localCompleteInFlight.current !== res.session.id) {
+          localCompleteInFlight.current = res.session.id;
+          void completeBrowserLocalHandoff({
+            sessionId: res.session.id,
+            handoff: res.browserComplete,
+          })
+            .then((completed) => {
+              if (completed.skipped) return;
+              setSessions((prev) => [
+                completed.session,
+                ...prev.filter((row) => row.id !== completed.session.id),
+              ]);
+            })
+            .catch((cause) => {
+              const failedSession =
+                cause && typeof cause === "object" && "session" in cause
+                  ? (cause as { session?: ManagedAgentChatSession }).session
+                  : null;
+              if (failedSession) {
+                setSessions((prev) => [
+                  failedSession,
+                  ...prev.filter((row) => row.id !== failedSession.id),
+                ]);
+              }
+              setError(
+                cause instanceof Error ? cause.message : "Could not complete the local turn"
+              );
+            })
+            .finally(() => {
+              if (localCompleteInFlight.current === res.session?.id) {
+                localCompleteInFlight.current = null;
+              }
+            });
+        }
         return res.session;
       }
       const next = sortAgentChatSessionsByAttention(res.sessions ?? []);
@@ -272,6 +304,58 @@ export function AgentChatPage() {
       cancelled = true;
     };
   }, [includeArchived]);
+
+  useEffect(() => {
+    if (!selectedId || composingNew) return;
+    let cancelled = false;
+    void fetchManagedAgentChat(selectedId)
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.session) {
+          setSessions((prev) => {
+            const rest = prev.filter((session) => session.id !== res.session?.id);
+            return sortAgentChatSessionsByAttention(res.session ? [res.session, ...rest] : rest);
+          });
+        }
+        if (!res.session || !res.browserComplete) return;
+        if (localCompleteInFlight.current === res.session.id) return;
+        localCompleteInFlight.current = res.session.id;
+        setBusy(true);
+        try {
+          const completed = await completeBrowserLocalHandoff({
+            sessionId: res.session.id,
+            handoff: res.browserComplete,
+          });
+          if (cancelled || completed.skipped) return;
+          setSessions((prev) => [
+            completed.session,
+            ...prev.filter((row) => row.id !== completed.session.id),
+          ]);
+        } catch (cause) {
+          if (cancelled) return;
+          const failedSession =
+            cause && typeof cause === "object" && "session" in cause
+              ? (cause as { session?: ManagedAgentChatSession }).session
+              : null;
+          if (failedSession) {
+            setSessions((prev) => [
+              failedSession,
+              ...prev.filter((row) => row.id !== failedSession.id),
+            ]);
+          }
+          setError(cause instanceof Error ? cause.message : "Could not complete the local turn");
+        } finally {
+          if (localCompleteInFlight.current === res.session.id) {
+            localCompleteInFlight.current = null;
+          }
+          if (!cancelled) setBusy(false);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [composingNew, selectedId]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -504,75 +588,29 @@ export function AgentChatPage() {
       });
       let session = res.session;
       if (res.browserComplete) {
+        localCompleteInFlight.current = session.id;
         try {
-          const completion = await fetch(
-            new URL("/v1/chat/completions", res.browserComplete.url).toString(),
-            {
-              method: "POST",
-              mode: "cors",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                model: res.browserComplete.model,
-                messages: res.browserComplete.messages,
-              }),
-            }
-          );
-          const payload = (await completion.json().catch(() => null)) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          } | null;
-          const reply = payload?.choices?.[0]?.message?.content?.trim() ?? "";
-          if (!completion.ok || !reply) {
-            throw new Error(
-              completion.ok
-                ? "Local turn: the endpoint answered, but the model returned no text. The checkpoint may still be loading. Wait for the load to finish, then send again."
-                : `Local turn: the endpoint returned HTTP ${completion.status}. Confirm the selected model is loaded, then send again.`
-            );
-          }
-          const recorded = await recordManagedAgentChatLocalReply({
+          const completed = await completeBrowserLocalHandoff({
             sessionId: session.id,
-            reply,
+            handoff: res.browserComplete,
           });
-          session = recorded.session;
+          if (!completed.skipped) session = completed.session;
         } catch (cause) {
-          const report = await browserVerifyRegisteredEndpoint({
-            httpsUrl: res.browserComplete.url,
-            model: res.browserComplete.model,
-          });
-          const diagnosis = diagnoseLocalInferenceVerify({
-            registeredUrl: res.browserComplete.url,
-            certTier: null,
-            healthOk: report.healthOk,
-            healthStatus: report.healthStatus,
-            completionOk: report.completionOk,
-            completionChars: report.completionChars,
-            completionTimedOut: report.completionTimedOut,
-            browserError:
-              report.browserError ?? (cause instanceof Error ? cause.message : String(cause)),
-            mixedContent: report.mixedContent,
-            corsBlocked: report.corsBlocked,
-            endpointIsHttp: report.endpointIsHttp,
-            pageIsHttps: report.pageIsHttps,
-            memoryBytes: null,
-            memoryFloorGb: null,
-            previouslyWorked: true,
-            platform: navigator.platform,
-            tlsOrDnsFailed: report.tlsOrDnsFailed,
-          });
-          const reason =
-            cause instanceof Error && cause.message.startsWith("Local turn:")
-              ? cause.message
-              : `${diagnosis.detail} Remedy: ${diagnosis.remedy}`;
-          const recorded = await recordManagedAgentChatLocalFailure({
-            sessionId: session.id,
-            reason,
-          });
-          setSessions((prev) => [
-            recorded.session,
-            ...prev.filter((row) => row.id !== recorded.session.id),
-          ]);
-          setSelectedId(recorded.session.id);
-          setComposingNew(false);
-          throw new Error(reason);
+          const failedSession =
+            cause && typeof cause === "object" && "session" in cause
+              ? (cause as { session?: ManagedAgentChatSession }).session
+              : null;
+          if (failedSession) {
+            setSessions((prev) => [
+              failedSession,
+              ...prev.filter((row) => row.id !== failedSession.id),
+            ]);
+            setSelectedId(failedSession.id);
+            setComposingNew(false);
+          }
+          throw cause instanceof Error ? cause : new Error(String(cause));
+        } finally {
+          localCompleteInFlight.current = null;
         }
       }
       setDraft("");
@@ -934,29 +972,29 @@ export function AgentChatPage() {
                 Chat
               </Button>
               {(
-                (
-                  [
-                    ["changes", "Changes"],
-                    ["files", "Files"],
-                    ["terminal", "Terminal"],
-                    ["preview", "Browser"],
-                  ] as const
-                ).filter(([id]) => hostExecution || id === "changes")
-              ).map(([id, label]) => (
-                <Button
-                  key={id}
-                  type="button"
-                  size="sm"
-                  variant={phoneSurface === "workspace" && pane === id ? "default" : "ghost"}
-                  data-testid={`agent-chat-phone-${id}`}
-                  onClick={() => {
-                    setPane(id);
-                    setPhoneSurface("workspace");
-                  }}
-                >
-                  {label}
-                </Button>
-              ))}
+                [
+                  ["changes", "Changes"],
+                  ["files", "Files"],
+                  ["terminal", "Terminal"],
+                  ["preview", "Browser"],
+                ] as const
+              )
+                .filter(([id]) => hostExecution || id === "changes")
+                .map(([id, label]) => (
+                  <Button
+                    key={id}
+                    type="button"
+                    size="sm"
+                    variant={phoneSurface === "workspace" && pane === id ? "default" : "ghost"}
+                    data-testid={`agent-chat-phone-${id}`}
+                    onClick={() => {
+                      setPane(id);
+                      setPhoneSurface("workspace");
+                    }}
+                  >
+                    {label}
+                  </Button>
+                ))}
             </div>
           ) : null}
           <AgentChatThreadList />

@@ -514,6 +514,11 @@ export async function fetchManagedAgentChat(
   session?: ManagedAgentChatSession;
   providers: ManagedAgentChatProvider[];
   hostExecution?: boolean;
+  browserComplete?: {
+    url: string;
+    model: string;
+    messages: readonly { role: "user" | "assistant"; content: string }[];
+  } | null;
   source: "live";
 }> {
   const qs = new URLSearchParams();
@@ -945,26 +950,6 @@ export async function postManagedAgentChatBrowser(input: {
   });
 }
 
-export async function fetchManagedAgentChatRunners(): Promise<
-  readonly { id: string; label: string; url: string; reachable: boolean }[]
-> {
-  const body = await getJson<{
-    hosts?: { id: string; label: string; url: string; reachable: boolean }[];
-  }>("/api/managed/agent-chat?listRunners=1");
-  return body.hosts ?? [];
-}
-
-export async function addManagedAgentChatRunner(input: {
-  label: string;
-  url: string;
-}): Promise<void> {
-  await postAgentChatJson({
-    action: "add_runner_host",
-    runnerLabel: input.label,
-    runnerUrl: input.url,
-  });
-}
-
 export type ManagedAgentChatCheckpoint = {
   readonly id: string;
   readonly sessionId: string;
@@ -1179,6 +1164,36 @@ export async function sendManagedAgentChat(input: {
     source: "live",
     browserComplete: body.browserComplete ?? null,
   };
+}
+
+export async function claimManagedAgentChatLocalComplete(input: {
+  sessionId: string;
+  claimId: string;
+}): Promise<{
+  browserComplete: {
+    url: string;
+    model: string;
+    messages: readonly { role: "user" | "assistant"; content: string }[];
+  } | null;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "claim_local_complete", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    browserComplete?: {
+      url: string;
+      model: string;
+      messages: readonly { role: "user" | "assistant"; content: string }[];
+    } | null;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(body.error || `Could not claim the local turn (${res.status})`);
+  }
+  return { browserComplete: body.browserComplete ?? null, source: "live" };
 }
 
 export async function recordManagedAgentChatLocalReply(input: {
@@ -1921,6 +1936,9 @@ export type ManagedLocalInferenceState = {
   hostProbeAvailable?: boolean;
   telemetryEnabled?: boolean;
   hostedConsoleCannotPollTailnet?: true;
+  hostedExecutionBlocked?: boolean;
+  hardwareProbeCommand?: string | null;
+  meshJoinCommand?: string | null;
   meshDetail?: string;
 };
 
@@ -1962,7 +1980,7 @@ export async function installManagedLocalInference(
 }
 
 export async function meshManagedLocalInference(input: {
-  authKey: string;
+  authKey?: string;
   controlPlane: "headscale" | "tailscale";
   certTier: "own-domain" | "internal-acme" | "airgap";
   loginServer?: string;
