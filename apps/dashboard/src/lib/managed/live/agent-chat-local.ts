@@ -25,10 +25,18 @@ import {
 
 export type AgentChatCredentialSource = "org_vault" | "host_env" | "none";
 
+export type AgentChatProviderKind = "local" | "coding-agent" | "cloud-model";
+
+/** Accept a stored or listed provider kind. Unknown values are rejected. */
+export function normalizeAgentChatProviderKind(raw: unknown): AgentChatProviderKind | null {
+  if (raw === "local" || raw === "coding-agent" || raw === "cloud-model") return raw;
+  return null;
+}
+
 export type AgentChatProvider = {
   readonly id: string;
   readonly label: string;
-  readonly kind: "local" | "coding-agent";
+  readonly kind: AgentChatProviderKind;
   readonly available: boolean;
   readonly models: readonly string[];
   readonly reason: string | null;
