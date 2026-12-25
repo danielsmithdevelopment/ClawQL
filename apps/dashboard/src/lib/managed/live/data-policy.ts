@@ -9,6 +9,8 @@ import {
   writeJsonObjectFileAtomic,
   type DocumentDataPolicy,
 } from "clawql-core";
+import { access } from "node:fs/promises";
+import { constants } from "node:fs";
 import { Effect } from "effect";
 
 import { appendManagedAuditRuntimeStrictEffect } from "@/lib/managed/live/impersonation";
@@ -40,6 +42,45 @@ export const loadManagedDocumentDataPolicyEffect = (input: {
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!parsed) return LOCAL_ONLY_DOCUMENT_POLICY;
     return parseDocumentDataPolicy(parsed) ?? LOCAL_ONLY_DOCUMENT_POLICY;
+  });
+
+const NOT_CHOSEN_PRESENTATION_POLICY: DocumentDataPolicy = {
+  version: 1,
+  documents: "not_chosen",
+  allowedProviders: [],
+  changedBy: "",
+  changedAt: "",
+};
+
+export type ManagedDocumentDataPolicyBundle = {
+  readonly policy: DocumentDataPolicy;
+  readonly needsAdminChoice: boolean;
+};
+
+export const loadManagedDocumentDataPolicyBundleEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<ManagedDocumentDataPolicyBundle> =>
+  Effect.gen(function* () {
+    const path = yield* resolveDataPolicyPathEffect(input).pipe(
+      Effect.catch(() => Effect.succeed(null))
+    );
+    if (!path) {
+      return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
+    }
+    const exists = yield* Effect.tryPromise({
+      try: () => access(path, constants.F_OK).then(() => true),
+      catch: () => false,
+    });
+    if (!exists) {
+      return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
+    }
+    const parsed = yield* Effect.tryPromise({
+      try: () => readJsonObjectFile(path),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    const policy = parseDocumentDataPolicy(parsed) ?? LOCAL_ONLY_DOCUMENT_POLICY;
+    return { policy, needsAdminChoice: policy.documents === "not_chosen" };
   });
 
 export const saveManagedDocumentDataPolicyEffect = (input: {

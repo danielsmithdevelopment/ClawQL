@@ -1,6 +1,7 @@
 /**
  * T24a unique-word coverage for in-scope step 3 paths.
- * T15 Agent Chat memory, guest links, and phone alerts stay out of scope.
+ * Guest links and phone alerts are covered in t24b-unique-word-guest-push.test.ts.
+ * T15 Agent Chat memory stays out of scope here.
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

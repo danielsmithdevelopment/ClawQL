@@ -5,6 +5,7 @@
  * Writes stay under `$CLAWQL_HOME/orgs/<orgId>/Memory/uploads/` only.
  */
 import { writeJsonObjectFileAtomic, readJsonObjectFile } from "clawql-core";
+import { DATA_LOCAL_ONLY_LABEL } from "clawql-core/data-policy";
 import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import { slugifyTitle } from "clawql-memory/ingest/slug";
 import { readVaultTextFile, writeVaultTextFileAtomic } from "clawql-memory/vault/utils";
@@ -574,3 +575,81 @@ function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+function parseIfcLabelsFromFrontmatter(frontmatter: string): string[] {
+  const match = frontmatter.match(/^ifc_labels:\s*(.+)$/m);
+  if (!match) return [];
+  const raw = match[1]!.trim();
+  if (raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw.replace(/'/g, '"')) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string" && !!item.trim());
+      }
+    } catch {
+      return [];
+    }
+  }
+  return raw ? [raw.replace(/^["']|["']$/g, "")] : [];
+}
+
+export function setUploadLocalOnlyLabel(markdown: string, enabled: boolean): string {
+  const { frontmatter, body } = splitFrontmatter(markdown);
+  const labels = new Set(frontmatter ? parseIfcLabelsFromFrontmatter(frontmatter) : []);
+  if (enabled) labels.add(DATA_LOCAL_ONLY_LABEL);
+  else labels.delete(DATA_LOCAL_ONLY_LABEL);
+  const nextLabels = [...labels];
+  const ifcLine = `ifc_labels: [${nextLabels.map((l) => JSON.stringify(l)).join(", ")}]`;
+  if (!frontmatter) {
+    return ["---", ifcLine, "---", "", body.replace(/^\n*/, "")].join("\n");
+  }
+  let fm = frontmatter;
+  if (/^ifc_labels:/m.test(fm)) fm = fm.replace(/^ifc_labels:\s*.+$/m, ifcLine);
+  else fm = `${fm.trimEnd()}\n${ifcLine}`;
+  return `---\n${fm.trim()}\n---\n${body.replace(/^\n*/, "")}`;
+}
+
+export const setManagedMemoryUploadLocalOnlyEffect = (input: {
+  readonly session: ManagedSession;
+  readonly notePath: string;
+  readonly localOnly: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly ok: true; readonly notePath: string; readonly localOnly: boolean; readonly labels: string[] },
+  Error
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.session.orgId?.trim();
+    if (!orgId) return yield* Effect.fail(new Error("org_required"));
+    const rel = assertNotePathInOrgUploads(input.notePath);
+    const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
+    );
+    const raw = yield* Effect.tryPromise({
+      try: () => readVaultTextFile(vault, rel),
+      catch: () => new Error("note_not_found"),
+    });
+    const stamped = setUploadLocalOnlyLabel(raw, input.localOnly);
+    yield* Effect.tryPromise({
+      try: () => writeVaultTextFileAtomic(vault, rel, stamped),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const labels = parseIfcLabelsFromFrontmatter(splitFrontmatter(stamped).frontmatter ?? "");
+    const existing = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
+    const next = existing.map((row) =>
+      row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
+    );
+    yield* writeUploadRecordsEffect(next, { orgId, env });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId,
+        actor: input.session.displayName || input.session.email || "Console",
+        action: "memory.upload_local_only",
+        outcome: `${rel} localOnly=${input.localOnly}`,
+        tone: "ok",
+      },
+      env
+    );
+    return { ok: true as const, notePath: rel, localOnly: input.localOnly, labels };
+  });

@@ -3,9 +3,12 @@
  * turn finishes so a person who walked away can pick it up.
  * Uses registered Expo push tokens; never fails the turn if push fails.
  */
+import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 import { resolvePublicAppOrigin } from "@/lib/managed/console-origin";
+import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
+import { redactTextForExternalShare } from "@/lib/managed/live/document-external-share";
 import { listManagedPushDevicesEffect } from "@/lib/managed/live/devices-push";
 
 export type AgentChatParkPushPayload = {
@@ -58,12 +61,15 @@ export function buildAgentChatParkPushMessages(input: {
   readonly permissionId: string;
   readonly prompt: string;
   readonly apiBase: string;
+  readonly policy?: DocumentDataPolicy;
 }): readonly AgentChatParkPushMessage[] {
   const url = agentChatParkDeepLink({
     apiBase: input.apiBase,
     sessionId: input.sessionId,
   });
-  const body = input.prompt.trim().slice(0, 140) || "A coding-agent turn is waiting on you.";
+  const safePrompt = redactTextForExternalShare(input.prompt, input.policy);
+  const body =
+    safePrompt.trim().slice(0, 140) || "A coding-agent turn is waiting on you.";
   return input.tokens
     .map((token) => token.trim())
     .filter(Boolean)
@@ -161,12 +167,17 @@ export const notifyAgentChatParkedEffect = (input: {
     if (tokens.length === 0) {
       return { attempted: 0, skipped: "no_devices" as const };
     }
+    const policy = yield* loadManagedDocumentDataPolicyEffect({
+      orgId: input.orgId,
+      env,
+    });
     const messages = buildAgentChatParkPushMessages({
       tokens,
       sessionId: input.sessionId,
       permissionId: input.permissionId,
       prompt: input.prompt,
       apiBase: pushApiBase(env),
+      policy,
     });
     if (messages.length === 0) {
       return { attempted: 0, skipped: "no_messages" as const };

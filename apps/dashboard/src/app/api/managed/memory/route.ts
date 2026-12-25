@@ -11,6 +11,7 @@ import {
 import {
   getMemoryConsoleUploadMaxBytes,
   isContentLengthOverUploadCap,
+  setManagedMemoryUploadLocalOnlyEffect,
   uploadManagedMemoryFileEffect,
 } from "@/lib/managed/live/memory-upload";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
@@ -123,6 +124,8 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
     action?: string;
     subject?: string;
+    notePath?: string;
+    localOnly?: boolean;
     acceptIrreversible?: boolean;
     acceptAuditKept?: boolean;
   };
@@ -132,6 +135,26 @@ export async function POST(req: Request) {
       { error: "use_multipart", detail: "POST multipart/form-data with field file" },
       { status: 400 },
     );
+  }
+
+  if (body.action === "set_upload_local_only") {
+    const notePath = typeof body.notePath === "string" ? body.notePath.trim() : "";
+    if (!notePath) {
+      return NextResponse.json({ error: "notePath required" }, { status: 400 });
+    }
+    try {
+      const result = await Effect.runPromise(
+        setManagedMemoryUploadLocalOnlyEffect({
+          session: auth.session,
+          notePath,
+          localOnly: Boolean(body.localOnly),
+        })
+      );
+      return NextResponse.json(result);
+    } catch (cause: unknown) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      return NextResponse.json({ error: msg }, { status: msg === "note_not_found" ? 404 : 400 });
+    }
   }
 
   if (body.action !== "erase") {
