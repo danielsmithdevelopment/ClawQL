@@ -3,8 +3,10 @@
 dashboard:
   enabled: true
   allowSync: false
-  replicaCount: 2
+  replicaCount: 1
   home:
+    # Shared CLAWQL_HOME volume. It must be mountable by the console and
+    # gateway pods at the same time.
     existingClaim: clawql-dashboard-home
   networkPolicy:
     enabled: true
@@ -20,7 +22,7 @@ dashboard:
     clientIpSource: cloudflare
     supabaseUrl: "https://example.supabase.co"
     natsUrl: "tls://nats.example.test:4222"
-    vaultAddr: "http://test-hashicorpvault.clawql.svc.cluster.local:8200"
+    vaultAddr: "http://vault.managed.test:8200"
     pendingDatabaseUrlExistingSecret:
       name: clawql-dashboard-hosted
       key: pendingDatabaseUrl
@@ -38,3 +40,17 @@ dashboard:
       userKey: natsUser
       passKey: natsPass
       tokenKey: ""
+# Same identity as the console so 0600 CLAWQL_HOME files stay readable.
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+gatewayVault:
+  kubernetesAuth:
+    enabled: true
+    role: clawql-gateway
+    mount: kubernetes
+

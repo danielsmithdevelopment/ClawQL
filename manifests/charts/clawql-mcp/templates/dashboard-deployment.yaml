@@ -101,6 +101,40 @@
 {{- fail "dashboard managed profile refuses to start: nats.url nats:// or ws:// would set CLAWQL_NATS_ALLOW_INSECURE on the gateway" -}}
 {{- end -}}
 {{- end -}}
+{{- $dashPod := .Values.dashboard.podSecurityContext | default dict -}}
+{{- $dashSec := .Values.dashboard.securityContext | default dict -}}
+{{- $gwPod := .Values.podSecurityContext | default dict -}}
+{{- $gwSec := .Values.securityContext | default dict -}}
+{{- $dashUser := int ($dashSec.runAsUser | default $dashPod.runAsUser | default 0) -}}
+{{- $dashGroup := int ($dashSec.runAsGroup | default $dashPod.runAsGroup | default 0) -}}
+{{- $dashFs := int ($dashPod.fsGroup | default 0) -}}
+{{- $gwUser := int ($gwSec.runAsUser | default $gwPod.runAsUser | default 0) -}}
+{{- $gwGroup := int ($gwSec.runAsGroup | default $gwPod.runAsGroup | default 0) -}}
+{{- $gwFs := int ($gwPod.fsGroup | default 0) -}}
+{{- if or (eq $dashUser 0) (eq $gwUser 0) (ne $dashUser $gwUser) -}}
+{{- fail "dashboard managed profile refuses to start: console and gateway must share the same runAsUser so CLAWQL_HOME files written mode 0600 stay readable" -}}
+{{- end -}}
+{{- if or (eq $dashGroup 0) (eq $gwGroup 0) (ne $dashGroup $gwGroup) -}}
+{{- fail "dashboard managed profile refuses to start: console and gateway must share the same runAsGroup" -}}
+{{- end -}}
+{{- if or (eq $dashFs 0) (eq $gwFs 0) (ne $dashFs $gwFs) -}}
+{{- fail "dashboard managed profile refuses to start: console and gateway must share the same fsGroup" -}}
+{{- end -}}
+{{- $podDashUser := int ($dashPod.runAsUser | default $dashUser) -}}
+{{- $podGwUser := int ($gwPod.runAsUser | default $gwUser) -}}
+{{- $podDashGroup := int ($dashPod.runAsGroup | default $dashGroup) -}}
+{{- $podGwGroup := int ($gwPod.runAsGroup | default $gwGroup) -}}
+{{- if or (ne $podDashUser $dashUser) (ne $podGwUser $gwUser) (ne $podDashGroup $dashGroup) (ne $podGwGroup $gwGroup) -}}
+{{- fail "dashboard managed profile refuses to start: pod and container runAsUser/runAsGroup must match on console and gateway" -}}
+{{- end -}}
+{{- $gatewayVault := .Values.gatewayVault | default dict -}}
+{{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict -}}
+{{- if not ($vaultK8s.enabled | default false) -}}
+{{- fail "dashboard managed profile refuses to start: gateway Vault login is missing (set gatewayVault.kubernetesAuth.enabled=true)" -}}
+{{- end -}}
+{{- if not (trim ($vaultK8s.role | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: gateway Vault login role is missing (set gatewayVault.kubernetesAuth.role)" -}}
+{{- end -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment

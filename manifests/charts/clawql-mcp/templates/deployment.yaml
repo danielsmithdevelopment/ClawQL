@@ -495,9 +495,18 @@ spec:
               value: {{ .Values.teamSync.r2.accountId | quote }}
             {{- end }}
             {{- end }}
+            {{- $dashManaged := (.Values.dashboard.managed | default dict) -}}
+            {{- $managedOn := and .Values.dashboard.enabled ($dashManaged.enabled | default false) -}}
             {{- $gatewayVault := .Values.gatewayVault | default dict }}
             {{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict }}
-            {{- if $vaultK8s.enabled }}
+            {{- if $managedOn }}
+            - name: VAULT_ADDR
+              value: {{ include "clawql-mcp.dashboardManagedVaultAddr" . | quote }}
+            - name: VAULT_KUBERNETES_ROLE
+              value: {{ $vaultK8s.role | quote }}
+            - name: VAULT_KUBERNETES_AUTH_MOUNT
+              value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+            {{- else if $vaultK8s.enabled }}
             - name: VAULT_ADDR
               value: {{ include "clawql-mcp.vaultServiceUrl" . | quote }}
             - name: VAULT_KUBERNETES_ROLE
@@ -505,8 +514,7 @@ spec:
             - name: VAULT_KUBERNETES_AUTH_MOUNT
               value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
             {{- end }}
-            {{- $dashManaged := (.Values.dashboard.managed | default dict) -}}
-            {{- if and .Values.dashboard.enabled ($dashManaged.enabled | default false) }}
+            {{- if $managedOn }}
             - name: CLAWQL_MANAGED_MULTI_TENANT
               value: "1"
             - name: CLAWQL_HOME

@@ -1457,6 +1457,9 @@ dashboard:
   terminationGracePeriodSeconds: 120
   home:
     mountPath: /app/.clawql
+    # Managed mode mounts this claim on the console and the gateway at the same
+    # time. The volume must be mountable by both pods together (ReadWriteMany,
+    # or another access mode the cluster can attach to both pods at once).
     existingClaim: ""
   podSecurityContext:
     runAsNonRoot: true

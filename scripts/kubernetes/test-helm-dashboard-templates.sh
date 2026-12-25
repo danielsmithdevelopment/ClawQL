@@ -149,6 +149,18 @@ must_fail_managed "in-cluster nats:// listener sets gateway CLAWQL_NATS_ALLOW_IN
   --set nats.enabled=true
 must_fail_managed "Vault address is loopback" \
   --set dashboard.managed.vaultAddr="http://127.0.0.1:8200"
+must_fail_managed "console and gateway runAsUser differ" \
+  --set securityContext.runAsUser=65532 \
+  --set podSecurityContext.runAsUser=65532
+must_fail_managed "console and gateway runAsGroup differ" \
+  --set securityContext.runAsGroup=65532 \
+  --set podSecurityContext.runAsGroup=65532
+must_fail_managed "console and gateway fsGroup differ" \
+  --set podSecurityContext.fsGroup=65532
+must_fail_managed "gateway Vault login missing" \
+  --set gatewayVault.kubernetesAuth.enabled=false
+must_fail_managed "gateway Vault login role missing" \
+  --set-string gatewayVault.kubernetesAuth.role=""
 
 helm template test "${CHART}" --namespace clawql \
   "${_LINT_SECRET[@]}" \
@@ -193,8 +205,9 @@ required_plain = [
     'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
     'name: CLAWQL_HOSTED_BILLING\n              value: "1"',
     "cloud.ontologiql.com",
-    'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://test-hashicorpvault.clawql.svc.cluster.local:8200"',
+    'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://vault.managed.test:8200"',
     'value: "tls://nats.example.test:4222"',
+    "replicas: 1",
 ]
 for needle in required_plain:
     if needle not in joined:
@@ -222,15 +235,20 @@ for needle in (
     "runAsNonRoot: true",
     "readOnlyRootFilesystem: true",
     "kind: NetworkPolicy",
-    "kind: PodDisruptionBudget",
     "terminationGracePeriodSeconds: 120",
+    "runAsUser: 1000",
+    "runAsGroup: 1000",
+    "fsGroup: 1000",
 ):
     if needle not in joined:
         print(f"FAIL: production dashboard missing {needle}", file=sys.stderr)
         sys.exit(1)
 
-if "kind: PodDisruptionBudget" not in joined:
-    print("FAIL: production dashboard missing PodDisruptionBudget with 2 replicas", file=sys.stderr)
+if "kind: PodDisruptionBudget" in joined:
+    print("FAIL: production dashboard disruption budget must stay off with one replica", file=sys.stderr)
+    sys.exit(1)
+if "replicas: 2" in joined:
+    print("FAIL: production dashboard must stay at one replica", file=sys.stderr)
     sys.exit(1)
 if "persistentVolumeClaim:" not in text or 'claimName: "clawql-dashboard-home"' not in text:
     print("FAIL: managed console data folder must be a permanent volume", file=sys.stderr)
@@ -253,12 +271,24 @@ for needle in (
     'claimName: "clawql-dashboard-home"',
     "name: CLAWQL_STATE_DATABASE_URL",
     "name: CLAWQL_STATE_SYSTEM_DATABASE_URL",
+    "runAsUser: 1000",
+    "runAsGroup: 1000",
+    "fsGroup: 1000",
+    'name: VAULT_ADDR\n              value: "http://vault.managed.test:8200"',
+    'name: VAULT_KUBERNETES_ROLE\n              value: "clawql-gateway"',
+    'name: VAULT_KUBERNETES_AUTH_MOUNT\n              value: "kubernetes"',
 ):
     if needle not in gateway:
         print(f"FAIL: gateway missing {needle!r}", file=sys.stderr)
         sys.exit(1)
+if "http://test-hashicorpvault.clawql.svc.cluster.local:8200" in gateway:
+    print("FAIL: managed gateway must use dashboard.managed.vaultAddr, not the in-cluster Vault default", file=sys.stderr)
+    sys.exit(1)
 
 print("OK: production managed dashboard settings")
+print("OK: production managed console stays at one replica")
+print("OK: production disruption budget stays off")
+print("OK: managed gateway uses the managed Vault address and login")
 PY
 
 # State Postgres stays optional until T29b.
@@ -327,6 +357,114 @@ if "port: 5432" not in policy:
     sys.exit(1)
 print("OK: managed NetworkPolicy allows external Postgres on 5432")
 PY
+
+# Shared CLAWQL_HOME: a 0600 file written as the console user must be readable
+# and updatable as the gateway user. File modes stay 0600.
+python3 - "${TMP_PROD}" <<'PY'
+import os
+import subprocess
+import sys
+import tempfile
+
+text = open(sys.argv[1], encoding="utf-8").read()
+
+def deployment_ids(pred):
+    for doc in text.split("---"):
+        if "kind: Deployment" not in doc or not pred(doc):
+            continue
+        user = group = None
+        for line in doc.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("runAsUser:") and user is None:
+                user = int(stripped.split(":", 1)[1])
+            if stripped.startswith("runAsGroup:") and group is None:
+                group = int(stripped.split(":", 1)[1])
+        return user, group
+    return None, None
+
+console_user, console_group = deployment_ids(
+    lambda doc: "app.kubernetes.io/component: dashboard" in doc
+)
+gateway_user, gateway_group = deployment_ids(
+    lambda doc: "name: clawql-mcp-http\n" in doc and "app.kubernetes.io/component: dashboard" not in doc
+)
+if None in (console_user, console_group, gateway_user, gateway_group):
+    print("FAIL: could not read console and gateway runAsUser/runAsGroup", file=sys.stderr)
+    sys.exit(1)
+if (console_user, console_group) != (gateway_user, gateway_group):
+    print(
+        f"FAIL: console identity {console_user}:{console_group} differs from gateway {gateway_user}:{gateway_group}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+workdir = tempfile.mkdtemp(prefix="clawql-home-uid-")
+path = os.path.join(workdir, "api-keys.json")
+writer = (
+    "import os,sys\n"
+    "path=sys.argv[1]\n"
+    "fd=os.open(path, os.O_WRONLY|os.O_CREAT|os.O_TRUNC, 0o600)\n"
+    "os.write(fd, b'console-wrote')\n"
+    "os.close(fd)\n"
+    "os.chmod(path, 0o600)\n"
+)
+reader = (
+    "import os,sys\n"
+    "path=sys.argv[1]\n"
+    "data=open(path,'rb').read()\n"
+    "if data != b'console-wrote':\n"
+    "    raise SystemExit('gateway could not read console file')\n"
+    "fd=os.open(path, os.O_WRONLY|os.O_TRUNC)\n"
+    "os.write(fd, b'gateway-updated')\n"
+    "os.close(fd)\n"
+    "os.chmod(path, 0o600)\n"
+    "mode=os.stat(path).st_mode & 0o777\n"
+    "if mode != 0o600:\n"
+    "    raise SystemExit('file mode loosened to %s' % oct(mode))\n"
+)
+
+def run_as(uid, gid, code, target):
+    cmd = [
+        "sudo", "-n", "setpriv",
+        f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
+        "python3", "-c", code, target,
+    ]
+    subprocess.run(cmd, check=True)
+
+try:
+    os.chmod(workdir, 0o777)
+    run_as(console_user, console_group, writer, path)
+    mode = os.stat(path).st_mode & 0o777
+    if mode != 0o600:
+        print(f"FAIL: console write mode was {oct(mode)}, expected 0600", file=sys.stderr)
+        sys.exit(1)
+    run_as(gateway_user, gateway_group, reader, path)
+    if open(path, encoding="utf-8").read() != "gateway-updated":
+        print("FAIL: gateway update of the console file did not stick", file=sys.stderr)
+        sys.exit(1)
+finally:
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    os.rmdir(workdir)
+
+print("OK: console-written 0600 file is read and updated as the gateway user")
+PY
+
+if ! grep -q "mountable by both pods" manifests/charts/clawql-mcp/values.yaml; then
+  echo "FAIL: values.yaml must state the shared volume must be mountable by both pods" >&2
+  exit 1
+fi
+if ! grep -q "mountable by the console and" manifests/charts/clawql-mcp/values-managed-production.yaml; then
+  echo "FAIL: production values must state the shared volume must be mountable by the console and gateway pods" >&2
+  exit 1
+fi
+echo "OK: managed values require a volume both pods can mount"
 
 # Dockerfile must copy and build packages the console image needs (T14 clawql-inference
 # and its workspace deps). T16/T18/T26/T44 packages are checked when they are dashboard deps.
