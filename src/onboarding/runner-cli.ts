@@ -3,7 +3,7 @@
  * The pairing token is stored with mode 0600 and is never printed.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, platform } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import {
   projectDisplayName,
   readRunnerCredentials,
   readRunnerProjects,
+  runnerHome,
   runCloudClient,
   writeRunnerCredentials,
   writeRunnerProjects,
@@ -104,6 +105,29 @@ export function startLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
   });
   if (loaded.status !== 0) {
     throw new Error("The runner login item was saved, but it did not start.");
+  }
+}
+
+function runnerPidPath(env: NodeJS.ProcessEnv): string {
+  return join(runnerHome(env), "runner", "runner.pid");
+}
+
+function writeRunnerPid(env: NodeJS.ProcessEnv): void {
+  const path = runnerPidPath(env);
+  mkdirSync(join(runnerHome(env), "runner"), { recursive: true, mode: 0o700 });
+  writeFileSync(path, `${process.pid}\n`, { mode: 0o600 });
+}
+
+function stopRunningRunner(env: NodeJS.ProcessEnv): void {
+  const path = runnerPidPath(env);
+  if (!existsSync(path)) return;
+  const pid = Number(readFileSync(path, "utf8").trim());
+  rmSync(path);
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // The process already stopped.
   }
 }
 
@@ -235,6 +259,7 @@ export async function runRunnerCli(input: {
 
   if (sub === "unpair") {
     removeLaunchAgent(env);
+    stopRunningRunner(env);
     clearRunnerCredentials(env);
     console.log("This computer is no longer paired.");
     return 0;
@@ -270,9 +295,12 @@ export async function runRunnerCli(input: {
         console.error("Runner did not stay running.");
         return 1;
       }
+      mkdirSync(join(runnerHome(env), "runner"), { recursive: true, mode: 0o700 });
+      writeFileSync(runnerPidPath(env), `${child.pid}\n`, { mode: 0o600 });
       console.log("Runner started in the background.");
       return 0;
     }
+    writeRunnerPid(env);
     try {
       await runCloudClient({
         credentials,
