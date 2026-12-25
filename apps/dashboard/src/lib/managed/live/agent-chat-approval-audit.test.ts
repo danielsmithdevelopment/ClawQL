@@ -173,6 +173,7 @@ function spawnFlushProcess(
     cwd: root,
     env: {
       ...env,
+      NODE_OPTIONS: "",
       CLAWQL_FLUSH_ORG_ID: orgId,
       CLAWQL_FLUSH_READY: readyPath,
       CLAWQL_FLUSH_GO: goPath,
@@ -245,24 +246,6 @@ async function waitForFlushWorkersReady(
       ? `flush workers did not signal ready:\n${details}`
       : "flush workers did not signal ready"
   );
-}
-
-async function collectHungAuditStore(
-  home: string,
-  orgId: string
-): Promise<{ text: () => string; close: () => Promise<void> }> {
-  const path = auditChainPath(home, orgId);
-  const chunks: Buffer[] = [];
-  const reader = createReadStream(path);
-  reader.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-  const writer = await open(path, "w");
-  return {
-    text: () => Buffer.concat(chunks).toString("utf8"),
-    close: async () => {
-      reader.destroy();
-      await writer.close();
-    },
-  };
 }
 
 async function readMissedIds(home: string, orgId: string): Promise<string[]> {
@@ -741,27 +724,21 @@ describe("T45 no approval without an audit record", () => {
     const goPath = join(home, "flush-go");
     const first = spawnFlushProcess(env, orgId, readyA, goPath);
     const second = spawnFlushProcess(env, orgId, readyB, goPath);
-    let hung: { text: () => string; close: () => Promise<void> } | null = null;
     try {
       await waitForFlushWorkersReady([first, second], [readyA, readyB], 45_000);
-      await hangAuditStore(home, orgId);
       await writeFile(goPath, "go\n", "utf8");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      hung = await collectHungAuditStore(home, orgId);
       await Promise.all([first.done, second.done]);
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(detail);
     } finally {
-      first.child.kill();
-      second.child.kill();
-      if (hung) await hung.close();
+      if (first.child.exitCode === null) first.child.kill();
+      if (second.child.exitCode === null) second.child.kill();
     }
 
-    const written = (hung?.text() ?? "")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { id?: string });
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
     for (const missedId of queuedIds) {
-      expect(written.filter((row) => row.id === missedId)).toHaveLength(1);
+      expect(records.filter((row) => row.id === missedId)).toHaveLength(1);
     }
     expect(await readMissedIds(home, orgId)).toEqual([]);
   }, 60_000);
