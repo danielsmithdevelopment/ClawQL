@@ -1,0 +1,56 @@
+# CI overlay for helm template + kubeconform. Not for production.
+# Secret names are stubs; helm template does not need the Secret objects to exist.
+dashboard:
+  enabled: true
+  allowSync: false
+  replicaCount: 1
+  home:
+    # Shared CLAWQL_HOME volume. It must be mountable by the console and
+    # gateway pods at the same time.
+    existingClaim: clawql-dashboard-home
+  networkPolicy:
+    enabled: true
+  podDisruptionBudget:
+    enabled: true
+  managed:
+    enabled: true
+    multiTenant: true
+    consoleOrigin: "https://cloud.ontologiql.com"
+    passkeyRpId: "cloud.ontologiql.com"
+    managedGatewayUrl: "http://clawql-mcp-http.clawql.svc.cluster.local:80"
+    publicGatewayUrl: "https://cloud.ontologiql.com"
+    clientIpSource: cloudflare
+    supabaseUrl: "https://example.supabase.co"
+    natsUrl: "tls://nats.example.test:4222"
+    vaultAddr: "http://vault.managed.test:8200"
+    pendingDatabaseUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: pendingDatabaseUrl
+    stateDatabaseUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: stateDatabaseUrl
+    stateSystemDatabaseUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: stateSystemDatabaseUrl
+    supabaseAnonKeyExistingSecret:
+      name: clawql-dashboard-hosted
+      key: supabaseAnonKey
+    natsExistingSecret:
+      name: clawql-dashboard-hosted
+      userKey: natsUser
+      passKey: natsPass
+      tokenKey: ""
+# Same identity as the console so 0600 CLAWQL_HOME files stay readable.
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+gatewayVault:
+  kubernetesAuth:
+    enabled: true
+    role: clawql-gateway
+    mount: kubernetes
+

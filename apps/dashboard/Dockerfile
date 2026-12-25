@@ -24,8 +24,11 @@ COPY packages/clawql-network/package.json packages/clawql-network/
 COPY packages/clawql-supabase/package.json packages/clawql-supabase/
 COPY packages/clawql-memory/package.json packages/clawql-memory/
 COPY packages/clawql-payments/package.json packages/clawql-payments/
+COPY packages/clawql-mcp-events/package.json packages/clawql-mcp-events/
+COPY packages/clawql-inference/package.json packages/clawql-inference/
 # clawql-api DTS needs clawql-providers; clawql-payments DTS needs supabase + memory
-RUN npm ci --ignore-scripts -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments
+# clawql-inference (T14) needs clawql-mcp-events
+RUN npm ci --ignore-scripts -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments -w clawql-mcp-events -w clawql-inference
 COPY tsconfig.json ./
 COPY packages/clawql-merkle packages/clawql-merkle
 COPY packages/clawql-providers packages/clawql-providers
@@ -39,7 +42,9 @@ COPY packages/clawql-network packages/clawql-network
 COPY packages/clawql-supabase packages/clawql-supabase
 COPY packages/clawql-memory packages/clawql-memory
 COPY packages/clawql-payments packages/clawql-payments
-RUN npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments
+COPY packages/clawql-mcp-events packages/clawql-mcp-events
+COPY packages/clawql-inference packages/clawql-inference
+RUN npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents -w clawql-network -w clawql-supabase -w clawql-memory -w clawql-payments -w clawql-mcp-events -w clawql-inference
 
 FROM node:22-alpine AS deps
 WORKDIR /app/dashboard
@@ -70,6 +75,10 @@ COPY --from=clawql-builder /app/packages/clawql-memory/package.json /app/package
 COPY --from=clawql-builder /app/packages/clawql-memory/dist /app/packages/clawql-memory/dist
 COPY --from=clawql-builder /app/packages/clawql-payments/package.json /app/packages/clawql-payments/package.json
 COPY --from=clawql-builder /app/packages/clawql-payments/dist /app/packages/clawql-payments/dist
+COPY --from=clawql-builder /app/packages/clawql-mcp-events/package.json /app/packages/clawql-mcp-events/package.json
+COPY --from=clawql-builder /app/packages/clawql-mcp-events/dist /app/packages/clawql-mcp-events/dist
+COPY --from=clawql-builder /app/packages/clawql-inference/package.json /app/packages/clawql-inference/package.json
+COPY --from=clawql-builder /app/packages/clawql-inference/dist /app/packages/clawql-inference/dist
 RUN npm ci
 
 FROM node:22-alpine AS builder

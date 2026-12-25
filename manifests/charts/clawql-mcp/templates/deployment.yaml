@@ -373,7 +373,10 @@ spec:
                   name: {{ include "clawql-mcp.ouroborosPostgresSecretName" . }}
                   key: password
             {{- end }}
+            {{- $skipChartNats := and .Values.dashboard.enabled ((.Values.dashboard.managed | default dict).enabled | default false) }}
+            {{- if not $skipChartNats }}
             {{- include "clawql-mcp.natsClientEnv" . | nindent 12 }}
+            {{- end }}
             {{- if and .Values.nats.enabled .Values.nats.jetStream.enabled }}
             - name: CLAWQL_NATS_JETSTREAM
               value: "1"
@@ -492,15 +495,77 @@ spec:
               value: {{ .Values.teamSync.r2.accountId | quote }}
             {{- end }}
             {{- end }}
+            {{- $dashManaged := (.Values.dashboard.managed | default dict) -}}
+            {{- $managedOn := and .Values.dashboard.enabled ($dashManaged.enabled | default false) -}}
             {{- $gatewayVault := .Values.gatewayVault | default dict }}
             {{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict }}
-            {{- if $vaultK8s.enabled }}
+            {{- if $managedOn }}
+            - name: VAULT_ADDR
+              value: {{ include "clawql-mcp.dashboardManagedVaultAddr" . | quote }}
+            - name: VAULT_KUBERNETES_ROLE
+              value: {{ $vaultK8s.role | quote }}
+            - name: VAULT_KUBERNETES_AUTH_MOUNT
+              value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+            {{- else if $vaultK8s.enabled }}
             - name: VAULT_ADDR
               value: {{ include "clawql-mcp.vaultServiceUrl" . | quote }}
             - name: VAULT_KUBERNETES_ROLE
               value: {{ $vaultK8s.role | default "clawql-gateway" | quote }}
             - name: VAULT_KUBERNETES_AUTH_MOUNT
               value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+            {{- end }}
+            {{- if $managedOn }}
+            - name: CLAWQL_MANAGED_MULTI_TENANT
+              value: "1"
+            - name: CLAWQL_HOME
+              value: {{ ((.Values.dashboard.home | default dict).mountPath | default "/app/.clawql") | quote }}
+            - name: CLAWQL_HOSTED_BILLING
+              value: "1"
+            {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}
+            {{- if $gwNatsUrl }}
+            - name: CLAWQL_NATS_URL
+              value: {{ $gwNatsUrl | quote }}
+            - name: NATS_URL
+              value: {{ $gwNatsUrl | quote }}
+            {{- end }}
+            {{- $gwNatsSecret := $dashManaged.natsExistingSecret | default dict }}
+            {{- if trim ($gwNatsSecret.name | default "") }}
+            {{- if $gwNatsSecret.userKey }}
+            - name: CLAWQL_NATS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwNatsSecret.name | quote }}
+                  key: {{ $gwNatsSecret.userKey | quote }}
+            {{- end }}
+            {{- if $gwNatsSecret.passKey }}
+            - name: CLAWQL_NATS_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwNatsSecret.name | quote }}
+                  key: {{ $gwNatsSecret.passKey | quote }}
+            {{- end }}
+            {{- if $gwNatsSecret.tokenKey }}
+            - name: CLAWQL_NATS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwNatsSecret.name | quote }}
+                  key: {{ $gwNatsSecret.tokenKey | quote }}
+            {{- end }}
+            {{- end }}
+            {{- $gwStateSecret := $dashManaged.stateDatabaseUrlExistingSecret | default dict }}
+            {{- if trim ($gwStateSecret.name | default "") }}
+            - name: CLAWQL_STATE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwStateSecret.name | quote }}
+                  key: {{ $gwStateSecret.key | default "stateDatabaseUrl" | quote }}
+            {{- $gwSystemSecret := $dashManaged.stateSystemDatabaseUrlExistingSecret | default dict }}
+            - name: CLAWQL_STATE_SYSTEM_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwSystemSecret.name | quote }}
+                  key: {{ $gwSystemSecret.key | default "stateSystemDatabaseUrl" | quote }}
+            {{- end }}
             {{- end }}
             {{- $mergedExtraEnv := include "clawql-mcp.mergedExtraEnv" . }}
             {{- if $mergedExtraEnv }}
@@ -544,6 +609,11 @@ spec:
           volumeMounts:
             - name: obsidian-vault
               mountPath: {{ .Values.obsidianVaultPath }}
+            {{- $dashManagedMount := (.Values.dashboard.managed | default dict) }}
+            {{- if and .Values.dashboard.enabled ($dashManagedMount.enabled | default false) ((.Values.dashboard.home | default dict).existingClaim) }}
+            - name: dashboard-home
+              mountPath: {{ ((.Values.dashboard.home | default dict).mountPath | default "/app/.clawql") | quote }}
+            {{- end }}
             {{- if and .Values.instanceSpec.enabled .Values.instanceSpec.configMapName }}
             - name: clawql-instance-spec
               mountPath: {{ .Values.instanceSpec.mountPath | default "/etc/clawql/instance" | quote }}
@@ -590,6 +660,12 @@ spec:
         - name: clawql-grpc-tls
           secret:
             secretName: {{ .Values.grpcTls.existingSecret | quote }}
+        {{- end }}
+        {{- $dashManagedVol := (.Values.dashboard.managed | default dict) }}
+        {{- if and .Values.dashboard.enabled ($dashManagedVol.enabled | default false) ((.Values.dashboard.home | default dict).existingClaim) }}
+        - name: dashboard-home
+          persistentVolumeClaim:
+            claimName: {{ .Values.dashboard.home.existingClaim | quote }}
         {{- end }}
         {{- /* Volume "obsidian-vault": Obsidian Markdown memory (.Values.vault / persistence), not HashiCorp Vault — #161 */}}
         - name: obsidian-vault

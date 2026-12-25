@@ -1,0 +1,533 @@
+#!/usr/bin/env bash
+# T30a: render the chart with the dashboard on and validate with kubeconform.
+# Also checks the managed profile, production hosted settings, and refuse-to-start.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "${ROOT}"
+
+CHART="manifests/charts/clawql-mcp"
+LINT="${CHART}/values-lint.yaml"
+PROD="${CHART}/values-managed-production.yaml"
+CI_PROD="${CHART}/ci/values-dashboard-managed.yaml"
+OLD_FIXTURE="scripts/kubernetes/fixtures/dashboard-deployment-spec-under-metadata.yaml"
+
+if ! command -v helm >/dev/null 2>&1; then
+  echo "FAIL: helm is required" >&2
+  exit 1
+fi
+if ! command -v kubeconform >/dev/null 2>&1; then
+  echo "FAIL: kubeconform is required" >&2
+  exit 1
+fi
+
+TMP_ENABLED="$(mktemp --suffix=.yaml)"
+TMP_PROD="$(mktemp --suffix=.yaml)"
+TMP_PG="$(mktemp --suffix=.yaml)"
+TMP_ERR="$(mktemp)"
+trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_PG}" "${TMP_ERR}"' EXIT
+
+_LINT_SECRET=(-f "${LINT}")
+
+# Prove kubeconform rejects the old Deployment shape (spec indented under metadata).
+if kubeconform -strict -summary "${OLD_FIXTURE}" >"${TMP_ERR}" 2>&1; then
+  echo "FAIL: kubeconform accepted the old dashboard Deployment (spec under metadata)" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+if ! grep -q "missing properties: 'spec'" "${TMP_ERR}"; then
+  echo "FAIL: expected kubeconform to report missing spec on the old dashboard Deployment; got:" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+echo "OK: kubeconform rejects the old dashboard Deployment"
+
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  --set dashboard.enabled=true \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  >"${TMP_ENABLED}"
+
+if ! grep -q '^kind: Deployment$' "${TMP_ENABLED}"; then
+  echo "FAIL: dashboard-on render produced no Deployment" >&2
+  exit 1
+fi
+
+python3 - "${TMP_ENABLED}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+found = False
+for doc in text.split("---"):
+    if "kind: Deployment" not in doc or "app.kubernetes.io/component: dashboard" not in doc:
+        continue
+    found = True
+    lines = doc.splitlines()
+    spec_at_root = any(line == "spec:" for line in lines)
+    spec_under_metadata = any(line == "  spec:" for line in lines)
+    if not spec_at_root or spec_under_metadata:
+        print("FAIL: dashboard Deployment spec: must start at column 0", file=sys.stderr)
+        print(doc, file=sys.stderr)
+        sys.exit(1)
+if not found:
+    print("FAIL: dashboard Deployment missing from dashboard-on render", file=sys.stderr)
+    sys.exit(1)
+print("OK: dashboard Deployment spec starts at column 0")
+PY
+
+KUBE_ENABLED="$(kubeconform -strict -summary "${TMP_ENABLED}")" || {
+  echo "FAIL: kubeconform rejected the dashboard-on render" >&2
+  echo "${KUBE_ENABLED}" >&2
+  exit 1
+}
+echo "${KUBE_ENABLED}"
+if grep -q '0 resource found' <<<"${KUBE_ENABLED}"; then
+  echo "FAIL: kubeconform validated 0 resources for dashboard-on render" >&2
+  exit 1
+fi
+
+must_fail_managed() {
+  local desc="$1"
+  shift
+  local out
+  if out="$(
+    helm template test "${CHART}" --namespace clawql \
+      "${_LINT_SECRET[@]}" \
+      -f "${CI_PROD}" \
+      --set kyverno.imageSignaturePolicy.enabled=false \
+      "$@" \
+      2>&1
+  )"; then
+    echo "FAIL: expected managed dashboard render to fail (${desc})" >&2
+    echo "${out}" >&2
+    exit 1
+  fi
+  echo "OK: managed render refused (${desc})"
+}
+
+must_fail_managed "missing CLAWQL_CONSOLE_ORIGIN" \
+  --set dashboard.managed.consoleOrigin=""
+must_fail_managed "missing CLAWQL_PASSKEY_RP_ID" \
+  --set dashboard.managed.passkeyRpId=""
+must_fail_managed "CLAWQL_MANAGED_MULTI_TENANT unset" \
+  --set dashboard.managed.multiTenant=false
+must_fail_managed "plaintext pending database URL" \
+  --set-string dashboard.managed.pendingDatabaseUrl="postgres://example"
+must_fail_managed "plaintext state database URL" \
+  --set-string dashboard.managed.stateDatabaseUrl="postgres://example"
+must_fail_managed "extraEnv overrides CLAWQL_MANAGED_MULTI_TENANT" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_MANAGED_MULTI_TENANT" \
+  --set "dashboard.extraEnv[0].value=0"
+must_fail_managed "extraEnv overrides CLAWQL_CONSOLE_ORIGIN" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_CONSOLE_ORIGIN" \
+  --set "dashboard.extraEnv[0].value="
+must_fail_managed "extraEnv overrides CLAWQL_PASSKEY_RP_ID" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_PASSKEY_RP_ID" \
+  --set "dashboard.extraEnv[0].value=evil.example"
+must_fail_managed "console data folder is not a permanent volume" \
+  --set dashboard.home.existingClaim=""
+must_fail_managed "state database without system database" \
+  --set dashboard.managed.stateSystemDatabaseUrlExistingSecret.name=""
+must_fail_managed "plaintext system database URL" \
+  --set-string dashboard.managed.stateSystemDatabaseUrl="postgres://example"
+must_fail_managed "NATS nats:// is refused" \
+  --set dashboard.managed.natsUrl="nats://nats.example.test:4222"
+must_fail_managed "NATS credentials missing" \
+  --set dashboard.managed.natsExistingSecret.name=""
+must_fail_managed "extraEnv sets CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "dashboard.extraEnv[0].value=1"
+must_fail_managed "chart extraEnv sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnv[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnv[0].value=1"
+must_fail_managed "chart extraEnvAppend sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnvAppend[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "extraEnvAppend[0].value=1"
+must_fail_managed "nats.allowInsecure sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set nats.allowInsecure=true
+must_fail_managed "in-cluster nats:// listener sets gateway CLAWQL_NATS_ALLOW_INSECURE" \
+  --set nats.enabled=true
+must_fail_managed "Vault address is loopback" \
+  --set dashboard.managed.vaultAddr="http://127.0.0.1:8200"
+must_fail_managed "console and gateway runAsUser differ" \
+  --set securityContext.runAsUser=65532 \
+  --set podSecurityContext.runAsUser=65532
+must_fail_managed "console and gateway runAsGroup differ" \
+  --set securityContext.runAsGroup=65532 \
+  --set podSecurityContext.runAsGroup=65532
+must_fail_managed "console and gateway fsGroup differ" \
+  --set podSecurityContext.fsGroup=65532
+must_fail_managed "gateway Vault login missing" \
+  --set gatewayVault.kubernetesAuth.enabled=false
+must_fail_managed "gateway Vault login role missing" \
+  --set-string gatewayVault.kubernetesAuth.role=""
+
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${PROD}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  >"${TMP_PROD}"
+
+KUBE_PROD="$(kubeconform -strict -summary -ignore-missing-schemas "${TMP_PROD}")" || {
+  echo "FAIL: kubeconform rejected the production managed render" >&2
+  echo "${KUBE_PROD}" >&2
+  exit 1
+}
+echo "${KUBE_PROD}"
+if grep -q '0 resource found' <<<"${KUBE_PROD}"; then
+  echo "FAIL: kubeconform validated 0 resources for production managed render" >&2
+  exit 1
+fi
+
+python3 - "${TMP_PROD}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+docs = [d for d in text.split("---") if "app.kubernetes.io/component: dashboard" in d]
+if not docs:
+    print("FAIL: production render has no dashboard resources", file=sys.stderr)
+    sys.exit(1)
+joined = "\n".join(docs)
+
+required_plain = [
+    'name: CLAWQL_CONSOLE_SURFACE\n              value: "managed"',
+    'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
+    "name: CLAWQL_HOME",
+    "name: CLAWQL_CONSOLE_ORIGIN",
+    "name: CLAWQL_MANAGED_GATEWAY_URL",
+    "name: CLAWQL_PUBLIC_GATEWAY_URL",
+    'name: CLAWQL_CLIENT_IP_SOURCE\n              value: "cloudflare"',
+    "name: CLAWQL_SUPABASE_URL",
+    "name: NEXT_PUBLIC_SUPABASE_URL",
+    "name: CLAWQL_PASSKEY_RP_ID",
+    "name: CLAWQL_NATS_URL",
+    'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
+    'name: CLAWQL_HOSTED_BILLING\n              value: "1"',
+    "cloud.ontologiql.com",
+    'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://vault.managed.test:8200"',
+    'value: "tls://nats.example.test:4222"',
+    "replicas: 1",
+]
+for needle in required_plain:
+    if needle not in joined:
+        print(f"FAIL: production dashboard missing {needle!r}", file=sys.stderr)
+        sys.exit(1)
+
+secret_envs = [
+    "CLAWQL_PENDING_DATABASE_URL",
+    "CLAWQL_STATE_DATABASE_URL",
+    "CLAWQL_STATE_SYSTEM_DATABASE_URL",
+    "CLAWQL_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_NATS_PASS",
+]
+for name in secret_envs:
+    marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"
+    if marker not in joined:
+        print(f"FAIL: {name} must come from secretKeyRef", file=sys.stderr)
+        sys.exit(1)
+    if f"name: {name}\n              value:" in joined:
+        print(f"FAIL: {name} must not be a plaintext value", file=sys.stderr)
+        sys.exit(1)
+
+for needle in (
+    "runAsNonRoot: true",
+    "readOnlyRootFilesystem: true",
+    "kind: NetworkPolicy",
+    "terminationGracePeriodSeconds: 120",
+    "runAsUser: 1000",
+    "runAsGroup: 1000",
+    "fsGroup: 1000",
+):
+    if needle not in joined:
+        print(f"FAIL: production dashboard missing {needle}", file=sys.stderr)
+        sys.exit(1)
+
+if "kind: PodDisruptionBudget" in joined:
+    print("FAIL: production dashboard disruption budget must stay off with one replica", file=sys.stderr)
+    sys.exit(1)
+if "replicas: 2" in joined:
+    print("FAIL: production dashboard must stay at one replica", file=sys.stderr)
+    sys.exit(1)
+if "persistentVolumeClaim:" not in text or 'claimName: "clawql-dashboard-home"' not in text:
+    print("FAIL: managed console data folder must be a permanent volume", file=sys.stderr)
+    sys.exit(1)
+if "port: 8200" not in joined:
+    print("FAIL: dashboard NetworkPolicy must allow the Vault port", file=sys.stderr)
+    sys.exit(1)
+
+gateway = None
+for doc in text.split("---"):
+    if "kind: Deployment" in doc and "name: clawql-mcp-http\n" in doc and "app.kubernetes.io/component: dashboard" not in doc:
+        gateway = doc
+        break
+if gateway is None:
+    print("FAIL: production render missing gateway Deployment", file=sys.stderr)
+    sys.exit(1)
+for needle in (
+    'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
+    'name: CLAWQL_HOME\n              value: "/app/.clawql"',
+    'claimName: "clawql-dashboard-home"',
+    "name: CLAWQL_STATE_DATABASE_URL",
+    "name: CLAWQL_STATE_SYSTEM_DATABASE_URL",
+    "runAsUser: 1000",
+    "runAsGroup: 1000",
+    "fsGroup: 1000",
+    'name: VAULT_ADDR\n              value: "http://vault.managed.test:8200"',
+    'name: VAULT_KUBERNETES_ROLE\n              value: "clawql-gateway"',
+    'name: VAULT_KUBERNETES_AUTH_MOUNT\n              value: "kubernetes"',
+):
+    if needle not in gateway:
+        print(f"FAIL: gateway missing {needle!r}", file=sys.stderr)
+        sys.exit(1)
+if "http://test-hashicorpvault.clawql.svc.cluster.local:8200" in gateway:
+    print("FAIL: managed gateway must use dashboard.managed.vaultAddr, not the in-cluster Vault default", file=sys.stderr)
+    sys.exit(1)
+
+print("OK: production managed dashboard settings")
+print("OK: production managed console stays at one replica")
+print("OK: production disruption budget stays off")
+print("OK: managed gateway uses the managed Vault address and login")
+PY
+
+# State Postgres stays optional until T29b.
+TMP_NO_STATE="$(mktemp --suffix=.yaml)"
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.managed.stateDatabaseUrlExistingSecret.name="" \
+  --set dashboard.managed.stateSystemDatabaseUrlExistingSecret.name="" \
+  >"${TMP_NO_STATE}"
+if grep -q "name: CLAWQL_STATE_DATABASE_URL" "${TMP_NO_STATE}"; then
+  echo "FAIL: CLAWQL_STATE_DATABASE_URL must stay optional until T29b" >&2
+  exit 1
+fi
+echo "OK: managed render succeeds without CLAWQL_STATE_DATABASE_URL"
+rm -f "${TMP_NO_STATE}"
+
+# Disruption budget stays off with a single copy.
+TMP_ONE="$(mktemp --suffix=.yaml)"
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.replicaCount=1 \
+  --set dashboard.podDisruptionBudget.enabled=true \
+  >"${TMP_ONE}"
+python3 - "${TMP_ONE}" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+for doc in text.split("---"):
+    if "kind: PodDisruptionBudget" in doc and "app.kubernetes.io/component: dashboard" in doc:
+        print("FAIL: dashboard disruption budget must stay off with one replica", file=sys.stderr)
+        sys.exit(1)
+print("OK: disruption budget off with one replica")
+PY
+rm -f "${TMP_ONE}"
+
+# External Postgres must be reachable when in-cluster stores.postgres is off.
+helm template test "${CHART}" --namespace clawql \
+  "${_LINT_SECRET[@]}" \
+  -f "${PROD}" \
+  -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set stores.postgres.enabled=false \
+  --set documentPipeline.enabled=false \
+  >"${TMP_PG}"
+
+python3 - "${TMP_PG}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+policy = None
+for doc in text.split("---"):
+    if "kind: NetworkPolicy" in doc and "app.kubernetes.io/component: dashboard" in doc:
+        policy = doc
+        break
+if policy is None:
+    print("FAIL: production render missing dashboard NetworkPolicy", file=sys.stderr)
+    sys.exit(1)
+if "stores-postgres" in policy:
+    print("FAIL: expected no in-cluster stores-postgres rule when stores.postgres.enabled=false", file=sys.stderr)
+    sys.exit(1)
+if "port: 5432" not in policy:
+    print("FAIL: managed dashboard NetworkPolicy must allow TCP 5432 for external Postgres", file=sys.stderr)
+    sys.exit(1)
+print("OK: managed NetworkPolicy allows external Postgres on 5432")
+PY
+
+# Shared CLAWQL_HOME: a 0600 file written as the console user must be readable
+# and updatable as the gateway user. File modes stay 0600.
+python3 - "${TMP_PROD}" <<'PY'
+import os
+import subprocess
+import sys
+import tempfile
+
+text = open(sys.argv[1], encoding="utf-8").read()
+
+def deployment_ids(pred):
+    for doc in text.split("---"):
+        if "kind: Deployment" not in doc or not pred(doc):
+            continue
+        user = group = None
+        for line in doc.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("runAsUser:") and user is None:
+                user = int(stripped.split(":", 1)[1])
+            if stripped.startswith("runAsGroup:") and group is None:
+                group = int(stripped.split(":", 1)[1])
+        return user, group
+    return None, None
+
+console_user, console_group = deployment_ids(
+    lambda doc: "app.kubernetes.io/component: dashboard" in doc
+)
+gateway_user, gateway_group = deployment_ids(
+    lambda doc: "name: clawql-mcp-http\n" in doc and "app.kubernetes.io/component: dashboard" not in doc
+)
+if None in (console_user, console_group, gateway_user, gateway_group):
+    print("FAIL: could not read console and gateway runAsUser/runAsGroup", file=sys.stderr)
+    sys.exit(1)
+if (console_user, console_group) != (gateway_user, gateway_group):
+    print(
+        f"FAIL: console identity {console_user}:{console_group} differs from gateway {gateway_user}:{gateway_group}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+workdir = tempfile.mkdtemp(prefix="clawql-home-uid-")
+path = os.path.join(workdir, "api-keys.json")
+writer = (
+    "import os,sys\n"
+    "path=sys.argv[1]\n"
+    "fd=os.open(path, os.O_WRONLY|os.O_CREAT|os.O_TRUNC, 0o600)\n"
+    "os.write(fd, b'console-wrote')\n"
+    "os.close(fd)\n"
+    "os.chmod(path, 0o600)\n"
+    "mode=os.stat(path).st_mode & 0o777\n"
+    "if mode != 0o600:\n"
+    "    raise SystemExit('console write mode was %s, expected 0600' % oct(mode))\n"
+)
+cleanup = (
+    "import os,sys\n"
+    "path=sys.argv[1]\n"
+    "if os.path.exists(path):\n"
+    "    os.remove(path)\n"
+)
+reader = (
+    "import os,sys\n"
+    "path=sys.argv[1]\n"
+    "data=open(path,'rb').read()\n"
+    "if data != b'console-wrote':\n"
+    "    raise SystemExit('gateway could not read console file')\n"
+    "fd=os.open(path, os.O_WRONLY|os.O_TRUNC)\n"
+    "os.write(fd, b'gateway-updated')\n"
+    "os.close(fd)\n"
+    "os.chmod(path, 0o600)\n"
+    "mode=os.stat(path).st_mode & 0o777\n"
+    "if mode != 0o600:\n"
+    "    raise SystemExit('file mode loosened to %s' % oct(mode))\n"
+)
+
+def run_as(uid, gid, code, target):
+    cmd = [
+        "sudo", "-n", "setpriv",
+        f"--reuid={uid}", f"--regid={gid}", "--clear-groups",
+        "python3", "-c", code, target,
+    ]
+    subprocess.run(cmd, check=True)
+
+try:
+    os.chmod(workdir, 0o777)
+    run_as(console_user, console_group, writer, path)
+    run_as(gateway_user, gateway_group, reader, path)
+    verify = (
+        "import sys\n"
+        "data=open(sys.argv[1], encoding='utf-8').read()\n"
+        "if data != 'gateway-updated':\n"
+        "    raise SystemExit('gateway update of the console file did not stick')\n"
+    )
+    run_as(gateway_user, gateway_group, verify, path)
+finally:
+    try:
+        run_as(console_user, console_group, cleanup, path)
+    except subprocess.CalledProcessError:
+        run_as(gateway_user, gateway_group, cleanup, path)
+    os.rmdir(workdir)
+
+print("OK: console-written 0600 file is read and updated as the gateway user")
+PY
+
+if ! grep -q "mountable by both pods" manifests/charts/clawql-mcp/values.yaml; then
+  echo "FAIL: values.yaml must state the shared volume must be mountable by both pods" >&2
+  exit 1
+fi
+if ! grep -q "mountable by the console and" manifests/charts/clawql-mcp/values-managed-production.yaml; then
+  echo "FAIL: production values must state the shared volume must be mountable by the console and gateway pods" >&2
+  exit 1
+fi
+echo "OK: managed values require a volume both pods can mount"
+
+# Dockerfile must copy and build packages the console image needs (T14 clawql-inference
+# and its workspace deps). T16/T18/T26/T44 packages are checked when they are dashboard deps.
+python3 - <<'PY'
+from pathlib import Path
+import json
+import sys
+
+dockerfile = Path("apps/dashboard/Dockerfile").read_text(encoding="utf-8")
+dash = json.loads(Path("apps/dashboard/package.json").read_text(encoding="utf-8"))
+deps = {**dash.get("dependencies", {}), **dash.get("devDependencies", {})}
+
+# Always required by T30a until/unless the console drops them.
+required = ["clawql-inference", "clawql-mcp-events"]
+# Present on the console today, plus any file: workspace deps.
+for name, spec in deps.items():
+    if isinstance(spec, str) and spec.startswith("file:../../packages/"):
+        required.append(name)
+
+# Later launch tasks: include when the dashboard already depends on them.
+later = {
+    "T16": [],
+    "T18": ["mcp-api-adapter"],
+    "T26": ["clawql-automation"],
+    "T44": ["clawql-documents"],
+}
+for task, pkgs in later.items():
+    for pkg in pkgs:
+        if pkg in deps:
+            required.append(pkg)
+        else:
+            print(f"OK: {task} package {pkg} is not a dashboard dependency yet")
+
+missing = []
+for pkg in sorted(set(required)):
+    copy_pkg = f"COPY packages/{pkg}/package.json packages/{pkg}/"
+    copy_src = f"COPY packages/{pkg} packages/{pkg}"
+    if copy_pkg not in dockerfile or copy_src not in dockerfile:
+        missing.append(pkg)
+        continue
+    if f"-w {pkg}" not in dockerfile and f"-w {pkg} " not in dockerfile:
+        # build/ci lines use -w name
+        if f" {pkg}" not in dockerfile and f"-w {pkg}" not in dockerfile:
+            missing.append(pkg)
+
+if "COPY packages/clawql-inference packages/clawql-inference" not in dockerfile:
+    missing.append("clawql-inference-src")
+
+if missing:
+    print("FAIL: apps/dashboard/Dockerfile missing package copies/builds:", ", ".join(missing), file=sys.stderr)
+    sys.exit(1)
+
+# Docling remains the document-reading container already in the chart (T44).
+pipeline = Path("manifests/charts/clawql-mcp/templates/document-pipeline-stack.yaml").read_text(encoding="utf-8")
+if "documentPipeline.docling" not in pipeline and ".Values.documentPipeline.docling" not in pipeline:
+    print("FAIL: document-pipeline-stack.yaml does not mention Docling", file=sys.stderr)
+    sys.exit(1)
+print("OK: dashboard Dockerfile package copies and Docling container")
+PY
+
+echo "helm-dashboard-template-tests OK"
