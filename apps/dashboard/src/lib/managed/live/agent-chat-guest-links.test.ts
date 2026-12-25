@@ -276,4 +276,45 @@ describe("Agent Chat guest links", () => {
     expect(error.status).toBe(403);
     expect(error.message).toBe("Guest links are read-only");
   });
+
+  it("redacts a fake API key inside a guest-visible message", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home);
+    const orgId = "org_guest_key";
+    const fakeKey = "sk-fakeabcdefghijklmnopqrstuvwxyz012345";
+    const saved = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId,
+        env,
+        mutate: (sessions) => {
+          let next = createAgentChatSession({
+            title: "Key seed",
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            createdByUserId: "user_member",
+          });
+          next = appendAgentChatMessage(next, "operator", `please use ${fakeKey}`);
+          return { sessions: replaceAgentChatSession(sessions, next), result: next };
+        },
+      })
+    );
+    const created = await Effect.runPromise(
+      createAgentChatGuestLinkEffect({
+        orgId,
+        sessionId: saved.id,
+        actorUserId: "user_member",
+        actor: "member@example.com",
+        ttlMs: 60 * 60 * 1000,
+        env,
+      })
+    );
+    const view = await Effect.runPromise(
+      readAgentChatGuestViewEffect({ orgId, token: created.token, env })
+    );
+    expect(view.messages[0]?.text).toContain("[API key omitted]");
+    expect(view.messages[0]?.text).not.toContain(fakeKey);
+    expect(guestViewContainsSecrets(view, [fakeKey])).toBe(false);
+  });
 });

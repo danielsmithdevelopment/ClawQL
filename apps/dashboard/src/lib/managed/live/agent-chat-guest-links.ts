@@ -274,12 +274,15 @@ function recordedDecisions(session: AgentChatSession): AgentChatGuestDecision[] 
 const GUEST_PATH_RE =
   /(?:file:\/\/)?(?:\/(?:Users|home|tmp|var|opt|private|workspace)\/[^\s"'`]+|agent-workspaces\/[^\s"'`]+)/g;
 const GUEST_CLONE_URL_RE = /https?:\/\/[^\s"'`]*@[^\s"'`]+|https?:\/\/[^\s"'`]*\.git\b/gi;
+const GUEST_API_KEY_RE =
+  /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g;
 
-/** Drop absolute workspace paths and clone URLs from guest-visible decision text. */
+/** Drop absolute workspace paths, clone URLs, and API keys from guest-visible text. */
 export function redactAgentChatGuestText(text: string): string {
   return text
     .replace(GUEST_CLONE_URL_RE, "[clone URL omitted]")
-    .replace(GUEST_PATH_RE, "[path omitted]");
+    .replace(GUEST_PATH_RE, "[path omitted]")
+    .replace(GUEST_API_KEY_RE, "[API key omitted]");
 }
 
 function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
@@ -313,7 +316,7 @@ export function toAgentChatGuestView(
     messages: session.messages.map((message) => ({
       id: message.id,
       role: message.role,
-      text: message.text,
+      text: redactAgentChatGuestText(message.text),
       at: message.at,
     })),
     decisions: recordedDecisions(session),

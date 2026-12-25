@@ -249,6 +249,12 @@ export function AgentChatMessageList() {
             <details className="border-b px-4 py-1.5" data-testid="agent-chat-guest-links">
               <summary className="cursor-pointer text-xs text-muted-foreground">Guest link</summary>
               <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p
+                  className="w-full text-xs text-muted-foreground"
+                  data-testid="agent-chat-guest-warning"
+                >
+                  Anyone with this link can read the whole conversation until it expires.
+                </p>
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   Expiry
                   <select
