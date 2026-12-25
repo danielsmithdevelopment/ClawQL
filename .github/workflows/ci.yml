@@ -909,7 +909,7 @@ jobs:
     needs: [changes, lint, workflow-scripts]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -966,7 +966,7 @@ jobs:
             await admin.end();
           '
 
-      - name: Build packages imported by the runner Postgres tests
+      - name: Build packages imported by Postgres state tests
         run: |
           npm run build -w clawql-merkle &&
           npm run build -w clawql-providers &&
@@ -1007,7 +1007,9 @@ jobs:
             src/composition/gateway-auth.postgres.integration.test.ts
           (
             cd apps/dashboard &&
-            npx vitest run src/lib/managed/live/runners-postgres-race.test.ts
+            npx vitest run \
+              src/lib/managed/live/runners-postgres-race.test.ts \
+              src/lib/managed/live/org-export.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

@@ -8,8 +8,10 @@
  */
 import {
   OrgIdPathError,
+  readJsonObjectFile,
   resolveContainedOrgHomeEffect,
   sanitizeOrgIdEffect,
+  shouldUsePostgresJsonState,
 } from "clawql-core";
 import { Effect } from "effect";
 import { zipSync, strToU8 } from "fflate";
@@ -288,6 +290,10 @@ const readOrgTreeEffect = (input: {
             noteSkip(`org-home/${rel}`, "credential_path");
             continue;
           }
+          // Postgres mode: never copy a leftover Auth/api-keys.json from disk.
+          if (rel === "Auth/api-keys.json" && shouldUsePostgresJsonState(abs)) {
+            continue;
+          }
           const buf = await readFile(abs);
           const lower = rel.toLowerCase();
           const zipPath = `org-home/${rel}`;
@@ -341,6 +347,20 @@ const readOrgTreeEffect = (input: {
       });
       if (st?.isDirectory()) {
         await walk(orgRoot);
+      }
+
+      const apiKeysPath = join(orgRoot, "Auth", "api-keys.json");
+      if (shouldUsePostgresJsonState(apiKeysPath)) {
+        const body = await readJsonObjectFile(apiKeysPath);
+        if (body) {
+          const redacted = redactSecretFields(body, stats);
+          putZipEntry(
+            files,
+            budget,
+            "org-home/Auth/api-keys.json",
+            strToU8(`${JSON.stringify(redacted, null, 2)}\n`),
+          );
+        }
       }
 
       return {
