@@ -400,12 +400,13 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
     } = await import("clawql-core");
     const { Effect } = await import("effect");
     const existingCtx = getMcpRequestContext();
-    const orgId =
-      existingCtx?.orgId ??
-      existingCtx?.tenantId ??
-      env.CLAWQL_MANAGED_ORG_ID?.trim() ??
-      env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() ??
-      undefined;
+    const { issuedKeyOrgFromHeaders, orgIdForHostedV1 } = await import("./issued-key-org.js");
+    const keyOrg = await issuedKeyOrgFromHeaders(req.headers, env);
+    const orgId = orgIdForHostedV1({
+      keyOrgId: keyOrg?.orgId,
+      contextOrgId: existingCtx?.orgId ?? existingCtx?.tenantId,
+      env,
+    });
     const policy = await Effect.runPromise(loadDocumentDataPolicyEffect({ orgId, env }));
     const localModel = isLocalInferenceModelId(gatewayCompleteModel);
     const resolvedProvider = localModel
