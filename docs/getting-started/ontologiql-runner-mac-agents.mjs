@@ -67,7 +67,7 @@ async function runMacAgentTurns() {
   }
 
   const {
-    CLAUDE_AUTH_COMMAND,
+    CLAUDE_AUTH_CHECKOUT_COMMAND,
     CONSOLE_RUNNER_AGENT_LAUNCH,
     CONSOLE_RUNNER_AGENT_STATE_DIRS,
     CONSOLE_RUNNER_AGENT_STATE_FILES,
@@ -202,7 +202,7 @@ async function runMacAgentTurns() {
     }
     if (row.id === "claude" && !readClaudeAuth(launchEnv)) {
       console.log(
-        `UNAVAILABLE claude: Run \`${CLAUDE_AUTH_COMMAND}\` and paste CLAUDE_CODE_OAUTH_TOKEN from \`claude setup-token\`, or ANTHROPIC_API_KEY.`
+        `UNAVAILABLE claude: Run \`claude setup-token\`, then \`${CLAUDE_AUTH_CHECKOUT_COMMAND} oauth\` and paste CLAUDE_CODE_OAUTH_TOKEN, or use \`${CLAUDE_AUTH_CHECKOUT_COMMAND} api-key\` for ANTHROPIC_API_KEY.`
       );
       continue;
     }

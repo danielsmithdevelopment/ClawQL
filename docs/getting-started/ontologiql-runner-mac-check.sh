@@ -207,7 +207,7 @@ else
 fi
 
 echo "Agent commits are not signed. Network stays allowed."
-echo "The Keychain stays blocked. Claude uses a credential saved with ontologiql runner claude-auth. Antigravity cannot read a Mac Keychain login."
+echo "The Keychain stays blocked. Claude uses a credential saved with node bin/clawql.mjs runner claude-auth. Antigravity cannot read a Mac Keychain login."
 
 if command -v node >/dev/null 2>&1; then
   if ! AGENT_OUT=$(cd "$REPO_ROOT" && node "$SCRIPT_DIR/ontologiql-runner-mac-agents.mjs" "$ROOT" "$HOME_DIR"); then

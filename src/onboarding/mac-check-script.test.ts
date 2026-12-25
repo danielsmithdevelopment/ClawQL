@@ -41,6 +41,35 @@ describe("ontologiql runner mac check script", () => {
     expect(output).not.toMatch(/^PASS /m);
   });
 
+  it("documents checkout Mac-check commands without requiring ontologiql on PATH", () => {
+    const doc = readFileSync(
+      join(process.cwd(), "docs/getting-started/ontologiql-runner.md"),
+      "utf8"
+    );
+    for (const line of [
+      "claude setup-token",
+      "node bin/clawql.mjs runner claude-auth oauth",
+      "sh docs/getting-started/ontologiql-runner-mac-check.sh",
+      "node bin/clawql.mjs runner claude-auth api-key",
+    ]) {
+      expect(doc).toContain(line);
+    }
+    expect(doc).not.toMatch(
+      /```bash\ngit fetch origin cursor\/t11-mac-sandbox-0e26[\s\S]*?ontologiql runner claude-auth oauth/
+    );
+    const script = readFileSync(
+      join(process.cwd(), "docs/getting-started/ontologiql-runner-mac-check.sh"),
+      "utf8"
+    );
+    expect(script).toContain("node bin/clawql.mjs runner claude-auth");
+    const agents = readFileSync(
+      join(process.cwd(), "docs/getting-started/ontologiql-runner-mac-agents.mjs"),
+      "utf8"
+    );
+    expect(agents).toContain("CLAUDE_AUTH_CHECKOUT_COMMAND");
+    expect(agents).not.toContain("CLAUDE_AUTH_COMMAND}");
+  });
+
   it("treats a missing ~/.ssh folder as SKIP and keeps one paste block", () => {
     const script = readFileSync(
       join(process.cwd(), "docs/getting-started/ontologiql-runner-mac-check.sh"),

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ANTHROPIC_API_KEY,
+  CLAUDE_AUTH_CHECKOUT_COMMAND,
   CLAUDE_AUTH_COMMAND,
   CLAUDE_CODE_OAUTH_TOKEN,
   claudeAuthEnv,
@@ -15,6 +16,11 @@ import {
 } from "./claude-auth.js";
 
 describe("claude auth file", () => {
+  it("names checkout and global install save commands", () => {
+    expect(CLAUDE_AUTH_COMMAND).toBe("ontologiql runner claude-auth");
+    expect(CLAUDE_AUTH_CHECKOUT_COMMAND).toBe("node bin/clawql.mjs runner claude-auth");
+  });
+
   it("saves one documented credential with mode 0600 and does not keep a loose file", () => {
     const root = mkdtempSync(join(tmpdir(), "clawql-claude-auth-"));
     const env = { CLAWQL_HOME: root };

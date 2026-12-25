@@ -11,6 +11,9 @@ import { writeFileAtomic } from "./runner-files.js";
 
 export const CLAUDE_AUTH_COMMAND = "ontologiql runner claude-auth";
 
+/** Repo checkout Mac check: `ontologiql` is not on PATH until a global install. */
+export const CLAUDE_AUTH_CHECKOUT_COMMAND = "node bin/clawql.mjs runner claude-auth";
+
 /** Documented Claude Code credential names. Confirmed in current Claude docs. */
 export const CLAUDE_CODE_OAUTH_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN";
 export const ANTHROPIC_API_KEY = "ANTHROPIC_API_KEY";

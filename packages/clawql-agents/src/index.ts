@@ -351,6 +351,7 @@ export {
   resolveConsoleRunnerLaunch,
   ANTHROPIC_API_KEY,
   CLAUDE_AUTH_COMMAND,
+  CLAUDE_AUTH_CHECKOUT_COMMAND,
   CLAUDE_CODE_OAUTH_TOKEN,
   claudeAuthEnv,
   claudeAuthPath,
