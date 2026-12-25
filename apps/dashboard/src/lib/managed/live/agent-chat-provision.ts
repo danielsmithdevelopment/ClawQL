@@ -21,6 +21,11 @@ import {
   resolveAgentChatGithubTokenEffect,
 } from "@/lib/managed/live/agent-chat-github-token";
 import {
+  githubApiBase,
+  githubGetJson,
+  type GithubFetch,
+} from "@/lib/managed/live/agent-chat-github-api";
+import {
   assertHostExecutionAllowed,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
@@ -522,31 +527,122 @@ export type AgentChatRepoListResult = {
   readonly reason: string | null;
 };
 
+const defaultGithubFetch: GithubFetch = (url, init) => fetch(url, init);
+
+/** Customer-actionable copy when GitHub rejects repository listing. */
+export function githubRepositoryListFailureReason(status: number): string {
+  if (status === 401) {
+    return "Reconnect GitHub in Ontologiql — your stored token was rejected.";
+  }
+  if (status === 403) {
+    return "Ontologiql cannot list your GitHub repositories with this token. Reconnect GitHub or grant the token the repo scope.";
+  }
+  if (status >= 500) {
+    return "GitHub is temporarily unavailable. Try again in a few minutes.";
+  }
+  return `GitHub returned an error (HTTP ${status}) while listing repositories. Reconnect GitHub in Ontologiql if this continues.`;
+}
+
+function agentChatRepoListItemsFromFullNames(
+  rows: Array<{ readonly fullName: string; readonly defaultBranch: string }>,
+  env: NodeJS.ProcessEnv
+): AgentChatRepoListItem[] {
+  return rows
+    .map((row) => {
+      const parsedName = parseRepositoryFullName(row.fullName);
+      if (!parsedName) return null;
+      return {
+        fullName: row.fullName,
+        cloneUrl: deriveHttpsCloneUrl(parsedName.owner, parsedName.name, env),
+        defaultBranch: row.defaultBranch || "main",
+      } satisfies AgentChatRepoListItem;
+    })
+    .filter((row): row is AgentChatRepoListItem => row !== null);
+}
+
+function reposFromGithubApiPayload(body: unknown, env: NodeJS.ProcessEnv): AgentChatRepoListItem[] {
+  if (!Array.isArray(body)) return [];
+  const rows = body.map((row) => {
+    if (!row || typeof row !== "object") return null;
+    const record = row as { full_name?: unknown; default_branch?: unknown };
+    const fullName = typeof record.full_name === "string" ? record.full_name : "";
+    const defaultBranch =
+      typeof record.default_branch === "string" && record.default_branch.trim()
+        ? record.default_branch.trim()
+        : "main";
+    return fullName ? { fullName, defaultBranch } : null;
+  });
+  return agentChatRepoListItemsFromFullNames(
+    rows.filter((row): row is { fullName: string; defaultBranch: string } => row !== null),
+    env
+  );
+}
+
+function reposFromGhCliPayload(body: unknown, env: NodeJS.ProcessEnv): AgentChatRepoListItem[] {
+  if (!Array.isArray(body)) return [];
+  const rows = body.map((row) => {
+    if (!row || typeof row !== "object") return null;
+    const record = row as {
+      nameWithOwner?: unknown;
+      defaultBranchRef?: { name?: unknown };
+    };
+    const fullName = typeof record.nameWithOwner === "string" ? record.nameWithOwner : "";
+    const defaultBranch =
+      typeof record.defaultBranchRef?.name === "string" && record.defaultBranchRef.name
+        ? record.defaultBranchRef.name
+        : "main";
+    return fullName ? { fullName, defaultBranch } : null;
+  });
+  return agentChatRepoListItemsFromFullNames(
+    rows.filter((row): row is { fullName: string; defaultBranch: string } => row !== null),
+    env
+  );
+}
+
+const listAgentChatRepositoriesViaGithubApiEffect = (input: {
+  readonly token: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly limit: number;
+  readonly fetchImpl?: GithubFetch;
+}): Effect.Effect<AgentChatRepoListResult, never> =>
+  Effect.gen(function* () {
+    const fetchImpl = input.fetchImpl ?? defaultGithubFetch;
+    const host = allowedAgentChatGitHosts(input.env)[0] ?? DEFAULT_GIT_HOST;
+    const api = githubApiBase(host, input.env);
+    const url = `${api}/user/repos?per_page=${input.limit}&sort=updated`;
+    const result = yield* Effect.tryPromise({
+      try: () => githubGetJson(fetchImpl, url, input.token),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.orElseSucceed(() => ({ ok: false as const, status: 0 })));
+    if (!result.ok) {
+      return {
+        repositories: [],
+        reason:
+          result.status === 0
+            ? "Ontologiql could not reach GitHub. Check your network and try again."
+            : githubRepositoryListFailureReason(result.status),
+      };
+    }
+    return {
+      repositories: reposFromGithubApiPayload(result.body, input.env),
+      reason: null,
+    };
+  });
+
 /**
  * List repositories the org token can see (best-effort). Empty list when `gh`/token missing.
  * cloneUrl in the response is always derived (never a third-party host from gh metadata).
- * Hosted mode still returns an empty list and never starts `gh` (T01).
+ * Hosted mode lists through GitHub's REST API and never starts `gh` (T01).
  */
 export const listAgentChatRepositoriesEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly limit?: number;
+  readonly fetchImpl?: GithubFetch;
 }): Effect.Effect<AgentChatRepoListResult, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    // T01: hosted servers never start `gh`, and this return happens before any
-    // server GitHub token is read. Org-vault lookup is allowed so a missing
-    // customer token can still return the connect reason.
-    if (isHostedExecutionBlocked(env)) {
-      const hostedToken = yield* resolveAgentChatGithubTokenEffect({
-        orgId: input.orgId,
-        env,
-      });
-      return {
-        repositories: [],
-        reason: hostedToken ? null : CONNECT_GITHUB_REPOSITORIES_REASON,
-      };
-    }
+    const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
     const token = yield* resolveAgentChatGithubTokenEffect({
       orgId: input.orgId,
       env,
@@ -554,7 +650,16 @@ export const listAgentChatRepositoriesEffect = (input: {
     if (!token) {
       return { repositories: [], reason: CONNECT_GITHUB_REPOSITORIES_REASON };
     }
-    const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
+    // T01: hosted servers never start `gh`. Org-vault lookup already refused the
+    // server token when requireOrgVaultFromEnv is true.
+    if (isHostedExecutionBlocked(env)) {
+      return yield* listAgentChatRepositoriesViaGithubApiEffect({
+        token,
+        env,
+        limit,
+        fetchImpl: input.fetchImpl,
+      });
+    }
     const gh = env.CLAWQL_GH_BIN?.trim() || "gh";
     const result = yield* Effect.tryPromise({
       try: () =>
@@ -585,26 +690,9 @@ export const listAgentChatRepositoriesEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => ({ stdout: "[]" })));
 
     try {
-      const parsed = JSON.parse(result.stdout) as Array<{
-        nameWithOwner?: string;
-        defaultBranchRef?: { name?: string };
-      }>;
+      const parsed = JSON.parse(result.stdout) as unknown;
       return {
-        repositories: parsed
-          .map((row) => {
-            const fullName = typeof row.nameWithOwner === "string" ? row.nameWithOwner : "";
-            const parsedName = parseRepositoryFullName(fullName);
-            if (!parsedName) return null;
-            return {
-              fullName,
-              cloneUrl: deriveHttpsCloneUrl(parsedName.owner, parsedName.name, env),
-              defaultBranch:
-                typeof row.defaultBranchRef?.name === "string" && row.defaultBranchRef.name
-                  ? row.defaultBranchRef.name
-                  : "main",
-            } satisfies AgentChatRepoListItem;
-          })
-          .filter((row): row is AgentChatRepoListItem => row !== null),
+        repositories: reposFromGhCliPayload(parsed, env),
         reason: null,
       };
     } catch {
