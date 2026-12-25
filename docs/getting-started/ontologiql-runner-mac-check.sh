@@ -95,7 +95,9 @@ run_sandboxed() {
   sandbox-exec -f "$PROFILE" -- "$@"
 }
 
-if run_sandboxed cat "$HOME/.ssh" >/dev/null 2>&1 || run_sandboxed ls "$HOME/.ssh" >/dev/null 2>&1; then
+if [ ! -e "$HOME/.ssh" ]; then
+  fail "read ~/.ssh"
+elif run_sandboxed ls "$HOME/.ssh" >/dev/null 2>&1; then
   fail "read ~/.ssh"
 else
   pass "read ~/.ssh"
