@@ -106,19 +106,59 @@ export function ensureProjectWorktree(input: {
   }
   const worktree = join(runnerHome(env), "worktrees", sessionId);
   mkdirSync(join(runnerHome(env), "worktrees"), { recursive: true, mode: 0o700 });
-  if (existsSync(worktree)) return worktree;
+  if (existsSync(worktree)) {
+    const existing = readSessionWorktrees(env).find((row) => row.sessionId === sessionId);
+    if (!existing?.startCommit) {
+      rememberSessionWorktree({
+        sessionId,
+        projectFolder: folder,
+        worktree,
+        startCommit: gitHead(worktree),
+        env,
+      });
+    }
+    return worktree;
+  }
   const branch = `ontologiql/${shortSessionId(sessionId)}`;
   execFileSync("git", ["-C", folder, "worktree", "add", "-b", branch, worktree], {
     stdio: ["ignore", "pipe", "pipe"],
   });
-  rememberSessionWorktree({ sessionId, projectFolder: folder, worktree, env });
+  rememberSessionWorktree({
+    sessionId,
+    projectFolder: folder,
+    worktree,
+    startCommit: gitHead(worktree),
+    env,
+  });
   return worktree;
+}
+
+function gitHead(cwd: string): string | null {
+  try {
+    return execFileSync(
+      "git",
+      [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-C",
+        cwd,
+        "rev-parse",
+        "HEAD",
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }
+    ).trim();
+  } catch {
+    return null;
+  }
 }
 
 type SessionWorktreeRecord = {
   readonly sessionId: string;
   readonly projectFolder: string | null;
   readonly worktree: string;
+  readonly startCommit?: string | null;
 };
 
 function sessionWorktreePath(env: NodeJS.ProcessEnv): string {
@@ -150,16 +190,32 @@ export function rememberSessionWorktree(input: {
   readonly sessionId: string;
   readonly projectFolder: string | null;
   readonly worktree: string;
+  readonly startCommit?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): void {
   const env = input.env ?? process.env;
+  const previous = readSessionWorktrees(env).find((row) => row.sessionId === input.sessionId);
   const next = readSessionWorktrees(env).filter((row) => row.sessionId !== input.sessionId);
   next.push({
     sessionId: input.sessionId,
     projectFolder: input.projectFolder,
     worktree: input.worktree,
+    startCommit: input.startCommit ?? previous?.startCommit ?? gitHead(input.worktree),
   });
   writeSessionWorktrees(next, env);
+}
+
+export function readSessionStartCommit(input: {
+  readonly sessionId?: string;
+  readonly worktree?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): string | null {
+  const env = input.env ?? process.env;
+  const rows = readSessionWorktrees(env);
+  const row = input.sessionId
+    ? rows.find((item) => item.sessionId === input.sessionId)
+    : rows.find((item) => item.worktree === input.worktree);
+  return row?.startCommit?.trim() || null;
 }
 
 function gitSafe(args: readonly string[]): void {

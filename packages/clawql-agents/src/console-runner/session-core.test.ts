@@ -305,6 +305,156 @@ describe("console runner session core", () => {
     expect(seen.find((row) => row.event.type === "session.started")?.seq).toBe(10);
   });
 
+  it("does not report idle after start before the prompt finishes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-noidle-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, fakeAcpAgent(commonHandlers), "utf8");
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_noidle", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    const startedAt = seen.findIndex((row) => row.event.type === "session.started");
+    expect(startedAt).toBeGreaterThanOrEqual(0);
+    expect(
+      seen
+        .slice(startedAt + 1)
+        .some((row) => row.event.type === "session.status" && row.event.status === "idle")
+    ).toBe(false);
+  });
+
+  it("keeps follow-up memory from message 1, including after a runner restart", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-memory-"));
+    const agentPath = join(root, "fake-acp");
+    const memPath = join(root, "agent-mem.txt");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_mem" } }) + "\\n");
+    } else if (msg.method === "session/load") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } }) + "\\n");
+    } else if (msg.method === "session/prompt") {
+      const text = (msg.params && msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "";
+      const fs = require("node:fs");
+      const mem = ${JSON.stringify(memPath)};
+      if (text.includes("remember alpha")) fs.writeFileSync(mem, "alpha");
+      const known = fs.existsSync(mem) ? fs.readFileSync(mem, "utf8") : "";
+      const reply = text.includes("what was the codeword")
+        ? (known || (text.includes("alpha") ? "alpha" : "missing"))
+        : "saved";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: reply } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const first = await startCore({ root, agentPath });
+    await first.core.handle(
+      envelope("acs_mem", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    await first.core.handle(
+      envelope("acs_mem", 2, { type: "session.prompt", text: "remember alpha" }),
+      "org_live"
+    );
+    await first.core.handle(
+      envelope("acs_mem", 3, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    await first.core.handle(
+      envelope("acs_mem", 4, { type: "session.prompt", text: "what was the codeword" }),
+      "org_live"
+    );
+    expect(
+      first.seen.some((row) => row.event.type === "message.append" && row.event.text === "alpha")
+    ).toBe(true);
+
+    const restarted = await startCore({ root, agentPath });
+    await restarted.core.handle(
+      envelope("acs_mem", 5, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        lastSeq: 20,
+      }),
+      "org_live"
+    );
+    await restarted.core.handle(
+      envelope("acs_mem", 6, { type: "session.prompt", text: "what was the codeword" }),
+      "org_live"
+    );
+    expect(
+      restarted.seen.some(
+        (row) => row.event.type === "message.append" && row.event.text === "alpha"
+      )
+    ).toBe(true);
+  });
+
+  it("sends the earlier conversation when the agent cannot load a session", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-history-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      const text = (msg.params && msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "";
+      const reply = text.includes("what was the codeword")
+        ? (text.includes("remember alpha") ? "alpha" : "missing")
+        : "saved";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: reply } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_hist", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_hist", 2, { type: "session.prompt", text: "remember alpha" }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_hist", 3, { type: "session.prompt", text: "what was the codeword" }),
+      "org_live"
+    );
+    expect(
+      seen.some((row) => row.event.type === "message.append" && row.event.text === "alpha")
+    ).toBe(true);
+  });
+
   it("sends unknown_session after the remembered last seq", async () => {
     const root = await mkdtemp(join(tmpdir(), "clawql-core-unknown-"));
     const agentPath = join(root, "fake-acp");

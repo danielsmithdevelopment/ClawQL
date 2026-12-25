@@ -155,11 +155,11 @@ export const listAgentChatProvidersEffect = (
       const coding: AgentChatProvider[] = catalog.map((agent) => {
         const reported = online
           .flatMap((row) => row.capabilities?.agents ?? [])
-          .find((row) => row.id === agent.id);
+          .find((row) => row.id === agent.id && row.available);
         const anyReported = mine
           .flatMap((row) => row.capabilities?.agents ?? [])
           .find((row) => row.id === agent.id);
-        const available = Boolean(reported?.available);
+        const available = Boolean(reported);
         let reason: string | null = HOSTED_CODING_AGENT_UNAVAILABLE_REASON;
         if (available) reason = null;
         else if (mine.length > 0 && online.length === 0) {

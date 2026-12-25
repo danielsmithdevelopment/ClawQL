@@ -7,9 +7,13 @@ import { POST as postEvents } from "@/app/api/runner/v1/events/route";
 import { POST as postHello } from "@/app/api/runner/v1/hello/route";
 import {
   decideAgentChatPermissionEffect,
+  drainHostedQueuedPromptEffect,
+  listAgentChatProvidersEffect,
   sendAgentChatTurnEffect,
   stopAgentChatTurnEffect,
 } from "@/lib/managed/live/agent-chat-turn";
+import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
+import { RUNNER_COMMAND_LIMIT } from "@/lib/managed/live/runner-channel";
 import {
   delegateAgentChatSessionEffect,
   deleteAgentChatSessionEffect,
@@ -93,6 +97,12 @@ describe("T10 coding-agent turns on the customer's computer", () => {
     await provisionInternalWireOrg(ORG_A, ORG_B);
     await ensureInternalWireMember({ orgId: ORG_A, userId: "user-a", email: "a@example.test" });
     await ensureInternalWireMember({ orgId: ORG_A, userId: "user-b", email: "b@example.test" });
+    await ensureInternalWireMember({
+      orgId: ORG_A,
+      userId: "user-admin",
+      email: "admin@example.test",
+      orgRole: "manager",
+    });
     await ensureInternalWireMember({ orgId: ORG_B, userId: "user-c", email: "c@example.test" });
     resetRunnerChannelTimersForTests();
   });
@@ -383,6 +393,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
         decision: "allow-once",
         orgId: ORG_A,
         actor: "a@example.test",
+        actorUserId: "user-a",
         argumentDigest: "sha256:changed",
       })
     );
@@ -394,6 +405,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
         decision: "allow-once",
         orgId: ORG_A,
         actor: "a@example.test",
+        actorUserId: "user-a",
         argumentDigest: "sha256:abc",
       })
     );
@@ -455,6 +467,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
         decision: "reject-once",
         orgId: ORG_A,
         actor: "a@example.test",
+        actorUserId: "user-a",
         argumentDigest: "sha256:def",
       })
     );
@@ -630,5 +643,400 @@ describe("T10 coding-agent turns on the customer's computer", () => {
     const queued = await commands(ORG_A, paired.runnerId);
     const cleanup = queued.find((row) => row.envelope.event.type === "session.close");
     expect(cleanup?.persist).toBe(true);
+  });
+
+  it("refuses a hosted coding-agent turn that used local-only document text", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const created = createAgentChatSession({
+      title: "Contract",
+      codingAgent: null,
+      providerId: "local",
+      providerLabel: "Local model",
+      modelId: "llama",
+      createdByUserId: "user-a",
+    });
+    const saved = await saveSession(ORG_A, process.env, {
+      ...created,
+      localOnly: true,
+      runnerId: paired.runnerId,
+      projectId: "proj_app",
+    });
+    const blocked = await Effect.runPromiseExit(
+      sendAgentChatTurnEffect({
+        prompt: "hand this to Claude",
+        sessionId: saved.id,
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+        changeAgent: true,
+      })
+    );
+    expect(blocked._tag).toBe("Failure");
+    if (blocked._tag === "Failure") {
+      expect(String(blocked.cause)).toMatch(/local-only document text/);
+    }
+  });
+
+  it("keeps a hosted thread on its provider and refuses an unavailable model", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "edit",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG_A,
+        mutate: (sessions) => {
+          const current = sessions.find((row) => row.id === started.id) ?? started;
+          const idle = { ...current, status: "idle" as const };
+          return {
+            sessions: sessions.map((row) => (row.id === idle.id ? idle : row)),
+            result: idle,
+          };
+        },
+      })
+    );
+    const switched = await Effect.runPromiseExit(
+      sendAgentChatTurnEffect({
+        prompt: "switch",
+        sessionId: started.id,
+        providerId: "codex",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+      })
+    );
+    expect(switched._tag).toBe("Failure");
+    const badModel = await Effect.runPromiseExit(
+      sendAgentChatTurnEffect({
+        prompt: "model",
+        sessionId: started.id,
+        providerId: "claude",
+        modelId: "not-a-real-model",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+      })
+    );
+    expect(badModel._tag).toBe("Failure");
+  });
+
+  it("lets only the computer owner approve, including when the actor is an admin", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "edit",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await postRunnerEvents(paired.token, [
+      event(started.id, 1, {
+        type: "session.started",
+        hostLabel: "box",
+        workspaceRoot: "",
+        codingAgent: "claude",
+        runnerKind: "remote",
+      }),
+      event(started.id, 2, {
+        type: "permission.request",
+        permissionId: "perm_owner",
+        prompt: "Read notes.txt",
+        argumentDigest: "sha256:own",
+        wormEntryId: null,
+      }),
+    ]);
+    const other = await Effect.runPromiseExit(
+      decideAgentChatPermissionEffect({
+        permissionId: "perm_owner",
+        decision: "allow-once",
+        orgId: ORG_A,
+        actor: "b@example.test",
+        actorUserId: "user-b",
+        argumentDigest: "sha256:own",
+      })
+    );
+    expect(other._tag).toBe("Failure");
+    const admin = await Effect.runPromiseExit(
+      decideAgentChatPermissionEffect({
+        permissionId: "perm_owner",
+        decision: "allow-once",
+        orgId: ORG_A,
+        actor: "admin@example.test",
+        actorUserId: "user-admin",
+        argumentDigest: "sha256:own",
+      })
+    );
+    expect(admin._tag).toBe("Failure");
+    const owner = await Effect.runPromise(
+      decideAgentChatPermissionEffect({
+        permissionId: "perm_owner",
+        decision: "allow-once",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        argumentDigest: "sha256:own",
+      })
+    );
+    expect(owner.pendingPermission?.delivery).toBe("sent");
+  });
+
+  it("sends a queued follow-up once when the turn ends, even if two servers drain", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "first",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    const queuedTurn = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "second",
+        sessionId: started.id,
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+      })
+    );
+    expect(queuedTurn.queued?.some((item) => item.text === "second")).toBe(true);
+    await postRunnerEvents(paired.token, [
+      event(started.id, 1, {
+        type: "session.started",
+        hostLabel: "box",
+        workspaceRoot: "",
+        codingAgent: "claude",
+        runnerKind: "remote",
+      }),
+      event(started.id, 2, { type: "session.status", status: "working", reason: null }),
+      event(started.id, 3, { type: "session.status", status: "idle", reason: null }),
+    ]);
+    await Promise.all([
+      Effect.runPromise(
+        drainHostedQueuedPromptEffect({ orgId: ORG_A, sessionId: started.id, env: process.env })
+      ),
+      Effect.runPromise(
+        drainHostedQueuedPromptEffect({ orgId: ORG_A, sessionId: started.id, env: process.env })
+      ),
+    ]);
+    const loaded = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: started.id, orgId: ORG_A })
+    );
+    expect(loaded?.queued ?? []).toEqual([]);
+    const queued = await commands(ORG_A, paired.runnerId);
+    const prompts = queued.filter(
+      (row) => row.envelope.event.type === "session.prompt" && row.envelope.event.text === "second"
+    );
+    expect(prompts).toHaveLength(1);
+  });
+
+  it("marks the thread blocked when start and prompt cannot be queued", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const path = await Effect.runPromise(
+      resolveManagedStorePathEffect({
+        orgId: ORG_A,
+        segments: ["Dashboard", "runner-channel", paired.runnerId, "commands.json"],
+      })
+    );
+    const filler = Array.from({ length: RUNNER_COMMAND_LIMIT - 1 }, (_, index) => ({
+      seq: index + 1,
+      commandId: `cmd_fill_${index}`,
+      sessionId: "acs_fill",
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      persist: false,
+      envelope: {
+        protocolVersion: 1,
+        direction: "console_to_runner",
+        sessionId: "acs_fill",
+        seq: index + 1,
+        at: new Date().toISOString(),
+        event: { type: "session.cancel" },
+      },
+    }));
+    const { mkdir } = await import("node:fs/promises");
+    const { dirname } = await import("node:path");
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(
+      path,
+      `${JSON.stringify({ nextSeq: RUNNER_COMMAND_LIMIT, commands: filler }, null, 2)}\n`
+    );
+    const blocked = await Effect.runPromiseExit(
+      sendAgentChatTurnEffect({
+        prompt: "edit",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    expect(blocked._tag).toBe("Failure");
+    const listed = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG_A,
+        mutate: (sessions) => ({
+          sessions,
+          result: sessions.find((row) => row.status === "blocked"),
+        }),
+      })
+    );
+    expect(listed?.status).toBe("blocked");
+    expect(listed?.reason).toBeTruthy();
+  });
+
+  it("marks the thread blocked when the prompt expires unread", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "edit",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await Effect.runPromise(
+      expireRunnerCommandsEffect({
+        orgId: ORG_A,
+        runnerId: paired.runnerId,
+        now: new Date(Date.now() + 60 * 60 * 1000),
+      })
+    );
+    const loaded = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: started.id, orgId: ORG_A })
+    );
+    expect(loaded?.status).toBe("blocked");
+    expect(loaded?.reason).toMatch(/did not respond/);
+  });
+
+  it("keeps a hosted thread working after session.started until the prompt finishes", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "edit",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await postRunnerEvents(paired.token, [
+      event(started.id, 1, {
+        type: "session.started",
+        hostLabel: "box",
+        workspaceRoot: "",
+        codingAgent: "claude",
+        runnerKind: "remote",
+      }),
+      event(started.id, 2, { type: "session.status", status: "working", reason: null }),
+    ]);
+    const mid = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "during",
+        sessionId: started.id,
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+      })
+    );
+    expect(mid.status).toBe("working");
+    expect(mid.queued?.some((item) => item.text === "during")).toBe(true);
+    const queued = await commands(ORG_A, paired.runnerId);
+    expect(queued.filter((row) => row.envelope.event.type === "session.start")).toHaveLength(1);
+  });
+
+  it("uses any online computer that has the agent installed", async () => {
+    const first = await pair(ORG_A, "user-a", "first");
+    const second = await pair(ORG_A, "user-a", "second");
+    const helloMissing = await postHello(
+      runnerRequest(first.token, "/api/runner/v1/hello", {
+        method: "POST",
+        body: JSON.stringify({
+          capabilities: {
+            ...capabilities,
+            agents: [{ id: "claude", label: "Claude Code", available: false, reason: "missing" }],
+          },
+        }),
+      })
+    );
+    expect(helloMissing.status).toBe(200);
+    const helloReady = await postHello(
+      runnerRequest(second.token, "/api/runner/v1/hello", {
+        method: "POST",
+        body: JSON.stringify({ capabilities }),
+      })
+    );
+    expect(helloReady.status).toBe(200);
+    const providers = await Effect.runPromise(
+      listAgentChatProvidersEffect(process.env, ORG_A, "user-a")
+    );
+    expect(providers.find((row) => row.id === "claude")?.available).toBe(true);
+  });
+
+  it("clears a change that no longer exists", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "edit",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await postRunnerEvents(paired.token, [
+      event(started.id, 1, {
+        type: "change.upsert",
+        path: "gone.md",
+        status: "added",
+        diff: "old",
+      }),
+      event(started.id, 2, { type: "change.remove", path: "gone.md" }),
+    ]);
+    const loaded = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: started.id, orgId: ORG_A })
+    );
+    expect(loaded?.changes?.some((change) => change.path === "gone.md")).toBe(false);
   });
 });

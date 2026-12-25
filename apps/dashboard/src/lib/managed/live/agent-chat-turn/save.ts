@@ -103,9 +103,11 @@ export async function saveSession(
             ? (session.activity ?? current?.activity ?? [])
             : (current?.activity ?? []);
         const changes =
-          (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
-            ? (session.changes ?? current?.changes ?? [])
-            : (current?.changes ?? []);
+          runnerEventSeq != null
+            ? (session.changes ?? [])
+            : (session.changes?.length ?? 0) >= (current?.changes?.length ?? 0)
+              ? (session.changes ?? current?.changes ?? [])
+              : (current?.changes ?? []);
         const merged = current ? { ...session, messages, queued, activity, changes } : session;
         const texts = [
           ...merged.messages.map((message) => message.text),

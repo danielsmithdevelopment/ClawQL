@@ -10,7 +10,7 @@ import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
-import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
+import type { AcpInitializeResult, AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
 
 import {
@@ -18,8 +18,17 @@ import {
   CustomerWorkspaceError,
   rememberSessionWorktree,
   removeSessionWorktree,
+  readSessionStartCommit,
 } from "./customer-workspace.js";
-import { diffSessionWorktree } from "./worktree-diff.js";
+import {
+  appendThreadTranscript,
+  readThreadAcpSessionId,
+  readThreadChangePaths,
+  readThreadTranscript,
+  rememberThreadAcpSessionId,
+  rememberThreadChangePaths,
+} from "./runner-files.js";
+import { clipDiffForEncodedEvent, diffSessionWorktree } from "./worktree-diff.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
 import {
@@ -124,6 +133,30 @@ export function customerMcpServers(
     const url = server.url?.trim() ?? "";
     return url.startsWith("https://");
   });
+}
+
+function agentCanLoadSession(init: AcpInitializeResult): boolean {
+  const caps = init.agentCapabilities;
+  if (!caps || typeof caps !== "object") return false;
+  if (caps.loadSession === true) return true;
+  const session = caps.session;
+  return Boolean(session && typeof session === "object" && (session as { load?: unknown }).load);
+}
+
+function promptWithEarlierConversation(
+  sessionId: string,
+  text: string,
+  env: NodeJS.ProcessEnv
+): string {
+  const prior = readThreadTranscript(sessionId, env);
+  if (prior.length === 0) return text;
+  return [
+    "Prior conversation in this thread:",
+    ...prior.map((row) => (row.role === "user" ? `User: ${row.text}` : `Assistant: ${row.text}`)),
+    "",
+    "Current message:",
+    text,
+  ].join("\n");
 }
 
 export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): ConsoleRunnerCore {
@@ -303,17 +336,36 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           session.closeAcp = async () => {
             await Effect.runPromise(acp.close()).catch(() => undefined);
           };
-          yield* acp.initialize();
-          const created = yield* acp.newSession({
-            cwd: session.workspaceRoot,
-            mcpServers:
-              session.codingAgent === "openclaw"
-                ? null
-                : ((mode === "customer"
-                    ? customerMcpServers(session.mcpServers)
-                    : session.mcpServers) as readonly AcpMcpServerRef[]),
-            additionalDirectories: mode === "customer" ? [] : session.additionalDirectories,
-          });
+          const initialized = yield* acp.initialize();
+          const mcpServers =
+            session.codingAgent === "openclaw"
+              ? null
+              : ((mode === "customer"
+                  ? customerMcpServers(session.mcpServers)
+                  : session.mcpServers) as readonly AcpMcpServerRef[]);
+          const additionalDirectories = mode === "customer" ? [] : session.additionalDirectories;
+          const savedAcpId =
+            session.acpSessionId?.trim() || readThreadAcpSessionId(session.sessionId, env);
+          let created: { sessionId: string } | null = null;
+          let loaded = false;
+          if (savedAcpId && agentCanLoadSession(initialized)) {
+            created = yield* acp
+              .loadSession({
+                sessionId: savedAcpId,
+                cwd: session.workspaceRoot,
+                mcpServers,
+                additionalDirectories,
+              })
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            loaded = created != null;
+          }
+          if (!created) {
+            created = yield* acp.newSession({
+              cwd: session.workspaceRoot,
+              mcpServers,
+              additionalDirectories,
+            });
+          }
           const applied = yield* applyAcpSessionModelEffect({
             sessionId: created.sessionId,
             session: created,
@@ -328,17 +380,22 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             });
           }
           session.acpSessionId = created.sessionId;
+          rememberThreadAcpSessionId(session.sessionId, created.sessionId, env);
           session.cancelAcp = async () => {
             await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
           };
+          const promptText = loaded
+            ? text
+            : promptWithEarlierConversation(session.sessionId, text, env);
           yield* acp.prompt({
             sessionId: created.sessionId,
-            prompt: [{ type: "text", text }],
+            prompt: [{ type: "text", text: promptText }],
           });
         }).pipe(Effect.provide(layer))
       );
       flushDelta();
       const reply = chunks.join("").trim();
+      appendThreadTranscript(session.sessionId, "user", text, env);
       if (reply) {
         emitTo(session, {
           type: "message.append",
@@ -346,17 +403,38 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           role: "agent",
           text: reply,
         });
+        appendThreadTranscript(session.sessionId, "assistant", reply, env);
       }
       if (mode === "customer") {
-        const diff = diffSessionWorktree(session.workspaceRoot);
+        const startCommit = readSessionStartCommit({
+          sessionId: session.sessionId,
+          worktree: session.workspaceRoot,
+          env,
+        });
+        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
+        const nextPaths = new Set(diff.changes.map((change) => change.path));
+        for (const previous of readThreadChangePaths(session.sessionId, env)) {
+          if (!nextPaths.has(previous)) {
+            emitTo(session, { type: "change.remove", path: previous });
+          }
+        }
         for (const change of diff.changes) {
-          emitTo(session, {
-            type: "change.upsert",
+          const clipped = clipDiffForEncodedEvent({
+            sessionId: session.sessionId,
+            seq: session.seq + 1,
+            at: nowIso(),
             path: change.path,
             status: change.status,
             diff: change.diff,
           });
+          emitTo(session, {
+            type: "change.upsert",
+            path: change.path,
+            status: change.status,
+            diff: clipped,
+          });
         }
+        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
       }
       emitTo(session, { type: "session.status", status: "idle", reason: null });
     } catch (error) {
@@ -444,7 +522,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             : (event.mcpServers ?? []),
         additionalDirectories: mode === "customer" ? [] : (event.additionalDirectories ?? []),
         modelSecretRefs: mode === "customer" ? [] : (event.modelSecretRefs ?? []),
-        acpSessionId: null,
+        acpSessionId: readThreadAcpSessionId(envelope.sessionId, env),
         closeAcp: null,
         cancelAcp: null,
         parked: null,
@@ -459,7 +537,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         codingAgent: event.codingAgent,
         runnerKind: "remote",
       });
-      emitTo(session, { type: "session.status", status: "idle", reason: null });
+      emitTo(session, { type: "session.status", status: "working", reason: null });
       return;
     }
 

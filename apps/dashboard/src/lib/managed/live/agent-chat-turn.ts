@@ -9,6 +9,7 @@ export {
   visibleAgentReply,
 } from "./agent-chat-turn/providers";
 export { sendAgentChatTurnEffect } from "./agent-chat-turn/send";
+export { drainHostedQueuedPromptEffect } from "./agent-chat-turn/hosted-runner-turn";
 export {
   noteAgentChatConsoleRestartEffect,
   reattachAgentChatSessionEffect,

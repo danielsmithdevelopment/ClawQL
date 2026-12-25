@@ -324,19 +324,20 @@ export const expireRunnerCommandsForSessionEffect = (input: {
     return loaded ?? input.session;
   });
 
-export const enqueueRunnerCommandEffect = (input: {
+export const enqueueRunnerCommandsEffect = (input: {
   readonly orgId: string;
   readonly runnerId: string;
-  readonly envelope: ConsoleToRunnerEnvelope;
+  readonly envelopes: readonly ConsoleToRunnerEnvelope[];
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
-  /** Thread cleanup stays queued until the computer picks it up. */
   readonly persist?: boolean;
-}): Effect.Effect<QueuedCommand, RunnerChannelError> =>
+}): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
+    if (input.envelopes.length === 0) return [];
     yield* expireRunnerCommandsEffect(input);
+    const sessionId = input.envelopes[0]!.sessionId;
     const session = yield* getAgentChatSessionEffect({
-      id: input.envelope.sessionId,
+      id: sessionId,
       orgId: input.orgId,
       env: input.env,
       includeDeleted: true,
@@ -356,26 +357,29 @@ export const enqueueRunnerCommandEffect = (input: {
     }
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
-    let queued: QueuedCommand | null = null;
+    let queued: QueuedCommand[] = [];
     let full = false;
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(path, (current) => {
           const file = asCommands(current);
-          full = file.commands.length >= RUNNER_COMMAND_LIMIT;
+          full = file.commands.length + input.envelopes.length > RUNNER_COMMAND_LIMIT;
           if (full) return { nextSeq: file.nextSeq, commands: file.commands };
-          queued = {
-            seq: file.nextSeq,
+          queued = input.envelopes.map((envelope, index) => ({
+            seq: file.nextSeq + index,
             commandId: `cmd_${randomBytes(8).toString("hex")}`,
-            sessionId: input.envelope.sessionId,
+            sessionId: envelope.sessionId,
             createdAt: now.toISOString(),
             expiresAt: input.persist
               ? "9999-12-31T00:00:00.000Z"
               : new Date(now.getTime() + commandTtlMs(input.env ?? process.env)).toISOString(),
             persist: input.persist === true,
-            envelope: { ...input.envelope, seq: file.nextSeq },
+            envelope: { ...envelope, seq: file.nextSeq + index },
+          }));
+          return {
+            nextSeq: file.nextSeq + queued.length,
+            commands: [...file.commands, ...queued],
           };
-          return { nextSeq: file.nextSeq + 1, commands: [...file.commands, queued] };
         }),
       catch: () =>
         new RunnerChannelError({
@@ -383,7 +387,7 @@ export const enqueueRunnerCommandEffect = (input: {
           body: { error: "The channel is temporarily unavailable" },
         }),
     });
-    if (full || !queued) {
+    if (full || queued.length !== input.envelopes.length) {
       return yield* Effect.fail(
         new RunnerChannelError({ status: 400, body: { error: "Too many waiting commands" } })
       );
@@ -391,6 +395,32 @@ export const enqueueRunnerCommandEffect = (input: {
     watchRunnerCommands(input);
     return queued;
   });
+
+export const enqueueRunnerCommandEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly envelope: ConsoleToRunnerEnvelope;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+  /** Thread cleanup stays queued until the computer picks it up. */
+  readonly persist?: boolean;
+}): Effect.Effect<QueuedCommand, RunnerChannelError> =>
+  enqueueRunnerCommandsEffect({
+    orgId: input.orgId,
+    runnerId: input.runnerId,
+    envelopes: [input.envelope],
+    env: input.env,
+    now: input.now,
+    persist: input.persist,
+  }).pipe(
+    Effect.flatMap((rows) =>
+      rows[0]
+        ? Effect.succeed(rows[0])
+        : Effect.fail(
+            new RunnerChannelError({ status: 400, body: { error: "Too many waiting commands" } })
+          )
+    )
+  );
 
 export const acknowledgeAndListRunnerCommandsEffect = (input: {
   readonly orgId: string;
@@ -715,6 +745,16 @@ const applyOneEventEffect = (input: {
           body: { error: "The channel is temporarily unavailable" },
         }),
     });
+    if (event.type === "session.status" && event.status === "idle") {
+      const { drainHostedQueuedPromptEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn")
+      );
+      yield* drainHostedQueuedPromptEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+    }
     if (event.type === "message.append") {
       yield* clearAgentChatPartialEffect({
         orgId: input.orgId,

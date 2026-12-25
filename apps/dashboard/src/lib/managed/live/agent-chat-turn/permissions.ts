@@ -11,6 +11,7 @@ import {
 import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
 import { enqueueHostedRunnerControlEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
+import { getRunnerRecordEffect } from "@/lib/managed/live/runners";
 import {
   executeOpenAgentChatPullRequestEffect,
   parseOpenPullRequestArgs,
@@ -59,6 +60,7 @@ export const decideAgentChatPermissionEffect = (input: {
   readonly decision: "allow-once" | "reject-once";
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly argumentDigest?: string | null;
   readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
@@ -77,6 +79,20 @@ export const decideAgentChatPermissionEffect = (input: {
       return yield* Effect.fail(new Error("No parked permission with that id"));
     }
     const pending = current.pendingPermission;
+
+    if (current.runnerId) {
+      const runner = yield* getRunnerRecordEffect({
+        orgId: input.orgId,
+        runnerId: current.runnerId,
+        env,
+      }).pipe(Effect.mapError((err) => new Error(err.message)));
+      const actorUserId = input.actorUserId?.trim() || "";
+      if (!runner || !actorUserId || runner.ownerUserId !== actorUserId) {
+        return yield* Effect.fail(
+          new Error("Only the owner can approve an action on this computer")
+        );
+      }
+    }
 
     if (
       input.argumentDigest &&

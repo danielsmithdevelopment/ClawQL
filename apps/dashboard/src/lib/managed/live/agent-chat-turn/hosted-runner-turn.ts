@@ -26,7 +26,10 @@ import {
   HostedExecutionBlockedError,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
-import { enqueueRunnerCommandEffect } from "@/lib/managed/live/runner-channel";
+import {
+  enqueueRunnerCommandEffect,
+  enqueueRunnerCommandsEffect,
+} from "@/lib/managed/live/runner-channel";
 import {
   getRunnerRecordEffect,
   isRunnerOnline,
@@ -262,7 +265,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     const gatewayInjection = yield* resolveAgentChatMcpInjectionEffect({
       orgId: input.orgId,
       sessionId: session.id,
-      actorSub: input.actorUserId,
+      actorSub: input.actorUserId?.trim() || session.createdByUserId,
       codingAgent: session.codingAgent,
       localModel: false,
       env: injectionEnv,
@@ -293,34 +296,120 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     });
 
     const lastSeq = session.runnerEventSeq ?? 0;
-    yield* enqueueRunnerCommandEffect({
+    yield* enqueueRunnerCommandsEffect({
       orgId: input.orgId,
       runnerId: runner.id,
       env: input.env,
-      envelope: commandEnvelope(session.id, {
-        type: "session.start",
-        orgId: input.orgId,
-        workspaceRoot: "",
-        codingAgent: input.provider.id,
-        modelId: input.modelId,
-        hostPreference: "runner",
-        ...(projectId ? { projectId } : {}),
-        ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
-        lastSeq,
-      }),
-    }).pipe(Effect.mapError((err) => new Error(err.message || "Could not reach your computer")));
-    yield* enqueueRunnerCommandEffect({
-      orgId: input.orgId,
-      runnerId: runner.id,
-      env: input.env,
-      envelope: commandEnvelope(session.id, {
-        type: "session.prompt",
-        text: input.prompt,
-        queued: false,
-      }),
-    }).pipe(Effect.mapError((err) => new Error(err.message || "Could not reach your computer")));
-
+      envelopes: [
+        commandEnvelope(session.id, {
+          type: "session.start",
+          orgId: input.orgId,
+          workspaceRoot: "",
+          codingAgent: input.provider.id,
+          modelId: input.modelId,
+          hostPreference: "runner",
+          ...(projectId ? { projectId } : {}),
+          ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
+          lastSeq,
+        }),
+        commandEnvelope(session.id, {
+          type: "session.prompt",
+          text: input.prompt,
+          queued: false,
+        }),
+      ],
+    }).pipe(
+      Effect.catch((err) =>
+        Effect.gen(function* () {
+          const reason = err.message || "Could not reach your computer";
+          const blocked = {
+            ...appendAgentChatMessage(session, "system", reason),
+            status: "blocked" as const,
+            reason,
+            pendingPermission: null,
+            updatedAt: new Date().toISOString(),
+          };
+          yield* Effect.tryPromise({
+            try: () => saveSession(input.orgId, input.env, blocked),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          });
+          return yield* Effect.fail(new Error(reason));
+        })
+      )
+    );
     return session;
+  });
+
+export const drainHostedQueuedPromptEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession | null, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const claimed = yield* Effect.tryPromise({
+      try: async () => {
+        const { mutateAgentChatJournalEffect, replaceAgentChatSession } =
+          await import("@/lib/managed/live/agent-session-journal");
+        return Effect.runPromise(
+          mutateAgentChatJournalEffect({
+            orgId: input.orgId,
+            env,
+            mutate: (sessions) => {
+              const current = sessions.find((row) => row.id === input.sessionId);
+              if (!current) return { sessions, result: null };
+              if (current.status === "working" || current.status === "waiting_approval") {
+                return { sessions, result: null };
+              }
+              const nextPrompt = current.queued?.[0];
+              if (!nextPrompt) return { sessions, result: null };
+              const next = {
+                ...appendAgentChatMessage(current, "operator", nextPrompt.text),
+                queued: current.queued.slice(1),
+                status: "working" as const,
+                updatedAt: new Date().toISOString(),
+              };
+              return { sessions: replaceAgentChatSession(sessions, next), result: nextPrompt };
+            },
+          })
+        );
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (!claimed) {
+      return yield* getAgentChatSessionEffect({
+        id: input.sessionId,
+        orgId: input.orgId,
+        env,
+      });
+    }
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env,
+    });
+    if (!session?.providerId || !session.modelId) {
+      return session;
+    }
+    return yield* sendHostedCodingAgentTurnEffect({
+      prompt: claimed.text,
+      sessionId: input.sessionId,
+      provider: {
+        id: session.providerId,
+        label: session.providerLabel ?? session.providerId,
+        kind: "coding-agent",
+        available: true,
+        models: [session.modelId, "Agent default"],
+        reason: null,
+      },
+      modelId: session.modelId,
+      orgId: input.orgId,
+      actorUserId: session.createdByUserId,
+      env,
+      resume: true,
+      runnerId: session.runnerId,
+      projectId: session.projectId,
+    });
   });
 
 export const enqueueHostedRunnerControlEffect = (input: {

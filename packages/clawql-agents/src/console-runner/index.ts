@@ -143,11 +143,15 @@ export {
   CustomerWorkspaceError,
   rememberSessionWorktree,
   removeSessionWorktree,
+  readSessionStartCommit,
 } from "./customer-workspace.js";
 export {
   diffSessionWorktree,
+  clipDiffForEncodedEvent,
   RUNNER_DIFF_MAX_FILES,
   RUNNER_DIFF_MAX_FILE_BYTES,
+  RUNNER_EVENT_MAX_BYTES,
+  RUNNER_DIFF_SHORTENED,
 } from "./worktree-diff.js";
 export {
   clearRunnerCredentials,
