@@ -16,7 +16,7 @@ export type AgentChatStreamUpdate = {
   readonly partial?: string | null;
 };
 
-/** Live thread updates. The page uses the timed refresh only while this stream is down. */
+/** Live thread updates for messages, activity, approval, status, and partial text. */
 export function useAgentChatStream(input: {
   readonly sessionId: string | null;
   readonly onUpdate: (update: AgentChatStreamUpdate) => void;
