@@ -3,7 +3,8 @@
  * the local policy file. Hosted multi-tenant installs use the console instead.
  */
 import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import {
   loadDocumentDataPolicyEffect,
   writeJsonObjectFileAtomic,
@@ -20,10 +21,15 @@ function hosted(env: NodeJS.ProcessEnv): boolean {
   return truthy(env.CLAWQL_MANAGED_MULTI_TENANT);
 }
 
-function policyPath(env: NodeJS.ProcessEnv): string {
+function documentsPolicyHome(env: NodeJS.ProcessEnv): string {
   const home = env.CLAWQL_HOME?.trim();
-  if (!home) throw new Error("CLAWQL_HOME is required");
-  return join(home, "Dashboard", "data-policy.json");
+  if (home) return resolve(home);
+  const userHome = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
+  return resolve(userHome, ".ClawQL");
+}
+
+function policyPath(env: NodeJS.ProcessEnv): string {
+  return join(documentsPolicyHome(env), "Dashboard", "data-policy.json");
 }
 
 export async function runDocumentsPolicyCli(input: {
@@ -31,7 +37,11 @@ export async function runDocumentsPolicyCli(input: {
   readonly providers: string | undefined;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<number> {
-  const env = input.env ?? process.env;
+  const source = input.env ?? process.env;
+  const env = { ...source };
+  if (!env.CLAWQL_HOME?.trim()) {
+    env.CLAWQL_HOME = documentsPolicyHome(env);
+  }
   if (hosted(env)) {
     console.error(
       "Hosted companies set this in the console. This command is for a self-hosted install."
