@@ -74,6 +74,7 @@ import { parkAndWaitForCodingAgentPermission } from "./coding-agent-permission";
 import {
   attachTurnCheckpointEffect,
   audit,
+  savedAuditId,
   notifyTurnCompleteIfEnabled,
   recordAgentChatUsageOrNote,
   saveSession,
@@ -188,12 +189,14 @@ export const runCodingAgentTurnEffect = (input: {
         );
         if (!current) return;
         const detail = text || title;
-        const wormEntryId = await audit(
-          input.orgId,
-          input.actor,
-          kind === "thought" ? "agent_chat.thought" : "agent_chat.tool",
-          `${title}: ${detail.slice(0, 200)}`,
-          "ok"
+        const wormEntryId = savedAuditId(
+          await audit(
+            input.orgId,
+            input.actor,
+            kind === "thought" ? "agent_chat.thought" : "agent_chat.tool",
+            `${title}: ${detail.slice(0, 200)}`,
+            "ok"
+          )
         );
         const gatewayTaint = mcpAttached ? gatewayTaintLabelsFromText(detail) : null;
         const taintLabels =
@@ -462,8 +465,10 @@ export const runCodingAgentTurnEffect = (input: {
 
     if ("failed" in turn) {
       const reason = `The coding agent did not finish: ${turn.message}`;
-      const wormEntryId = yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger", env)
+      const wormEntryId = savedAuditId(
+        yield* Effect.promise(() =>
+          audit(input.orgId, input.actor, "agent_chat.turn_failed", reason, "danger", env)
+        )
       );
       const blockedBase = {
         ...appendAgentChatActivity(

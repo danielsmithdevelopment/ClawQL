@@ -37,7 +37,7 @@ export async function parkAndWaitForCodingAgentPermission(input: {
   if (parked) {
     const prompt = permissionPrompt(input.request.params);
     const parentId = parked.parentSessionId?.trim() || "";
-    const wormEntryId = await audit(
+    const audited = await audit(
       input.orgId,
       input.actor,
       "agent_chat.permission_parked",
@@ -45,6 +45,7 @@ export async function parkAndWaitForCodingAgentPermission(input: {
       "warn",
       input.env
     );
+    const wormEntryId = audited?.saved ? audited.id : null;
     const argumentsJson = JSON.stringify(input.request.params ?? null);
     const argumentDigest = permissionArgumentDigest(input.request.params ?? null);
     const withPark = appendAgentChatActivity(parked, "status", "Permission parked", prompt, {

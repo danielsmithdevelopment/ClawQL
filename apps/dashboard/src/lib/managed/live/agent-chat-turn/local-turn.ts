@@ -24,6 +24,7 @@ import {
 import {
   attachTurnCheckpointEffect,
   audit,
+  savedAuditId,
   notifyTurnCompleteIfEnabled,
   recordAgentChatUsageOrNote,
   saveSession,
@@ -111,14 +112,16 @@ export const completeLocalAgentChatTurnEffect = (input: {
           }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
-      const wormEntryId = yield* Effect.promise(() =>
-        audit(
-          input.orgId,
-          input.actor,
-          "agent_chat.local_turn",
-          `${provider.label} · ${modelId}`,
-          "ok",
-          env
+      const wormEntryId = savedAuditId(
+        yield* Effect.promise(() =>
+          audit(
+            input.orgId,
+            input.actor,
+            "agent_chat.local_turn",
+            `${provider.label} · ${modelId}`,
+            "ok",
+            env
+          )
         )
       );
       const skipHostedDisk = isHostedExecutionBlocked(env);
@@ -204,8 +207,10 @@ export const completeLocalAgentChatTurnEffect = (input: {
           orgId: input.orgId,
           env,
         })) ?? session;
-      const wormEntryId = yield* Effect.promise(() =>
-        audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+      const wormEntryId = savedAuditId(
+        yield* Effect.promise(() =>
+          audit(input.orgId, input.actor, "agent_chat.local_turn_failed", reason, "danger", env)
+        )
       );
       const blocked = {
         ...appendAgentChatActivity(
