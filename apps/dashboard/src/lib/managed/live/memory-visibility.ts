@@ -70,7 +70,7 @@ export const changeManagedNoteVisibilityEffect = (input: {
       actor: input.session.displayName || input.session.email,
       action: "memory.visibility.change",
       outcome: `id=${noteId}; visibility=${input.visibility}`,
-      tone: "neutral",
+      tone: "ok",
     });
     return result;
   });
