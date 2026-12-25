@@ -10,8 +10,12 @@
  */
 
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
-import { resolveOrgCreditsPath } from "../config/paths.js";
+import {
+  loadOrgCreditsRecord,
+  loadOrgCreditsStore,
+  mutateOrgCreditsStore,
+  saveOrgCreditsStore,
+} from "./org-credits-store.js";
 import { getCreditAccount, transferCredits, type CreditTransferResult } from "./ledger.js";
 import {
   assertCreditsOrgTransferEnabled,
@@ -160,19 +164,14 @@ export function poolTenantIdForOrg(orgId: string): string {
 async function loadOrgCreditsFileImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgCreditsFile> {
-  const path = resolveOrgCreditsPath(env);
-  const parsed = await readJsonObjectFile(path);
-  if (!parsed) return emptyFile();
-  if (parsed.version !== 1) {
-    throw new Error(`corrupt org credits store (expected version 1): ${path}`);
-  }
-  if (!parsed.orgs || typeof parsed.orgs !== "object" || Array.isArray(parsed.orgs)) {
-    throw new Error(`corrupt org credits store (expected orgs object): ${path}`);
-  }
-  const file: OrgCreditsFile = { version: 1, orgs: parsed.orgs as OrgCreditsFile["orgs"] };
+  const file = await loadOrgCreditsStore(env);
   const migrated = migrateOrgCreditsFile(file, env);
   if (migrated.changed) {
-    await saveOrgCreditsFile(migrated.file, env);
+    await mutateOrgCreditsStore(env, (current) => {
+      const again = migrateOrgCreditsFile(current, env);
+      current.orgs = again.file.orgs;
+      current.version = again.file.version;
+    });
   }
   return migrated.file;
 }
@@ -197,8 +196,19 @@ async function saveOrgCreditsFile(
   file: OrgCreditsFile,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  const path = resolveOrgCreditsPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  await saveOrgCreditsStore(file, env);
+}
+
+async function mutateOrgCreditsFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: OrgCreditsFile) => T | Promise<T>
+): Promise<T> {
+  return mutateOrgCreditsStore(env, async (file) => {
+    const migrated = migrateOrgCreditsFile(file, env);
+    file.orgs = migrated.file.orgs;
+    file.version = migrated.file.version;
+    return change(file);
+  });
 }
 
 /** @deprecated Prefer OrgCreditsService.reset — Promise façade retained for legacy/test callers. */
@@ -264,54 +274,56 @@ async function createOrgImpl(
   const admin = input.billingAdminTenantId.trim();
   if (!admin) throw new Error("billingAdminTenantId is required");
 
-  const file = await loadOrgCreditsFile(env);
-  if (file.orgs[orgId]) throw new Error(`Org already exists: ${orgId}`);
+  return mutateOrgCreditsFile(env, (file) => {
+    if (file.orgs[orgId]) throw new Error(`Org already exists: ${orgId}`);
 
-  const now = new Date().toISOString();
-  const domains = normalizeDomains(input.allowedEmailDomains);
-  const org: OrgRecord = {
-    orgId,
-    displayName: input.displayName?.trim() || orgId,
-    poolTenantId: poolTenantIdForOrg(orgId),
-    billingAdminTenantIds: [admin],
-    rolePolicies: input.rolePolicies?.length ? input.rolePolicies : DEFAULT_ROLE_POLICIES,
-    members: [
-      {
-        memberTenantId: admin,
-        allocationRoleId: "staff",
-        orgRole: "billing_admin",
-        status: "active",
-        email: input.billingAdminEmail?.trim().toLowerCase() || undefined,
-        joinedAt: now,
-      },
-    ],
-    ...(domains.length || input.ssoIssuer || input.ssoJwksUrl
-      ? {
-          sso: {
-            allowedEmailDomains: domains,
-            issuer: input.ssoIssuer?.trim() || undefined,
-            jwksUrl: input.ssoJwksUrl?.trim() || undefined,
-          },
-        }
-      : {}),
-    periodEndPolicy: input.periodEndPolicy ?? "expire_to_pool",
-    ...(input.planId ? { planId: input.planId } : {}),
-    seatLimit: input.seatLimit,
-    ...(input.createdVia ? { createdVia: input.createdVia } : {}),
-    ...(input.billingMode ? { billingMode: input.billingMode } : {}),
-    ...(input.stripeCustomerId?.trim() ? { stripeCustomerId: input.stripeCustomerId.trim() } : {}),
-    ...(input.stripeSubscriptionId?.trim()
-      ? { stripeSubscriptionId: input.stripeSubscriptionId.trim() }
-      : {}),
-    ...(input.stripeCheckoutSessionId?.trim()
-      ? { stripeCheckoutSessionId: input.stripeCheckoutSessionId.trim() }
-      : {}),
-    createdAt: now,
-    updatedAt: now,
-  };
-  file.orgs[orgId] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+    const now = new Date().toISOString();
+    const domains = normalizeDomains(input.allowedEmailDomains);
+    const org: OrgRecord = {
+      orgId,
+      displayName: input.displayName?.trim() || orgId,
+      poolTenantId: poolTenantIdForOrg(orgId),
+      billingAdminTenantIds: [admin],
+      rolePolicies: input.rolePolicies?.length ? input.rolePolicies : DEFAULT_ROLE_POLICIES,
+      members: [
+        {
+          memberTenantId: admin,
+          allocationRoleId: "staff",
+          orgRole: "billing_admin",
+          status: "active",
+          email: input.billingAdminEmail?.trim().toLowerCase() || undefined,
+          joinedAt: now,
+        },
+      ],
+      ...(domains.length || input.ssoIssuer || input.ssoJwksUrl
+        ? {
+            sso: {
+              allowedEmailDomains: domains,
+              issuer: input.ssoIssuer?.trim() || undefined,
+              jwksUrl: input.ssoJwksUrl?.trim() || undefined,
+            },
+          }
+        : {}),
+      periodEndPolicy: input.periodEndPolicy ?? "expire_to_pool",
+      ...(input.planId ? { planId: input.planId } : {}),
+      seatLimit: input.seatLimit,
+      ...(input.createdVia ? { createdVia: input.createdVia } : {}),
+      ...(input.billingMode ? { billingMode: input.billingMode } : {}),
+      ...(input.stripeCustomerId?.trim()
+        ? { stripeCustomerId: input.stripeCustomerId.trim() }
+        : {}),
+      ...(input.stripeSubscriptionId?.trim()
+        ? { stripeSubscriptionId: input.stripeSubscriptionId.trim() }
+        : {}),
+      ...(input.stripeCheckoutSessionId?.trim()
+        ? { stripeCheckoutSessionId: input.stripeCheckoutSessionId.trim() }
+        : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    file.orgs[orgId] = org;
+    return org;
+  });
 }
 
 export function createOrgEffect(
@@ -359,74 +371,74 @@ async function patchOrgBillingImpl(
   input: PatchOrgBillingInput,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  if (input.planId) org.planId = input.planId;
-  if (input.billingMode) org.billingMode = input.billingMode;
-  if (input.createdVia) org.createdVia = input.createdVia;
-  if (input.seatLimit !== undefined) org.seatLimit = input.seatLimit;
-  if (input.stripeCustomerId === null) delete org.stripeCustomerId;
-  else if (input.stripeCustomerId !== undefined) {
-    org.stripeCustomerId = input.stripeCustomerId.trim() || undefined;
-  }
-  if (input.stripeSubscriptionId === null) delete org.stripeSubscriptionId;
-  else if (input.stripeSubscriptionId !== undefined) {
-    org.stripeSubscriptionId = input.stripeSubscriptionId.trim() || undefined;
-  }
-  if (input.stripeSubscriptionStatus === null) delete org.stripeSubscriptionStatus;
-  else if (input.stripeSubscriptionStatus !== undefined) {
-    org.stripeSubscriptionStatus = input.stripeSubscriptionStatus.trim() || undefined;
-  }
-  if (input.stripePriceId === null) delete org.stripePriceId;
-  else if (input.stripePriceId !== undefined) {
-    org.stripePriceId = input.stripePriceId.trim() || undefined;
-  }
-  if (input.stripeCurrentPeriodEnd === null) delete org.stripeCurrentPeriodEnd;
-  else if (input.stripeCurrentPeriodEnd !== undefined) {
-    org.stripeCurrentPeriodEnd = input.stripeCurrentPeriodEnd;
-  }
-  if (input.billingReadOnlySinceUnix === null) delete org.billingReadOnlySinceUnix;
-  else if (input.billingReadOnlySinceUnix !== undefined) {
-    org.billingReadOnlySinceUnix = input.billingReadOnlySinceUnix;
-  }
-  if (input.cancelAtPeriodEnd === null) delete org.cancelAtPeriodEnd;
-  else if (input.cancelAtPeriodEnd !== undefined) {
-    org.cancelAtPeriodEnd = input.cancelAtPeriodEnd;
-  }
-  if (input.reminderDaysSent === null) delete org.reminderDaysSent;
-  else if (input.reminderDaysSent !== undefined) {
-    org.reminderDaysSent = [...input.reminderDaysSent];
-  }
-  if (input.reminder83SentAtUnix === null) delete org.reminder83SentAtUnix;
-  else if (input.reminder83SentAtUnix !== undefined) {
-    org.reminder83SentAtUnix = input.reminder83SentAtUnix;
-  }
-  if (input.reminder83Failed === null) delete org.reminder83Failed;
-  else if (input.reminder83Failed !== undefined) {
-    org.reminder83Failed = input.reminder83Failed;
-  }
-  if (input.stripeCheckoutSessionId === null) delete org.stripeCheckoutSessionId;
-  else if (input.stripeCheckoutSessionId !== undefined) {
-    org.stripeCheckoutSessionId = input.stripeCheckoutSessionId.trim() || undefined;
-  }
-  if (input.storeProductId === null) delete org.storeProductId;
-  else if (input.storeProductId !== undefined) {
-    org.storeProductId = input.storeProductId.trim() || undefined;
-  }
-  if (input.storeOriginalTransactionId === null) delete org.storeOriginalTransactionId;
-  else if (input.storeOriginalTransactionId !== undefined) {
-    org.storeOriginalTransactionId = input.storeOriginalTransactionId.trim() || undefined;
-  }
-  if (input.storePlatform === null) delete org.storePlatform;
-  else if (input.storePlatform !== undefined) {
-    org.storePlatform = input.storePlatform;
-  }
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    if (input.planId) org.planId = input.planId;
+    if (input.billingMode) org.billingMode = input.billingMode;
+    if (input.createdVia) org.createdVia = input.createdVia;
+    if (input.seatLimit !== undefined) org.seatLimit = input.seatLimit;
+    if (input.stripeCustomerId === null) delete org.stripeCustomerId;
+    else if (input.stripeCustomerId !== undefined) {
+      org.stripeCustomerId = input.stripeCustomerId.trim() || undefined;
+    }
+    if (input.stripeSubscriptionId === null) delete org.stripeSubscriptionId;
+    else if (input.stripeSubscriptionId !== undefined) {
+      org.stripeSubscriptionId = input.stripeSubscriptionId.trim() || undefined;
+    }
+    if (input.stripeSubscriptionStatus === null) delete org.stripeSubscriptionStatus;
+    else if (input.stripeSubscriptionStatus !== undefined) {
+      org.stripeSubscriptionStatus = input.stripeSubscriptionStatus.trim() || undefined;
+    }
+    if (input.stripePriceId === null) delete org.stripePriceId;
+    else if (input.stripePriceId !== undefined) {
+      org.stripePriceId = input.stripePriceId.trim() || undefined;
+    }
+    if (input.stripeCurrentPeriodEnd === null) delete org.stripeCurrentPeriodEnd;
+    else if (input.stripeCurrentPeriodEnd !== undefined) {
+      org.stripeCurrentPeriodEnd = input.stripeCurrentPeriodEnd;
+    }
+    if (input.billingReadOnlySinceUnix === null) delete org.billingReadOnlySinceUnix;
+    else if (input.billingReadOnlySinceUnix !== undefined) {
+      org.billingReadOnlySinceUnix = input.billingReadOnlySinceUnix;
+    }
+    if (input.cancelAtPeriodEnd === null) delete org.cancelAtPeriodEnd;
+    else if (input.cancelAtPeriodEnd !== undefined) {
+      org.cancelAtPeriodEnd = input.cancelAtPeriodEnd;
+    }
+    if (input.reminderDaysSent === null) delete org.reminderDaysSent;
+    else if (input.reminderDaysSent !== undefined) {
+      org.reminderDaysSent = [...input.reminderDaysSent];
+    }
+    if (input.reminder83SentAtUnix === null) delete org.reminder83SentAtUnix;
+    else if (input.reminder83SentAtUnix !== undefined) {
+      org.reminder83SentAtUnix = input.reminder83SentAtUnix;
+    }
+    if (input.reminder83Failed === null) delete org.reminder83Failed;
+    else if (input.reminder83Failed !== undefined) {
+      org.reminder83Failed = input.reminder83Failed;
+    }
+    if (input.stripeCheckoutSessionId === null) delete org.stripeCheckoutSessionId;
+    else if (input.stripeCheckoutSessionId !== undefined) {
+      org.stripeCheckoutSessionId = input.stripeCheckoutSessionId.trim() || undefined;
+    }
+    if (input.storeProductId === null) delete org.storeProductId;
+    else if (input.storeProductId !== undefined) {
+      org.storeProductId = input.storeProductId.trim() || undefined;
+    }
+    if (input.storeOriginalTransactionId === null) delete org.storeOriginalTransactionId;
+    else if (input.storeOriginalTransactionId !== undefined) {
+      org.storeOriginalTransactionId = input.storeOriginalTransactionId.trim() || undefined;
+    }
+    if (input.storePlatform === null) delete org.storePlatform;
+    else if (input.storePlatform !== undefined) {
+      org.storePlatform = input.storePlatform;
+    }
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function patchOrgBillingEffect(
@@ -452,8 +464,8 @@ async function getOrgImpl(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord | undefined> {
-  const file = await loadOrgCreditsFile(env);
-  return file.orgs[orgId.trim().toLowerCase()];
+  await loadOrgCreditsFile(env);
+  return loadOrgCreditsRecord(orgId, env);
 }
 
 export function getOrgEffect(
@@ -577,13 +589,13 @@ async function deleteOrgImpl(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord | undefined> {
-  const file = await loadOrgCreditsFile(env);
-  const key = orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) return undefined;
-  delete file.orgs[key];
-  await saveOrgCreditsFile(file, env);
-  return org;
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) return undefined;
+    delete file.orgs[key];
+    return org;
+  });
 }
 
 export function deleteOrgEffect(
@@ -609,21 +621,21 @@ async function setOrgRolePoliciesImpl(
   policies: OrgRolePolicy[],
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${orgId}`);
-  if (!policies.length) throw new Error("At least one role policy is required");
-  org.rolePolicies = policies.map((p) => ({
-    roleId: p.roleId,
-    defaultGrantCents: Math.max(0, Math.round(p.defaultGrantCents)),
-    maxBalanceCents:
-      p.maxBalanceCents !== undefined ? Math.max(0, Math.round(p.maxBalanceCents)) : undefined,
-  }));
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${orgId}`);
+    if (!policies.length) throw new Error("At least one role policy is required");
+    org.rolePolicies = policies.map((p) => ({
+      roleId: p.roleId,
+      defaultGrantCents: Math.max(0, Math.round(p.defaultGrantCents)),
+      maxBalanceCents:
+        p.maxBalanceCents !== undefined ? Math.max(0, Math.round(p.maxBalanceCents)) : undefined,
+    }));
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function setOrgRolePoliciesEffect(
@@ -664,51 +676,51 @@ async function addOrgMemberImpl(
   input: AddOrgMemberInput,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    assertBillingAdmin(org, input.actorTenantId);
 
-  const memberId = input.memberTenantId.trim();
-  if (!memberId) throw new Error("memberTenantId is required");
-  if (memberId === org.poolTenantId) throw new Error("Cannot add pool account as a member");
-  if (input.email) assertEmailMatchesOrgDomains(org, input.email);
+    const memberId = input.memberTenantId.trim();
+    if (!memberId) throw new Error("memberTenantId is required");
+    if (memberId === org.poolTenantId) throw new Error("Cannot add pool account as a member");
+    if (input.email) assertEmailMatchesOrgDomains(org, input.email);
 
-  const existing = org.members.find((m) => m.memberTenantId === memberId);
-  const now = new Date().toISOString();
-  const becomingActive = !existing || existing.status !== "active";
-  if (becomingActive && !input.bypassSeatCheck) {
-    assertOrgSeatAvailable(org);
-  }
-  if (existing) {
-    existing.status = "active";
-    existing.allocationRoleId = input.allocationRoleId;
-    existing.orgRole = input.orgRole ?? existing.orgRole;
-    if (input.displayName) existing.displayName = input.displayName;
-    if (input.email) existing.email = input.email.trim().toLowerCase();
-    if (input.reportsToTenantId !== undefined) {
-      existing.reportsToTenantId = input.reportsToTenantId.trim() || undefined;
+    const existing = org.members.find((m) => m.memberTenantId === memberId);
+    const now = new Date().toISOString();
+    const becomingActive = !existing || existing.status !== "active";
+    if (becomingActive && !input.bypassSeatCheck) {
+      assertOrgSeatAvailable(org);
     }
-  } else {
-    org.members.push({
-      memberTenantId: memberId,
-      allocationRoleId: input.allocationRoleId,
-      orgRole: input.orgRole ?? "member",
-      status: "active",
-      displayName: input.displayName,
-      email: input.email?.trim().toLowerCase(),
-      reportsToTenantId: input.reportsToTenantId?.trim() || undefined,
-      joinedAt: now,
-    });
-  }
-  if (input.orgRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberId)) {
-    org.billingAdminTenantIds.push(memberId);
-  }
-  org.updatedAt = now;
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+    if (existing) {
+      existing.status = "active";
+      existing.allocationRoleId = input.allocationRoleId;
+      existing.orgRole = input.orgRole ?? existing.orgRole;
+      if (input.displayName) existing.displayName = input.displayName;
+      if (input.email) existing.email = input.email.trim().toLowerCase();
+      if (input.reportsToTenantId !== undefined) {
+        existing.reportsToTenantId = input.reportsToTenantId.trim() || undefined;
+      }
+    } else {
+      org.members.push({
+        memberTenantId: memberId,
+        allocationRoleId: input.allocationRoleId,
+        orgRole: input.orgRole ?? "member",
+        status: "active",
+        displayName: input.displayName,
+        email: input.email?.trim().toLowerCase(),
+        reportsToTenantId: input.reportsToTenantId?.trim() || undefined,
+        joinedAt: now,
+      });
+    }
+    if (input.orgRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberId)) {
+      org.billingAdminTenantIds.push(memberId);
+    }
+    org.updatedAt = now;
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function addOrgMemberEffect(
@@ -847,22 +859,22 @@ async function setOrgSsoPolicyImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
-  const domains = normalizeDomains(input.allowedEmailDomains);
-  if (!domains.length) throw new Error("At least one allowedEmailDomain is required");
-  org.sso = {
-    allowedEmailDomains: domains,
-    issuer: input.issuer?.trim() || org.sso?.issuer,
-    jwksUrl: input.jwksUrl?.trim() || org.sso?.jwksUrl,
-  };
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    assertBillingAdmin(org, input.actorTenantId);
+    const domains = normalizeDomains(input.allowedEmailDomains);
+    if (!domains.length) throw new Error("At least one allowedEmailDomain is required");
+    org.sso = {
+      allowedEmailDomains: domains,
+      issuer: input.issuer?.trim() || org.sso?.issuer,
+      jwksUrl: input.jwksUrl?.trim() || org.sso?.jwksUrl,
+    };
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function setOrgSsoPolicyEffect(
@@ -923,61 +935,61 @@ async function inviteOrgMemberImpl(
     input.memberTenantId?.trim() ||
     `${input.orgId.trim().toLowerCase()}:${email.replace(/[^a-z0-9]+/gi, "-")}`;
 
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  const { isOrgBillingAdmin } = await import("./team-invites.js");
-  const { stableActorIds } = await import("./team-invites.js");
-  const actorIds = await stableActorIds(input.actorTenantId, env);
-  if (
-    !isOrgBillingAdmin(org, { userId: input.actorTenantId, userIds: actorIds }) &&
-    !actorIds.some((id) => org.billingAdminTenantIds.includes(id))
-  ) {
-    throw new Error(`Actor ${input.actorTenantId} is not a billing admin for org ${org.orgId}`);
-  }
-  assertEmailMatchesOrgDomains(org, email);
-
-  const now = new Date().toISOString();
-  const existing = org.members.find(
-    (m) => m.memberTenantId === memberTenantId || m.email === email
-  );
-  const becomingActive = !existing || existing.status !== "active";
-  if (becomingActive && !input.bypassSeatCheck) {
-    assertOrgSeatAvailable(org);
-  }
-  if (existing) {
-    existing.status = "active";
-    existing.email = email;
-    existing.allocationRoleId = input.allocationRoleId;
-    existing.orgRole = input.orgRole ?? existing.orgRole;
-    if (input.displayName) existing.displayName = input.displayName;
-    if (input.reportsToTenantId !== undefined) {
-      existing.reportsToTenantId = input.reportsToTenantId.trim() || undefined;
+  return mutateOrgCreditsFile(env, async (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    const { isOrgBillingAdmin } = await import("./team-invites.js");
+    const { stableActorIds } = await import("./team-invites.js");
+    const actorIds = await stableActorIds(input.actorTenantId, env);
+    if (
+      !isOrgBillingAdmin(org, { userId: input.actorTenantId, userIds: actorIds }) &&
+      !actorIds.some((id) => org.billingAdminTenantIds.includes(id))
+    ) {
+      throw new Error(`Actor ${input.actorTenantId} is not a billing admin for org ${org.orgId}`);
     }
-    existing.invitedAt = now;
-    existing.invitedByTenantId = input.actorTenantId.trim();
-  } else {
-    org.members.push({
-      memberTenantId,
-      allocationRoleId: input.allocationRoleId,
-      orgRole: input.orgRole ?? "member",
-      status: "active",
-      displayName: input.displayName,
-      email,
-      reportsToTenantId: input.reportsToTenantId?.trim() || undefined,
-      invitedAt: now,
-      invitedByTenantId: input.actorTenantId.trim(),
-      joinedAt: now,
-    });
-  }
-  if (input.orgRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberTenantId)) {
-    org.billingAdminTenantIds.push(memberTenantId);
-  }
-  org.updatedAt = now;
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+    assertEmailMatchesOrgDomains(org, email);
+
+    const now = new Date().toISOString();
+    const existing = org.members.find(
+      (m) => m.memberTenantId === memberTenantId || m.email === email
+    );
+    const becomingActive = !existing || existing.status !== "active";
+    if (becomingActive && !input.bypassSeatCheck) {
+      assertOrgSeatAvailable(org);
+    }
+    if (existing) {
+      existing.status = "active";
+      existing.email = email;
+      existing.allocationRoleId = input.allocationRoleId;
+      existing.orgRole = input.orgRole ?? existing.orgRole;
+      if (input.displayName) existing.displayName = input.displayName;
+      if (input.reportsToTenantId !== undefined) {
+        existing.reportsToTenantId = input.reportsToTenantId.trim() || undefined;
+      }
+      existing.invitedAt = now;
+      existing.invitedByTenantId = input.actorTenantId.trim();
+    } else {
+      org.members.push({
+        memberTenantId,
+        allocationRoleId: input.allocationRoleId,
+        orgRole: input.orgRole ?? "member",
+        status: "active",
+        displayName: input.displayName,
+        email,
+        reportsToTenantId: input.reportsToTenantId?.trim() || undefined,
+        invitedAt: now,
+        invitedByTenantId: input.actorTenantId.trim(),
+        joinedAt: now,
+      });
+    }
+    if (input.orgRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberTenantId)) {
+      org.billingAdminTenantIds.push(memberTenantId);
+    }
+    org.updatedAt = now;
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function inviteOrgMemberEffect(
@@ -1034,29 +1046,29 @@ async function bindOrgMemberUserIdImpl(
   const fromId = input.fromMemberTenantId.trim();
   const toId = input.toMemberTenantId.trim();
   if (!fromId || !toId) throw new Error("member user id bind requires both ids");
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  if (fromId === toId) return org;
-  const member = org.members.find((m) => m.memberTenantId === fromId);
-  if (!member) throw new Error(`Unknown member: ${fromId}`);
-  if (!memberHasNoStableUserId(org.orgId, member.email, member.memberTenantId)) {
-    throw new Error("member already has a stable user id");
-  }
-  if (org.members.some((m) => m.memberTenantId === toId && m !== member)) {
-    throw new Error("target user id is already bound to another member");
-  }
-  member.memberTenantId = toId;
-  org.billingAdminTenantIds = org.billingAdminTenantIds.map((id) => (id === fromId ? toId : id));
-  for (const row of org.members) {
-    if (row.reportsToTenantId === fromId) row.reportsToTenantId = toId;
-    if (row.invitedByTenantId === fromId) row.invitedByTenantId = toId;
-  }
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    if (fromId === toId) return org;
+    const member = org.members.find((m) => m.memberTenantId === fromId);
+    if (!member) throw new Error(`Unknown member: ${fromId}`);
+    if (!memberHasNoStableUserId(org.orgId, member.email, member.memberTenantId)) {
+      throw new Error("member already has a stable user id");
+    }
+    if (org.members.some((m) => m.memberTenantId === toId && m !== member)) {
+      throw new Error("target user id is already bound to another member");
+    }
+    member.memberTenantId = toId;
+    org.billingAdminTenantIds = org.billingAdminTenantIds.map((id) => (id === fromId ? toId : id));
+    for (const row of org.members) {
+      if (row.reportsToTenantId === fromId) row.reportsToTenantId = toId;
+      if (row.invitedByTenantId === fromId) row.invitedByTenantId = toId;
+    }
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function bindOrgMemberUserIdEffect(
@@ -1139,19 +1151,19 @@ async function setOrgSeatPolicyImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
-  if (input.planId) org.planId = input.planId;
-  if (input.seatLimit !== undefined) {
-    org.seatLimit = Math.max(0, Math.round(input.seatLimit));
-  }
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    assertBillingAdmin(org, input.actorTenantId);
+    if (input.planId) org.planId = input.planId;
+    if (input.seatLimit !== undefined) {
+      org.seatLimit = Math.max(0, Math.round(input.seatLimit));
+    }
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function setOrgSeatPolicyEffect(
@@ -1192,26 +1204,26 @@ async function setMemberReportsToImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
-  const member = org.members.find((m) => m.memberTenantId === input.memberTenantId.trim());
-  if (!member) throw new Error(`Unknown member: ${input.memberTenantId}`);
-  if (input.reportsToTenantId) {
-    const manager = findMembership(org, input.reportsToTenantId);
-    if (!manager || (manager.orgRole !== "manager" && manager.orgRole !== "billing_admin")) {
-      throw new Error("reportsToTenantId must be an active manager or billing_admin");
+  return mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    assertBillingAdmin(org, input.actorTenantId);
+    const member = org.members.find((m) => m.memberTenantId === input.memberTenantId.trim());
+    if (!member) throw new Error(`Unknown member: ${input.memberTenantId}`);
+    if (input.reportsToTenantId) {
+      const manager = findMembership(org, input.reportsToTenantId);
+      if (!manager || (manager.orgRole !== "manager" && manager.orgRole !== "billing_admin")) {
+        throw new Error("reportsToTenantId must be an active manager or billing_admin");
+      }
+      member.reportsToTenantId = input.reportsToTenantId.trim();
+    } else {
+      member.reportsToTenantId = undefined;
     }
-    member.reportsToTenantId = input.reportsToTenantId.trim();
-  } else {
-    member.reportsToTenantId = undefined;
-  }
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
-  return org;
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
 }
 
 export function setMemberReportsToEffect(
@@ -1381,67 +1393,74 @@ async function changeOrgMemberRoleImpl(
 ): Promise<OrgRecord> {
   const { parseOrgMemberRole, orgMemberRoleRank, resolveActorOrgRole, isOrgBillingAdmin } =
     await import("./team-invites.js");
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+  const org = await mutateOrgCreditsFile(env, async (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
 
-  const { stableActorIds } = await import("./team-invites.js");
-  const actorIds = await stableActorIds(input.actorTenantId, env);
-  const actor = {
-    userId: input.actorTenantId.trim(),
-    userIds: actorIds,
-    email: input.actorEmail,
-  };
-  if (
-    !isOrgBillingAdmin(org, actor) &&
-    !actorIds.some((id) => org.billingAdminTenantIds.includes(id))
-  ) {
-    throw new Error("not_billing_admin");
-  }
-
-  const memberId = input.memberTenantId.trim();
-  const member = org.members.find((m) => m.memberTenantId === memberId && m.status === "active");
-  if (!member) throw new Error(`Unknown member: ${memberId}`);
-
-  const actorRole = resolveActorOrgRole(org, actor) ?? "billing_admin";
-  const newRole = parseOrgMemberRole(input.orgRole);
-  if (orgMemberRoleRank(newRole) > orgMemberRoleRank(actorRole)) {
-    throw new Error(`Assigned role (${newRole}) cannot be higher than actor role (${actorRole})`);
-  }
-  if (orgMemberRoleRank(member.orgRole) > orgMemberRoleRank(actorRole)) {
-    throw new Error(
-      `Cannot change role of member with higher role (${member.orgRole}) than actor (${actorRole})`
-    );
-  }
-
-  const wasBillingAdmin =
-    member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId);
-  if (wasBillingAdmin && newRole !== "billing_admin") {
-    const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
-    if (otherAdmins.length === 0) {
-      throw new Error("Cannot demote the last billing admin");
+    const { stableActorIds } = await import("./team-invites.js");
+    const actorIds = await stableActorIds(input.actorTenantId, env);
+    const actor = {
+      userId: input.actorTenantId.trim(),
+      userIds: actorIds,
+      email: input.actorEmail,
+    };
+    if (
+      !isOrgBillingAdmin(org, actor) &&
+      !actorIds.some((id) => org.billingAdminTenantIds.includes(id))
+    ) {
+      throw new Error("not_billing_admin");
     }
-    org.billingAdminTenantIds = otherAdmins;
-  }
-  if (newRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberId)) {
-    org.billingAdminTenantIds.push(memberId);
-  }
 
-  member.orgRole = newRole;
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
+    const memberId = input.memberTenantId.trim();
+    const member = org.members.find((m) => m.memberTenantId === memberId && m.status === "active");
+    if (!member) throw new Error(`Unknown member: ${memberId}`);
+
+    const actorRole = resolveActorOrgRole(org, actor) ?? "billing_admin";
+    const newRole = parseOrgMemberRole(input.orgRole);
+    if (orgMemberRoleRank(newRole) > orgMemberRoleRank(actorRole)) {
+      throw new Error(`Assigned role (${newRole}) cannot be higher than actor role (${actorRole})`);
+    }
+    if (orgMemberRoleRank(member.orgRole) > orgMemberRoleRank(actorRole)) {
+      throw new Error(
+        `Cannot change role of member with higher role (${member.orgRole}) than actor (${actorRole})`
+      );
+    }
+
+    const wasBillingAdmin =
+      member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId);
+    if (wasBillingAdmin && newRole !== "billing_admin") {
+      const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
+      if (otherAdmins.length === 0) {
+        throw new Error("Cannot demote the last billing admin");
+      }
+      org.billingAdminTenantIds = otherAdmins;
+    }
+    if (newRole === "billing_admin" && !org.billingAdminTenantIds.includes(memberId)) {
+      org.billingAdminTenantIds.push(memberId);
+    }
+
+    member.orgRole = newRole;
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return {
+      org,
+      revokeInvites: wasBillingAdmin && newRole !== "billing_admin",
+      memberId,
+      actorUserId: actor.userId,
+      key,
+    };
+  });
 
   // Demotion from billing admin: revoke pending invites they created.
-  if (wasBillingAdmin && newRole !== "billing_admin") {
+  if (org.revokeInvites) {
     try {
       const { revokePendingInvitesByInviter } = await import("./team-invites.js");
       await revokePendingInvitesByInviter(
         {
-          orgId: key,
-          invitedByTenantId: memberId,
-          revokedByTenantId: actor.userId,
+          orgId: org.key,
+          invitedByTenantId: org.memberId,
+          revokedByTenantId: org.actorUserId,
         },
         env
       );
@@ -1450,7 +1469,7 @@ async function changeOrgMemberRoleImpl(
     }
   }
 
-  return org;
+  return org.org;
 }
 
 export function changeOrgMemberRoleEffect(
@@ -1512,29 +1531,33 @@ async function setMemberStatus(
   },
   env: NodeJS.ProcessEnv
 ): Promise<OrgRecord> {
-  const file = await loadOrgCreditsFile(env);
-  const key = input.orgId.trim().toLowerCase();
-  const org = file.orgs[key];
-  if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-  assertBillingAdmin(org, input.actorTenantId);
-  const memberId = input.memberTenantId.trim();
-  const member = org.members.find((m) => m.memberTenantId === memberId);
-  if (!member) throw new Error(`Unknown member: ${memberId}`);
-  if (
-    (member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId)) &&
-    input.status !== "active"
-  ) {
-    const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
-    if (otherAdmins.length === 0) {
-      throw new Error("Cannot suspend/remove the last billing admin");
+  const org = await mutateOrgCreditsFile(env, (file) => {
+    const key = input.orgId.trim().toLowerCase();
+    const org = file.orgs[key];
+    if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    assertBillingAdmin(org, input.actorTenantId);
+    const memberId = input.memberTenantId.trim();
+    const member = org.members.find((m) => m.memberTenantId === memberId);
+    if (!member) throw new Error(`Unknown member: ${memberId}`);
+    if (
+      (member.orgRole === "billing_admin" || org.billingAdminTenantIds.includes(memberId)) &&
+      input.status !== "active"
+    ) {
+      const otherAdmins = org.billingAdminTenantIds.filter((id) => id !== memberId);
+      if (otherAdmins.length === 0) {
+        throw new Error("Cannot suspend/remove the last billing admin");
+      }
+      org.billingAdminTenantIds = otherAdmins;
+      member.orgRole = "member";
     }
-    org.billingAdminTenantIds = otherAdmins;
-    member.orgRole = "member";
-  }
-  member.status = input.status;
-  org.updatedAt = new Date().toISOString();
-  file.orgs[key] = org;
-  await saveOrgCreditsFile(file, env);
+    member.status = input.status;
+    org.updatedAt = new Date().toISOString();
+    file.orgs[key] = org;
+    return org;
+  });
+
+  const key = input.orgId.trim().toLowerCase();
+  const memberId = input.memberTenantId.trim();
 
   // When a member leaves / is suspended, revoke any pending invites they created.
   if (input.status !== "active") {
