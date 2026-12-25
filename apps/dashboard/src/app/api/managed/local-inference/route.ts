@@ -95,21 +95,25 @@ export async function POST(req: Request) {
     }
 
     if (action === "install") {
+      const admin = await requireManagedAdminSession(req);
+      if (!admin.ok) return admin.response;
       const origin =
         (typeof body.consoleOrigin === "string" && body.consoleOrigin.trim()) ||
         req.headers.get("origin") ||
         "";
       const stored = await Effect.runPromise(
-        saveLocalInferenceInstallEffect({ orgId, consoleOrigin: origin })
+        saveLocalInferenceInstallEffect({ orgId: admin.session.orgId, consoleOrigin: origin })
       );
       return NextResponse.json(stored);
     }
 
     if (action === "mesh") {
+      const admin = await requireManagedAdminSession(req);
+      if (!admin.ok) return admin.response;
       const authKey = typeof body.authKey === "string" ? body.authKey : "";
       const result = await Effect.runPromise(
         consumeLocalInferenceMeshEffect({
-          orgId,
+          orgId: admin.session.orgId,
           authKey,
           controlPlane: body.controlPlane,
           certTier: body.certTier,
@@ -121,9 +125,11 @@ export async function POST(req: Request) {
     }
 
     if (action === "register") {
+      const admin = await requireManagedAdminSession(req);
+      if (!admin.ok) return admin.response;
       const stored = await Effect.runPromise(
         registerLocalInferenceEndpointEffect({
-          orgId,
+          orgId: admin.session.orgId,
           httpsUrl: typeof body.httpsUrl === "string" ? body.httpsUrl : "",
           nodeName: typeof body.nodeName === "string" ? body.nodeName : null,
         })
