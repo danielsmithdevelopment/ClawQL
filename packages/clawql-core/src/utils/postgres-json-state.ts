@@ -226,6 +226,8 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^idp-archive\/[^/]+\/idempotency\/[^/]+\.json$/.test(rel)) return true;
   if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
+  if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   return false;
 }
 

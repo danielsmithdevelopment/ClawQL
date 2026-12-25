@@ -82,11 +82,14 @@ These stores use atomic write + fail-closed corrupt reads today. They remain **s
 
 ### Auth / identity (priority for Cloud multi-writer)
 
-| Path (under `$CLAWQL_HOME`)       | Package / role                                  |
-| --------------------------------- | ----------------------------------------------- |
-| `Auth/identities.json`            | `clawql-auth` identity store                    |
-| `Auth/api-keys.json`              | Issued API keys                                 |
-| `Auth/account-deletion-jobs.json` | Org / account deletion jobs (`clawql-payments`) |
+| Path (under `$CLAWQL_HOME`)                              | Package / role                                      |
+| -------------------------------------------------------- | --------------------------------------------------- |
+| `Auth/identities.json`                                   | `clawql-auth` identity store                        |
+| `Auth/api-keys.json`                                     | Issued API keys                                     |
+| `Auth/account-deletion-jobs.json`                        | Org / account deletion jobs (`clawql-payments`)     |
+| `Dashboard/runner-channel/<runnerId>/commands.json`      | Paired-computer command queue                       |
+| `Dashboard/runner-channel/<runnerId>/events-cursor.json` | Last applied runner event sequence                  |
+| `Dashboard/agent-chat-partials/<sessionId>.json`         | Partial reply text while a runner turn is streaming |
 
 ### Payments / billing
 

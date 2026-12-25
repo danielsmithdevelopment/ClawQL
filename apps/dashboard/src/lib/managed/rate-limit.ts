@@ -22,6 +22,9 @@
  * | secrets-manager  | 20 / min | 40 / min |
  * | runners          | 30 / min | 60 / min |
  * | runner-pair      | 10 / min | 20 / min |
+ * | runner-commands  | 120 / min | 240 / min |
+ * | runner-events    | 600 / min | 1200 / min |
+ * | runner-hello     | 30 / min | 60 / min |
  *
  * Override any row with `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_PER_MIN` (user budget);
  * IP budget is 2× user unless `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_IP_PER_MIN` is set.
@@ -86,7 +89,10 @@ export type ManagedRateLimitRoute =
   | "account-delete"
   | "passkey-recovery"
   | "runners"
-  | "runner-pair";
+  | "runner-pair"
+  | "runner-commands"
+  | "runner-events"
+  | "runner-hello";
 
 /** Sentinel when no trusted client IP can be derived. */
 export const UNKNOWN_CLIENT_IP = "unknown";
@@ -131,6 +137,9 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "passkey-recovery": 10,
   runners: 30,
   "runner-pair": 10,
+  "runner-commands": 120,
+  "runner-events": 600,
+  "runner-hello": 30,
 };
 
 /** Default max distinct bucket keys (IP + user) retained in-process. */

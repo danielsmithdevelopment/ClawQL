@@ -278,6 +278,8 @@ export type AgentChatSession = {
   readonly projectId?: string | null;
   /** T24: thread used local-only document text. Old sessions load as false. */
   readonly localOnly?: boolean;
+  /** Last runner event applied to this thread. Old sessions load as 0. */
+  readonly runnerEventSeq?: number;
 };
 
 type JournalFile = {
@@ -544,6 +546,10 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     runnerId: normalizeOptionalString(row.runnerId),
     projectId: normalizeOptionalString(row.projectId),
     localOnly: row.localOnly === true,
+    runnerEventSeq:
+      typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
+        ? row.runnerEventSeq
+        : 0,
   };
 }
 

@@ -124,6 +124,7 @@ export function AgentChatMessageList() {
     phoneSurface,
     setPhoneSurface,
     selected,
+    partialReply,
     selectedRunning,
     selectedHostBadge,
     anyRunning,
@@ -366,6 +367,19 @@ export function AgentChatMessageList() {
                         <ThreadMessage message={message} agentLabel={sessionLabel(selected)} />
                       </MessageScrollerItem>
                     ))}
+                    {partialReply ? (
+                      <MessageScrollerItem messageId={`${selected.id}-partial`}>
+                        <ThreadMessage
+                          message={{
+                            id: `${selected.id}-partial`,
+                            role: "agent",
+                            text: partialReply,
+                            at: selected.updatedAt,
+                          }}
+                          agentLabel={sessionLabel(selected)}
+                        />
+                      </MessageScrollerItem>
+                    ) : null}
                     {activity.length > 0 || selectedRunning ? (
                       <MessageScrollerItem messageId={`${selected.id}-work-log`}>
                         <WorkLog activity={activity} running={selectedRunning} />

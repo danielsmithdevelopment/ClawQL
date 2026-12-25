@@ -32,6 +32,7 @@ import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { sortAgentChatSessionsByAttention } from "@/lib/managed/live/agent-chat-attention";
 import { completeBrowserLocalHandoff } from "@/lib/managed/agent-chat-local-complete";
+import { useAgentChatStream } from "@/components/managed/agent-chat/use-agent-chat-stream";
 import {
   threadDisplayTitle,
   threadListTitle,
@@ -156,6 +157,12 @@ export function AgentChatPage() {
   const [addingRepo, setAddingRepo] = useState(false);
   const [changeAgent, setChangeAgent] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [partialReply, setPartialReply] = useState<string | null>(null);
+  const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
+  if (partialSessionId !== selectedId) {
+    setPartialSessionId(selectedId);
+    setPartialReply(null);
+  }
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -377,6 +384,33 @@ export function AgentChatPage() {
   const anyRunning = sessions.some(
     (session) => session.status === "working" || session.status === "waiting_approval"
   );
+
+  useAgentChatStream({
+    sessionId: selectedId,
+    onUpdate: (update) => {
+      if (!selectedId) return;
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === selectedId
+            ? {
+                ...session,
+                status: (update.status as typeof session.status) ?? session.status,
+                reason: update.reason,
+                pendingPermission:
+                  (update.pendingPermission as typeof session.pendingPermission) ?? null,
+                activity: Array.isArray(update.activity)
+                  ? (update.activity as typeof session.activity)
+                  : session.activity,
+                messages: Array.isArray(update.messages)
+                  ? (update.messages as typeof session.messages)
+                  : session.messages,
+              }
+            : session
+        )
+      );
+      setPartialReply(update.partial);
+    },
+  });
 
   useEffect(() => {
     if (!selectedId || (!selectedRunning && !anyRunning && !busy)) return;
@@ -886,6 +920,7 @@ export function AgentChatPage() {
     phoneSurface,
     setPhoneSurface,
     selected,
+    partialReply,
     selectedRunning,
     selectedHostBadge,
     anyRunning,

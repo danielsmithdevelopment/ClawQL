@@ -1,0 +1,51 @@
+import { Effect } from "effect";
+import { NextResponse } from "next/server";
+
+import { isManagedConsole } from "@/lib/console-surface";
+import { firstEffectFailureError } from "@/lib/effect-exit-message";
+import {
+  bearerRunnerToken,
+  RunnerChannelError,
+  runnerAuthFailure,
+  waitForRunnerCommandsEffect,
+} from "@/lib/managed/live/runner-channel";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimit,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
+
+export const runtime = "nodejs";
+
+export async function GET(req: Request) {
+  if (!isManagedConsole()) {
+    return NextResponse.json({ error: "Managed console only" }, { status: 404 });
+  }
+  const token = bearerRunnerToken(req);
+  const ip = clientIpFromRequest(req);
+  const limited = enforceManagedRateLimit({
+    req,
+    route: "runner-commands",
+    userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-commands" : ip),
+  });
+  if (limited) return limited;
+  if (!token) return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+  const url = new URL(req.url);
+  const ackRaw = url.searchParams.get("ack");
+  const ack = ackRaw == null || ackRaw === "" ? null : Number(ackRaw);
+  const exit = await Effect.runPromiseExit(
+    waitForRunnerCommandsEffect({
+      token,
+      ack: ack != null && Number.isFinite(ack) ? ack : null,
+    })
+  );
+  if (exit._tag === "Failure") {
+    const error = firstEffectFailureError(exit.cause);
+    if (error instanceof RunnerChannelError) {
+      return NextResponse.json(error.body, { status: error.status });
+    }
+    const failure = runnerAuthFailure(error);
+    return NextResponse.json(failure.body, { status: failure.status });
+  }
+  return NextResponse.json({ commands: exit.value });
+}
