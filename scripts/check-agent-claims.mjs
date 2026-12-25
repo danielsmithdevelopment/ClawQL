@@ -101,6 +101,8 @@ const ALLOWLIST_PATH_SUBSTR = [
   "AGENTS.md",
   "docs/security/README.md",
   "skills/product/README.md",
+  // T09 requires this install page to print the customer runner command.
+  "docs/getting-started/ontologiql-runner.md",
 ];
 
 function isAllowlisted(rel) {
