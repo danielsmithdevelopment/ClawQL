@@ -13,6 +13,7 @@ describe("IssuedApiKeyStore", () => {
   const dirs: string[] = [];
 
   afterEach(async () => {
+    // A write that finishes during cleanup can make recursive removal see ENOTEMPTY.
     await Promise.all(
       dirs
         .splice(0)
