@@ -8,8 +8,14 @@
 import { Context, Data, Effect, Layer, Result } from "effect";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
-import { resolveCreditsLedgerDir, resolveCreditsLedgerPath } from "../config/paths.js";
+import { createHash } from "node:crypto";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  resolveCreditsBalancesDir,
+  resolveCreditsHistoryDir,
+  resolveCreditsLedgerPath,
+  resolveCreditsTransfersDir,
+} from "../config/paths.js";
 import {
   CreditHoldIllegalTransition,
   transitionCreditHold,
@@ -127,20 +133,75 @@ function tenantLedgerKey(tenantId: string): string {
 }
 
 function tenantBalancePath(env: NodeJS.ProcessEnv, tenantId: string): string {
-  return join(resolveCreditsLedgerDir(env), `${tenantLedgerKey(tenantId)}.json`);
+  return join(resolveCreditsBalancesDir(env), `${tenantLedgerKey(tenantId)}.json`);
 }
 
-function tenantHistoryPath(env: NodeJS.ProcessEnv, tenantId: string): string {
-  return join(resolveCreditsLedgerDir(env), `${tenantLedgerKey(tenantId)}.history.json`);
+function tenantHistoryPath(env: NodeJS.ProcessEnv, tenantId: string, entryId: string): string {
+  return join(
+    resolveCreditsHistoryDir(env),
+    tenantLedgerKey(tenantId),
+    `${encodeURIComponent(entryId)}.json`
+  );
 }
 
-function balanceRecord(account: CreditAccount): Record<string, unknown> {
+function transferPath(env: NodeJS.ProcessEnv, transferId: string): string {
+  return join(resolveCreditsTransfersDir(env), `${encodeURIComponent(transferId)}.json`);
+}
+
+type StoredBalance = {
+  tenantId: string;
+  balanceCents: number;
+  updatedAt: string;
+  grants: CreditGrant[];
+  holds: CreditHold[];
+  historyIds: string[];
+  pendingHistory: CreditLedgerEntry[];
+};
+
+let creditsCrashAfterWriteForTests: string | null = null;
+
+/** Test helper: throw after the named write lands. */
+export function crashCreditsLedgerAfterWriteForTests(point: string | null): void {
+  creditsCrashAfterWriteForTests = point;
+}
+
+function crashAfterWrite(point: string): void {
+  if (creditsCrashAfterWriteForTests !== point) return;
+  creditsCrashAfterWriteForTests = null;
+  throw new Error(`credits ledger crash after ${point}`);
+}
+
+function asStoredBalance(
+  raw: Record<string, unknown> | null,
+  tenantId: string
+): StoredBalance | null {
+  if (!raw) return null;
+  return {
+    tenantId,
+    balanceCents: typeof raw.balanceCents === "number" ? raw.balanceCents : 0,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString(),
+    grants: Array.isArray(raw.grants) ? (raw.grants as CreditGrant[]) : [],
+    holds: Array.isArray(raw.holds) ? (raw.holds as CreditHold[]) : [],
+    historyIds: Array.isArray(raw.historyIds)
+      ? raw.historyIds.filter((id): id is string => typeof id === "string")
+      : [],
+    pendingHistory: Array.isArray(raw.pendingHistory)
+      ? (raw.pendingHistory as CreditLedgerEntry[])
+      : [],
+  };
+}
+
+function balanceRecord(account: CreditAccount, previous: StoredBalance | null): StoredBalance {
+  const known = new Set(previous?.historyIds ?? []);
+  const pending = account.entries.filter((entry) => !known.has(entry.id));
   return {
     tenantId: account.tenantId,
     balanceCents: account.balanceCents,
     updatedAt: account.updatedAt,
     grants: account.grants,
     holds: account.holds,
+    historyIds: previous?.historyIds ?? [],
+    pendingHistory: pending,
   };
 }
 
@@ -153,46 +214,148 @@ async function readLegacyAccount(
   return file.accounts[tenantId];
 }
 
-async function loadTenantAccount(env: NodeJS.ProcessEnv, tenantId: string): Promise<CreditAccount> {
-  const balancePath = tenantBalancePath(env, tenantId);
-  const historyPath = tenantHistoryPath(env, tenantId);
-  const balance = await readJsonObjectFile(balancePath);
-  const history = await readJsonObjectFile(historyPath);
-  if (!balance) {
-    const legacy = await readLegacyAccount(env, tenantId);
-    const migrated = normalizeAccount(tenantId, legacy);
-    if (legacy) await saveTenantAccount(env, migrated);
-    return migrated;
+async function readHistoryEntries(
+  env: NodeJS.ProcessEnv,
+  tenantId: string,
+  stored: StoredBalance
+): Promise<CreditLedgerEntry[]> {
+  const entries: CreditLedgerEntry[] = [];
+  const seen = new Set<string>();
+  for (const entryId of stored.historyIds) {
+    const row = await readJsonObjectFile(tenantHistoryPath(env, tenantId, entryId));
+    if (row && typeof row.id === "string") {
+      entries.push(row as unknown as CreditLedgerEntry);
+      seen.add(row.id);
+    }
   }
-  const entries = Array.isArray(history?.entries)
-    ? (history.entries as CreditLedgerEntry[])
-    : Array.isArray((balance as { entries?: unknown }).entries)
-      ? ((balance as { entries: CreditLedgerEntry[] }).entries ?? [])
-      : [];
+  for (const entry of stored.pendingHistory) {
+    if (!seen.has(entry.id)) entries.push(entry);
+  }
+  return entries;
+}
+
+async function loadTenantAccount(env: NodeJS.ProcessEnv, tenantId: string): Promise<CreditAccount> {
+  const stored = asStoredBalance(
+    await readJsonObjectFile(tenantBalancePath(env, tenantId)),
+    tenantId
+  );
+  if (!stored) {
+    const legacy = await readLegacyAccount(env, tenantId);
+    return normalizeAccount(tenantId, legacy);
+  }
+  const entries = await readHistoryEntries(env, tenantId, stored);
   return normalizeAccount(tenantId, {
-    ...(balance as unknown as CreditAccount),
+    tenantId,
+    balanceCents: stored.balanceCents,
+    updatedAt: stored.updatedAt,
+    grants: stored.grants,
+    holds: stored.holds,
     entries,
   });
 }
 
-async function saveTenantAccount(env: NodeJS.ProcessEnv, account: CreditAccount): Promise<void> {
-  await writeJsonObjectFileAtomic(tenantHistoryPath(env, account.tenantId), {
-    entries: account.entries,
-  });
-  await writeJsonObjectFileAtomic(tenantBalancePath(env, account.tenantId), balanceRecord(account));
+async function writeHistoryRows(
+  env: NodeJS.ProcessEnv,
+  tenantId: string,
+  entries: readonly CreditLedgerEntry[]
+): Promise<string[]> {
+  const written: string[] = [];
+  for (const entry of entries) {
+    const path = tenantHistoryPath(env, tenantId, entry.id);
+    const existing = await readJsonObjectFile(path);
+    if (!existing) {
+      await writeJsonObjectFileAtomic(path, { ...entry });
+      crashAfterWrite("history");
+    }
+    written.push(entry.id);
+  }
+  return written;
 }
 
-/** Re-read, change, and write one tenant's balance and history. */
+async function dropLegacyTenant(env: NodeJS.ProcessEnv, tenantId: string): Promise<void> {
+  const path = resolveCreditsLedgerPath(env);
+  const current = await readJsonObjectFile(path);
+  if (!current) return;
+  await updateJsonObject(path, (raw) => {
+    const file = parseLedger(raw, path);
+    if (!(tenantId in file.accounts)) return file;
+    const accounts = { ...file.accounts };
+    delete accounts[tenantId];
+    return { accounts };
+  });
+}
+
+/** Copy a legacy shared account inside the first locked balance update. */
+async function ensureBalanceRecord(env: NodeJS.ProcessEnv, tenantId: string): Promise<void> {
+  const path = tenantBalancePath(env, tenantId);
+  if (await readJsonObjectFile(path)) return;
+  const legacy = await readLegacyAccount(env, tenantId);
+  if (!legacy) return;
+  const migrated = normalizeAccount(tenantId, legacy);
+  await updateJsonObject(path, (current) => {
+    if (current) return current;
+    return balanceRecord(migrated, null) as unknown as Record<string, unknown>;
+  });
+  crashAfterWrite("balance");
+  await writeHistoryRows(env, tenantId, migrated.entries);
+  await updateJsonObject(path, (current) => {
+    const stored = asStoredBalance(current, tenantId);
+    if (!stored) return balanceRecord(migrated, null) as unknown as Record<string, unknown>;
+    const historyIds = [
+      ...new Set([...stored.historyIds, ...migrated.entries.map((entry) => entry.id)]),
+    ];
+    return {
+      ...stored,
+      historyIds,
+      pendingHistory: stored.pendingHistory.filter((entry) => !historyIds.includes(entry.id)),
+    };
+  });
+  await dropLegacyTenant(env, tenantId);
+}
+
+/** Re-read, change, and write one tenant through updateJsonObject. */
 async function mutateTenantLedger<T>(
   env: NodeJS.ProcessEnv,
   tenantId: string,
   change: (file: LedgerFile) => Promise<T> | T
 ): Promise<T> {
-  const account = await loadTenantAccount(env, tenantId);
-  const file: LedgerFile = { accounts: { [tenantId]: account } };
-  const result = await change(file);
-  const next = file.accounts[tenantId];
-  if (next) await saveTenantAccount(env, next);
+  await ensureBalanceRecord(env, tenantId);
+  const path = tenantBalancePath(env, tenantId);
+  let result!: T;
+  let pending: CreditLedgerEntry[] = [];
+  await updateJsonObject(path, async (current) => {
+    const stored = asStoredBalance(current, tenantId);
+    const base = stored
+      ? normalizeAccount(tenantId, {
+          tenantId,
+          balanceCents: stored.balanceCents,
+          updatedAt: stored.updatedAt,
+          grants: stored.grants,
+          holds: stored.holds,
+          entries: await readHistoryEntries(env, tenantId, stored),
+        })
+      : normalizeAccount(tenantId, undefined);
+    const file: LedgerFile = { accounts: { [tenantId]: base } };
+    result = await change(file);
+    const next = normalizeAccount(tenantId, file.accounts[tenantId]);
+    const record = balanceRecord(next, stored);
+    pending = record.pendingHistory;
+    return record as unknown as Record<string, unknown>;
+  });
+  crashAfterWrite("balance");
+  if (pending.length > 0) {
+    const written = await writeHistoryRows(env, tenantId, pending);
+    await updateJsonObject(path, (current) => {
+      const stored = asStoredBalance(current, tenantId);
+      if (!stored) return current ?? {};
+      const historyIds = [...new Set([...stored.historyIds, ...written])];
+      return {
+        ...stored,
+        historyIds,
+        pendingHistory: stored.pendingHistory.filter((entry) => !historyIds.includes(entry.id)),
+      };
+    });
+  }
   return result;
 }
 
@@ -893,8 +1056,31 @@ export async function settleTopupByPaymentIntent(
 }
 
 async function resetCreditsLedgerForTestsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await rm(resolveCreditsLedgerDir(env), { recursive: true, force: true });
+  await rm(resolveCreditsBalancesDir(env), { recursive: true, force: true });
+  await rm(resolveCreditsHistoryDir(env), { recursive: true, force: true });
+  await rm(resolveCreditsTransfersDir(env), { recursive: true, force: true });
   await writeJsonObjectFileAtomic(resolveCreditsLedgerPath(env), { accounts: {} });
+}
+
+/** Remove one tenant so a later read cannot restore it from the shared file. */
+export async function deleteCreditAccount(
+  tenantId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  const stored = asStoredBalance(
+    await readJsonObjectFile(tenantBalancePath(env, tenantId)),
+    tenantId
+  );
+  if (stored) {
+    for (const entryId of [
+      ...stored.historyIds,
+      ...stored.pendingHistory.map((entry) => entry.id),
+    ]) {
+      await rm(tenantHistoryPath(env, tenantId, entryId), { force: true });
+    }
+  }
+  await rm(tenantBalancePath(env, tenantId), { force: true });
+  await dropLegacyTenant(env, tenantId);
 }
 
 export function resetCreditsLedgerForTestsEffect(
@@ -954,99 +1140,131 @@ async function transferCreditsImpl(
   const first = fromTenantId < toTenantId ? fromTenantId : toTenantId;
   const second = fromTenantId < toTenantId ? toTenantId : fromTenantId;
 
+  const key = input.idempotencyKey?.trim();
+  const transferId = key
+    ? `xfer_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`
+    : newId("xfer");
+
   return withTenantLedgerLock(first, () =>
     withTenantLedgerLock(second, () =>
       (async () => {
-        const file: LedgerFile = {
-          accounts: {
-            [fromTenantId]: await loadTenantAccount(env, fromTenantId),
-            [toTenantId]: await loadTenantAccount(env, toTenantId),
-          },
-        };
-        let from = normalizeAccount(fromTenantId, file.accounts[fromTenantId]);
-        let to = normalizeAccount(toTenantId, file.accounts[toTenantId]);
-        const key = input.idempotencyKey?.trim();
-
-        if (key) {
-          const existingOut = from.entries.find(
-            (e) => e.idempotencyKey === key && e.kind === "transfer_out"
-          );
-          if (existingOut?.transferId) {
-            const existingIn = to.entries.find(
-              (e) => e.transferId === existingOut.transferId && e.kind === "transfer_in"
-            );
-            if (existingIn) {
-              return {
-                transferId: existingOut.transferId,
-                amountCents,
-                fromTenantId,
-                toTenantId,
-                fromEntry: existingOut,
-                toEntry: existingIn,
-                alreadyExisted: true,
-              };
-            }
+        const path = transferPath(env, transferId);
+        let alreadyExisted = false;
+        await updateJsonObject(path, async (current) => {
+          if (current && typeof current.transferId === "string") {
+            alreadyExisted = current.state === "done";
+            return current;
           }
-        }
-
-        const now = new Date();
-        const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
-        const transferId = newId("xfer");
-        const grantId = `grant_${transferId}`;
-        const toGrants: CreditGrant[] = [
-          ...to.grants,
-          {
-            id: grantId,
-            source: "transfer",
-            balanceCents: amountCents,
-            createdAt: now.toISOString(),
+          const from = await loadTenantAccount(env, fromTenantId);
+          const to = await loadTenantAccount(env, toTenantId);
+          const now = new Date();
+          const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
+          const toGrants: CreditGrant[] = [
+            ...to.grants,
+            {
+              id: `grant_${transferId}`,
+              source: "transfer",
+              balanceCents: amountCents,
+              createdAt: now.toISOString(),
+              note: input.note ?? `transfer from ${fromTenantId}`,
+            },
+          ];
+          const fromEntry: CreditLedgerEntry = {
+            id: `cred_${transferId}_out`,
+            ts: now.toISOString(),
+            tenantId: fromTenantId,
+            kind: "transfer_out",
+            deltaCents: -amountCents,
+            balanceAfterCents: sumGrants(fromGrants, now),
+            correlationId: input.correlationId,
+            note: input.note ?? `transfer to ${toTenantId}`,
+            idempotencyKey: key,
+            counterpartyTenantId: toTenantId,
+            transferId,
+          };
+          const toEntry: CreditLedgerEntry = {
+            id: `cred_${transferId}_in`,
+            ts: now.toISOString(),
+            tenantId: toTenantId,
+            kind: "transfer_in",
+            deltaCents: amountCents,
+            balanceAfterCents: sumGrants(toGrants, now),
+            correlationId: input.correlationId,
             note: input.note ?? `transfer from ${fromTenantId}`,
-          },
-        ];
-
-        const fromEntry: CreditLedgerEntry = {
-          id: newId("cred"),
-          ts: now.toISOString(),
-          tenantId: fromTenantId,
-          kind: "transfer_out",
-          deltaCents: -amountCents,
-          balanceAfterCents: sumGrants(fromGrants, now),
-          correlationId: input.correlationId,
-          note: input.note ?? `transfer to ${toTenantId}`,
-          idempotencyKey: key,
-          counterpartyTenantId: toTenantId,
-          transferId,
-        };
-        const toEntry: CreditLedgerEntry = {
-          id: newId("cred"),
-          ts: now.toISOString(),
-          tenantId: toTenantId,
-          kind: "transfer_in",
-          deltaCents: amountCents,
-          balanceAfterCents: sumGrants(toGrants, now),
-          correlationId: input.correlationId,
-          note: input.note ?? `transfer from ${fromTenantId}`,
-          idempotencyKey: key,
-          counterpartyTenantId: fromTenantId,
-          transferId,
-        };
-
-        from = {
-          ...from,
-          grants: fromGrants,
-          balanceCents: fromEntry.balanceAfterCents,
-          updatedAt: fromEntry.ts,
-          entries: [...from.entries, fromEntry],
-        };
-        to = {
-          ...to,
-          grants: toGrants,
-          balanceCents: toEntry.balanceAfterCents,
-          updatedAt: toEntry.ts,
-          entries: [...to.entries, toEntry],
-        };
-        await saveTenantAccount(env, from);
-        await saveTenantAccount(env, to);
+            idempotencyKey: key,
+            counterpartyTenantId: fromTenantId,
+            transferId,
+          };
+          return {
+            transferId,
+            fromTenantId,
+            toTenantId,
+            amountCents,
+            state: "started",
+            fromEntry,
+            toEntry,
+            fromGrants,
+            toGrants,
+          };
+        });
+        crashAfterWrite("transfer");
+        const record = await readJsonObjectFile(path);
+        if (!record || typeof record.transferId !== "string") {
+          throw new Error("Transfer record was not saved");
+        }
+        const fromEntry = record.fromEntry as CreditLedgerEntry;
+        const toEntry = record.toEntry as CreditLedgerEntry;
+        await mutateTenantLedger(env, fromTenantId, (file) => {
+          const account = normalizeAccount(fromTenantId, file.accounts[fromTenantId]);
+          if (
+            account.entries.some(
+              (entry) => entry.transferId === transferId && entry.kind === "transfer_out"
+            )
+          ) {
+            return;
+          }
+          const now = new Date();
+          const { grants } = applyWaterfallDeduct(account.grants, amountCents, now);
+          const balanceAfterCents = sumGrants(grants, now);
+          file.accounts[fromTenantId] = {
+            ...account,
+            grants,
+            balanceCents: balanceAfterCents,
+            updatedAt: fromEntry.ts,
+            entries: [...account.entries, { ...fromEntry, balanceAfterCents }],
+          };
+        });
+        crashAfterWrite("sender");
+        await mutateTenantLedger(env, toTenantId, (file) => {
+          const account = normalizeAccount(toTenantId, file.accounts[toTenantId]);
+          if (
+            account.entries.some(
+              (entry) => entry.transferId === transferId && entry.kind === "transfer_in"
+            )
+          ) {
+            return;
+          }
+          const grants: CreditGrant[] = [
+            ...account.grants,
+            {
+              id: `grant_${transferId}`,
+              source: "transfer",
+              balanceCents: amountCents,
+              createdAt: toEntry.ts,
+              note: toEntry.note,
+            },
+          ];
+          const balanceAfterCents = sumGrants(grants, new Date());
+          file.accounts[toTenantId] = {
+            ...account,
+            grants,
+            balanceCents: balanceAfterCents,
+            updatedAt: toEntry.ts,
+            entries: [...account.entries, { ...toEntry, balanceAfterCents }],
+          };
+        });
+        crashAfterWrite("receiver");
+        await updateJsonObject(path, (current) => ({ ...(current ?? {}), state: "done" }));
         return {
           transferId,
           amountCents,
@@ -1054,7 +1272,7 @@ async function transferCreditsImpl(
           toTenantId,
           fromEntry,
           toEntry,
-          alreadyExisted: false,
+          alreadyExisted,
         };
       })()
     )

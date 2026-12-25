@@ -96,8 +96,9 @@ These stores use atomic write + fail-closed corrupt reads today. They remain **s
 | Path                                              | Role                                                                |
 | ------------------------------------------------- | ------------------------------------------------------------------- |
 | `Payments/credits-ledger.json`                    | Legacy shared credits ledger, read only while a tenant is migrated  |
-| `Payments/credits-ledger/<tenantId>.json`         | One tenant credit balance                                           |
-| `Payments/credits-ledger/<tenantId>.history.json` | That tenant's credit history                                        |
+| `Payments/credits-balances/<tenantId>.json`       | One tenant credit balance                                           |
+| `Payments/credits-history/<tenantId>/<entryId>.json` | One append-only credit history row                               |
+| `Payments/credits-transfers/<transferId>.json`    | Transfer record written before either side moves                    |
 | `Payments/org-credits.json`                       | Org pool + membership                                               |
 | `Payments/directory.json`                         | Pay-by-email / username directory                                   |
 | `Payments/contacts.json`                          | Contacts                                                            |

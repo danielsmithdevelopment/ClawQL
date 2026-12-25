@@ -1,12 +1,22 @@
 /**
  * Credits ledger durable IO: atomic writes + fail-closed corrupt reads.
  */
+import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { appendCreditEntry, getCreditAccount, resolveCreditsLedgerPath } from "./ledger.js";
-import { resolveCreditsLedgerDir } from "../config/paths.js";
+import {
+  appendCreditEntry,
+  crashCreditsLedgerAfterWriteForTests,
+  deleteCreditAccount,
+  getCreditAccount,
+  resolveCreditsLedgerPath,
+  settleTopupByPaymentIntent,
+  transferCredits,
+} from "./ledger.js";
+import { resolveCreditsBalancesDir, resolveCreditsHistoryDir } from "../config/paths.js";
 
 describe("credits ledger atomic IO", () => {
   const dirs: string[] = [];
@@ -22,7 +32,7 @@ describe("credits ledger atomic IO", () => {
   }
 
   function balancePath(env: NodeJS.ProcessEnv, tenantId: string): string {
-    return join(resolveCreditsLedgerDir(env), `${tenantId}.json`);
+    return join(resolveCreditsBalancesDir(env), `${tenantId}.json`);
   }
 
   it("persists grants via atomic write and reloads them", async () => {
@@ -43,7 +53,11 @@ describe("credits ledger atomic IO", () => {
     expect(raw).toContain("t1");
     expect(raw).not.toContain('"entries"');
     expect(raw.trimEnd().endsWith("}")).toBe(true);
-    const history = await readFile(join(resolveCreditsLedgerDir(env), "t1.history.json"), "utf8");
+    const entryId = account.entries[0]?.id ?? "";
+    const history = await readFile(
+      join(resolveCreditsHistoryDir(env), "t1", `${entryId}.json`),
+      "utf8"
+    );
     expect(history).toContain("test topup");
   });
 
@@ -112,9 +126,71 @@ describe("credits ledger atomic IO", () => {
       "utf8"
     );
     expect((await getCreditAccount("legacy", env)).balanceCents).toBe(250);
-    const raw = await readFile(balancePath(env, "legacy"), "utf8");
-    expect(raw).toContain("legacy");
-    expect(raw).not.toContain("entries");
+    await expect(readFile(balancePath(env, "legacy"), "utf8")).rejects.toThrow(/ENOENT/);
+    await appendCreditEntry({ tenantId: "legacy", kind: "debit", deltaCents: -50 }, env);
+    expect((await getCreditAccount("legacy", env)).balanceCents).toBe(200);
+    const shared = JSON.parse(await readFile(resolveCreditsLedgerPath(env), "utf8")) as {
+      accounts: Record<string, unknown>;
+    };
+    expect(shared.accounts.legacy).toBeUndefined();
+    await deleteCreditAccount("legacy", env);
+    expect((await getCreditAccount("legacy", env)).balanceCents).toBe(0);
+  });
+
+  it("keeps a paid top-up after a crash before history is written", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "payer", kind: "topup_settled", deltaCents: 1000 }, env);
+    crashCreditsLedgerAfterWriteForTests("balance");
+    await expect(
+      settleTopupByPaymentIntent(
+        { tenantId: "payer", paymentIntentId: "pi_50", amountCents: 5000 },
+        env
+      )
+    ).rejects.toThrow(/crash after balance/);
+    const retry = await settleTopupByPaymentIntent(
+      { tenantId: "payer", paymentIntentId: "pi_50", amountCents: 5000 },
+      env
+    );
+    expect(retry.alreadySettled).toBe(true);
+    expect((await getCreditAccount("payer", env)).balanceCents).toBe(6000);
+  });
+
+  it("finishes a transfer after a crash without charging the sender twice", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "from", kind: "topup_settled", deltaCents: 1000 }, env);
+    crashCreditsLedgerAfterWriteForTests("sender");
+    await expect(
+      transferCredits(
+        { fromTenantId: "from", toTenantId: "to", amountCents: 300, idempotencyKey: "once" },
+        env
+      )
+    ).rejects.toThrow(/crash after sender/);
+    await transferCredits(
+      { fromTenantId: "from", toTenantId: "to", amountCents: 300, idempotencyKey: "once" },
+      env
+    );
+    expect((await getCreditAccount("from", env)).balanceCents).toBe(700);
+    expect((await getCreditAccount("to", env)).balanceCents).toBe(300);
+  });
+
+  it("keeps both charges when two writers debit the same tenant", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "shared", kind: "topup_settled", deltaCents: 1000 }, env);
+    await Promise.all([
+      appendCreditEntry({ tenantId: "shared", kind: "debit", deltaCents: -400 }, env),
+      appendCreditEntry({ tenantId: "shared", kind: "debit", deltaCents: -400 }, env),
+    ]);
+    expect((await getCreditAccount("shared", env)).balanceCents).toBe(200);
+  });
+
+  it("does not undo a charge when a read overlaps it", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "reader", kind: "topup_settled", deltaCents: 1000 }, env);
+    await Promise.all([
+      getCreditAccount("reader", env),
+      appendCreditEntry({ tenantId: "reader", kind: "debit", deltaCents: -400 }, env),
+    ]);
+    expect((await getCreditAccount("reader", env)).balanceCents).toBe(600);
   });
 
   it("charges 50 tenants at once", async () => {
@@ -134,5 +210,48 @@ describe("credits ledger atomic IO", () => {
       tenants.map(async (tenantId) => (await getCreditAccount(tenantId, env)).balanceCents)
     );
     expect(balances).toEqual(Array.from({ length: 50 }, () => 60));
+  });
+
+  it("retries cleanly after a crash on each write", async () => {
+    for (const point of ["balance", "history"] as const) {
+      const env = await tempEnv();
+      await appendCreditEntry({ tenantId: "retry", kind: "topup_settled", deltaCents: 1000 }, env);
+      crashCreditsLedgerAfterWriteForTests(point);
+      await expect(
+        settleTopupByPaymentIntent(
+          { tenantId: "retry", paymentIntentId: `pi_${point}`, amountCents: 500 },
+          env
+        )
+      ).rejects.toThrow(new RegExp(`crash after ${point}`));
+      await settleTopupByPaymentIntent(
+        { tenantId: "retry", paymentIntentId: `pi_${point}`, amountCents: 500 },
+        env
+      );
+      expect((await getCreditAccount("retry", env)).balanceCents).toBe(1500);
+    }
+  });
+
+  it("keeps both charges when two processes debit one tenant", async () => {
+    const env = await tempEnv();
+    await appendCreditEntry({ tenantId: "proc", kind: "topup_settled", deltaCents: 1000 }, env);
+    const worker = fileURLToPath(new URL("./ledger-charge-worker.ts", import.meta.url));
+    const run = () =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn(process.execPath, ["--import", "tsx", worker], {
+          env: {
+            ...env,
+            CLAWQL_STATE_DATABASE_URL: "",
+            CLAWQL_LEDGER_TENANT: "proc",
+            CLAWQL_LEDGER_DELTA: "-400",
+          },
+          stdio: "inherit",
+        });
+        child.on("exit", (code) => {
+          if (code === 0) resolve();
+          else reject(new Error(`worker exited ${code}`));
+        });
+      });
+    await Promise.all([run(), run()]);
+    expect((await getCreditAccount("proc", env)).balanceCents).toBe(200);
   });
 });
