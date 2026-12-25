@@ -530,8 +530,14 @@ export type AgentChatRepoListResult = {
 /** Per-request timeout for hosted GitHub repository listing (Daniel follow-up). */
 export const AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_TIMEOUT_MS = 10_000;
 
-/** GitHub allows up to 100; smaller pages so limits above this still paginate. */
+/** GitHub allows up to 100; fixed page size for correct `page` offsets on every request. */
 export const AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_PAGE_SIZE = 30;
+
+/** Default list size for Agent Chat (route omits `limit`); above one GitHub page. */
+export const AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_DEFAULT_LIMIT = 100;
+
+/** Hard cap for hosted GitHub repository listing. */
+export const AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_MAX_LIMIT = 100;
 
 const defaultGithubFetch: GithubFetch = (url, init) => fetch(url, init);
 
@@ -564,6 +570,10 @@ function agentChatRepoListItemsFromFullNames(
       } satisfies AgentChatRepoListItem;
     })
     .filter((row): row is AgentChatRepoListItem => row !== null);
+}
+
+function githubUserReposRawPageLength(body: unknown): number {
+  return Array.isArray(body) ? body.length : 0;
 }
 
 function reposFromGithubApiPayload(body: unknown, env: NodeJS.ProcessEnv): AgentChatRepoListItem[] {
@@ -653,13 +663,10 @@ const listAgentChatRepositoriesViaGithubApiEffect = (input: {
     const fetchImpl = input.fetchImpl ?? defaultGithubFetch;
     const host = allowedAgentChatGitHosts(input.env)[0] ?? DEFAULT_GIT_HOST;
     const api = githubApiBase(host, input.env);
+    const perPage = AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_PAGE_SIZE;
     const repositories: AgentChatRepoListItem[] = [];
     let page = 1;
-    while (repositories.length < input.limit) {
-      const perPage = Math.min(
-        AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_PAGE_SIZE,
-        input.limit - repositories.length
-      );
+    while (true) {
       const result = yield* fetchHostedGithubRepoListPageEffect({
         fetchImpl,
         api,
@@ -673,10 +680,11 @@ const listAgentChatRepositoriesViaGithubApiEffect = (input: {
           reason: hostedGithubRepoListReachabilityReason(result.status),
         };
       }
-      const batch = reposFromGithubApiPayload(result.body, input.env);
-      if (batch.length === 0) break;
-      repositories.push(...batch);
-      if (batch.length < perPage) break;
+      const rawLength = githubUserReposRawPageLength(result.body);
+      if (rawLength === 0) break;
+      repositories.push(...reposFromGithubApiPayload(result.body, input.env));
+      if (rawLength < perPage) break;
+      if (repositories.length >= input.limit) break;
       page += 1;
     }
     return {
@@ -698,7 +706,10 @@ export const listAgentChatRepositoriesEffect = (input: {
 }): Effect.Effect<AgentChatRepoListResult, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const limit = Math.min(Math.max(input.limit ?? 30, 1), 100);
+    const limit = Math.min(
+      Math.max(input.limit ?? AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_DEFAULT_LIMIT, 1),
+      AGENT_CHAT_HOSTED_GITHUB_REPO_LIST_MAX_LIMIT
+    );
     const token = yield* resolveAgentChatGithubTokenEffect({
       orgId: input.orgId,
       env,
