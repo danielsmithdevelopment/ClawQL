@@ -13,7 +13,11 @@ describe("IssuedApiKeyStore", () => {
   const dirs: string[] = [];
 
   afterEach(async () => {
-    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+    await Promise.all(
+      dirs.splice(0).map((d) =>
+        rm(d, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 })
+      )
+    );
   });
 
   async function tempStore(events?: AuthEvent[]) {
