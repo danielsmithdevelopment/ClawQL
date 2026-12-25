@@ -7,7 +7,7 @@ Ontologiql keeps notes and uploaded documents inside one company. Inside that co
 
 An upload asks which setting to use before it starts. The default is **Everyone in the company**. A note saved from a chat starts as **Only me**. Notes that already existed before this rule stay visible to the whole company.
 
-A missing setting is treated as **Everyone in the company**. If the setting cannot be read, the item is hidden from everyone. An admin can then delete it. A note that starts with a header but whose header cannot be read, including a missing closing line, is hidden. Windows line endings are accepted.
+A missing setting is treated as **Everyone in the company**. If the setting cannot be read, the item is hidden from everyone. An admin can then delete it. A note that starts with a header but whose header cannot be read, including a missing closing line or a visibility line that does not parse, is hidden. Windows line endings are accepted.
 
 The owner can change a note they own. Only an admin may change a company note that has no owner.
 
