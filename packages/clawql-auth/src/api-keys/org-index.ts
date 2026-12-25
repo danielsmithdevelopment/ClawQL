@@ -29,6 +29,7 @@ export type IssuedApiKeyOrgIndexEntry = {
 
 type IssuedApiKeyOrgIndexFile = {
   readonly version: 1;
+  readonly complete: boolean;
   readonly keys: Record<string, IssuedApiKeyOrgIndexEntry>;
 };
 
@@ -41,7 +42,7 @@ export function issuedApiKeyOrgIndexPath(env: NodeJS.ProcessEnv = process.env): 
 }
 
 function emptyIndex(): IssuedApiKeyOrgIndexFile {
-  return { version: 1, keys: {} };
+  return { version: 1, complete: false, keys: {} };
 }
 
 function parseIndex(
@@ -61,7 +62,7 @@ function parseIndex(
     const orgId = typeof rec.orgId === "string" && rec.orgId.trim() ? rec.orgId.trim() : null;
     out[id] = { orgId, path: rec.path.trim() };
   }
-  return { version: 1, keys: out };
+  return { version: 1, complete: parsed.complete === true, keys: out };
 }
 
 function relativeStorePath(storePath: string, home: string): string | null {
@@ -98,6 +99,7 @@ export function recordIssuedApiKeyOrgEffect(
         const index = parseIndex(current, indexPath);
         return {
           version: 1,
+          complete: index.complete,
           keys: { ...index.keys, [keyId]: { orgId, path: rel } },
         };
       });
@@ -125,7 +127,7 @@ export function forgetIssuedApiKeyOrgEffect(
         if (!(keyId in index.keys)) return index as unknown as Record<string, unknown>;
         const keys = { ...index.keys };
         delete keys[keyId];
-        return { version: 1, keys };
+        return { version: 1, complete: index.complete, keys };
       });
     },
     catch: (cause) =>
@@ -155,12 +157,50 @@ export function forgetIssuedApiKeyOrgsByOrgIdEffect(
           if ((entry.orgId ?? "").trim() === needle) continue;
           keys[id] = entry;
         }
-        return { version: 1, keys };
+        return { version: 1, complete: index.complete, keys };
       });
     },
     catch: (cause) =>
       new ApiKeyOrgIndexError({
         reason: `Failed to purge API key org index: ${errMsg(cause)}`,
+        cause,
+      }),
+  });
+}
+
+/** True only after a full rebuild has saved `complete: true`. */
+export function issuedApiKeyOrgIndexIsComplete(parsed: Record<string, unknown> | null): boolean {
+  return parsed?.complete === true;
+}
+
+/**
+ * Save a rebuilt index in one update. Entries written while the rebuild ran
+ * stay. Keys that were in the index at the start and are gone now stay gone,
+ * so a revoke during the rebuild is not undone.
+ */
+export function commitIssuedApiKeyOrgIndexRebuildEffect(input: {
+  readonly scanned: Record<string, IssuedApiKeyOrgIndexEntry>;
+  readonly startedIds: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, ApiKeyOrgIndexError> {
+  const env = input.env ?? process.env;
+  return Effect.tryPromise({
+    try: async () => {
+      const indexPath = issuedApiKeyOrgIndexPath(env);
+      const started = new Set(input.startedIds);
+      await updateJsonObject(indexPath, (current) => {
+        const index = parseIndex(current, indexPath);
+        const keys: Record<string, IssuedApiKeyOrgIndexEntry> = { ...input.scanned };
+        for (const [id, entry] of Object.entries(index.keys)) keys[id] = entry;
+        for (const id of started) {
+          if (!(id in index.keys)) delete keys[id];
+        }
+        return { version: 1, complete: true, keys };
+      });
+    },
+    catch: (cause) =>
+      new ApiKeyOrgIndexError({
+        reason: `Failed to save API key org index: ${errMsg(cause)}`,
         cause,
       }),
   });

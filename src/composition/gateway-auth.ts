@@ -14,18 +14,22 @@ import {
 } from "clawql-auth/gateway";
 import {
   createAgentChatTurnBearerValidator,
+  commitIssuedApiKeyOrgIndexRebuildEffect,
+  issuedApiKeyOrgIndexIsComplete,
   issuedApiKeyOrgIndexPath,
   lookupIssuedApiKeyStorePathEffect,
   parseApiKeySecretEffect,
-  recordIssuedApiKeyOrgEffect,
+  type IssuedApiKeyOrgIndexEntry,
 } from "clawql-auth";
 import {
   listPostgresJsonStatePaths,
+  orgIdFromStatePath,
   readJsonObjectFile,
+  resolveStateHome,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
-  writeJsonObjectFileAtomic,
 } from "clawql-core";
+import { relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { validateVirtualKey } from "clawql-inference/keys";
 import { resolveHostAuthEventSink } from "./auth-process-worm-sink.js";
@@ -163,9 +167,46 @@ function attachFirstIssuedStoreApiKeys(auth: ClawQLAuth): void {
   }
 }
 
-async function rebuildIssuedKeyIndexIfMissing(env: NodeJS.ProcessEnv): Promise<void> {
-  const existing = await readJsonObjectFile(issuedApiKeyOrgIndexPath(env));
-  if (existing) return;
+let indexRebuild: Promise<void> | null = null;
+let indexRebuildHoldForTests: Promise<void> | null = null;
+let indexRebuildCrashForTests = false;
+
+/** Test helper: pause the rebuild until the returned release runs. */
+export function holdIssuedKeyIndexRebuildForTests(): () => void {
+  let release = (): void => undefined;
+  indexRebuildHoldForTests = new Promise((resolveHold) => {
+    release = resolveHold;
+  });
+  return () => {
+    release();
+    indexRebuildHoldForTests = null;
+  };
+}
+
+/** Test helper: fail the next rebuild after the scan and before the save. */
+export function crashIssuedKeyIndexRebuildForTests(): void {
+  indexRebuildCrashForTests = true;
+}
+
+function indexEntryForStore(
+  keyId: string,
+  storePath: string,
+  env: NodeJS.ProcessEnv
+): IssuedApiKeyOrgIndexEntry | null {
+  const home = resolveStateHome(env);
+  const rel = relative(resolve(home), resolve(storePath)).split("\\").join("/");
+  if (!rel || rel.startsWith("..")) return null;
+  return { orgId: orgIdFromStatePath(storePath, home), path: rel };
+}
+
+async function rebuildIssuedKeyIndex(env: NodeJS.ProcessEnv): Promise<void> {
+  const indexPath = issuedApiKeyOrgIndexPath(env);
+  const started = await readJsonObjectFile(indexPath);
+  const startedIds =
+    started?.keys && typeof started.keys === "object" && !Array.isArray(started.keys)
+      ? Object.keys(started.keys as Record<string, unknown>)
+      : [];
+  const scanned: Record<string, IssuedApiKeyOrgIndexEntry> = {};
   const paths = await resolveIssuedApiKeyStorePaths(env);
   for (const path of paths) {
     const body = await readJsonObjectFile(path);
@@ -174,11 +215,40 @@ async function rebuildIssuedKeyIndexIfMissing(env: NodeJS.ProcessEnv): Promise<v
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
       const rec = raw as { id?: unknown; revokedAt?: unknown };
       if (typeof rec.id !== "string" || rec.revokedAt) continue;
-      await Effect.runPromise(recordIssuedApiKeyOrgEffect(rec.id, path, env));
+      const entry = indexEntryForStore(rec.id, path, env);
+      if (entry) scanned[rec.id] = entry;
     }
   }
-  if (!(await readJsonObjectFile(issuedApiKeyOrgIndexPath(env)))) {
-    await writeJsonObjectFileAtomic(issuedApiKeyOrgIndexPath(env), { version: 1, keys: {} });
+  if (indexRebuildHoldForTests) await indexRebuildHoldForTests;
+  if (indexRebuildCrashForTests) {
+    indexRebuildCrashForTests = false;
+    throw new Error("Issued API key store unavailable");
+  }
+  await Effect.runPromise(commitIssuedApiKeyOrgIndexRebuildEffect({ scanned, startedIds, env }));
+}
+
+async function ensureIssuedKeyIndex(env: NodeJS.ProcessEnv): Promise<void> {
+  const existing = await readJsonObjectFile(issuedApiKeyOrgIndexPath(env));
+  if (issuedApiKeyOrgIndexIsComplete(existing)) return;
+  if (!indexRebuild) {
+    indexRebuild = rebuildIssuedKeyIndex(env).finally(() => {
+      indexRebuild = null;
+    });
+  }
+  const waitMs = Number(env.CLAWQL_API_KEY_INDEX_REBUILD_WAIT_MS ?? 30_000);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      indexRebuild,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Issued API key store unavailable")),
+          Number.isFinite(waitMs) && waitMs > 0 ? waitMs : 30_000
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -251,7 +321,7 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
           return inference(presented, headers);
         }
 
-        await rebuildIssuedKeyIndexIfMissing(issuedStoreEnv);
+        await ensureIssuedKeyIndex(issuedStoreEnv);
         const storePath = await Effect.runPromise(lookupIssuedApiKeyStorePathEffect(parsed.id));
         if (!storePath) {
           return { ok: false, error: "Issued API key rejected" };
@@ -320,4 +390,7 @@ export function resetClawqlGatewayAuthForTests(): void {
   gatewayAuth = undefined;
   issuedStores.clear();
   issuedStoreEnv = process.env;
+  indexRebuild = null;
+  indexRebuildHoldForTests = null;
+  indexRebuildCrashForTests = false;
 }
