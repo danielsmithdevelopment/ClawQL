@@ -3,7 +3,7 @@
  */
 import { Effect } from "effect";
 
-import { takeBrowserLocalComplete } from "@/lib/managed/live/agent-chat-browser-local";
+import { clearBrowserLocalCompleteEffect } from "@/lib/managed/live/agent-chat-browser-local";
 import { endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import { assertCanMutateAgentChatSession } from "@/lib/managed/live/agent-chat-session-lifecycle";
@@ -16,7 +16,10 @@ import {
 
 import { audit, notifyTurnCompleteIfEnabled, saveSession } from "./save";
 
-export { takeBrowserLocalComplete };
+export {
+  peekBrowserLocalCompleteEffect,
+  takeBrowserLocalCompleteEffect,
+} from "@/lib/managed/live/agent-chat-browser-local";
 
 export const AGENT_CHAT_WAITING_FOR_LOCAL_REPLY =
   "Waiting for this browser to complete the local turn";
@@ -108,7 +111,11 @@ export const recordBrowserLocalReplyEffect = (input: {
       updatedAt: new Date().toISOString(),
     };
     endLiveTurn(session.id);
-    takeBrowserLocalComplete(session.id);
+    yield* clearBrowserLocalCompleteEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env,
+    });
     const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -181,7 +188,11 @@ export const recordBrowserLocalFailureEffect = (input: {
       updatedAt: new Date().toISOString(),
     };
     endLiveTurn(session.id);
-    takeBrowserLocalComplete(session.id);
+    yield* clearBrowserLocalCompleteEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env,
+    });
     return yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, blocked),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

@@ -32,6 +32,7 @@ import {
   getAgentChatSessionEffect,
   listAgentChatSessionsEffect,
 } from "@/lib/managed/live/agent-session-journal";
+import { peekBrowserLocalCompleteEffect } from "@/lib/managed/live/agent-chat-browser-local";
 import {
   AGENT_CHAT_POST_HANDLERS,
   resolveAgentChatPostHandler,
@@ -320,10 +321,18 @@ export async function GET(req: Request) {
     if (!exit.value) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
+    const browserComplete = await Effect.runPromise(
+      peekBrowserLocalCompleteEffect({
+        orgId: auth.session.orgId,
+        sessionId: exit.value.id,
+        actorUserId: auth.session.userId,
+      })
+    );
     return NextResponse.json({
       session: exit.value,
       providers,
       hostExecution: hostExecutionFlag(),
+      browserComplete,
       source: "live",
     });
   }

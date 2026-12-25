@@ -9,7 +9,7 @@ import { diffTurnWorkspace } from "@/lib/managed/live/agent-chat-git-checkpoint"
 import { completeLocalChat, type AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
 import {
   meshLocalHandoffIfVerifiedEffect,
-  rememberBrowserLocalComplete,
+  rememberBrowserLocalCompleteEffect,
 } from "@/lib/managed/live/agent-chat-browser-local";
 import { AGENT_CHAT_WAITING_FOR_LOCAL_REPLY } from "@/lib/managed/live/agent-chat-turn/browser-local";
 import { endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
@@ -76,7 +76,13 @@ export const completeLocalAgentChatTurnEffect = (input: {
         env,
       });
       if (meshHandoff) {
-        rememberBrowserLocalComplete(session.id, meshHandoff);
+        yield* rememberBrowserLocalCompleteEffect({
+          orgId: input.orgId,
+          sessionId: session.id,
+          ownerUserId: session.createdByUserId,
+          handoff: meshHandoff,
+          env,
+        });
         const waiting = {
           ...appendAgentChatActivity(
             session,

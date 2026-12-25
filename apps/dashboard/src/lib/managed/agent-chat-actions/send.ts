@@ -11,7 +11,7 @@ import {
 import { normalizeRepositoryInput } from "@/lib/managed/live/agent-chat-provision";
 import {
   sendAgentChatTurnEffect,
-  takeBrowserLocalComplete,
+  takeBrowserLocalCompleteEffect,
 } from "@/lib/managed/live/agent-chat-turn";
 
 import type { AgentChatActionContext } from "./types";
@@ -52,9 +52,16 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       { status: 400 }
     );
   }
+  const browserComplete = await Effect.runPromise(
+    takeBrowserLocalCompleteEffect({
+      orgId: auth.session.orgId,
+      sessionId: exit.value.id,
+      actorUserId: auth.session.userId,
+    })
+  );
   return NextResponse.json({
     session: exit.value,
     source: "live",
-    browserComplete: takeBrowserLocalComplete(exit.value.id),
+    browserComplete,
   });
 }
