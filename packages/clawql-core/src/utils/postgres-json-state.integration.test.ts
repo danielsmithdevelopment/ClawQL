@@ -922,80 +922,54 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     });
   });
 
-  it("helper writes of agent-sessions.json stay on disk and create no table row", async () => {
+  it("migrates agent-sessions.json into one encrypted row per thread", async () => {
     await withHome(async (home) => {
-      const cases = [
-        {
-          file: join(home, "Dashboard", "agent-sessions.json"),
-          body: {
-            version: 2,
-            sessions: [
-              {
-                id: "acs_1",
-                messages: [{ text: "session-msg-not-real" }],
-                lastCommandResult: { output: "session-cmd-not-real" },
-                pendingPermission: { argumentsJson: "session-args-not-real" },
-                browserCaptures: [{ html: "session-html-not-real" }],
-              },
-            ],
+      process.env.CLAWQL_CONNECTION_SECRETS_KEY = "b".repeat(64);
+      const file = join(home, "orgs", "org-a", "Dashboard", "agent-sessions.json");
+      const body = {
+        version: 2,
+        sessions: [
+          {
+            id: "acs_org",
+            title: "Org thread",
+            messages: [{ text: "session-msg-org-not-real" }],
+            lastCommandResult: { output: "session-cmd-org-not-real" },
+            pendingPermission: { argumentsJson: "session-args-org-not-real" },
+            browserCaptures: [{ html: "session-html-org-not-real" }],
           },
-          needles: [
-            "session-msg-not-real",
-            "session-cmd-not-real",
-            "session-args-not-real",
-            "session-html-not-real",
-          ],
-        },
-        {
-          file: join(home, "orgs", "org-a", "Dashboard", "agent-sessions.json"),
-          body: {
-            version: 2,
-            sessions: [
-              {
-                id: "acs_org",
-                messages: [{ text: "session-msg-org-not-real" }],
-                lastCommandResult: { output: "session-cmd-org-not-real" },
-                pendingPermission: { argumentsJson: "session-args-org-not-real" },
-                browserCaptures: [{ html: "session-html-org-not-real" }],
-              },
-            ],
-          },
-          needles: [
-            "session-msg-org-not-real",
-            "session-cmd-org-not-real",
-            "session-args-org-not-real",
-            "session-html-org-not-real",
-          ],
-        },
-      ];
-      for (const row of cases) {
-        await mkdir(join(row.file, ".."), { recursive: true });
-        await writeJsonObjectFileAtomic(row.file, row.body);
-        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
-        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
-      }
-      const migrated = await migrateJsonStateFromFiles({ home });
-      for (const row of cases) {
-        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
-          true
-        );
-        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
-      }
-      const needles = cases
-        .flatMap((row) => row.needles)
+        ],
+      };
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, `${JSON.stringify(body, null, 2)}\n`, "utf8");
+      const first = await migrateJsonStateFromFiles({ home });
+      const second = await migrateJsonStateFromFiles({ home });
+      expect(first.stores.some((store) => store.path === file && !store.skipped)).toBe(true);
+      expect(second.stores.some((store) => store.path === file && !store.skipped)).toBe(true);
+      const thread = await readJsonObjectFile(
+        join(home, "orgs", "org-a", "Dashboard", "agent-sessions", "acs_org.json")
+      );
+      expect(thread?.encryptedSecrets).toEqual(expect.stringContaining("clawql-conn-v1:"));
+      expect(JSON.stringify(thread)).not.toContain("session-msg-org-not-real");
+      const wrongOrg = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-b",
+        sql: `SELECT path FROM clawql_state WHERE path LIKE '%agent-sessions%'`,
+      });
+      expect(wrongOrg.rows).toHaveLength(0);
+      const needles = [
+        "session-msg-org-not-real",
+        "session-cmd-org-not-real",
+        "session-args-org-not-real",
+        "session-html-org-not-real",
+      ]
         .map((needle) => `body::text LIKE '%${needle}%'`)
         .join(" OR ");
-      const systemRows = await queryStateAsRoleForTests({
-        role: "system",
-        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%agent-sessions.json' OR ${needles}`,
-      });
-      expect(systemRows.rows).toHaveLength(0);
-      const orgRows = await queryStateAsRoleForTests({
+      const leaked = await queryStateAsRoleForTests({
         role: "tenant",
         orgId: "org-a",
-        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%agent-sessions.json' OR ${needles}`,
+        sql: `SELECT path FROM clawql_state WHERE ${needles}`,
       });
-      expect(orgRows.rows).toHaveLength(0);
+      expect(leaked.rows).toHaveLength(0);
     });
   });
 
@@ -1102,58 +1076,46 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     });
   });
 
-  it("helper writes of org-credits stay on disk and create no table row", async () => {
+  it("migrates org-credits.json into one encrypted row per org", async () => {
     await withHome(async (home) => {
-      const cases = [
-        {
-          file: join(home, "Payments", "org-credits.json"),
-          body: {
-            version: 1,
-            orgs: {
-              org_a: { storeOriginalTransactionId: "purchase-token-not-real" },
-            },
+      process.env.CLAWQL_CONNECTION_SECRETS_KEY = "b".repeat(64);
+      const file = join(home, "Payments", "org-credits.json");
+      const body = {
+        version: 1,
+        orgs: {
+          "org-a": {
+            orgId: "org-a",
+            storeOriginalTransactionId: "purchase-token-not-real",
+            stripeCheckoutSessionId: "cs_test_not_real",
           },
-          needles: ["purchase-token-not-real"],
-        },
-        {
-          file: join(home, "orgs", "org-a", "Payments", "org-credits.json"),
-          body: {
-            version: 1,
-            orgs: {
-              org_a: { storeOriginalTransactionId: "purchase-token-org-not-real" },
-            },
+          "org-b": {
+            orgId: "org-b",
+            storeOriginalTransactionId: "purchase-token-b-not-real",
           },
-          needles: ["purchase-token-org-not-real"],
         },
-      ];
-      for (const row of cases) {
-        await mkdir(join(row.file, ".."), { recursive: true });
-        await writeJsonObjectFileAtomic(row.file, row.body);
-        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
-        expect(await readJsonObjectFile(row.file)).toEqual(row.body);
-      }
-      const migrated = await migrateJsonStateFromFiles({ home });
-      for (const row of cases) {
-        expect(migrated.stores.some((store) => store.skipped && store.path === row.file)).toBe(
-          true
-        );
-        expect(JSON.parse(await readFile(row.file, "utf8"))).toEqual(row.body);
-      }
-      const needles = cases
-        .flatMap((row) => row.needles)
-        .map((needle) => `body::text LIKE '%${needle}%'`)
-        .join(" OR ");
-      const systemRows = await queryStateAsRoleForTests({
-        role: "system",
-        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%org-credits.json' OR ${needles}`,
-      });
-      expect(systemRows.rows).toHaveLength(0);
-      const orgRows = await queryStateAsRoleForTests({
+      };
+      await mkdir(join(home, "Payments"), { recursive: true });
+      await writeFile(file, `${JSON.stringify(body, null, 2)}\n`, "utf8");
+      const first = await migrateJsonStateFromFiles({ home });
+      const second = await migrateJsonStateFromFiles({ home });
+      expect(first.stores.some((store) => store.path === file && !store.skipped)).toBe(true);
+      expect(second.stores.some((store) => store.path === file && !store.skipped)).toBe(true);
+      const orgA = await readJsonObjectFile(
+        join(home, "orgs", "org-a", "Payments", "org-credits.json")
+      );
+      expect(JSON.stringify(orgA)).not.toContain("purchase-token-not-real");
+      expect(JSON.stringify(orgA)).toContain("clawql-conn-v1:");
+      const wrongOrg = await queryStateAsRoleForTests({
         role: "tenant",
-        orgId: "org-a",
-        sql: `SELECT path, body FROM clawql_state WHERE path LIKE '%org-credits.json' OR ${needles}`,
+        orgId: "org-b",
+        sql: `SELECT path, body FROM clawql_state WHERE path = 'orgs/org-a/Payments/org-credits.json'`,
       });
-      expect(orgRows.rows).toHaveLength(0);
+      expect(wrongOrg.rows).toHaveLength(0);
+      const leaked = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE body::text LIKE '%purchase-token-not-real%' OR body::text LIKE '%cs_test_not_real%'`,
+      });
+      expect(leaked.rows).toHaveLength(0);
     });
   });
 
@@ -1347,14 +1309,14 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     await withHome(async (home) => {
       const allowed = join(home, "Auth", "identities.json");
       const other = join(home, "notes.json");
-      const secret = join(home, "Payments", "org-credits.json");
+      const secret = join(home, "Payments", "money-requests.json");
       await mkdir(join(home, "Auth"), { recursive: true });
       await mkdir(join(home, "Payments"), { recursive: true });
       await writeFile(allowed, `${JSON.stringify({ version: 1, users: [] }, null, 2)}\n`, "utf8");
       await writeFile(other, `${JSON.stringify({ keep: true }, null, 2)}\n`, "utf8");
       await writeFile(
         secret,
-        `${JSON.stringify({ token: "purchase-token-not-real" }, null, 2)}\n`,
+        `${JSON.stringify({ token: "invite-token-not-real" }, null, 2)}\n`,
         "utf8"
       );
       const result = await migrateJsonStateFromFiles({ home });
