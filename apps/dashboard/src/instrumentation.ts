@@ -18,10 +18,11 @@ export async function register(): Promise<void> {
     // fail-open — tracing must never block boot
   }
   try {
-    const { startCancelledOrgRetentionDailyJob } = await import(
+    const { startCancelledOrgRetentionDailyJob, startCreditsTransferRecoveryJob } = await import(
       /* webpackIgnore: true */ "clawql-payments/retention"
     );
     startCancelledOrgRetentionDailyJob();
+    startCreditsTransferRecoveryJob();
   } catch (err) {
     console.error("[dashboard] cancelled-org retention job failed to start:", err);
   }

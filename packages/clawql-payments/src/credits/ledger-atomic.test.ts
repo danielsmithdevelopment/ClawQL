@@ -12,6 +12,7 @@ import {
   crashCreditsLedgerAfterWriteForTests,
   deleteCreditAccount,
   getCreditAccount,
+  getCreditHistory,
   resolveCreditsLedgerPath,
   settleTopupByPaymentIntent,
   transferCredits,
@@ -48,12 +49,13 @@ describe("credits ledger atomic IO", () => {
     );
     const account = await getCreditAccount("t1", env);
     expect(account.balanceCents).toBe(500);
-    expect(account.entries).toHaveLength(1);
+    const historyAccount = await getCreditHistory("t1", env);
+    expect(historyAccount.entries).toHaveLength(1);
     const raw = await readFile(balancePath(env, "t1"), "utf8");
     expect(raw).toContain("t1");
     expect(raw).not.toContain('"entries"');
     expect(raw.trimEnd().endsWith("}")).toBe(true);
-    const entryId = account.entries[0]?.id ?? "";
+    const entryId = historyAccount.entries[0]?.id ?? "";
     const history = await readFile(
       join(resolveCreditsHistoryDir(env), "t1", `${entryId}.json`),
       "utf8"
