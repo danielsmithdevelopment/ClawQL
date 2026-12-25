@@ -407,6 +407,15 @@ writer = (
     "os.write(fd, b'console-wrote')\n"
     "os.close(fd)\n"
     "os.chmod(path, 0o600)\n"
+    "mode=os.stat(path).st_mode & 0o777\n"
+    "if mode != 0o600:\n"
+    "    raise SystemExit('console write mode was %s, expected 0600' % oct(mode))\n"
+)
+cleanup = (
+    "import os,sys\n"
+    "path=sys.argv[1]\n"
+    "if os.path.exists(path):\n"
+    "    os.remove(path)\n"
 )
 reader = (
     "import os,sys\n"
@@ -434,10 +443,6 @@ def run_as(uid, gid, code, target):
 try:
     os.chmod(workdir, 0o777)
     run_as(console_user, console_group, writer, path)
-    mode = os.stat(path).st_mode & 0o777
-    if mode != 0o600:
-        print(f"FAIL: console write mode was {oct(mode)}, expected 0600", file=sys.stderr)
-        sys.exit(1)
     run_as(gateway_user, gateway_group, reader, path)
     verify = (
         "import sys\n"
@@ -447,7 +452,11 @@ try:
     )
     run_as(gateway_user, gateway_group, verify, path)
 finally:
-    subprocess.run(["sudo", "-n", "rm", "-rf", workdir], check=False)
+    try:
+        run_as(console_user, console_group, cleanup, path)
+    except subprocess.CalledProcessError:
+        run_as(gateway_user, gateway_group, cleanup, path)
+    os.rmdir(workdir)
 
 print("OK: console-written 0600 file is read and updated as the gateway user")
 PY
